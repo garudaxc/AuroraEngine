@@ -1,11 +1,18 @@
 #pragma once
 
+#include "Renderer.h"
 #include "Types.h"
 
 namespace Aurora
 {
 
 class BaseShader;
+
+class GPUShaderObjectOGL : public GPUShaderObject
+{
+public:
+    uint32 program = 0;
+};
 
 struct GLSLBuildOptions
 {
@@ -52,5 +59,7 @@ String GetGLShaderInfoLog(unsigned int shader);
 String GetGLProgramInfoLog(unsigned int program);
 
 uint32 CreateCompiledSingleShaderGLProgram(const String& buildCode, BaseShader* InShader);
+
+uint32 CombineGLSingleStagePrograms(uint32 vertexOnlyProgram, uint32 fragmentOnlyProgram);
 
 }  // namespace Aurora

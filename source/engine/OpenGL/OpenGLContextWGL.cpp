@@ -10,13 +10,14 @@
 
 #pragma comment(lib, "opengl32.lib")
 
+static HDC s_WGLDeviceContext = nullptr;
+static HGLRC s_WGLRenderContext = nullptr;
+
 namespace Aurora
 {
 
 namespace
 {
-HDC m_deviceContext = nullptr;
-HGLRC m_renderingContext = nullptr;
 
 bool InitializeGLExtensions(HWND hwnd)
 {
@@ -115,8 +116,8 @@ bool InitializeOpenGL(HWND hwnd, int screenWidth, int screenHeight, bool vsync)
     int result;
     int attributeList[5];
 
-    m_deviceContext = GetDC(hwnd);
-    if (!m_deviceContext)
+    s_WGLDeviceContext = GetDC(hwnd);
+    if (!s_WGLDeviceContext)
     {
         return false;
     }
@@ -139,7 +140,7 @@ bool InitializeOpenGL(HWND hwnd, int screenWidth, int screenHeight, bool vsync)
         0,
     };
 
-    result = wglChoosePixelFormatARB(m_deviceContext, attribList, NULL, 1, pixelFormat, &formatCount);
+    result = wglChoosePixelFormatARB(s_WGLDeviceContext, attribList, NULL, 1, pixelFormat, &formatCount);
     if (result != 1 || formatCount == 0)
     {
         GLog->Error("open gl wglChoosePixelFormatARB failed!");
@@ -148,7 +149,7 @@ bool InitializeOpenGL(HWND hwnd, int screenWidth, int screenHeight, bool vsync)
 
     PIXELFORMATDESCRIPTOR pfd = {0};
 
-    result = SetPixelFormat(m_deviceContext, pixelFormat[0], &pfd);
+    result = SetPixelFormat(s_WGLDeviceContext, pixelFormat[0], &pfd);
     if (result != 1)
     {
         ErrorMessage(TEXT("SetPixelFormat"));
@@ -161,13 +162,13 @@ bool InitializeOpenGL(HWND hwnd, int screenWidth, int screenHeight, bool vsync)
     attributeList[3] = 6;
     attributeList[4] = 0;
 
-    m_renderingContext = wglCreateContextAttribsARB(m_deviceContext, 0, attributeList);
-    if (m_renderingContext == NULL)
+    s_WGLRenderContext = wglCreateContextAttribsARB(s_WGLDeviceContext, 0, attributeList);
+    if (s_WGLRenderContext == NULL)
     {
         return false;
     }
 
-    result = wglMakeCurrent(m_deviceContext, m_renderingContext);
+    result = wglMakeCurrent(s_WGLDeviceContext, s_WGLRenderContext);
     if (result != 1)
     {
         return false;
@@ -211,6 +212,23 @@ LRESULT CALLBACK DummyWinProc(HWND hwnd, UINT umessage, WPARAM wparam, LPARAM lp
 }
 
 }  // namespace
+
+bool PresentOpenGLDeviceWGL()
+{
+    if (s_WGLDeviceContext == nullptr)
+    {
+        return false;
+    }
+    if (SwapBuffers(s_WGLDeviceContext) == FALSE)
+    {
+        if (GLog != nullptr)
+        {
+            GLog->Error("PresentOpenGLDeviceWGL: SwapBuffers failed, GetLastError=0x%x", GetLastError());
+        }
+        return false;
+    }
+    return true;
+}
 
 bool InitializeOpenGLDeviceWGL(HWND hwnd, int InWidth, int InHeight)
 {

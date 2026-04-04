@@ -398,10 +398,98 @@ uint32 CreateCompiledSingleShaderGLProgram(const String& buildCode, BaseShader* 
 
     CollectGLProgramUniformInfomation(static_cast<unsigned int>(glprogram), InShader);
 
-    glDetachShader(glprogram, glShader);
-    glDeleteShader(glShader);
+    // 保留 shader 仍挂接在 program 上，便于 CombineGLSingleStagePrograms 取出同一 GL shader 对象再并入新 program。
+    (void)glShader;
 
     return static_cast<uint32>(glprogram);
 }
+
+#if !defined(__ANDROID__)
+
+uint32 CombineGLSingleStagePrograms(uint32 vertexOnlyProgram, uint32 fragmentOnlyProgram)
+{
+    GLuint vp = static_cast<GLuint>(vertexOnlyProgram);
+    GLuint fp = static_cast<GLuint>(fragmentOnlyProgram);
+
+    GLint vCount = 0;
+    GLint fCount = 0;
+    glGetProgramiv(vp, GL_ATTACHED_SHADERS, &vCount);
+    glGetProgramiv(fp, GL_ATTACHED_SHADERS, &fCount);
+    if (vCount < 1 || fCount < 1)
+    {
+        if (GLog != nullptr)
+        {
+            GLog->Error("CombineGLSingleStagePrograms: expected attached shaders in both programs");
+        }
+        return 0;
+    }
+
+    std::vector<GLuint> va(static_cast<size_t>(vCount));
+    std::vector<GLuint> fa(static_cast<size_t>(fCount));
+    GLsizei w = 0;
+    glGetAttachedShaders(vp, vCount, &w, va.data());
+    glGetAttachedShaders(fp, fCount, &w, fa.data());
+
+    GLuint vsObj = 0;
+    GLuint fsObj = 0;
+    for (GLsizei i = 0; i < vCount; ++i)
+    {
+        GLint t = 0;
+        glGetShaderiv(va[static_cast<size_t>(i)], GL_SHADER_TYPE, &t);
+        if (t == GL_VERTEX_SHADER)
+        {
+            vsObj = va[static_cast<size_t>(i)];
+            break;
+        }
+    }
+    for (GLsizei i = 0; i < fCount; ++i)
+    {
+        GLint t = 0;
+        glGetShaderiv(fa[static_cast<size_t>(i)], GL_SHADER_TYPE, &t);
+        if (t == GL_FRAGMENT_SHADER)
+        {
+            fsObj = fa[static_cast<size_t>(i)];
+            break;
+        }
+    }
+
+    if (vsObj == 0 || fsObj == 0)
+    {
+        if (GLog != nullptr)
+        {
+            GLog->Error("CombineGLSingleStagePrograms: missing VS or FS shader object");
+        }
+        return 0;
+    }
+
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vsObj);
+    glAttachShader(prog, fsObj);
+    glLinkProgram(prog);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (ok != GL_TRUE)
+    {
+        String log = GetGLProgramInfoLog(prog);
+        if (GLog != nullptr)
+        {
+            GLog->Error("CombineGLSingleStagePrograms: link failed");
+            GLog->Error("%s", log.c_str());
+        }
+        glDeleteProgram(prog);
+        return 0;
+    }
+
+    return static_cast<uint32>(prog);
+}
+
+#else
+
+uint32 CombineGLSingleStagePrograms(uint32, uint32)
+{
+    return 0;
+}
+
+#endif
 
 }  // namespace Aurora

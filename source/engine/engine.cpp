@@ -17,6 +17,7 @@
 #include "Mesh.h"
 #include "Gui.h"
 #include "Util.h"
+#include "Application.h"
 
 
 
@@ -66,7 +67,16 @@ namespace Aurora
 		GLog->Initialize();
 
 		ParseCommandLine(mCommandLine);
-		
+
+		if (!mRendererTypeFromCommandLine)
+		{
+			Application* app = Application::GetCurrentApplication();
+			if (app != nullptr)
+			{
+				mRendererType = app->GetPreferredRendererType();
+			}
+		}
+
 		InitPlatform();
 
 		m_pTimer = new Timer();		
@@ -199,16 +209,15 @@ namespace Aurora
 		int numTokens = Util::SplitString(cmd, ' ', tokens);
 		for (int Index = 0; Index < numTokens; ++Index)
 		{
-			if(tokens[Index] == "-renderer")
+			if (tokens[Index] == "-renderer")
 			{
-				RendererType type = DirectX11;
+				mRendererTypeFromCommandLine = true;
 				++Index;
-
-				if(tokens[Index] == "opengl")
+				RendererType type = DirectX11;
+				if (Index < numTokens && tokens[Index] == "opengl")
 				{
 					type = OpenGL;
 				}
-
 				mRendererType = type;
 			}
 		}

@@ -7,6 +7,13 @@
 #include "OpenGLShaderLibrary.h"
 #include "glad.h"
 
+#if defined(_WIN32)
+namespace Aurora {
+// 与 OpenGLContextWGL.h 中声明一致；此处再声明可避免 PCH/旧头缓存导致找不到符号。
+bool PresentOpenGLDeviceWGL();
+}
+#endif
+
 namespace Aurora
 {
 
@@ -112,12 +119,6 @@ bool CreateOpenGLDevice(CScreen* InScreen)
     return true;
 }
 
-class GPUShaderObjectOGL : public GPUShaderObject
-{
-public:
-    GLuint program = 0;
-};
-
 GPUShaderObject* GLRenderDevice::CreateGPUShaderObject(const ShaderCode& code, BaseShader* InShader)
 {
     const GLSLBuildOptions opts = DefaultDesktopGLSLBuildOptions();
@@ -164,6 +165,9 @@ void GLRenderDevice::Clear(int clearMask, const Color& clearColor, float fDepth,
 void GLRenderDevice::Present()
 {
     glFlush();
+#if defined(_WIN32)
+    PresentOpenGLDeviceWGL();
+#endif
 }
 
 namespace

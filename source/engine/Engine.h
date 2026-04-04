@@ -50,6 +50,7 @@ namespace Aurora
         float m_fps;
 
         RendererType mRendererType = DirectX11;
+        bool mRendererTypeFromCommandLine = false;
 
     };
 

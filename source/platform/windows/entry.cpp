@@ -324,7 +324,7 @@ namespace Aurora
 
         GEngineInstance = Engine::Create();
         GEngineInstance->mCommandLine = lpCmdLine;
-        
+
         GEngineInstance->Init(&GMainScreen);
 
         EngineLoop();
