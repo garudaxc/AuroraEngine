@@ -1,6 +1,5 @@
 #include "stdheader.h"
 #include "Engine.h"
-#include "Pipeline.h"
 #include "Renderer.h"
 #include "Log.h"
 #include "Timer.h"
@@ -9,11 +8,9 @@
 #include "Engine.h"
 #include "Material.h"
 #include "MaterialInstance.h"
-#include "Model.h"
 #include "Texture.h"
 #include "Config.h"
 #include "dirent.h"
-#include "Entity.h"
 #include "Mesh.h"
 #include "Gui.h"
 #include "Util.h"
@@ -96,12 +93,6 @@ namespace Aurora
 
 		GShaderManager.Initialize();
 
-		ModelManager.Initialize();
-
-		GPipeline.Initialize(100, 100);
-
-		EntityFactory.Initialize();
-
 		m_pTimer->Reset();
 
 		GuiInit(InScreen);
@@ -112,14 +103,8 @@ namespace Aurora
 	{
 		GuiCleanup();
 
-		EntityFactory.Finalize();
-
-		GPipeline.Finalize();
-
 		m_pResourceManager->CleanUp();
 		delete m_pResourceManager;
-
-		ModelManager.Finalize();
 
 		GMaterialInstanceManager.Finalize();
 
@@ -142,8 +127,6 @@ namespace Aurora
 	// create all device object
 	void Engine::ResetDevice()
 	{
-		GPipeline.OnReset();
-
 		GetResourceManager()->OnResetDevice();
 
 		uint width, height;
@@ -153,8 +136,6 @@ namespace Aurora
 	void Engine::LostDevice()
 	{
 		GetResourceManager()->OnLostDevice();
-
-		GPipeline.OnLost();
 	}
 
 	void Engine::RenderOneFrame()
@@ -193,12 +174,14 @@ namespace Aurora
 
 	int Engine::IssuePickupTest(int x, int y, int windowSize)
 	{
-		GPipeline.BeginOcclusionQuery(x-windowSize, y-windowSize, x+windowSize, y+windowSize);
-		//GetScene()->FlushToPipeline(m_pPipeline.get());
-		GPipeline.BeginPipe();
-		GPipeline.Render();
-		GPipeline.EndPipe();
-		return GPipeline.EndOcclusionQuery();
+		(void)x;
+		(void)y;
+		(void)windowSize;
+		if (GLog != nullptr)
+		{
+			GLog->Warning("IssuePickupTest: occlusion picking is not implemented.");
+		}
+		return -1;
 	}
 	
 	void Engine::ParseCommandLine(const String& cmd)

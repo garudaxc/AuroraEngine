@@ -4,8 +4,6 @@
 #include "Shader.h"
 #include "Log.h"
 #include "Util.h"
-#include "RendererObject.h"
-#include "Pipeline.h"
 #include "RenderState.h"
 #include "stb/stb_image.h"
 #include "FileSystem.h"

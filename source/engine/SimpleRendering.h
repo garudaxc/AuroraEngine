@@ -1,20 +1,42 @@
 #pragma once
 
-
-
+#include "Types.h"
+#include "Matrix.h"
+#include <vector>
 
 namespace Aurora
 {
 
-    class SceneView;
+class Camera;
+class CGeometry;
+class CGPUGeometryBuffer;
 
-    class SimpleRendering
-    {
-    public:
-        void Initialize();
-        void RenderSceneView(SceneView* view);
-    };
-    
-    extern SimpleRendering GSimpleRendering;
+struct ViewUniforms
+{
+    Matrix4f matView;
+    Matrix4f matProj;
+    Matrix4f matViewProj;
+    float fNearPlane = 1.f;
+    float fFarPlane = 1000.f;
+};
 
-}
+struct DrawItem
+{
+    Matrix4f world;
+    CGeometry* geometry = nullptr;
+    CGPUGeometryBuffer* gpuBuffer = nullptr;
+};
+
+class SimpleRendering
+{
+public:
+    static ViewUniforms MakeViewUniforms(const Camera& cam, const RectSize& viewSize);
+
+    void Initialize();
+    void Render(const ViewUniforms& view, const DrawItem* items, size_t count, bool clearFramebuffer = true);
+    void Render(const ViewUniforms& view, const std::vector<DrawItem>& items, bool clearFramebuffer = true);
+};
+
+extern SimpleRendering GSimpleRendering;
+
+}  // namespace Aurora

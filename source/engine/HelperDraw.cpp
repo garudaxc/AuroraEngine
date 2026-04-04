@@ -1,7 +1,6 @@
 #include "stdheader.h"
 #include "HelperDraw.h"
 #include "CGeometry.h"
-#include "RendererObject.h"
 #include "Renderer.h"
 #include "Shader.h"
 

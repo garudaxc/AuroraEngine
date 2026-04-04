@@ -3,7 +3,6 @@
 
 #include "stdheader.h"
 #include "Timer.h"
-#include "Pipeline.h"
 #include "Engine.h"
 
 namespace Aurora

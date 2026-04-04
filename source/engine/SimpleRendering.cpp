@@ -1,174 +1,141 @@
 #include "stdheader.h"
 #include "SimpleRendering.h"
 #include "Renderer.h"
-#include "Entity.h"
 #include "FileSystem.h"
-#include "SceneView.h"
 #include "Texture.h"
 #include "RenderState.h"
 #include "HelperDraw.h"
 #include "Shader.h"
+#include "Camera.h"
+#include "CGeometry.h"
+
 namespace Aurora
-{	
+{
 
-	struct DirectionalLightInfo
-	{
-		Vector3f	Direction = Vector3f::UNIT_X;
-		uint32		Flag = 0;
-		Color		LightColor = Color::WHITE;
-	};
+struct DirectionalLightInfo
+{
+    Vector3f Direction = Vector3f::UNIT_X;
+    uint32 Flag = 0;
+    Color LightColor = Color::WHITE;
+};
 
-	struct PointLightInfo
-	{
-		Vector3f	Position = Vector3f::UNIT_X;
-		uint32		Flag = 0;
-		Color		LightColor = Color::WHITE;
-	};
-	
+struct PointLightInfo
+{
+    Vector3f Position = Vector3f::UNIT_X;
+    uint32 Flag = 0;
+    Color LightColor = Color::WHITE;
+};
 
-	ModelShaderVS modelvs_;
-	ModelShaderPS modelps_;
+ModelShaderVS modelvs_;
+ModelShaderPS modelps_;
 
-	RasterizerState<true> rasterState;
+RasterizerState<true> rasterState;
 
-	SimpleRendering GSimpleRendering;
+SimpleRendering GSimpleRendering;
 
-	Texture* pTexture = nullptr;
+Texture* pTexture = nullptr;
 
-	Texture* TextureEnvCube = nullptr;
-	
-	CViewShaderParameterBuffer ViewShaderParameter;
+Texture* TextureEnvCube = nullptr;
 
-	class CSimpleVisitor : public RenderableVisitor
-	{
-	public:
-		virtual void Visit(RenderOperator& op)
-		{
-			op.mVertexFactory = CVertexFactoryPNTT::Instance;
-			GRenderDevice->ExecuteOperator(op);
-		}
-	};
+CViewShaderParameterBuffer ViewShaderParameter;
 
+void InitRandomSampleing();
 
-	CSimpleVisitor    SimpleVisitor_;
-
-	void InitRandomSampleing();
-
-	void SimpleRendering::Initialize()
-	{
-		// BaseShader HsbShader;
-		// HsbShader.InitBase(BaseShader::PIXEL_SHADER, "../dev/data/shader/hsb.shader");
-	
-		
-		BaseShader glTestShader;
-		glTestShader.InitBase(BaseShader::VERTEX_SHADER, "../dev/data/shader/shader330.vert");	
-
-		
-		bool Result = ViewShaderParameter.CreateDeviceObject();
-		assert(Result);
-		
-		HelperDraw.Init();
-
-		modelvs_.Initialize();
-		modelps_.Initialize();
-		rasterState.CreateDeviceObject();
-
-		pTexture =  GTextureManager.GetTexture("resource:Model/T_White_GrenadeLauncher_D.TGA");
-		TextureEnvCube = GTextureManager.GetTexture("resource:sky_cube_mipmap.dds");
-		//pTexture =  GTextureManager.GetTexture("resource:test cube.dds");
-		
-		InitRandomSampleing();
-
-	}
-
-	void SimpleRendering::RenderSceneView(SceneView* view)
-	{
-		GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color(0.2f, 0.2f, 0.2f, 0.2f));
-
-		ViewShaderParameter.mViewMatrix = view->matView;
-		ViewShaderParameter.mViewMatrixInverse = view->matView.Inverse();
-		ViewShaderParameter.mProjectionMatrix = view->matProj;
-		ViewShaderParameter.mViewProjectionMatrix = view->matViewProj;
-		ViewShaderParameter.Commit();
-
-		Vector3f lightDir = { 1.f, -1.f, 1.f };
-		lightDir.Normalize();
-		// globalShaderParam_.DirectionLight.Direction = lightDir;
-		ViewShaderParameter.DirectionLightDirection0 = lightDir;
-		
-
-		modelvs_.BindShader();
-		modelps_.BindShader();
-		// modelps_.BindTextureToRender(pTexture, TextureEnvCube);
-		rasterState.BindToDevice();
-
-		DrawingEntity* pEntity = view->pDrawingEntity;
-		while (pEntity)
-		{
-			// modelvs_.matWorld = pEntity->mWorld;
-			// modelvs_.matWorld.TransposeSelf();
-
-			modelvs_.mWorldMatrix = pEntity->mWorld;
-
-			modelvs_.CommitShaderParameter();
-			modelps_.CommitShaderParameter();
-
-			Entity* pRenderEntity = pEntity->pEntity;
-			pRenderEntity->Accept(SimpleVisitor_);
-
-			pEntity = pEntity->pNext;
-		}
-
-
-		// HelperDraw.AddLine(Vector3f::ZERO, Vector3f::UNIT_X * 5.f, Color::GREEN, 0.f);
-		// HelperDraw.AddLine(Vector3f::ZERO, Vector3f::UNIT_Z * 5.f, Color::BLUE, 0.f);
-		// HelperDraw.Flush();
-
-	}
-
-
-	float HammersleySample[2048];
-
-
-	void InitRandomSampleing()
-	{
-
-		
-		// for (int i = 0; i < 2048; i++) {
-		// 	HammersleySample[i] = Mathf::Rand01();
-		// }		
-		//
-		// ShaderCode code;
-		// char* shaderCode = "                     \
-		// 										 \
-		// cbuffer StaticBuffer: register(b1)	 \
-		// {										 \
-		// 	float2	HammersleySample[1024];				 \
-		// };										 \
-		// float4 Main(float4 pos : POSITION) : SV_POSITION		\
-		// {													\
-		// 	pos.xy += HammersleySample[0].xy;				\
-		// 	return pos;						\
-		// }														\
-		// 	";
-		//
-		// code.name = "Static Buffer";
-		// code.text = shaderCode;
-		// code.type = BaseShader::VERTEX_SHADER;
-		//
-		// GPUShaderObject* handle = GRenderDevice->CreateGPUShaderObject(code, nullptr);
-		//
-		// ShaderParameterBindings bindings;
-		// bindings.Name = "StaticBuffer";
-		// bindings.Bindings.push_back(ShaderParamterBindingItem{ "HammersleySample", 0, HammersleySample });
-		// bindings.handle = GRenderDevice->CreateShaderParameterBinding(handle, bindings);
-		//
-		// GRenderDevice->UpdateShaderParameter(bindings.handle, nullptr);
-		// GRenderDevice->BindGlobalParameter(bindings.handle);
-	}
-	
-
-
-
-
+ViewUniforms SimpleRendering::MakeViewUniforms(const Camera& cam, const RectSize& viewSize)
+{
+    ViewUniforms v;
+    v.matView = cam.Transform_.Inverse().GetMatrix();
+    const float aspect = viewSize.Height > 0 ? viewSize.Width / static_cast<float>(viewSize.Height) : cam.GetAspect();
+    v.matProj = Matrix4f::PerspectiveFovRH(cam.GetFov(), aspect, cam.GetNearPlane(), cam.GetFarPlane());
+    v.matViewProj = v.matView * v.matProj;
+    v.fNearPlane = cam.GetNearPlane();
+    v.fFarPlane = cam.GetFarPlane();
+    return v;
 }
+
+void SimpleRendering::Initialize()
+{
+    BaseShader glTestShader;
+    glTestShader.InitBase(BaseShader::VERTEX_SHADER, "../dev/data/shader/shader330.vert");
+
+    bool Result = ViewShaderParameter.CreateDeviceObject();
+    assert(Result);
+
+    HelperDraw.Init();
+
+    modelvs_.Initialize();
+    modelps_.Initialize();
+    rasterState.CreateDeviceObject();
+
+    pTexture = GTextureManager.GetTexture("resource:Model/T_White_GrenadeLauncher_D.TGA");
+    TextureEnvCube = GTextureManager.GetTexture("resource:sky_cube_mipmap.dds");
+
+    InitRandomSampleing();
+}
+
+void SimpleRendering::Render(const ViewUniforms& view, const DrawItem* items, size_t count, bool clearFramebuffer)
+{
+    if (clearFramebuffer)
+    {
+        GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
+                             Color(0.2f, 0.2f, 0.2f, 0.2f));
+    }
+
+    ViewShaderParameter.mViewMatrix = view.matView;
+    ViewShaderParameter.mViewMatrixInverse = view.matView.Inverse();
+    ViewShaderParameter.mProjectionMatrix = view.matProj;
+    ViewShaderParameter.mViewProjectionMatrix = view.matViewProj;
+    ViewShaderParameter.Commit();
+
+    Vector3f lightDir = {1.f, -1.f, 1.f};
+    lightDir.Normalize();
+    ViewShaderParameter.DirectionLightDirection0 = lightDir;
+
+    modelvs_.BindShader();
+    modelps_.BindShader();
+    rasterState.BindToDevice();
+
+    if (items == nullptr || count == 0)
+    {
+        return;
+    }
+
+    for (size_t i = 0; i < count; ++i)
+    {
+        const DrawItem& di = items[i];
+        if (di.geometry == nullptr || di.gpuBuffer == nullptr)
+        {
+            continue;
+        }
+
+        modelvs_.mWorldMatrix = di.world;
+        modelvs_.CommitShaderParameter();
+        modelps_.CommitShaderParameter();
+
+        const uint nElem = di.geometry->GetNumElement();
+        for (uint e = 0; e < nElem; ++e)
+        {
+            const MeshElement& elem = di.geometry->mElements[e];
+            RenderOperator op(di.gpuBuffer,
+                              RenderOperator::PT_TRIANGLELIST,
+                              0,
+                              static_cast<uint>(elem.IndexStart),
+                              elem.IndexCount,
+                              CVertexFactoryPNTT::Instance);
+            GRenderDevice->ExecuteOperator(op);
+        }
+    }
+}
+
+void SimpleRendering::Render(const ViewUniforms& view, const std::vector<DrawItem>& items, bool clearFramebuffer)
+{
+    Render(view, items.empty() ? nullptr : items.data(), items.size(), clearFramebuffer);
+}
+
+float HammersleySample[2048];
+
+void InitRandomSampleing()
+{
+}
+
+}  // namespace Aurora

@@ -1,11 +1,9 @@
 #include "stdHeader.h"
 #include "ShadowRender.h"
-#include "RendererObject.h"
 #include "Material.h"
 #include "Renderer.h"
 #include "MaterialInstance.h"
 #include "Shader.h"
-#include "Light.h"
 
 namespace Aurora
 {

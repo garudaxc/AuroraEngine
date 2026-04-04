@@ -9,14 +9,14 @@
 #include "Util.h"
 #include "DeviceWindow.h"
 #include "Controller.h"
-#include "Model.h"
-#include "SceneView.h"
-#include "Entity.h"
 #include "Platform.h"
 #include "CmdSystem.h"
-#include "Scene.h"
 #include "FileSystem.h"
 #include "SimpleRendering.h"
+#include "Mesh.h"
+#include "Transform.h"
+#include "CGeometry.h"
+#include "Renderer.h"
 #include "HelperDraw.h"
 #include "Gui.h"
 
@@ -28,6 +28,8 @@ using namespace Aurora;
 class MyApp : public Application, public KeyEventListener, public MouseEventListener
 {
 public:
+	~MyApp() override;
+
 	virtual bool		OnInitApp();
 	virtual bool		OnCreateDevice(const RectSize& mainView);
 	virtual void		OnDestroyDevice();
@@ -44,9 +46,17 @@ public:
 	CameraControllerUE  cameraControl_;
 	Camera camera_;
 	RectSize mainView_;
-	IScene* m_pScene;
+
+	CGeometry* m_gunGeometry = nullptr;
+	CGPUGeometryBuffer* m_gunGpuBuffer = nullptr;
+	Transform m_gunTransform;
 };
 
+MyApp::~MyApp()
+{
+	delete m_gunGpuBuffer;
+	m_gunGpuBuffer = nullptr;
+}
 
 bool MyApp::OnInitApp()
 {
@@ -59,9 +69,16 @@ bool MyApp::OnCreateDevice(const RectSize& mainView)
 	cameraControl_.Transform_.LootAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
 	camera_.SetFov(Mathf::PI / 4.0f);
 	mainView_ = mainView;
-	m_pScene = CreateScene();
+	GSimpleRendering.Initialize();
 	GEventDisPatcher->AddMouseEventListener(&m_CamController);
 	GEventDisPatcher->AddMouseEventListener(&cameraControl_);
+
+	m_gunGeometry = GMeshManager.GetMesh("resource:Model/White_GrenadeLauncher.mesh");
+	if (m_gunGeometry != nullptr && GRenderDevice != nullptr)
+	{
+		m_gunGpuBuffer = GRenderDevice->CreateGeometryBuffer(m_gunGeometry, CVertexFactoryPNTT::Instance);
+	}
+	m_gunTransform.Rotate(Quaternionf(Vector3f::UNIT_X, Mathf::PI));
 
 	return true;
 }
@@ -102,8 +119,17 @@ Color  clearColor;
 
 void MyApp::OnRender()
 {
-	SceneView* pRenderView = m_pScene->MakeSceneView(&camera_, mainView_);
-	GSimpleRendering.RenderSceneView(pRenderView);
+	if (m_gunGeometry != nullptr && m_gunGpuBuffer != nullptr)
+	{
+		const ViewUniforms view = SimpleRendering::MakeViewUniforms(camera_, mainView_);
+		DrawItem gun{m_gunTransform.GetMatrix(), m_gunGeometry, m_gunGpuBuffer};
+		GSimpleRendering.Render(view, &gun, 1, true);
+	}
+	else if (GRenderDevice != nullptr)
+	{
+		GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
+		                     Color(0.15f, 0.15f, 0.2f, 1.f));
+	}
 	DrawGrid();
 	GRenderDevice->Present();
 }

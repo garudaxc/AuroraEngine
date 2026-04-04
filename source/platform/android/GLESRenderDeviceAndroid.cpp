@@ -36,6 +36,9 @@ public:
 
     void ExecuteOperator(const RenderOperator& op) override;
 
+    void SetViewport(int x, int y, uint width, uint height) override;
+    void BindGraphicsProgram(uint32 program) override;
+
     void BindVertexShader(GPUShaderObject* shaderHandle) override;
     void BindPixelShader(GPUShaderObject* shaderHandle) override;
 
@@ -147,12 +150,36 @@ void GLRenderDeviceGLES::ExecuteOperator(const RenderOperator&)
 {
 }
 
-void GLRenderDeviceGLES::BindVertexShader(GPUShaderObject*)
+void GLRenderDeviceGLES::SetViewport(int x, int y, uint width, uint height)
 {
+    glViewport(x, y, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
 }
 
-void GLRenderDeviceGLES::BindPixelShader(GPUShaderObject*)
+void GLRenderDeviceGLES::BindGraphicsProgram(uint32 program)
 {
+    glUseProgram(static_cast<GLuint>(program));
+}
+
+void GLRenderDeviceGLES::BindVertexShader(GPUShaderObject* shaderHandle)
+{
+    if (shaderHandle == nullptr)
+    {
+        glUseProgram(0);
+        return;
+    }
+    auto* gles = static_cast<GPUShaderObjectGLES*>(shaderHandle);
+    glUseProgram(gles->program);
+}
+
+void GLRenderDeviceGLES::BindPixelShader(GPUShaderObject* shaderHandle)
+{
+    if (shaderHandle == nullptr)
+    {
+        glUseProgram(0);
+        return;
+    }
+    auto* gles = static_cast<GPUShaderObjectGLES*>(shaderHandle);
+    glUseProgram(gles->program);
 }
 
 Handle GLRenderDeviceGLES::CreateShaderTextureBinding(GPUShaderObject*, const ShaderTextureBinding&)

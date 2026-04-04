@@ -6,7 +6,6 @@ namespace Aurora
 {
 
     class Engine;
-    class Pipeline;
     class IRenderDevice;
     class Timer;
     class ResourceManager;

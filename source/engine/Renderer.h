@@ -177,6 +177,11 @@ namespace Aurora
 
         virtual void ExecuteOperator(const RenderOperator& op) = 0;
 
+        virtual void SetViewport(int x, int y, uint width, uint height) = 0;
+
+        /// Opaque graphics program handle; on OpenGL this is a `GLuint` program name. Zero unbinds.
+        virtual void BindGraphicsProgram(uint32 program) {}
+
         virtual void BindVertexShader(GPUShaderObject* shaderHandle) = 0;
         virtual void BindPixelShader(GPUShaderObject* shaderHandle) = 0;
 

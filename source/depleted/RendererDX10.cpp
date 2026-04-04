@@ -13,11 +13,8 @@
 #include "Material.h"
 #include "Shader.h"
 #include "Log.h"
-#include "RendererObject.h"
 #include "Shader.h"
 #include "Util.h"
-#include "RendererObject.h"
-#include "Pipeline.h"
 #include "MaterialInstance.h"
 
 #pragma comment (lib, "d3d10.lib") 

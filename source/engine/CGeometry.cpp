@@ -3,7 +3,6 @@
 #include <assert.h>
 #include "MathFunction.h"
 #include "Util.h"
-#include "RendererObject.h"
 #include "Renderer.h"
 #include "FileSystem.h"
 #include "Log.h"

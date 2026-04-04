@@ -2,7 +2,6 @@
 #define GAGEOMETRYDATA_H
 #include "Types.h"
 #include "AABB.h"
-#include "RendererObject.h"
 #include "ResourceManager.h"
 #include "Mesh.h"
 #include "tinyxml.h"
@@ -44,7 +43,6 @@ namespace Aurora
 
     float TriangleArea(const Vector3f& a, const Vector3f& b, const Vector3f& c);
 //-------------------------------------------------------------------------------------------------
-    class RendererObject;
     class IRenderDevice;
     class CGeometry;
     class File;

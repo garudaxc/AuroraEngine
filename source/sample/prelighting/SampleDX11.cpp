@@ -7,13 +7,13 @@
 #include "Renderer.h"
 #include "DeviceWindow.h"
 #include "Controller.h"
-#include "Model.h"
-#include "SceneView.h"
-#include "Entity.h"
 #include "CmdSystem.h"
-#include "Scene.h"
 #include "FileSystem.h"
 #include "SimpleRendering.h"
+#include "Mesh.h"
+#include "Transform.h"
+#include "CGeometry.h"
+#include "Renderer.h"
 #include "HelperDraw.h"
 #include "Gui.h"
 #include "Platform.h"
@@ -57,18 +57,6 @@ void TestRapidjson()
 }
 
 
-Entity* CreateSimpleEntity()
-{
-    auto model = ModelManager.GetModel("resource:Model/White_GrenadeLauncher.model");	
-    auto entity =  EntityFactory.CreateEntity(model);
-    
-    entity->GetTransfrom().Rotate(Quaternionf(Vector3f::UNIT_X, Mathf::PI));
-    
-    return entity;
-
-}
-
-
 class MyApp : public Application, public KeyEventListener, public MouseEventListener
 {
 public:
@@ -76,6 +64,8 @@ public:
     {
         
     }
+
+    ~MyApp() override;
     
     bool		OnInitApp() override;
 
@@ -87,18 +77,24 @@ public:
     void	OnMouseEvent(const MouseEvent& event) override;
 
 
-    LightObject* m_pLight;
     EditorCameraMover m_CamController;
     CameraControllerUE  cameraControl_;
 
-    Entity* m_pEntity;
-    IScene* m_pScene;
-    
     Camera camera_;
 
     CScreen*    mMainScreen = nullptr;
+
+    CGeometry* m_gunGeometry = nullptr;
+    CGPUGeometryBuffer* m_gunGpuBuffer = nullptr;
+    Transform m_gunTransform;
 };
 
+
+MyApp::~MyApp()
+{
+    delete m_gunGpuBuffer;
+    m_gunGpuBuffer = nullptr;
+}
 
 bool MyApp::OnInitApp()
 {
@@ -107,8 +103,8 @@ bool MyApp::OnInitApp()
     cameraControl_.Transform_.LootAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
 
     camera_.SetFov(Mathf::PI / 4.0f);
-    
-    m_pScene = CreateScene();
+
+    GSimpleRendering.Initialize();
         
     GEventDisPatcher->AddKeyEventListener(this);
     GEventDisPatcher->AddMouseEventListener(this);
@@ -116,28 +112,13 @@ bool MyApp::OnInitApp()
     GEventDisPatcher->AddMouseEventListener(&m_CamController);
     GEventDisPatcher->AddMouseEventListener(&cameraControl_);
 
+    m_gunGeometry = GMeshManager.GetMesh("resource:Model/White_GrenadeLauncher.mesh");
+    if (m_gunGeometry != nullptr && GRenderDevice != nullptr)
+    {
+        m_gunGpuBuffer = GRenderDevice->CreateGeometryBuffer(m_gunGeometry, CVertexFactoryPNTT::Instance);
+    }
+    m_gunTransform.Rotate(Quaternionf(Vector3f::UNIT_X, Mathf::PI));
 
-    auto entity = CreateSimpleEntity();
-    m_pScene->AddEntity(entity);
-
-    return true;
-    
-
-    Light* pLight = new Light(LT_DIRECTIONAL);
-
-    //Light* pLight = new Light(LT_SPOT);
-    //pLight->fRange = 50.f;
-    //pLight->fInnerCone = 15.f;
-    //pLight->fOutterCone = 30.f;
-    //pLight->cBaseColor = Color::BLUE;
-
-    Quaternionf qRot;
-    //QuaternionRotationAxis(qRot, Vector3f::UNIT_X, Mathf::PI / 4.f);
-    //pLight->m_Transform.SetLocalRotation(qRot);
-    pLight->m_Transform.SetTranslation(Vector3f(0.f, -4.f, 5.f));
-
-    m_pScene->AddLight(pLight);
-     
     return true;
 }
 
@@ -185,16 +166,19 @@ bool show_demo_window = true;
 Color  clearColor;
 
 void MyApp::OnRender()
-{    
-    SceneView* pRenderView = m_pScene->MakeSceneView(&camera_, mMainScreen->GetSize());
-
-     if (pRenderView)
-     {
-         GSimpleRendering.RenderSceneView(pRenderView);
-         //GPipeline.RenderSceneView(pRenderView);
-     }
-    
-    GFrameMemoryBuffer->Clear();
+{
+    if (mMainScreen != nullptr && m_gunGeometry != nullptr && m_gunGpuBuffer != nullptr)
+    {
+        const RectSize sz = mMainScreen->GetSize();
+        const ViewUniforms view = SimpleRendering::MakeViewUniforms(camera_, sz);
+        DrawItem gun{m_gunTransform.GetMatrix(), m_gunGeometry, m_gunGpuBuffer};
+        GSimpleRendering.Render(view, &gun, 1, true);
+    }
+    else if (GRenderDevice != nullptr)
+    {
+        GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
+                             Color(0.15f, 0.15f, 0.2f, 1.f));
+    }
 
     // DrawGrid();
 

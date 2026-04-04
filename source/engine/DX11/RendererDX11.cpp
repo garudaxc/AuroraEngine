@@ -11,8 +11,6 @@
 #include "Shader.h"
 #include "Log.h"
 #include "Util.h"
-#include "RendererObject.h"
-#include "Pipeline.h"
 #include "RenderState.h"
 #include "stb/stb_image.h"
 #include "FileSystem.h"
@@ -342,6 +340,9 @@ namespace Aurora
 		void ExecuteOperator(const RenderOperator& op) override;
 
 		void GetFrameBufferSize(uint& nWidth, uint& nHeight) override;
+
+		void SetViewport(int x, int y, uint width, uint height) override;
+		void BindGraphicsProgram(uint32 program) override;
 
 		void BindVertexShader(GPUShaderObject* shaderHandle) override;
 		void BindPixelShader(GPUShaderObject* shaderHandle) override;
@@ -965,7 +966,22 @@ namespace Aurora
 
 		return handle;
 	}
-	
+
+	void RendererDx11::SetViewport(int x, int y, uint width, uint height)
+	{
+		D3D11_VIEWPORT vp = {};
+		vp.TopLeftX = static_cast<float>(x);
+		vp.TopLeftY = static_cast<float>(y);
+		vp.Width = static_cast<float>(width);
+		vp.Height = static_cast<float>(height);
+		vp.MinDepth = 0.f;
+		vp.MaxDepth = 1.f;
+		ImmediateContext->RSSetViewports(1, &vp);
+	}
+
+	void RendererDx11::BindGraphicsProgram(uint32 /*program*/)
+	{
+	}
 
 	void RendererDx11::BindVertexShader(GPUShaderObject* shaderHandle)
 	{

@@ -4,10 +4,6 @@
 #include "Application.h"
 #include "Camera.h"
 #include "Controller.h"
-#include "Model.h"
-#include "SceneView.h"
-#include "Entity.h"
-#include "Scene.h"
 #include "SimpleRendering.h"
 #include "Platform.h"
 #include "Log.h"
@@ -16,8 +12,11 @@
 #include "Renderer.h"
 #include "OpenGL/OpenGLShaderLibrary.h"
 #include "OpenGL/glad.h"
+#include "Mesh.h"
+#include "Transform.h"
 
 #include <memory>
+#include <vector>
 
 using namespace Aurora;
 
@@ -54,21 +53,6 @@ std::unique_ptr<CGeometry> CreateUnitTrianglePNTT()
 
 }  // namespace
 
-Entity* CreateSimpleEntity()
-{
-    Model* model = ModelManager.GetModel("resource:Model/White_GrenadeLauncher.model");
-    if (model == nullptr)
-    {
-        GLog->Warning(
-            "OpenGLTest: model \"resource:Model/White_GrenadeLauncher.model\" missing (place under ../res/Model/ relative to working dir). "
-            "Running clear-only until assets exist.");
-        return nullptr;
-    }
-    Entity* entity = EntityFactory.CreateEntity(model);
-    entity->GetTransfrom().Rotate(Quaternionf(Vector3f::UNIT_X, Mathf::PI));
-    return entity;
-}
-
 class OpenGLTest : public Application, public KeyEventListener, public MouseEventListener
 {
 public:
@@ -93,8 +77,6 @@ public:
     EditorCameraMover m_CamController;
     CameraControllerUE cameraControl_;
 
-    Entity* m_pEntity = nullptr;
-
     Camera camera_;
 
     CScreen* mMainScreen = nullptr;
@@ -107,6 +89,10 @@ public:
     BaseShader m_demoVs;
     BaseShader m_demoPs;
     uint32 m_demoDrawProgram = 0;
+
+    CGeometry* m_gunGeometry = nullptr;
+    CGPUGeometryBuffer* m_gunGpuBuffer = nullptr;
+    Transform m_gunTransform;
 };
 
 OpenGLTest::~OpenGLTest()
@@ -118,6 +104,8 @@ OpenGLTest::~OpenGLTest()
     }
     delete m_demoGpuBuffer;
     m_demoGpuBuffer = nullptr;
+    delete m_gunGpuBuffer;
+    m_gunGpuBuffer = nullptr;
     m_demoTriangleGeom.reset();
 }
 
@@ -134,7 +122,24 @@ bool OpenGLTest::OnInitApp()
     GEventDisPatcher->AddMouseEventListener(&m_CamController);
     GEventDisPatcher->AddMouseEventListener(&cameraControl_);
 
-    m_pEntity = CreateSimpleEntity();
+    GSimpleRendering.Initialize();
+
+    m_gunGeometry = GMeshManager.GetMesh("resource:Model/White_GrenadeLauncher.mesh");
+    if (m_gunGeometry == nullptr)
+    {
+        GLog->Warning(
+            "OpenGLTest: mesh \"resource:Model/White_GrenadeLauncher.mesh\" missing (see .model Mesh entry under res). "
+            "Gun draw skipped until asset exists.");
+    }
+    else if (GRenderDevice != nullptr)
+    {
+        m_gunGpuBuffer = GRenderDevice->CreateGeometryBuffer(m_gunGeometry, CVertexFactoryPNTT::Instance);
+        if (m_gunGpuBuffer == nullptr)
+        {
+            GLog->Warning("OpenGLTest: CreateGeometryBuffer failed for gun mesh.");
+        }
+    }
+    m_gunTransform.Rotate(Quaternionf(Vector3f::UNIT_X, Mathf::PI));
 
     if (mMainScreen != nullptr)
     {
@@ -177,16 +182,6 @@ bool OpenGLTest::OnInitApp()
     return true;
 }
 
-class Visitor : public RenderableVisitor
-{
-public:
-    void Visit(RenderOperator& op) override
-    {
-        op.mVertexFactory = CVertexFactoryPNTT::Instance;
-        GRenderDevice->ExecuteOperator(op);
-    }
-};
-
 void OpenGLTest::OnResizeFrameBuffer(int width, int height)
 {
     camera_.SetAspect(width / (float)height);
@@ -196,37 +191,40 @@ void OpenGLTest::OnResizeFrameBuffer(int width, int height)
 
 void OpenGLTest::OnUpdate(float dt)
 {
+    (void)dt;
     camera_.Transform_ = cameraControl_.Transform_;
 }
 
 void OpenGLTest::OnRender()
 {
-    Visitor visitor;
-
     GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
-                         Color(0.8f, 0.2f, 0.2f, 1.f));
+                         Color(0.2f, 0.2f, 0.2f, 1.f));
 
     if (m_demoDrawProgram != 0 && m_demoGpuBuffer != nullptr && m_fbW > 0 && m_fbH > 0)
     {
-        glViewport(0, 0, m_fbW, m_fbH);
-        glUseProgram(static_cast<GLuint>(m_demoDrawProgram));
+        GRenderDevice->SetViewport(0, 0, static_cast<uint>(m_fbW), static_cast<uint>(m_fbH));
+        GRenderDevice->BindGraphicsProgram(m_demoDrawProgram);
         RenderOperator demoOp(m_demoGpuBuffer, RenderOperator::PT_TRIANGLELIST, 0, 0, 3, CVertexFactoryPNTT::Instance);
         GRenderDevice->ExecuteOperator(demoOp);
-        glUseProgram(0);
+        GRenderDevice->BindGraphicsProgram(0);
     }
 
-    if (m_pEntity != nullptr)
+    if (m_gunGeometry != nullptr && m_gunGpuBuffer != nullptr && m_fbW > 0 && m_fbH > 0)
     {
-        m_pEntity->Accept(visitor);
+        const ViewUniforms view = SimpleRendering::MakeViewUniforms(camera_, RectSize(m_fbW, m_fbH));
+        DrawItem gun{m_gunTransform.GetMatrix(), m_gunGeometry, m_gunGpuBuffer};
+        GSimpleRendering.Render(view, &gun, 1, false);
     }
 }
 
 void OpenGLTest::OnKeyEvent(const KeyEvent& event)
 {
+    (void)event;
 }
 
 void OpenGLTest::OnMouseEvent(const MouseEvent& event)
 {
+    (void)event;
 }
 
 OpenGLTest app;

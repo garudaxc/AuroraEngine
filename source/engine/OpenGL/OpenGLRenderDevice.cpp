@@ -81,6 +81,8 @@ public:
     void SetDepthStencil(RenderTarget* pDepthStencil) override;
     void SetRenderTarget(uint nRTs, RenderTarget** pRenderTargets, RenderTarget* pDepthStencil) override;
     void ExecuteOperator(const RenderOperator& op) override;
+    void SetViewport(int x, int y, uint width, uint height) override;
+    void BindGraphicsProgram(uint32 program) override;
     void BindVertexShader(GPUShaderObject* shaderHandle) override;
     void BindPixelShader(GPUShaderObject* shaderHandle) override;
     Handle CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings) override;
@@ -338,6 +340,16 @@ void GLRenderDevice::SetRenderTarget(uint nRTs, RenderTarget** pRenderTargets, R
 {
 }
 
+void GLRenderDevice::SetViewport(int x, int y, uint width, uint height)
+{
+    glViewport(x, y, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
+}
+
+void GLRenderDevice::BindGraphicsProgram(uint32 program)
+{
+    glUseProgram(static_cast<GLuint>(program));
+}
+
 void GLRenderDevice::ExecuteOperator(const RenderOperator& op)
 {
     auto GeometryBuffer = static_cast<CGPUGeometryBufferGL*>(op.GeometryBuffer);
@@ -374,10 +386,24 @@ void GLRenderDevice::ExecuteOperator(const RenderOperator& op)
 
 void GLRenderDevice::BindVertexShader(GPUShaderObject* shaderHandle)
 {
+    if (shaderHandle == nullptr)
+    {
+        glUseProgram(0);
+        return;
+    }
+    auto* ogl = static_cast<GPUShaderObjectOGL*>(shaderHandle);
+    glUseProgram(ogl->program);
 }
 
 void GLRenderDevice::BindPixelShader(GPUShaderObject* shaderHandle)
 {
+    if (shaderHandle == nullptr)
+    {
+        glUseProgram(0);
+        return;
+    }
+    auto* ogl = static_cast<GPUShaderObjectOGL*>(shaderHandle);
+    glUseProgram(ogl->program);
 }
 
 Handle GLRenderDevice::CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings)
