@@ -11,26 +11,6 @@ IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARA
 namespace Aurora
 {
 
-    
-    bool CreateDX11Device(CScreen* InScreen);
-    bool CreateOpenGLDevice(CScreen* InScreen);
-	
-    IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScreen)
-    {
-        if(InType == RendererType::DirectX11)
-        {
-            CreateDX11Device(InScreen);
-        }
-        else if(InType == RendererType::OpenGL)
-        {
-            CreateOpenGLDevice(InScreen);
-        }
-		
-        return GRenderDevice;
-    }
-
-
-    
     class CScreenWindows : public CScreen
     {
     public:

@@ -65,6 +65,7 @@ if(CMAKE_HOST_WIN32)
 endif(CMAKE_HOST_WIN32)
 
 if(USE_DX11)
+	add_definitions(-DUSE_DX11=1)
 	aux_source_directory(ThirdParty/imgui/dx11 srcs)
 	aux_source_directory(engine/DX11 srcs)
 endif(USE_DX11)

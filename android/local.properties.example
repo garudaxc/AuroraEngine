@@ -1,0 +1,6 @@
+﻿# 复制为 android/local.properties。可运行 tools/write_android_local_properties.ps1 从 ANDROID_SDK_ROOT 生成 sdk.dir。
+sdk.dir=D\:\\develop\\AndroidSdk
+
+# 不要设置 ndk.dir 指向 Unity 等旧 NDK，除非你有意用该套工具链；否则会与 app/build.gradle.kts 里的 ndkVersion 冲突（CXX1104）。
+# 需要单独指定 NDK 时，应指向与 ndkVersion 完全一致的目录，例如：
+# ndk.dir=D\:\\develop\\AndroidSdk\\ndk\\25.2.9519653

@@ -22,3 +22,11 @@ tools/out/
 source/ThirdParty/FCollada
 
 dev/lib
+# Android (Gradle)
+android/.gradle/
+android/**/build/
+android/local.properties
+android/*.iml
+android/.idea/
+android/captures/
+android/app/.cxx/
