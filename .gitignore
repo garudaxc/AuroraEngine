@@ -30,3 +30,16 @@ android/*.iml
 android/.idea/
 android/captures/
 android/app/.cxx/
+
+# windows
+*.user
+*.suo
+*.opensdf
+*.sdf
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.vcxproj.user.filters
+*.vcxproj.user.filters
+source/build

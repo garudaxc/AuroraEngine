@@ -11,6 +11,7 @@ target_compile_features(gaengine_native PRIVATE cxx_std_17)
 target_include_directories(gaengine_native PRIVATE
     ${GAENGINE_SOURCE_DIR}/engine
     ${GAENGINE_SOURCE_DIR}/ThirdParty
+    ${GAENGINE_SOURCE_DIR}/platform/android
 )
 
 target_link_libraries(gaengine_native PRIVATE

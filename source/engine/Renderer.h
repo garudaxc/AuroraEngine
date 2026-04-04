@@ -26,9 +26,6 @@ namespace Aurora
         OpenGL,
     };
 
-
-    extern IRenderDevice* GRenderDevice;
-    
     class RenderOperator
     {
     public:
@@ -205,6 +202,9 @@ namespace Aurora
         virtual void BindRasterizerState(RenderStateObject* handle)     {}
     };
 
+    extern IRenderDevice* GRenderDevice;
+
+    #include "RenderStateBlendRaster.h"
 
     class ResourceBufferMapper
     {

@@ -34,19 +34,31 @@ namespace Aurora
 
 	const string& Config::GetResourcePath() const
 	{
+#if defined(__ANDROID__)
+		static string resourcePath = "assets/";
+#else
 		static string resourcePath = "../res/";
-		return resourcePath;		
+#endif
+		return resourcePath;
 	}
 
 	const string& Config::GetShaderPath() const
 	{
+#if defined(__ANDROID__)
+		static string shaderPath = "shaders/";
+#else
 		static string shaderPath = "../dev/data/fx/";
+#endif
 		return shaderPath;
 	}
 
 	const string& Config::GetAssetPath() const
 	{
+#if defined(__ANDROID__)
+		static string assetPath = "assets/";
+#else
 		static string assetPath = "../dev/data/asset/";
+#endif
 		return assetPath;
 	}
 

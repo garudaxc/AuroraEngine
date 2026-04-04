@@ -1,38 +1,26 @@
 ﻿#include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
 #include <GLES3/gl31.h>
 #include <jni.h>
 #include <cstddef>
 
 #include "Log.h"
+#include "OpenGLContextEGL.h"
 #include "Platform.h"
+#include "Renderer.h"
 
 #define LOG_TAG "GaEngineNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-#ifndef EGL_CONTEXT_MAJOR_VERSION_KHR
-#define EGL_CONTEXT_MAJOR_VERSION_KHR 0x3098
-#endif
-#ifndef EGL_CONTEXT_MINOR_VERSION_KHR
-#define EGL_CONTEXT_MINOR_VERSION_KHR 0x30FB
-#endif
-
 namespace {
 
-EGLDisplay g_display = EGL_NO_DISPLAY;
-EGLSurface g_surface = EGL_NO_SURFACE;
-EGLContext g_context = EGL_NO_CONTEXT;
-EGLConfig g_config = nullptr;
-ANativeWindow* g_window = nullptr;
 bool g_initialized = false;
-int g_viewport_w = 0;
-int g_viewport_h = 0;
 
 bool g_engine_core_started = false;
+
+Aurora::CScreen g_android_main_screen;
 
 void startupEngineCore()
 {
@@ -205,136 +193,29 @@ bool initDemoGl()
 
 void destroyEgl()
 {
-    if (g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT && g_surface != EGL_NO_SURFACE)
+    Aurora::OpenGLContextEGL& ctx = Aurora::OpenGLContextEGL::Instance();
+    if (ctx.valid())
     {
-        eglMakeCurrent(g_display, g_surface, g_surface, g_context);
+        ctx.makeCurrent();
         destroyDemoGl();
     }
 
+    Aurora::GRenderDevice = nullptr;
+    Aurora::CPlatform::MainScreen = nullptr;
+
     shutdownEngineCore();
 
-    if (g_display != EGL_NO_DISPLAY)
-    {
-        eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    }
-    if (g_surface != EGL_NO_SURFACE && g_display != EGL_NO_DISPLAY)
-    {
-        eglDestroySurface(g_display, g_surface);
-        g_surface = EGL_NO_SURFACE;
-    }
-    if (g_context != EGL_NO_CONTEXT && g_display != EGL_NO_DISPLAY)
-    {
-        eglDestroyContext(g_display, g_context);
-        g_context = EGL_NO_CONTEXT;
-    }
-    if (g_display != EGL_NO_DISPLAY)
-    {
-        eglTerminate(g_display);
-        g_display = EGL_NO_DISPLAY;
-    }
-    if (g_window != nullptr)
-    {
-        ANativeWindow_release(g_window);
-        g_window = nullptr;
-    }
-    g_config = nullptr;
-    g_viewport_w = 0;
-    g_viewport_h = 0;
+    ctx.destroy();
     g_initialized = false;
 }
 
 bool initEgl(ANativeWindow* window)
 {
-    g_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    if (g_display == EGL_NO_DISPLAY)
-    {
-        LOGE("eglGetDisplay failed");
-        return false;
-    }
+    startupEngineCore();
 
-    EGLint major = 0;
-    EGLint minor = 0;
-    if (!eglInitialize(g_display, &major, &minor))
+    Aurora::OpenGLContextEGL& ctx = Aurora::OpenGLContextEGL::Instance();
+    if (!ctx.create(window))
     {
-        LOGE("eglInitialize failed");
-        return false;
-    }
-    LOGI("EGL version %d.%d", major, minor);
-
-    if (!eglBindAPI(EGL_OPENGL_ES_API))
-    {
-        LOGE("eglBindAPI failed");
-        return false;
-    }
-
-    const EGLint attribs[] = {
-        EGL_RENDERABLE_TYPE,
-        EGL_OPENGL_ES3_BIT_KHR,
-        EGL_SURFACE_TYPE,
-        EGL_WINDOW_BIT,
-        EGL_BLUE_SIZE,
-        8,
-        EGL_GREEN_SIZE,
-        8,
-        EGL_RED_SIZE,
-        8,
-        EGL_DEPTH_SIZE,
-        24,
-        EGL_STENCIL_SIZE,
-        8,
-        EGL_NONE,
-    };
-
-    EGLConfig config = nullptr;
-    EGLint numConfigs = 0;
-    if (!eglChooseConfig(g_display, attribs, &config, 1, &numConfigs) || numConfigs < 1)
-    {
-        LOGE("eglChooseConfig failed");
-        return false;
-    }
-    g_config = config;
-
-    const EGLint ctx31Attribs[] = {
-        EGL_CONTEXT_MAJOR_VERSION_KHR,
-        3,
-        EGL_CONTEXT_MINOR_VERSION_KHR,
-        1,
-        EGL_NONE,
-    };
-
-    g_context = eglCreateContext(g_display, config, EGL_NO_CONTEXT, ctx31Attribs);
-    if (g_context == EGL_NO_CONTEXT)
-    {
-        LOGI("ES 3.1 context failed (err=0x%x), trying ES 3.0", eglGetError());
-        const EGLint ctx3Attribs[] = {
-            EGL_CONTEXT_CLIENT_VERSION,
-            3,
-            EGL_NONE,
-        };
-        g_context = eglCreateContext(g_display, config, EGL_NO_CONTEXT, ctx3Attribs);
-    }
-    if (g_context == EGL_NO_CONTEXT)
-    {
-        LOGE("eglCreateContext failed 0x%x", eglGetError());
-        return false;
-    }
-
-    g_surface = eglCreateWindowSurface(g_display, config, window, nullptr);
-    if (g_surface == EGL_NO_SURFACE)
-    {
-        LOGE("eglCreateWindowSurface failed 0x%x", eglGetError());
-        eglDestroyContext(g_display, g_context);
-        g_context = EGL_NO_CONTEXT;
-        return false;
-    }
-
-    if (!eglMakeCurrent(g_display, g_surface, g_surface, g_context))
-    {
-        LOGE("eglMakeCurrent failed 0x%x", eglGetError());
-        eglDestroySurface(g_display, g_surface);
-        g_surface = EGL_NO_SURFACE;
-        eglDestroyContext(g_display, g_context);
-        g_context = EGL_NO_CONTEXT;
         return false;
     }
 
@@ -342,11 +223,11 @@ bool initEgl(ANativeWindow* window)
     LOGI("GL: %s", version ? version : "(null)");
 
     glClearColor(0.08f, 0.1f, 0.14f, 1.0f);
-    g_viewport_w = ANativeWindow_getWidth(window);
-    g_viewport_h = ANativeWindow_getHeight(window);
-    if (g_viewport_w > 0 && g_viewport_h > 0)
+    const int vw = ctx.width();
+    const int vh = ctx.height();
+    if (vw > 0 && vh > 0)
     {
-        glViewport(0, 0, g_viewport_w, g_viewport_h);
+        glViewport(0, 0, vw, vh);
     }
 
     if (!initDemoGl())
@@ -355,59 +236,19 @@ bool initEgl(ANativeWindow* window)
     }
 
     g_demo_angle = 0.f;
-    startupEngineCore();
+
+    g_android_main_screen.mScreenSize = Aurora::RectSize(vw, vh);
+    Aurora::CPlatform::MainScreen = &g_android_main_screen;
+    Aurora::IRenderDevice::CreateDevice(Aurora::RendererType::OpenGL, &g_android_main_screen);
+
     g_initialized = true;
-    return true;
-}
-
-bool recreateWindowSurface(ANativeWindow* window, int width, int height)
-{
-    if (g_display == EGL_NO_DISPLAY || g_context == EGL_NO_CONTEXT || g_config == nullptr)
-    {
-        return false;
-    }
-    if (width <= 0 || height <= 0)
-    {
-        return false;
-    }
-
-    if (!eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
-    {
-        LOGE("eglMakeCurrent (detach) failed 0x%x", eglGetError());
-        return false;
-    }
-
-    if (g_surface != EGL_NO_SURFACE)
-    {
-        eglDestroySurface(g_display, g_surface);
-        g_surface = EGL_NO_SURFACE;
-    }
-
-    g_surface = eglCreateWindowSurface(g_display, g_config, window, nullptr);
-    if (g_surface == EGL_NO_SURFACE)
-    {
-        LOGE("eglCreateWindowSurface (resize) failed 0x%x", eglGetError());
-        return false;
-    }
-
-    if (!eglMakeCurrent(g_display, g_surface, g_surface, g_context))
-    {
-        LOGE("eglMakeCurrent (resize) failed 0x%x", eglGetError());
-        eglDestroySurface(g_display, g_surface);
-        g_surface = EGL_NO_SURFACE;
-        return false;
-    }
-
-    g_viewport_w = width;
-    g_viewport_h = height;
-    glViewport(0, 0, width, height);
     return true;
 }
 
 }  // namespace
 
 extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeSurfaceCreated(JNIEnv* env, jobject,
-                                                                                            jobject jsurface)
+                                                                                          jobject jsurface)
 {
     destroyEgl();
 
@@ -417,7 +258,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeSurfa
         LOGE("ANativeWindow_fromSurface failed");
         return;
     }
-    g_window = window;
 
     if (!initEgl(window))
     {
@@ -446,29 +286,37 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeSurfa
         return;
     }
 
-    if (g_window != nullptr)
+    Aurora::OpenGLContextEGL& ctx = Aurora::OpenGLContextEGL::Instance();
+    if (!ctx.resizeWindowSurface(window, width, height))
     {
-        ANativeWindow_release(g_window);
+        LOGE("nativeSurfaceChanged: resizeWindowSurface failed");
+        return;
     }
-    g_window = window;
 
-    if (!recreateWindowSurface(g_window, width, height))
-    {
-        LOGE("nativeSurfaceChanged: recreateWindowSurface failed");
-    }
-    else
-    {
-        LOGI("EGL surface resized %dx%d", width, height);
-    }
+    glViewport(0, 0, width, height);
+    g_android_main_screen.mScreenSize = Aurora::RectSize(width, height);
+    LOGI("EGL surface resized %dx%d", width, height);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeDraw(JNIEnv*, jobject)
 {
-    if (!g_initialized || g_display == EGL_NO_DISPLAY)
+    Aurora::OpenGLContextEGL& ctx = Aurora::OpenGLContextEGL::Instance();
+    if (!g_initialized || !ctx.valid())
     {
         return;
     }
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    if (Aurora::IRenderDevice::Initialized())
+    {
+        Aurora::GRenderDevice->Clear(Aurora::IRenderDevice::CLEAR_FRAME_BUFFER | Aurora::IRenderDevice::CLEAR_DEPTH_BUFFER,
+                                     Aurora::Color(0.08f, 0.1f, 0.14f, 1.0f),
+                                     1.0f,
+                                     0);
+    }
+    else
+    {
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
 
     if (g_demo_program != 0 && g_demo_vao != 0)
     {
@@ -489,8 +337,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeDraw(
         glUseProgram(0);
     }
 
-    if (!eglSwapBuffers(g_display, g_surface))
+    if (Aurora::IRenderDevice::Initialized())
     {
-        LOGE("eglSwapBuffers failed 0x%x", eglGetError());
+        Aurora::GRenderDevice->Present();
+    }
+    else if (!ctx.swapBuffers())
+    {
+        LOGE("eglSwapBuffers failed");
     }
 }

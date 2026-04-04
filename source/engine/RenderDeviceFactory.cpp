@@ -32,11 +32,17 @@ IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScree
 
 #elif defined(__ANDROID__)
 
+bool CreateOpenGLESDevice(CScreen* InScreen);
+
 IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScreen)
 {
-    (void)InType;
-    (void)InScreen;
-    GLog->Error("CreateDevice: Android GLES path not linked yet.");
+    if (InType != RendererType::OpenGL)
+    {
+        GLog->Error("CreateDevice: Android build only supports RendererType::OpenGL.");
+        return GRenderDevice;
+    }
+
+    CreateOpenGLESDevice(InScreen);
     return GRenderDevice;
 }
 
