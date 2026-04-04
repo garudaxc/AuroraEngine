@@ -1,6 +1,7 @@
 #ifndef GACOLOR_H
 #define GACOLOR_H
 
+#include <cstdio>
 #include <string>
 #include "AurMath.h"
 #include "Types.h"
@@ -176,19 +177,20 @@ inline uint32 Color::ToRGBA8()
 inline std::string Color::ToStringRGB() const
 {
 	char buffer[32];
-	sprintf_s(buffer, sizeof(buffer), "%.3f,%.3f,%.3f", r, g, b);
+	std::snprintf(buffer, sizeof(buffer), "%.3f,%.3f,%.3f", r, g, b);
+	buffer[sizeof(buffer) - 1] = '\0';
 	return buffer;
 }
 
 inline const Color& Color::FromStringRGB(const std::string& str)
 {
-	sscanf_s(str.c_str(), "%f,%f,%f", &r, &g, &b);
+	std::sscanf(str.c_str(), "%f,%f,%f", &r, &g, &b);
 	return *this;
 }
 
 inline const Color& Color::FromStringRGBA(const std::string& str)
 {
-	sscanf_s(str.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a);
+	std::sscanf(str.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a);
 	return *this;
 }
 
@@ -210,7 +212,7 @@ ColorLerp(Color& out, const Color& c1, const Color& c2, float fLerp)
 inline Color ParseColor(const std::string& str)
 {
 	float r, g, b;
-	sscanf_s(str.c_str(), "%f,%f,%f", &r, &g, &b);
+	std::sscanf(str.c_str(), "%f,%f,%f", &r, &g, &b);
 	return Color(r, g, b);
 }
 

@@ -35,6 +35,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private native void nativeSurfaceDestroyed();
 
+    private native void nativeSurfaceChanged(Surface surface, int width, int height);
+
     private native void nativeDraw();
 
     @Override
@@ -60,6 +62,9 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        if (running && width > 0 && height > 0) {
+            nativeSurfaceChanged(holder.getSurface(), width, height);
+        }
     }
 
     @Override

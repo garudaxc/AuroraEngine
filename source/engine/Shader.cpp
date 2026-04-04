@@ -3,6 +3,8 @@
 #include "Renderer.h"
 #include "ResourceManager.h"
 #include "FileSystem.h"
+#include "Log.h"
+
 
 namespace Aurora
 {
@@ -36,6 +38,12 @@ namespace Aurora
         pathname_ = pathname;
 
         FilePtr file(GFileSys->OpenFile(pathname_, false));
+        if (!file)
+        {
+            GLog->Error("BaseShader::InitBase: cannot open shader file \"%s\"", pathname_.c_str());
+            mDeviceHandle = nullptr;
+            return;
+        }
 
         ShaderCode code;
         code.text = file->ReadAsString();

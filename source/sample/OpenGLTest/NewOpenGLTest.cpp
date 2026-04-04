@@ -10,20 +10,24 @@
 #include "Scene.h"
 #include "SimpleRendering.h"
 #include "Platform.h"
-#include "Shader.h"
+#include "Log.h"
 
 
 using namespace Aurora;
 
 
-
 Entity* CreateSimpleEntity()
 {
-    auto model = ModelManager.GetModel("resource:Model/White_GrenadeLauncher.model");	
-    auto entity =  EntityFactory.CreateEntity(model);
-    
+    Model* model = ModelManager.GetModel("resource:Model/White_GrenadeLauncher.model");
+    if (model == nullptr)
+    {
+        GLog->Warning(
+            "OpenGLTest: model \"resource:Model/White_GrenadeLauncher.model\" missing (place under ../res/Model/ relative to working dir). "
+            "Running clear-only until assets exist.");
+        return nullptr;
+    }
+    Entity* entity = EntityFactory.CreateEntity(model);
     entity->GetTransfrom().Rotate(Quaternionf(Vector3f::UNIT_X, Mathf::PI));
-    
     return entity;
 }
 
@@ -49,22 +53,17 @@ public:
     EditorCameraMover m_CamController;
     CameraControllerUE  cameraControl_;
 
-    Entity* m_pEntity;
+    Entity* m_pEntity = nullptr;
     
     Camera camera_;
 
     CScreen*    mMainScreen = nullptr;
-    ModelShaderVS mModelShaderVS;
-    ModelShaderPS mModelShaderPS;
 };
 
 
 bool OpenGLTest::OnInitApp()
 {
     mMainScreen = CPlatform::MainScreen;
-    mModelShaderVS.InitBase(BaseShader::VERTEX_SHADER, "../dev/data/shader/shader330.vert");
-    mModelShaderPS.InitBase(BaseShader::PIXEL_SHADER, "../dev/data/shader/shader330.frag");
-    
     cameraControl_.Transform_.LootAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
 
     camera_.SetFov(Mathf::PI / 4.0f);    
@@ -126,17 +125,12 @@ void OpenGLTest::OnRender()
     //
     // pUpdateView->matViewProj = pUpdateView->matView * pUpdateView->matProj;
 
-    GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color(0.2f, 0.2f, 0.2f, 0.2f));
-    
-        // modelvs_.matWorld = pEntity->mWorld;
-        // modelvs_.matWorld.TransposeSelf();
-        //
-        // modelvs_.mWorldMatrix = pEntity->mWorld;
-        //
-        // modelvs_.CommitShaderParameter();
-        // modelps_.CommitShaderParameter();
+    GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color(0.8f, 0.2f, 0.2f, 0.2f));
 
-    m_pEntity->Accept(visitor);    
+    if (m_pEntity != nullptr)
+    {
+        m_pEntity->Accept(visitor);
+    }
 }
 
 

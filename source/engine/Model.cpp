@@ -38,6 +38,10 @@ namespace Aurora
 
 	void Model::Accept(RenderableVisitor& visitor)
 	{
+		if (mMesh == nullptr)
+		{
+			return;
+		}
 		for (uint i = 0; i < mMesh->GetNumElement(); i++)
 		{
 			auto elem = mMesh->mElements[i];
@@ -91,7 +95,7 @@ namespace Aurora
 		bool bOK = doc.LoadFile(pathName.c_str());
 		if (!bOK)
 		{
-			// log open log file failed
+			GLog->Error("Model::Load failed to open \"%s\" (resolved path \"%s\")", id.c_str(), pathName.c_str());
 			return nullptr;
 		}
 
@@ -109,6 +113,12 @@ namespace Aurora
 		{
 			string meshId = pXmlModel->FirstChild("Mesh")->FirstChild()->ToText()->Value();
 			pGeometry = GMeshManager.GetMesh(meshId);
+		}
+		if (pGeometry == nullptr)
+		{
+			GLog->Error("Model::Load \"%s\": mesh failed to load", id.c_str());
+			delete pModel;
+			return nullptr;
 		}
 		pModel->SetMesh(pGeometry);
 

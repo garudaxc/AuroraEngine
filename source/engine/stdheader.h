@@ -1,8 +1,11 @@
 #pragma once
 
+#if !defined(__ANDROID__)
 #pragma warning(disable : 4003)
-
 #include <Windows.h>
+#include <io.h>
+#endif
+
 #include <assert.h>
 #include <memory>
 #include <limits>
@@ -14,7 +17,6 @@
 #include <map>
 #include <iterator>
 #include <algorithm>
-#include <io.h>
 
 #include "rapidjson/document.h"
 #include "rapidjson/writer.h"

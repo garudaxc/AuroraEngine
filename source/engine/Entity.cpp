@@ -20,7 +20,7 @@ namespace Aurora
 
 	//////////////////////////////////////////////////////////////////////////
 
-	Entity::Entity(const string& name):m_Name(name)
+	Entity::Entity(const string& name):m_Name(name), m_pModel(nullptr)
 	{
 
 	}
@@ -42,6 +42,10 @@ namespace Aurora
 
 	void Entity::Accept(RenderableVisitor& visitor)
 	{
+		if (m_pModel == nullptr)
+		{
+			return;
+		}
 		m_pModel->Accept(visitor);
 	}
 

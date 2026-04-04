@@ -1,6 +1,7 @@
 #ifndef GAQUATERNION_H
 #define GAQUATERNION_H
 
+#include <cstdio>
 #include <string>
 #include <Vector.h>
 
@@ -283,14 +284,14 @@ typedef Quaternion<float> Quaternionf;
 inline Quaternionf ParseRotation(const std::string& str)
 {
 	float x, y, z, w;
-	sscanf_s(str.c_str(), "%f,%f,%f,%f", &x, &y, &z, &w);
+	std::sscanf(str.c_str(), "%f,%f,%f,%f", &x, &y, &z, &w);
 	return Quaternionf(w, x, y, z);	
 }
 
 inline Quaternionf ParseRotation(const char* pStr)
 {
 	float x, y, z, w;
-	sscanf_s(pStr, "%f,%f,%f,%f", &x, &y, &z, &w);
+	std::sscanf(pStr, "%f,%f,%f,%f", &x, &y, &z, &w);
 	return Quaternionf(w, x, y, z);	
 }
 

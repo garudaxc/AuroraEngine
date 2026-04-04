@@ -15,10 +15,8 @@
 #include "dirent.h"
 #include "Entity.h"
 #include "Mesh.h"
-#include "SimpleRendering.h"
 #include "Gui.h"
 #include "Util.h"
-
 
 
 
@@ -91,7 +89,6 @@ namespace Aurora
 		ModelManager.Initialize();
 
 		GPipeline.Initialize(100, 100);
-		GSimpleRendering.Initialize();
 
 		EntityFactory.Initialize();
 

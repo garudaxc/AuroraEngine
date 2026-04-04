@@ -3,6 +3,10 @@
 #include <limits>
 #include <string>
 
+#if !defined(_MSC_VER)
+#include <cstdint>
+#endif
+
 namespace Aurora
 {
 
@@ -14,8 +18,13 @@ namespace Aurora
     typedef unsigned short uint16;
     typedef int int32;
     typedef unsigned int uint32;
+#if defined(_MSC_VER)
     typedef __int64 int64;
     typedef unsigned __int64 uint64;
+#else
+    typedef std::int64_t int64;
+    typedef std::uint64_t uint64;
+#endif
 
     typedef uint32 bitfield;
 
