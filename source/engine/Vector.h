@@ -3,6 +3,8 @@
 
 #include <string>
 
+#include "AurMath.h"
+
 namespace Aurora
 {
 

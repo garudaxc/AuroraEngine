@@ -2,7 +2,6 @@
 #define GAAPPLICATION_H
 
 #include "stdheader.h"
-#include "Timer.h"
 #include "Engine.h"
 
 namespace Aurora

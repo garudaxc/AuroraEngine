@@ -1,6 +1,7 @@
-#include "stdHeader.h"
+#include "stdheader.h"
 #include "CGeometry.h"
 #include <assert.h>
+#include <cstring>
 #include "MathFunction.h"
 #include "Util.h"
 #include "Renderer.h"
@@ -566,7 +567,7 @@ namespace Aurora
     {
         Vector3f* tan1 = new Vector3f[vertexCount * 2];
         Vector3f* tan2 = tan1 + vertexCount;
-        ZeroMemory(tan1, vertexCount * sizeof(Vector3f) * 2);
+        memset(tan1, 0, static_cast<size_t>(vertexCount) * sizeof(Vector3f) * 2);
 
         for (long a = 0; a < triangleCount; a++)
         {

@@ -6,6 +6,7 @@ message(STATUS "GaEngine AndroidEngine.cmake: GAENGINE_SOURCE_DIR=${GAENGINE_SOU
 
 add_library(gaengine_core STATIC
     ${GAENGINE_SOURCE_DIR}/platform/android/PlatformAndroid.cpp
+    ${GAENGINE_SOURCE_DIR}/platform/android/AndroidFileSystemEssentials.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/GuiAndroid.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/LogBackendAndroid.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/OpenGLContextEGL.cpp
@@ -16,6 +17,18 @@ add_library(gaengine_core STATIC
     ${GAENGINE_SOURCE_DIR}/engine/Log.cpp
     ${GAENGINE_SOURCE_DIR}/engine/LogFormat.cpp
     ${GAENGINE_SOURCE_DIR}/engine/stdheader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Application.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Config.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/CGeometry.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Util.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Mesh.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/MathObject.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/AABB.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxml.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxmlparser.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxmlerror.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinystr.cpp
 )
 
 set_target_properties(gaengine_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

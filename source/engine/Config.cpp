@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "stdheader.h"
 #include "Config.h"
 namespace Aurora
 {
@@ -32,32 +32,32 @@ namespace Aurora
 	{
 	}
 
-	const string& Config::GetResourcePath() const
+	const std::string& Config::GetResourcePath() const
 	{
 #if defined(__ANDROID__)
-		static string resourcePath = "assets/";
+		static std::string resourcePath = "assets/";
 #else
-		static string resourcePath = "../res/";
+		static std::string resourcePath = "../res/";
 #endif
 		return resourcePath;
 	}
 
-	const string& Config::GetShaderPath() const
+	const std::string& Config::GetShaderPath() const
 	{
 #if defined(__ANDROID__)
-		static string shaderPath = "shaders/";
+		static std::string shaderPath = "shaders/";
 #else
-		static string shaderPath = "../dev/data/fx/";
+		static std::string shaderPath = "../dev/data/fx/";
 #endif
 		return shaderPath;
 	}
 
-	const string& Config::GetAssetPath() const
+	const std::string& Config::GetAssetPath() const
 	{
 #if defined(__ANDROID__)
-		static string assetPath = "assets/";
+		static std::string assetPath = "assets/";
 #else
-		static string assetPath = "../dev/data/asset/";
+		static std::string assetPath = "../dev/data/asset/";
 #endif
 		return assetPath;
 	}

@@ -1,4 +1,5 @@
 #include "stdheader.h"
+#include "Config.h"
 #include "Platform.h"
 #include "Log.h"
 
@@ -16,6 +17,7 @@ namespace Aurora
 
 void InitPlatform()
 {
+    Config::Initialize();
     GLog->Info("InitPlatform: Android");
 }
 

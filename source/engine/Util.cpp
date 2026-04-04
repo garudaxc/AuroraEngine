@@ -1,4 +1,5 @@
-#include "stdHeader.h"
+#include "stdheader.h"
+#include <cctype>
 #include <memory.h>
 #include <assert.h>
 #include "Util.h"
@@ -59,7 +60,8 @@ namespace Aurora
 	string Util::ProcessPathName(const string& pathName)
 	{
 		string tmp = pathName;
-		transform(tmp.begin(), tmp.end(), tmp.begin(), tolower);
+		std::transform(tmp.begin(), tmp.end(), tmp.begin(),
+		               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		replace(tmp.begin(), tmp.end(), '\\', '/');
 
 		if (tmp.find("resource:") == 0)

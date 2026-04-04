@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "stdheader.h"
 #include "OpenGLShaderLibrary.h"
 #include "Shader.h"
 #include "FileSystem.h"
@@ -44,7 +44,9 @@ public:
             return "";
         }
 
-        return Util::StringToLower(line.substr(start + 1, end - start - 1));
+        String includeName = line.substr(start + 1, end - start - 1);
+        Util::StringToLower(includeName);
+        return includeName;
     }
 
     void IncludeCode(StringStream& InStream, const String& InCode)
@@ -383,6 +385,13 @@ uint32 CreateCompiledSingleShaderGLProgram(const String& buildCode, BaseShader* 
 
     GLuint glprogram = glCreateProgram();
     glAttachShader(glprogram, glShader);
+
+#if defined(__ANDROID__)
+    // GLES：仅含 VS 或仅含 FS 的 program 不允许 link；保留 attach 的 shader，供 CombineGLSingleStagePrograms 再拼成完整 program。
+    // 不在此收集 uniform（未 link 的 program 上查询不可靠）；合并后再用最终 program（若需要可扩展）。
+    (void)glShader;
+    return static_cast<uint32>(glprogram);
+#else
     glLinkProgram(glprogram);
     glGetProgramiv(glprogram, GL_LINK_STATUS, &state);
     if (state != GL_TRUE)
@@ -402,9 +411,8 @@ uint32 CreateCompiledSingleShaderGLProgram(const String& buildCode, BaseShader* 
     (void)glShader;
 
     return static_cast<uint32>(glprogram);
+#endif
 }
-
-#if !defined(__ANDROID__)
 
 uint32 CombineGLSingleStagePrograms(uint32 vertexOnlyProgram, uint32 fragmentOnlyProgram)
 {
@@ -482,14 +490,5 @@ uint32 CombineGLSingleStagePrograms(uint32 vertexOnlyProgram, uint32 fragmentOnl
 
     return static_cast<uint32>(prog);
 }
-
-#else
-
-uint32 CombineGLSingleStagePrograms(uint32, uint32)
-{
-    return 0;
-}
-
-#endif
 
 }  // namespace Aurora

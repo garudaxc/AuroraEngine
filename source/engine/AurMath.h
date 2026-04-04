@@ -48,6 +48,14 @@ public:
 
 };
 //-----------------------------------------------------------
+// Definitions before any inline specialization ODR-uses these members (e.g. IsZero).
+template<> inline const float Math<float>::ZERO_TOLERANCE = 1e-06f;
+template<> inline const float Math<float>::MAX_VALUE = 3.4e38f;
+template<> inline const float Math<float>::PI = 3.1415926f;
+template<> inline const float Math<float>::HALF_PI = Math<float>::PI / 2.0f;
+template<> inline const float Math<float>::DEG_TO_RAD = Math<float>::PI / 180.0f;
+template<> inline const float Math<float>::RAD_TO_DEG = 180.0f / Math<float>::PI;
+//-----------------------------------------------------------
 
 
 

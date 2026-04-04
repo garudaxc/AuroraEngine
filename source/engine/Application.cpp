@@ -1,7 +1,12 @@
-#include "stdHeader.h"
+#include "stdheader.h"
 #include <time.h>
 #include "Application.h"
+#if defined(_WIN32)
 #include "Console.h"
+#endif
+#if defined(__ANDROID__)
+#include "Log.h"
+#endif
 
 
 
@@ -47,11 +52,20 @@ namespace Aurora
         {
             std::stringstream ss;
             ss << text << " : " << elepsed << std::endl;
+#if defined(_WIN32)
             Console::AppendText(ss.str().c_str());
+#elif defined(__ANDROID__)
+            if (GLog != nullptr)
+            {
+                GLog->Info("%s", ss.str().c_str());
+            }
+#endif
         }
 
         return elepsed;
     }
 
+#if defined(_WIN32)
     extern void EngineWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+#endif
 }

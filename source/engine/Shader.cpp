@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "stdheader.h"
 #include "Shader.h"
 #include "Renderer.h"
 #include "ResourceManager.h"
@@ -63,6 +63,37 @@ namespace Aurora
         mDeviceHandle = GRenderDevice->CreateGPUShaderObject(code, this);
     }
 
+    void BaseShader::InitFromShaderCode(ShaderType type, const string& name, const string& source)
+    {
+        mType = type;
+        pathname_.clear();
+        mName = name;
+
+        if (GRenderDevice == nullptr)
+        {
+            GLog->Error("BaseShader::InitFromShaderCode: GRenderDevice is null (%s)", name.c_str());
+            mDeviceHandle = nullptr;
+            return;
+        }
+
+        ShaderCode code;
+        code.text = source;
+        code.type = mType;
+        code.name = name;
+
+        if (mType == VERTEX_SHADER)
+        {
+            code.defines.push_back(make_pair("VERTEX_SHADER", "1"));
+        }
+
+        if (mType == PIXEL_SHADER)
+        {
+            code.defines.push_back(make_pair("PIXEL_SHADER", "1"));
+        }
+
+        mDeviceHandle = GRenderDevice->CreateGPUShaderObject(code, this);
+    }
+
     void BaseShader::CommitShaderParameter()
     {
         if (!mBufferMemory.empty() && mGPUBuffer != nullptr)
@@ -73,7 +104,7 @@ namespace Aurora
 
     void BaseShader::BindShader()
     {
-        assert(mDeviceHandle >= 0);
+        assert(mDeviceHandle != nullptr);
         if (mType == VERTEX_SHADER)
         {
             GRenderDevice->BindVertexShader(mDeviceHandle);

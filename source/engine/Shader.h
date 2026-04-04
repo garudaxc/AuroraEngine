@@ -60,6 +60,7 @@ namespace Aurora
         ~BaseShader() override;
 
         void InitBase(ShaderType type, const string& pathname);
+        void InitFromShaderCode(ShaderType type, const string& name, const string& source);
 
         void CommitShaderParameter();
         void BindShader();
