@@ -1,7 +1,7 @@
 #ifndef GAPRIMITIVE_H
 #define GAPRIMITIVE_H
 
-#include "AABB.h"
+#include "Scene/AABB.h"
 namespace Aurora
 {
 	namespace Primitive

@@ -1,5 +1,5 @@
-#include "stdheader.h"
-#include "Config.h"
+#include "Core/stdheader.h"
+#include "Core/Config.h"
 namespace Aurora
 {
 	static Config* s_pConfig = nullptr;

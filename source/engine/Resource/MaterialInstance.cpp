@@ -1,13 +1,13 @@
-#include "stdHeader.h"
-#include "MaterialInstance.h"
-#include "Shader.h"
-#include "Material.h"
-#include "Texture.h"
-#include "Shader.h"
-#include "Util.h"
-#include "Config.h"
-#include "Log.h"
-#include "Util.h"
+#include "Core/stdheader.h"
+#include "Resource/MaterialInstance.h"
+#include "Shader/Shader.h"
+#include "Resource/Material.h"
+#include "Resource/Texture.h"
+#include "Shader/Shader.h"
+#include "System/Util.h"
+#include "Core/Config.h"
+#include "Core/Log.h"
+#include "System/Util.h"
 namespace Aurora
 {
 

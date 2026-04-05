@@ -1,8 +1,8 @@
 #ifndef GAHELPERRENDERER_H
 #define GAHELPERRENDERER_H
 
-#include "Renderer.h"
-#include "MaterialInstance.h"
+#include "Render/Renderer.h"
+#include "Resource/MaterialInstance.h"
 
 namespace Aurora
 {

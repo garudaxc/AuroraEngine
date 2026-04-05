@@ -1,7 +1,7 @@
-#include "stdHeader.h"
-#include "Mesh.h"
-#include "Util.h"
-#include "CGeometry.h"
+#include "Core/stdheader.h"
+#include "Scene/Mesh.h"
+#include "System/Util.h"
+#include "Scene/CGeometry.h"
 
 namespace Aurora
 {

@@ -1,8 +1,8 @@
 #ifndef GATEXTURE_H
 #define GATEXTURE_H
 
-#include "Types.h"
-#include "ResourceManager.h"
+#include "Core/Types.h"
+#include "Resource/ResourceManager.h"
 namespace Aurora
 {
 

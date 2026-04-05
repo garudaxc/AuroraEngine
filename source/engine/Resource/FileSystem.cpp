@@ -1,8 +1,8 @@
-#include "Platform.h"
-#include "FileSystem.h"
+#include "System/Platform.h"
+#include "Resource/FileSystem.h"
 #include "zip/unzip.h"
-#include "Log.h"
-#include <dirent.h>
+#include "Core/Log.h"
+#include "System/dirent.h"
 
 
 namespace Aurora

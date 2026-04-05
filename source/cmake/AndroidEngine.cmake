@@ -13,23 +13,23 @@ add_library(gaengine_core STATIC
     ${GAENGINE_SOURCE_DIR}/platform/android/GLESRenderDeviceAndroid.cpp
     ${GAENGINE_SOURCE_DIR}/engine/OpenGL/OpenGLShaderLibrary.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/AndroidEngineGlobals.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/RenderDeviceFactory.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Log.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/LogFormat.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/stdheader.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Application.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Shader.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/ShaderSystem/AuroraShaderLexer.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/ShaderSystem/AuroraShaderParser.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/ShaderSystem/AuroraShaderPreprocessor.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/ShaderSystem/AuroraShaderLoader.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Config.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/CGeometry.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/GltfMeshLoader.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Util.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Mesh.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/MathObject.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/AABB.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Log.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/LogFormat.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/stdheader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Application.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLexer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderParser.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderPreprocessor.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Config.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/CGeometry.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Mesh.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
     ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxml.cpp
     ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxmlparser.cpp
     ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxmlerror.cpp

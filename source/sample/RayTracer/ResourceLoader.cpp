@@ -1,4 +1,4 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include "ResourceLoader.h"
 #include "gageometrydata.h"
 #include "GaScene.h"

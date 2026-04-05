@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 #include "GaScene.h"
 #include "GaMathFunction.h"
 #include "GaConsole.h"

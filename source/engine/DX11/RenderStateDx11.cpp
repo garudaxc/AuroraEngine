@@ -1,7 +1,7 @@
-#include "RenderState.h"
-#include "Log.h"
+#include "Render/RenderState.h"
+#include "Core/Log.h"
 #include <d3d11.h>
-#include "Renderer.h"
+#include "Render/Renderer.h"
 
 namespace Aurora
 {

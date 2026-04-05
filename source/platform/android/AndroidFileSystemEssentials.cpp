@@ -1,8 +1,8 @@
 // Out-of-line definitions used by Shader.cpp / OpenGLShaderLibrary.cpp when GFileSys is null at runtime.
 // Full desktop FileSystem.cpp is not linked on Android to avoid zip + duplicate GFileSys.
 
-#include "stdheader.h"
-#include "FileSystem.h"
+#include "Core/stdheader.h"
+#include "Resource/FileSystem.h"
 
 namespace Aurora
 {

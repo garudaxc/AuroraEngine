@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 #include "GaPrimitiveNode.h"
 #include "GaMaterialInstance.h"
 #include "GaUtil.h"

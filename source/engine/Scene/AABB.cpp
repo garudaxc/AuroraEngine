@@ -1,5 +1,5 @@
-#include "stdHeader.h"
-#include "AABB.h"
+#include "Core/stdheader.h"
+#include "Scene/AABB.h"
 
 namespace Aurora
 {

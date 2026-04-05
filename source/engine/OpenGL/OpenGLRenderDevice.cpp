@@ -1,21 +1,18 @@
-#include "FileSystem.h"
-#include "Shader.h"
-#include "Log.h"
-#include "Renderer.h"
+#include "Resource/FileSystem.h"
+#include "Shader/Shader.h"
+#include "Core/Log.h"
+#include "Render/Renderer.h"
 #include "PlatformWin.h"
-#include "OpenGLContextWGL.h"
-#include "OpenGLShaderLibrary.h"
-#include "glad.h"
-
-#if defined(_WIN32)
-namespace Aurora {
-// 与 OpenGLContextWGL.h 中声明一致；此处再声明可避免 PCH/旧头缓存导致找不到符号。
-bool PresentOpenGLDeviceWGL();
-}
-#endif
+#include "OpenGL/OpenGLContextWGL.h"
+#include "OpenGL/OpenGLShaderLibrary.h"
+#include "OpenGL/glad.h"
 
 namespace Aurora
 {
+
+#if defined(_WIN32)
+bool PresentOpenGLDeviceWGL();
+#endif
 
 char const* glErrorString(GLenum const err) noexcept
 {

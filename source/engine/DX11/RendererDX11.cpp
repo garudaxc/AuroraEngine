@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <d3d11_2.h>
@@ -6,16 +6,16 @@
 #include <d3d11_4.h>
 #include <DXGI.h>
 #include <D3Dcompiler.h>
-#include "Renderer.h"
-#include "Console.h"
-#include "Shader.h"
-#include "Log.h"
-#include "Util.h"
-#include "RenderState.h"
+#include "Render/Renderer.h"
+#include "Core/Console.h"
+#include "Shader/Shader.h"
+#include "Core/Log.h"
+#include "System/Util.h"
+#include "Render/RenderState.h"
 #include "stb/stb_image.h"
-#include "FileSystem.h"
+#include "Resource/FileSystem.h"
 #include "DDSTextureLoader.h"
-#include "Shader.h"
+#include "Shader/Shader.h"
 #include "PlatformWin.h"
 
 #pragma comment (lib, "d3d11.lib") 

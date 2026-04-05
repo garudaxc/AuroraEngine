@@ -1,12 +1,12 @@
 #include "AndroidOpenGLTestApp.h"
 
-#include "CGeometry.h"
+#include "Scene/CGeometry.h"
 #include "GPUShaderObjectGLES.h"
-#include "Log.h"
+#include "Core/Log.h"
 #include "OpenGL/OpenGLShaderLibrary.h"
-#include "Platform.h"
-#include "Renderer.h"
-#include "Shader.h"
+#include "System/Platform.h"
+#include "Render/Renderer.h"
+#include "Shader/Shader.h"
 
 #include <GLES3/gl31.h>
 

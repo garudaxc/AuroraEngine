@@ -9,7 +9,7 @@
 
 #include "glApp.h"
 
-#include "stdheader.h"
+#include "Core/stdheader.h"
 
 #include <iostream>
 #include <fstream>
@@ -17,17 +17,17 @@
 #include <sstream>
 #include <vector>
 
-#include "AurMath.h"
-#include "Vector.h"
-#include "Matrix.h"
-#include "Quaternion.h"
-#include "MathFunction.h"
-#include "Controller.h"
-#include "Camera.h"
-#include "DeviceWindow.h"
+#include "Math/AurMath.h"
+#include "Math/Vector.h"
+#include "Math/Matrix.h"
+#include "Math/Quaternion.h"
+#include "Math/MathFunction.h"
+#include "Scene/Controller.h"
+#include "Scene/Camera.h"
+#include "Render/DeviceWindow.h"
 
 
-#include "Timer.h"
+#include "Core/Timer.h"
 
 using namespace std;
 using namespace Aurora;

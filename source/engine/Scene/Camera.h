@@ -1,11 +1,11 @@
 #ifndef GACAMERA_H
 #define GACAMERA_H
 
-#include "MathFunction.h"
-#include "Types.h"
-#include "Input.h"
-#include "Primitive.h"
-#include "Transform.h"
+#include "Math/MathFunction.h"
+#include "Core/Types.h"
+#include "Scene/Input.h"
+#include "Scene/Primitive.h"
+#include "Scene/Transform.h"
 
 namespace Aurora
 {

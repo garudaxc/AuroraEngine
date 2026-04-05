@@ -1,6 +1,6 @@
 #include <QtGui>
 #include <QMouseEvent>
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include "GaColor.h"
 #include "OutputWindow.h"
 #include "RayTracer.h"

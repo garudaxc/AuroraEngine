@@ -1,10 +1,10 @@
-#include "AuroraShaderLoader.h"
-#include "AuroraShaderParser.h"
-#include "AuroraShaderPreprocessor.h"
-#include "FileSystem.h"
-#include "Log.h"
-#include "Platform.h"
-#include "Shader.h"
+#include "Shader/ShaderSystem/AuroraShaderLoader.h"
+#include "Shader/ShaderSystem/AuroraShaderParser.h"
+#include "Shader/ShaderSystem/AuroraShaderPreprocessor.h"
+#include "Resource/FileSystem.h"
+#include "Core/Log.h"
+#include "System/Platform.h"
+#include "Shader/Shader.h"
 
 namespace Aurora
 {

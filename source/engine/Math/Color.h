@@ -3,8 +3,8 @@
 
 #include <cstdio>
 #include <string>
-#include "AurMath.h"
-#include "Types.h"
+#include "Math/AurMath.h"
+#include "Core/Types.h"
 
 namespace Aurora
 {

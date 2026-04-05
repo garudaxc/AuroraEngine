@@ -1,9 +1,9 @@
 #ifndef GAGEOMETRYDATA_H
 #define GAGEOMETRYDATA_H
-#include "Types.h"
-#include "AABB.h"
-#include "ResourceManager.h"
-#include "Mesh.h"
+#include "Core/Types.h"
+#include "Scene/AABB.h"
+#include "Resource/ResourceManager.h"
+#include "Scene/Mesh.h"
 #include "tinyxml.h"
 
 

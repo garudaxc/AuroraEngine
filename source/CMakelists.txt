@@ -38,8 +38,15 @@ include_directories(ThirdParty/dxTools)
 include_directories(ThirdParty/imgui)
 include_directories(ThirdParty/tinygltf)
 
-aux_source_directory(engine srcs)
-aux_source_directory(engine/ShaderSystem srcs)
+aux_source_directory(engine/Core srcs)
+aux_source_directory(engine/System srcs)
+aux_source_directory(engine/Math srcs)
+aux_source_directory(engine/Render srcs)
+aux_source_directory(engine/Resource srcs)
+aux_source_directory(engine/Scene srcs)
+aux_source_directory(engine/Shader srcs)
+aux_source_directory(engine/Shader/ShaderSystem srcs)
+aux_source_directory(engine/Shader/framework srcs)
 aux_source_directory(ThirdParty/TinyXml srcs)
 aux_source_directory(ThirdParty/zip srcs)
 aux_source_directory(ThirdParty/stb srcs)
@@ -47,7 +54,7 @@ aux_source_directory(ThirdParty/dxTools srcs)
 aux_source_directory(ThirdParty/imgui srcs)
 
 
-file(GLOB H_FILES "engine/*.h" "engine/ShaderSystem/*.h" "ThirdParty/TinyXml/*.h" "ThirdParty/zip/*.h" "ThirdParty/stb/*.h" "ThirdParty/dxTools/*.h" "ThirdParty/imgui/*.h" "ThirdParty/tinygltf/*.h")
+file(GLOB_RECURSE H_FILES "engine/*.h" "ThirdParty/TinyXml/*.h" "ThirdParty/zip/*.h" "ThirdParty/stb/*.h" "ThirdParty/dxTools/*.h" "ThirdParty/imgui/*.h" "ThirdParty/tinygltf/*.h")
 file(GLOB SHADER_FILES "../dev/data/shader/*.shader")
 
 

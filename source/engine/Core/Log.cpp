@@ -1,8 +1,8 @@
-#include "stdheader.h"
-#include "Log.h"
-#include "LogBackend.h"
-#include "LogFormat.h"
-#include "Platform.h"
+#include "Core/stdheader.h"
+#include "Core/Log.h"
+#include "Core/LogBackend.h"
+#include "Core/LogFormat.h"
+#include "System/Platform.h"
 
 #include <cstdarg>
 

@@ -1,12 +1,12 @@
 #ifndef _COMMAND_SYSTEM_
 #define _COMMAND_SYSTEM_
 
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 
 namespace Aurora
 {
 
-	// 封装command的参数
+	// 锟斤拷装command锟侥诧拷锟斤拷
 	class Arguments
 	{
 	public:
@@ -24,8 +24,8 @@ namespace Aurora
 
 
 
-	// 用于各系统注册功能函数
-	// 命令名大小写不敏感
+	// 锟斤拷锟节革拷系统注锟结功锟杰猴拷锟斤拷
+	// 锟斤拷锟斤拷锟斤拷锟斤拷小写锟斤拷锟斤拷锟斤拷
 	class CommandSystem
 	{
 	public:
@@ -34,7 +34,7 @@ namespace Aurora
 
 		virtual void AddCommand(const H3DString& name, CommandFunc func, const H3DString& desc) = 0;
 
-		// 调用command，可以有多个command,用'\n'分隔
+		// 锟斤拷锟斤拷command锟斤拷锟斤拷锟斤拷锟叫讹拷锟絚ommand,锟斤拷'\n'锟街革拷
 		virtual void ExecuteCommandText(const char* text) = 0;
 
 		virtual bool ExecuteFile(const H3DString& filename) = 0;

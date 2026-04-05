@@ -1,5 +1,5 @@
-#include "AuroraShaderPreprocessor.h"
-#include "FileSystem.h"
+#include "Shader/ShaderSystem/AuroraShaderPreprocessor.h"
+#include "Resource/FileSystem.h"
 
 #include <cstring>
 #include <set>

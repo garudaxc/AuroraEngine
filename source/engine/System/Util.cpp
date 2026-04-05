@@ -1,9 +1,9 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include <cctype>
 #include <memory.h>
 #include <assert.h>
-#include "Util.h"
-#include "Config.h"
+#include "System/Util.h"
+#include "Core/Config.h"
 
 namespace Aurora
 {

@@ -1,10 +1,10 @@
-#include "stdheader.h"
-#include "OpenGLShaderLibrary.h"
-#include "Shader.h"
-#include "FileSystem.h"
-#include "Log.h"
-#include "Platform.h"
-#include "Util.h"
+#include "Core/stdheader.h"
+#include "OpenGL/OpenGLShaderLibrary.h"
+#include "Shader/Shader.h"
+#include "Resource/FileSystem.h"
+#include "Core/Log.h"
+#include "System/Platform.h"
+#include "System/Util.h"
 
 #include <cstdio>
 #include <map>
@@ -14,7 +14,7 @@
 #if defined(__ANDROID__)
 #include <GLES3/gl31.h>
 #else
-#include "glad.h"
+#include "OpenGL/glad.h"
 #endif
 
 namespace Aurora

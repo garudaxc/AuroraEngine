@@ -1,5 +1,5 @@
-#include "AuroraShaderParser.h"
-#include "AuroraShaderLexer.h"
+#include "Shader/ShaderSystem/AuroraShaderParser.h"
+#include "Shader/ShaderSystem/AuroraShaderLexer.h"
 
 namespace Aurora
 {

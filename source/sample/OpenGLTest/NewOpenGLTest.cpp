@@ -1,20 +1,20 @@
 // GaEngine10.cpp : 定义应用程序的入口点。
 //
-#include "stdheader.h"
-#include "Application.h"
-#include "Camera.h"
-#include "Controller.h"
-#include "SimpleRendering.h"
-#include "Platform.h"
-#include "Log.h"
-#include "CGeometry.h"
-#include "Shader.h"
-#include "Renderer.h"
-#include "ShaderSystem/AuroraShaderLoader.h"
+#include "Core/stdheader.h"
+#include "Core/Application.h"
+#include "Scene/Camera.h"
+#include "Scene/Controller.h"
+#include "Render/SimpleRendering.h"
+#include "System/Platform.h"
+#include "Core/Log.h"
+#include "Scene/CGeometry.h"
+#include "Shader/Shader.h"
+#include "Render/Renderer.h"
+#include "Shader/ShaderSystem/AuroraShaderLoader.h"
 #include "OpenGL/OpenGLShaderLibrary.h"
 #include "OpenGL/glad.h"
-#include "Mesh.h"
-#include "Transform.h"
+#include "Scene/Mesh.h"
+#include "Scene/Transform.h"
 
 #include <memory>
 #include <vector>

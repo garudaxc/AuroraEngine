@@ -1,6 +1,6 @@
 #include "H3DSTLHeader.h"
-#include "GlobalVar.h"
-#include "CommandSystem.h"
+#include "Core/GlobalVar.h"
+#include "Core/CommandSystem.h"
 #include "IH3DLogMng.h"
 #include "Globals.h"
 
@@ -53,7 +53,7 @@ namespace H3D
 		float GetFloatInternal() const	{	return fValue;	}
 
 		void SetValueInternal(const H3DString& value);
-		//add »ñÈ¡value
+		//add ï¿½ï¿½È¡value
 		H3DString GetValueInternal();
 
 		void PrintToConsole(bool bDesc) const;
@@ -224,7 +224,7 @@ namespace H3D
 		virtual void Register(GlobalVar* gvar);
 
 		virtual void SetGlobalVar(const H3DString& name, const H3DString& value);
-		//add »ñÈ¡Ä³¸öGVµÄvalue
+		//add ï¿½ï¿½È¡Ä³ï¿½ï¿½GVï¿½ï¿½value
 		virtual H3DString GetGloabalVar(const H3DString& name);
 
 		virtual bool OnCommand(const H3DString& cmd);
@@ -268,7 +268,7 @@ namespace H3D
 		for (H3DVector<GlobalVarInternal*>::iterator it = m_InternalVars.begin(); it != m_InternalVars.end(); ++it)
 		{		
 			//if ((*it)->GetNameInternal() == name)
-			// ´óÐ¡Ð´²»Ãô¸Ð
+			// ï¿½ï¿½Ð¡Ð´ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 			if (_stricmp((*it)->GetNameInternal().c_str(), name.c_str()) == 0)	
 			{
 				return (*it);
@@ -340,12 +340,12 @@ namespace H3D
 	{
 		if (args.GetNumArgs() > 1 && args.GetArg(1) == "/?")
 		{
-			const char* helpText = "²ÎÊýº¬Òå£º\n"
-				"/bÖ»Êä³öboolÀàÐÍGlobalVar\n"
-				"/iÖ»Êä³öÕûÐÎÐÍGlobalVar\n"
-				"/fÖ»Êä³ö¸¡µãÐÍGlobalVar\n"
-				"/pÖ»Êä³öÓÃÓÚprofileµÄGlobalVar\n"
-				"/nd²»Êä³öGlobalVarµÄ×¢ÊÍ\n";
+			const char* helpText = "ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½å£º\n"
+				"/bÖ»ï¿½ï¿½ï¿½boolï¿½ï¿½ï¿½ï¿½GlobalVar\n"
+				"/iÖ»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½GlobalVar\n"
+				"/fÖ»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½GlobalVar\n"
+				"/pÖ»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½profileï¿½ï¿½GlobalVar\n"
+				"/ndï¿½ï¿½ï¿½ï¿½ï¿½GlobalVarï¿½ï¿½×¢ï¿½ï¿½\n";
 			LogConsole(helpText);
 			return;
 		}
@@ -412,7 +412,7 @@ namespace H3D
 
 		std::sort(m_InternalVars.begin(), m_InternalVars.end(), SortGlobalVar);
 
-		GCommandSystem->AddCommand("ListGlobalVar", cmdListGlobalVar, "ÁÐ³öËùÓÐµÄGlobalVar (²ÎÊý/? /b /f /i /p /nd)");
-		GCommandSystem->AddCommand("set", cmdSetGlobalVarValue, "¸øÒ»¸öGlobalVar¸³Öµ£¬¸ñÊ½£ºset GlobalVarÃû Öµ");
+		GCommandSystem->AddCommand("ListGlobalVar", cmdListGlobalVar, "ï¿½Ð³ï¿½ï¿½ï¿½ï¿½Ðµï¿½GlobalVar (ï¿½ï¿½ï¿½ï¿½/? /b /f /i /p /nd)");
+		GCommandSystem->AddCommand("set", cmdSetGlobalVarValue, "ï¿½ï¿½Ò»ï¿½ï¿½GlobalVarï¿½ï¿½Öµï¿½ï¿½ï¿½ï¿½Ê½ï¿½ï¿½set GlobalVarï¿½ï¿½ Öµ");
 	}
 }

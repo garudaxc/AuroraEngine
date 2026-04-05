@@ -1,9 +1,9 @@
-#include "AurMath.h"
-#include "Vector.h"
-#include "Matrix.h"
-#include "Quaternion.h"
-#include "Color.h"
-#include "MathFunction.h"
+#include "Math/AurMath.h"
+#include "Math/Vector.h"
+#include "Math/Matrix.h"
+#include "Math/Quaternion.h"
+#include "Math/Color.h"
+#include "Math/MathFunction.h"
 
 namespace Aurora
 {

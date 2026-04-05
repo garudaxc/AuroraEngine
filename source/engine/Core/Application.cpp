@@ -1,11 +1,11 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include <time.h>
-#include "Application.h"
+#include "Core/Application.h"
 #if defined(_WIN32)
-#include "Console.h"
+#include "Core/Console.h"
 #endif
 #if defined(__ANDROID__)
-#include "Log.h"
+#include "Core/Log.h"
 #endif
 
 
@@ -37,6 +37,10 @@ namespace Aurora
     {
     }
 
+    RendererType Application::GetPreferredRendererType() const
+    {
+        return RendererType::DirectX11;
+    }
 
     void Application::StartTiming()
     {

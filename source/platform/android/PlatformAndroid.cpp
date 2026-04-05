@@ -1,7 +1,7 @@
-#include "stdheader.h"
-#include "Config.h"
-#include "Platform.h"
-#include "Log.h"
+#include "Core/stdheader.h"
+#include "Core/Config.h"
+#include "System/Platform.h"
+#include "Core/Log.h"
 
 #include <atomic>
 #include <cerrno>

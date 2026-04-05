@@ -1,10 +1,10 @@
 #if defined(_WIN32)
 
-#include "OpenGLContextWGL.h"
+#include "OpenGL/OpenGLContextWGL.h"
 
-#include "Log.h"
-#include "glad.h"
-#include "glad_wgl.h"
+#include "Core/Log.h"
+#include "OpenGL/glad.h"
+#include "OpenGL/glad_wgl.h"
 
 #include <strsafe.h>
 

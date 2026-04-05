@@ -1,10 +1,10 @@
 #ifndef GARENDERER_H
 #define GARENDERER_H
 
-#include "Types.h"
-#include "CGeometry.h"
-#include "Texture.h"
-#include "RenderState.h"
+#include "Core/Types.h"
+#include "Scene/CGeometry.h"
+#include "Resource/Texture.h"
+#include "Render/RenderState.h"
 
 namespace Aurora
 {
@@ -211,7 +211,7 @@ namespace Aurora
 
     extern IRenderDevice* GRenderDevice;
 
-    #include "RenderStateBlendRaster.h"
+    #include "Render/RenderStateBlendRaster.h"
 
     class ResourceBufferMapper
     {

@@ -1,6 +1,6 @@
-#include "stdheader.h"
-#include "Skeleton.h"
-#include "MathFunction.h"
+#include "Core/stdheader.h"
+#include "Scene/Skeleton.h"
+#include "Math/MathFunction.h"
 namespace Aurora
 {
 

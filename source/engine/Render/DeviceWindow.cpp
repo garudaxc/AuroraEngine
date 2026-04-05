@@ -1,6 +1,6 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include <windows.h>
-#include "DeviceWindow.h"
+#include "Render/DeviceWindow.h"
 namespace Aurora
 {
 

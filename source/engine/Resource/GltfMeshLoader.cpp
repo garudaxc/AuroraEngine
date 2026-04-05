@@ -1,9 +1,9 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 
-#include "GltfMeshLoader.h"
-#include "CGeometry.h"
-#include "FileSystem.h"
-#include "Log.h"
+#include "Resource/GltfMeshLoader.h"
+#include "Scene/CGeometry.h"
+#include "Resource/FileSystem.h"
+#include "Core/Log.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -24,9 +24,9 @@ namespace Aurora
 {
 
 #if defined(__ANDROID__)
-static AAssetManager* g_GltfAAssetManager = nullptr;
+static ::AAssetManager* g_GltfAAssetManager = nullptr;
 
-void SetGltfAndroidAssetManager(AAssetManager* mgr)
+void SetGltfAndroidAssetManager(::AAssetManager* mgr)
 {
     g_GltfAAssetManager = mgr;
 }

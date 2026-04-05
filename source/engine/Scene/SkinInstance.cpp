@@ -1,5 +1,5 @@
-#include "stdHeader.h"
-#include "SkinInstance.h"
+#include "Core/stdheader.h"
+#include "Scene/SkinInstance.h"
 
 
 namespace Aurora

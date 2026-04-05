@@ -17,9 +17,9 @@
 		if(src ==0)
 			src="" ;
 
-#if !defined (_MSC_VER) || _MSC_VER <= 1310 //VS.Net 2003 ºÍ linux
+#if !defined (_MSC_VER) || _MSC_VER <= 1310 //VS.Net 2003 ï¿½ï¿½ linux
 		strncpy(dest , src, L);
-		dest[L -1] = 0;//·ÀÖ¹1Õâa¸ö?×Ö?·û?´®?Ã»?ÓÐDÖÕ?½á
+		dest[L -1] = 0;//ï¿½ï¿½Ö¹1ï¿½ï¿½aï¿½ï¿½?ï¿½ï¿½?ï¿½ï¿½?ï¿½ï¿½?Ã»?ï¿½ï¿½Dï¿½ï¿½?ï¿½ï¿½
 #else
 		strncpy_s(dest , L, src, len );
 #endif
@@ -745,7 +745,7 @@
 	{
 		char* src ;
 		is.ReadString (src, L);
-		safe_strcpy(str , src); //²»?Ó¦|¸Ã?ÓÃ?memcpy£¬?ÒòÎªa´æ?´¢µÄ?Ê±ºòÓÃ?µÄ?ÊÇ?strcpy
+		safe_strcpy(str , src); //ï¿½ï¿½?Ó¦|ï¿½ï¿½?ï¿½ï¿½?memcpyï¿½ï¿½?ï¿½ï¿½Îªaï¿½ï¿½?ï¿½ï¿½ï¿½ï¿½?Ê±ï¿½ï¿½ï¿½ï¿½?ï¿½ï¿½?ï¿½ï¿½?strcpy
 		return is ;
 	}
 
@@ -952,7 +952,7 @@
 		return is ;
 	}
 
-#include "Vector.h"
+#include "Math/Vector.h"
 
 	template<typename ST, typename T>
 	inline COStreamGeneric <ST> & operator << (COStreamGeneric <ST> & os, const Vector3< T > & v)

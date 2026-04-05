@@ -1,5 +1,5 @@
-#include "stdHeader.h"
-#include "Timer.h"
+#include "Core/stdheader.h"
+#include "Core/Timer.h"
 
 
 namespace Aurora

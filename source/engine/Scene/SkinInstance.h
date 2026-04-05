@@ -1,7 +1,7 @@
 #ifndef GASKININSTANCE
 #define GASKININSTANCE
-#include "Skeleton.h"
-#include "Animation.h"
+#include "Scene/Skeleton.h"
+#include "Scene/Animation.h"
 
 namespace Aurora
 {

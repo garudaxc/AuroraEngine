@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 #include "GaResourceFactory.h"
 #include "GaGeometry.h"
 #include "GaScene.h"
@@ -411,7 +411,7 @@ void LoadXmlScene(const string& pathname)
 		pXmlNode = pXmlNode->NextSibling();
 	}
 
-	// ¼ÓÔØÍê³ÉºóÕû¸ö³¡¾°Òª¸üÐÂÒ»ÏÂ
+	// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Éºï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Òªï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½
 	GetEngine()->GetScene()->UpdateWorld(0.0f, true);
 }
 

@@ -1,10 +1,10 @@
-#include "stdheader.h"
-#include "HelperRenderer.h"
-#include "Camera.h"
-#include "Material.h"
-#include "MaterialInstance.h"
-#include "Renderer.h"
-#include "OcclusionQuery.h"
+#include "Core/stdheader.h"
+#include "Render/HelperRenderer.h"
+#include "Scene/Camera.h"
+#include "Resource/Material.h"
+#include "Resource/MaterialInstance.h"
+#include "Render/Renderer.h"
+#include "Render/OcclusionQuery.h"
 
 namespace Aurora
 {

@@ -1,8 +1,8 @@
 #ifndef GAAPPLICATION_H
 #define GAAPPLICATION_H
 
-#include "stdheader.h"
-#include "Engine.h"
+#include "Core/stdheader.h"
+#include "Core/Engine.h"
 
 namespace Aurora
 {
@@ -34,8 +34,7 @@ namespace Aurora
         {
         }
 
-        // 当命令行未带 -renderer 时，Engine::Init 使用此值选择图形后端；子类可 override 修改默认。
-        virtual RendererType GetPreferredRendererType() const { return RendererType::DirectX11; }
+        virtual RendererType GetPreferredRendererType() const;
 
         void StartTiming();
         float EndTiming(char* text, bool bTextout = true);

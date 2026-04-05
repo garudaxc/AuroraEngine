@@ -1,7 +1,7 @@
-// MemoryTest.cpp : ¶¨Òå¿ØÖÆÌ¨Ó¦ÓÃ³ÌÐòµÄÈë¿Úµã¡£
+// MemoryTest.cpp : ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ì¨Ó¦ï¿½Ã³ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Úµã¡£
 //
-#include "stdHeader.h"
-#include "vmquery.h"
+#include "Core/stdheader.h"
+#include "System/vmquery.h"
 
 #ifdef USE_TBB
 #include "tbb/tbbmalloc_proxy.h"

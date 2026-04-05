@@ -1,5 +1,5 @@
 #pragma once
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 #include "GaGeometrydata.h"
 
 class TiXmlElement;

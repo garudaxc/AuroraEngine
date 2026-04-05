@@ -1,7 +1,7 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 
-#include "ShaderSystem/AuroraShaderParser.h"
-#include "ShaderSystem/AuroraShaderPreprocessor.h"
+#include "Shader/ShaderSystem/AuroraShaderParser.h"
+#include "Shader/ShaderSystem/AuroraShaderPreprocessor.h"
 
 #include <cstdio>
 

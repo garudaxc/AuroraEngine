@@ -1,6 +1,6 @@
-#include "stdHeader.h"
-#include "Input.h"
-#include "DeviceWindow.h"
+#include "Core/stdheader.h"
+#include "Scene/Input.h"
+#include "Render/DeviceWindow.h"
 
 #ifndef WM_MOUSEWHEEL
 #define WM_MOUSEWHEEL 0x020A // (not always defined)

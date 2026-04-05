@@ -1,5 +1,5 @@
-#include "stdheader.h"
-#include "Platform.h"
+#include "Core/stdheader.h"
+#include "System/Platform.h"
 #include <Windows.h>
 #include <io.h>
 #include <vector>
@@ -8,7 +8,7 @@
 #include <string>
 #include <intrin.h>
 
-#include "Log.h"
+#include "Core/Log.h"
 
 namespace Aurora
 {

@@ -1,5 +1,5 @@
-#include "Renderer.h"
-#include "Log.h"
+#include "Render/Renderer.h"
+#include "Core/Log.h"
 
 namespace Aurora
 {

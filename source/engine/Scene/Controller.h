@@ -1,8 +1,8 @@
 #pragma once
-#include "MathFunction.h"
-#include "Types.h"
-#include "Input.h"
-#include "Transform.h"
+#include "Math/MathFunction.h"
+#include "Core/Types.h"
+#include "Scene/Input.h"
+#include "Scene/Transform.h"
 
 namespace Aurora
 {

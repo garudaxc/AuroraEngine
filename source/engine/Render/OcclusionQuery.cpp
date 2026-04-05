@@ -1,5 +1,5 @@
-#include "stdheader.h"
-#include "OcclusionQuery.h"
+#include "Core/stdheader.h"
+#include "Render/OcclusionQuery.h"
 
 namespace Aurora
 {

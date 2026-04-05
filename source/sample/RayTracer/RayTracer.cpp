@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 #include "RayTracer.h"
 #include "GaScene.h"
 #include "GaLight.h"

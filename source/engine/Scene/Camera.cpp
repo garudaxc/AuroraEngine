@@ -1,7 +1,7 @@
-#include "stdHeader.h"
-#include "Camera.h"
-#include "DeviceWindow.h"
-#include "Console.h"
+#include "Core/stdheader.h"
+#include "Scene/Camera.h"
+#include "Render/DeviceWindow.h"
+#include "Core/Console.h"
 #include <sstream>
 namespace Aurora
 {
@@ -515,7 +515,7 @@ void FPSCamera::UpdateFrame(float fElapsedTime)
 	MatrixRotationYawPitchRoll(matRot, m_fYawAngle, m_fPitchAngle, 0.0f);
 
 	Vector3f vAhead(0.0f, 0.0f, -1.0f);
-	// ×ó³ËÓÒ³Ë£¿
+	// ï¿½ï¿½ï¿½ï¿½Ò³Ë£ï¿½
 	//Vector3Transform(vAhead, matRot, vAhead);
 
 	// if not allow move toward y recompute rotate matrix

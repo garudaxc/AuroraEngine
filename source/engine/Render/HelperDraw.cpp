@@ -1,8 +1,8 @@
-#include "stdheader.h"
-#include "HelperDraw.h"
-#include "CGeometry.h"
-#include "Renderer.h"
-#include "Shader.h"
+#include "Core/stdheader.h"
+#include "Render/HelperDraw.h"
+#include "Scene/CGeometry.h"
+#include "Render/Renderer.h"
+#include "Shader/Shader.h"
 
 namespace Aurora
 {

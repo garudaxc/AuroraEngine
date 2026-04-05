@@ -10,7 +10,7 @@
 #include "GlobalConfig.h"
 #include "MeshData.h"
 #include "RenderStateNew.h"
-#include "Camera.h"
+#include "Scene/Camera.h"
 #include "FxGroup.h"
 #include "TextureD3D9.h"
 #include "RenderTargetD3D9.h"
@@ -29,8 +29,8 @@ namespace H3D
 {
 
 
-// ÓÐÐ§£¬µ«ÊÇÓÀÔ¶²»»áÍ¶Éä³öÒõÓ°µÄÍ¶Ó°¾ØÕó
-// ÓÃÓÚshadow map texture²»¹»ÓÃµÄÇé¿ö£¬¹âÔ´Ö±½ÓÊ¹ÓÃÕâ¸ö¾ØÕó²»»á³öÏÖartifact
+// ï¿½ï¿½Ð§ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ô¶ï¿½ï¿½ï¿½ï¿½Í¶ï¿½ï¿½ï¿½ï¿½ï¿½Ó°ï¿½ï¿½Í¶Ó°ï¿½ï¿½ï¿½ï¿½
+// ï¿½ï¿½ï¿½ï¿½shadow map textureï¿½ï¿½ï¿½ï¿½ï¿½Ãµï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ô´Ö±ï¿½ï¿½Ê¹ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ó²»»ï¿½ï¿½ï¿½ï¿½artifact
 static H3DMat4 s_DummyShadowMatrix(0.0f, 0.0f, 0.0f, 0.0f,
 								   0.0f, 0.0f, 0.0f, 0.0f,
 								   0.0f, 0.0f, 0.0f, 0.0f,
@@ -45,7 +45,7 @@ static bool TestAABBInSideCullingPlanes(const AABB& aabb, const H3DVector<Plane>
 		const Plane& plane = *it;
 		EPlaneSide test = TestAABBPlane(aabb, plane);
 
-		// ÔÚÄ³Ò»Æ½ÃæÍâ£¬ÔòÔÚÍâ²¿
+		// ï¿½ï¿½Ä³Ò»Æ½ï¿½ï¿½ï¿½â£¬ï¿½ï¿½ï¿½ï¿½ï¿½â²¿
 		if (test == PS_Negative)
 		{
 			return false;
@@ -142,7 +142,7 @@ bool ShadowStrategyX52::Init()
 		Renderable* pRenderable = m_pEntitySSShadow->GetSubEntityByIndex(0);
 		pRenderable->GetMaterialLayer()->GetNewMaterial()->SetMacro(RAWZ, "1");
 	}
-	//ÉèÖÃÈíÒõ¾°¼¶±ð
+	//ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 	if(GlobalConfig::UseSoftShadow())
 	{
 
@@ -186,7 +186,7 @@ void ShadowStrategyX52::ReturnRenderTarget()
 	m_pShadowMapDepth = 0;
 }
 
-/// ÐÞ¸ÄÎªrendertargetmanager¹ÜÀí£¬Òò³ß´ç¼°¸ñÊ½ÌØÊâ£¬Ä¿Ç°²»»á±»¸´ÓÃ
+/// ï¿½Þ¸ï¿½Îªrendertargetmanagerï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ß´ç¼°ï¿½ï¿½Ê½ï¿½ï¿½ï¿½â£¬Ä¿Ç°ï¿½ï¿½ï¿½á±»ï¿½ï¿½ï¿½ï¿½
 RenderTarget*	ShadowStrategyX52::GetShadowMap()
 {
 	if (m_pShadowMapColor == 0)
@@ -200,7 +200,7 @@ RenderTarget*	ShadowStrategyX52::GetShadowMap()
 			info.pfFormat = PF_ARGB8;
 			if (!g_Caps.IsSupportsRenderTarget(DT_SUPPORT_ARGB8))
 			{
-				LogErr( "error ShadowMap: ´´½¨color RenderTargetÊ§°Ü!£¬²»Ö§³ÖNULL/ARGB8¸ñÊ½");
+				LogErr( "error ShadowMap: ï¿½ï¿½ï¿½ï¿½color RenderTargetÊ§ï¿½ï¿½!ï¿½ï¿½ï¿½ï¿½Ö§ï¿½ï¿½NULL/ARGB8ï¿½ï¿½Ê½");
 				//return 0;
 			}
 		}
@@ -208,7 +208,7 @@ RenderTarget*	ShadowStrategyX52::GetShadowMap()
 		m_pShadowMapColor = SceneManager::GetSingleton().GetRenderTargetManager()->GetRenderTarget(info, false);
 		m_pShadowMapColor->SetUseRTSizeVP(true);
 		//m_pShadowMapColor->SetTextureName("PrelightingShadowMapColor");
-		//LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ´´½¨%d¸ñÊ½µÄ RenderTarget	%s	³É¹¦!", int(info.pfFormat), "PrelightingShadowMapColor");
+		//LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ï¿½ï¿½ï¿½ï¿½%dï¿½ï¿½Ê½ï¿½ï¿½ RenderTarget	%s	ï¿½É¹ï¿½!", int(info.pfFormat), "PrelightingShadowMapColor");
 	}
 	return m_pShadowMapColor;
 }
@@ -223,7 +223,7 @@ RenderTarget*	ShadowStrategyX52::GetShadowDepthBuffer()
 		RenderTargetInfo info(nWidth, nHeight, g_Caps.m_DepthFormat); 
 		m_pShadowMapDepth = SceneManager::GetSingleton().GetRenderTargetManager()->GetRenderTarget(info);
 		//m_pShadowMapDepth->SetTextureName("PrelightingShadowMapDepth");
-		//LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ´´½¨%d¸ñÊ½µÄ RenderTarget	%s	³É¹¦!", int(info.pfFormat), "PrelightingShadowMapDepth");
+		//LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ï¿½ï¿½ï¿½ï¿½%dï¿½ï¿½Ê½ï¿½ï¿½ RenderTarget	%s	ï¿½É¹ï¿½!", int(info.pfFormat), "PrelightingShadowMapDepth");
 	}
 	return m_pShadowMapDepth;
 }
@@ -236,21 +236,21 @@ void ShadowStrategyX52::AllocResources()
 	//int nWidth = m_ShadowParameter.nShadowMapWidth;
 	//int nHeight = m_ShadowParameter.nShadowMapHeight;
 
-	//// ´´½¨rt
+	//// ï¿½ï¿½ï¿½ï¿½rt
 	//// dummy frame buffer, use intz depth buffer for depth compartion
 	//m_pShadowMapColor = TextureManager::GetSingleton().CreateRenderTarget(RT_Color, H3DString("PrelightingShadowMapColor"));
 	//if (m_pShadowMapColor->Create(nWidth, nHeight, 1, TEX_TYPE_2D, PF_NULL, false))
 	//{
-	//	LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ´´½¨NULL RenderTarget³É¹¦!");
+	//	LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ï¿½ï¿½ï¿½ï¿½NULL RenderTargetï¿½É¹ï¿½!");
 
 	//}
 	//else if (m_pShadowMapColor->Create(nWidth, nHeight, 1, TEX_TYPE_2D, PF_ARGB8, false))
 	//{
-	//	LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ´´½¨ARGB8 RenderTarget³É¹¦!");
+	//	LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ï¿½ï¿½ï¿½ï¿½ARGB8 RenderTargetï¿½É¹ï¿½!");
 	//}
 	//else
 	//{
-	//	LogErr( "error ShadowMap: ´´½¨color RenderTargetÊ§°Ü!£¬²»Ö§³ÖNULL¸ñÊ½");
+	//	LogErr( "error ShadowMap: ï¿½ï¿½ï¿½ï¿½color RenderTargetÊ§ï¿½ï¿½!ï¿½ï¿½ï¿½ï¿½Ö§ï¿½ï¿½NULLï¿½ï¿½Ê½");
 	//}
 	//m_pShadowMapColor->AddRef();
 
@@ -263,15 +263,15 @@ void ShadowStrategyX52::AllocResources()
 	//{
 	//	if (m_pShadowMapDepth->Create(nWidth, nHeight, 1, TEX_TYPE_2D, PF_INTZ, false))
 	//	{
-	//		LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ´´½¨INTZ depth buffer³É¹¦");
+	//		LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ï¿½ï¿½ï¿½ï¿½INTZ depth bufferï¿½É¹ï¿½");
 	//	}
 	//	else if (m_pShadowMapDepth->Create(nWidth, nHeight, 1, TEX_TYPE_2D, PF_ATI_DF24, false))
 	//	{
-	//		LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ´´½¨ATI_DF24 depth buffer³É¹¦");
+	//		LogInfo(RENDER_INFO,OutPut_File, "ShadowMap: ï¿½ï¿½ï¿½ï¿½ATI_DF24 depth bufferï¿½É¹ï¿½");
 	//	}
 	//	else
 	//	{
-	//		LogErr( "error ShadowMap: ´´½¨depth bufferÊ§°Ü£¬ÏÔ¿¨²»Ö§³ÖRAWZ/INTZ/ATI_DF24");
+	//		LogErr( "error ShadowMap: ï¿½ï¿½ï¿½ï¿½depth bufferÊ§ï¿½Ü£ï¿½ï¿½Ô¿ï¿½ï¿½ï¿½Ö§ï¿½ï¿½RAWZ/INTZ/ATI_DF24");
 	//	}
 	//}
 	//m_pShadowMapDepth->AddRef();
@@ -287,7 +287,7 @@ void ShadowStrategyX52::Cleanup()
 
 void ShadowStrategyX52::PrepareRender()
 {
-	/// ¸üÐÂÅäÖÃÐÅÏ¢
+	/// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ï¢
 	m_ShadowParameter.SetQualityLevel(ShadowParameter::SHADOW_QUALITY_HIGH);
 
 	PrepareLight();
@@ -301,15 +301,15 @@ void ShadowStrategyX52::PrepareRender()
 void ShadowStrategyX52::SetupParameter()
 {
 
-	// ÉèÖÃÒ»Ð©ÓëÒõÓ°Ïà¹ØµÄshader const
+	// ï¿½ï¿½ï¿½ï¿½Ò»Ð©ï¿½ï¿½ï¿½ï¿½Ó°ï¿½ï¿½Øµï¿½shader const
 	GlobalShaderConst* pManager = SingletonManager::GetSingleton().m_RenderingContex.GetGlobalShaderConstManager();
 
-	// È«¾Ö·½Ïò¹â»®·ÖcascadedµÄ¾àÀë
+	// È«ï¿½Ö·ï¿½ï¿½ï¿½â»®ï¿½ï¿½cascadedï¿½Ä¾ï¿½ï¿½ï¿½
 	float* splitPos = m_ShadowParameter.fSplitPos;
 	H3DVec4 DirShadowSplitPos(splitPos[0], splitPos[1], splitPos[2], splitPos[3]);
 	pManager->SetVector("ShadowSplitPosition",DirShadowSplitPos);
 
-	// ÒõÓ°µ­ÈëµÄÊ¼Ä©¾àÀë
+	// ï¿½ï¿½Ó°ï¿½ï¿½ï¿½ï¿½ï¿½Ê¼Ä©ï¿½ï¿½ï¿½ï¿½
 	H3DVec4 shadowFade(m_ShadowParameter.fFadeoutStart, m_ShadowParameter.fShadowEnd, (float)m_ShadowParameter.nShadowMapWidth, (float)m_ShadowParameter.nShadowMapHeight);
 	pManager->SetVector("ShadowParam2",shadowFade);
 }
@@ -334,10 +334,10 @@ int ShadowStrategyX52::Render()
 
 	RenderSystem* pRender = SceneManager::GetSingleton().GetRenderSystem();
 
-	//±£´æÔ­À´µÄviewPort£¬ÉèÖÃÐÂµÄVP
+	//ï¿½ï¿½ï¿½ï¿½Ô­ï¿½ï¿½ï¿½ï¿½viewPortï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Âµï¿½VP
 	m_SavedVP = SceneManager::GetSingleton().GetRenderSystem()->GetViewPort();
 
-	// ¶ÔÓÚÃ¿¸öÍ¶ÉäÒõÓ°µÄ¹âÔ´£¬»æÖÆÆä¶ÔÓ¦µÄshadow map atlas
+	// ï¿½ï¿½ï¿½ï¿½Ã¿ï¿½ï¿½Í¶ï¿½ï¿½ï¿½ï¿½Ó°ï¿½Ä¹ï¿½Ô´ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó¦ï¿½ï¿½shadow map atlas
 	int nDrawedAtlas = 0;
 	for (H3DVector<PrePassLight*>::iterator it = m_Lights.begin(); it != m_Lights.end(); ++it)
 	{
@@ -347,7 +347,7 @@ int ShadowStrategyX52::Render()
 		{
 			if (nDrawedAtlas == 0)
 			{
-				// ¸ôÒ»Ö¡Í¶ÉäÒ»´Îshadow map
+				// ï¿½ï¿½Ò»Ö¡Í¶ï¿½ï¿½Ò»ï¿½ï¿½shadow map
 				if (NeedRenderShadowmap())
 				{
 					nDrawedAtlas += RenderLightImplDirectional(nDrawedAtlas, (PrePassLightDirectional*)pLight);
@@ -370,7 +370,7 @@ int ShadowStrategyX52::Render()
 
 	//pRender->SetViewPort(m_SavedVP);
 
-	// ½«ScreenSpaceShadow Buffer×÷ÎªÌùÍ¼´ýÓÃ
+	// ï¿½ï¿½ScreenSpaceShadow Bufferï¿½ï¿½Îªï¿½ï¿½Í¼ï¿½ï¿½ï¿½ï¿½
 	GlobalShaderConst* pManager = SingletonManager::GetSingleton().m_RenderingContex.GetGlobalShaderConstManager();
 	pManager->SetTexture("ScreenSpaceShadowRT0", ((RenderTargetD3D9*)m_pScreenSpaceShadowRT));
 
@@ -386,10 +386,10 @@ H3DMat4 ShadowStrategyX52::CalcTexProjMatrix(const H3DMat4& matProj, int nAtlas)
 	float scale = 1.0f / (float)m_ShadowParameter.nNumPass;
 	float scaleX = 0.5f * scale;
 
-	// ¼ÆËãÌùÍ¼¿Õ¼äµÄÎ»ÒÆ
-	// x : µ±Ç°atlasÎ»ÖÃ + °ë¸öÏñËØ
+	// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Í¼ï¿½Õ¼ï¿½ï¿½Î»ï¿½ï¿½
+	// x : ï¿½ï¿½Ç°atlasÎ»ï¿½ï¿½ + ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 	float offsetX = scale * nAtlas + 0.5f * scale + 0.5f / (float)(m_ShadowParameter.nShadowMapWidth);
-	// y : ÒÆ¶¯µ½ÌùÍ¼¿Õ¼ä + °ë¸öÏñËØ
+	// y : ï¿½Æ¶ï¿½ï¿½ï¿½ï¿½ï¿½Í¼ï¿½Õ¼ï¿½ + ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 	float offsetY = 0.5f + 0.5f / (float)m_ShadowParameter.nShadowMapHeight;								
 	H3DMat4 matScale(scaleX,	0.0f,	0.0f,	0.0f,
 		0.0f,	-0.5f,	0.0f,	0.0f,
@@ -402,7 +402,7 @@ H3DMat4 ShadowStrategyX52::CalcTexProjMatrix(const H3DMat4& matProj, int nAtlas)
 
 void ShadowStrategyX52::RenderOneAtlas(PrePassLight* pLight, const H3DVector<Plane>& cullingPlanes)
 {
-	// ÌÞ³ý²âÊÔËùÓÐµÄrenderable£¬Í¨¹ý²âÊÔµÄ¼¤»îcache£¬È»ºóäÖÈ¾
+	// ï¿½Þ³ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ðµï¿½renderableï¿½ï¿½Í¨ï¿½ï¿½ï¿½ï¿½ï¿½ÔµÄ¼ï¿½ï¿½ï¿½cacheï¿½ï¿½È»ï¿½ï¿½ï¿½ï¿½È¾
 	H3DVector<PrePassLight*>::iterator itPrinLight = m_PrincipalLight.begin();
 	for (H3DVector<Renderable*>::iterator it = m_CasterObjs.begin(); 
 		it != m_CasterObjs.end(); ++it, ++itPrinLight)
@@ -420,7 +420,7 @@ void ShadowStrategyX52::RenderOneAtlas(PrePassLight* pLight, const H3DVector<Pla
 
 void ShadowStrategyX52::CullShadowCasters()
 {
-	// ¸ù¾ÝÒõÓ°µ­³ö¾àÀëÔÙ¶ÔÍ¶ÉäÎïÌå½øÐÐÒ»´ÎÌÞ³ý
+	// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó°ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ù¶ï¿½Í¶ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½Þ³ï¿½
 	Camera* pCamera = SceneManager::GetSingleton().GetRenderCamera();
 	H3DVec3 dir = -pCamera->GetDirection();
 	H3DVec3 eyePos = pCamera->GetWorldPosition();
@@ -435,7 +435,7 @@ void ShadowStrategyX52::CullShadowCasters()
 	{
 		Renderable* pRenderable = *it;
 		EPlaneSide test = TestAABBPlane(pRenderable->GetParent()->GetWorldAABB(), plane);
-		// ÔÚÄ³Ò»Æ½ÃæÍâ£¬ÔòÔÚÍâ²¿
+		// ï¿½ï¿½Ä³Ò»Æ½ï¿½ï¿½ï¿½â£¬ï¿½ï¿½ï¿½ï¿½ï¿½â²¿
 		if (test != PS_Negative)
 		{
 			casters.push_back(pRenderable);
@@ -449,14 +449,14 @@ void ShadowStrategyX52::CullShadowCasters()
 
 void ShadowStrategyX52::PrepareLight()
 {
-	// ×öÒ»Ð©³õÊ¼»¯¹¤×÷
+	// ï¿½ï¿½Ò»Ð©ï¿½ï¿½Ê¼ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 	for (H3DVector<PrePassLight*>::iterator it = m_Lights.begin(); it != m_Lights.end(); ++it)
 	{
 		PrePassLight* pLight = *it;
 
 		if (pLight->GetLightType() == LIGHT_Directional)
 		{
-			// ³õÊ¼»¯ÎªÈ±Ê¡Í¶Ó°¾ØÕó
+			// ï¿½ï¿½Ê¼ï¿½ï¿½ÎªÈ±Ê¡Í¶Ó°ï¿½ï¿½ï¿½ï¿½
 			for (int i = 0; i < 3; i++)
 			{
 				pLight->SetShadowMapProjMatrix(i, s_DummyShadowMatrix);
@@ -464,20 +464,20 @@ void ShadowStrategyX52::PrepareLight()
 		}
 		else if (pLight->GetLightType() == LIGHT_Spot)
 		{
-			// ³õÊ¼»¯ÎªÈ±Ê¡Í¶Ó°¾ØÕó
+			// ï¿½ï¿½Ê¼ï¿½ï¿½ÎªÈ±Ê¡Í¶Ó°ï¿½ï¿½ï¿½ï¿½
 			pLight->SetShadowMapProjMatrix(0, s_DummyShadowMatrix);
 		}
 	}
 
 
-	// ¼ÆËãÃ¿¸öÎïÌå½ÓÊÜµ½µÄ£¬ÓÅÏÈ¼¶×î¸ßµÄ¹âÔ´
+	// ï¿½ï¿½ï¿½ï¿½Ã¿ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Üµï¿½ï¿½Ä£ï¿½ï¿½ï¿½ï¿½È¼ï¿½ï¿½ï¿½ßµÄ¹ï¿½Ô´
 	m_PrincipalLight.resize(m_CasterObjs.size());
 	for (H3DVector<PrePassLight*>::iterator it = m_PrincipalLight.begin(); it != m_PrincipalLight.end(); ++it)
 	{
 		(*it) = NULL;
 	}
 
-	// Ö»±£ÁôÒ»¸öÓÅÏÈ¼¶×î¸ßµÄ·½Ïò¹â
+	// Ö»ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½È¼ï¿½ï¿½ï¿½ßµÄ·ï¿½ï¿½ï¿½ï¿½
 	{
 		int nHighPriority = -1;
 		PrePassLight* pCasterLight = NULL;
@@ -508,8 +508,8 @@ void ShadowStrategyX52::PrepareLight()
 	//	{
 	//		Renderable* pRenderable = *it;
 
-	//		// ¹âÔ´ÓëÎïÌåµÄÌÞ³ý²âÊÔ,ÓÐÌÞ³ýÆ½ÃæºÍ¹âÔ´×ÔÉíÌÞ³ýÁ½ÖÖ·½·¨£¬¶¼Òª½øÐÐ²âÊÔ
-	//		// Ä¿Ç°·½Ïò¹âÊµÏÖÁËÌÞ³ýÆ½Ãæ£¬¾Û¹âµÆÊµÏÖÁË×ÔÉíµÄÌÞ³ýËã·¨
+	//		// ï¿½ï¿½Ô´ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Þ³ï¿½ï¿½ï¿½ï¿½ï¿½,ï¿½ï¿½ï¿½Þ³ï¿½Æ½ï¿½ï¿½Í¹ï¿½Ô´ï¿½ï¿½ï¿½ï¿½ï¿½Þ³ï¿½ï¿½ï¿½ï¿½Ö·ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Òªï¿½ï¿½ï¿½Ð²ï¿½ï¿½ï¿½
+	//		// Ä¿Ç°ï¿½ï¿½ï¿½ï¿½ï¿½Êµï¿½ï¿½ï¿½ï¿½ï¿½Þ³ï¿½Æ½ï¿½æ£¬ï¿½Û¹ï¿½ï¿½Êµï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Þ³ï¿½ï¿½ã·¨
 	//		if (pLight->TestAABB(pRenderable->GetWorldAABB()) != IT_Outside)
 	//		{
 	//			if (m_PrincipalLight[nCasterIndex] == NULL ||
@@ -526,10 +526,10 @@ void ShadowStrategyX52::PrepareLight()
 
 
 /////////////////////////////////////////////////////////////////////////////
-// ·½Ïò¹âÒõÓ°ÊµÏÖ
+// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó°Êµï¿½ï¿½
 
 
-// ¼ÆËãfrustumµÄÒ»¸öslice£¬·µ»Ø°Ë¸ö¶¥µã¼°Æäaabb
+// ï¿½ï¿½ï¿½ï¿½frustumï¿½ï¿½Ò»ï¿½ï¿½sliceï¿½ï¿½ï¿½ï¿½ï¿½Ø°Ë¸ï¿½ï¿½ï¿½ï¿½ã¼°ï¿½ï¿½aabb
 static void CalculateSplitFrustum(/*out*/ H3DVec3* pPos, /*out*/ AABB& aabb, float fNear, float fFar, Camera* pCamera)
 {
 	//float fNear = m_SplitPosition[nSplite];
@@ -611,7 +611,7 @@ static void CalcLightSpaceViewPort(H3DVec3& projMin, H3DVec3& projMax, const H3D
 			projMax.y = proj;
 	}
 
-	// ½«Í¶Ó°¿Õ¼ä±äÎªÕý·½ÐÎ
+	// ï¿½ï¿½Í¶Ó°ï¿½Õ¼ï¿½ï¿½Îªï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 	H3DVec3 projSize = projMax - projMin;
 	float projViewSize = 0.f;
 	if (projSize.x > projSize.y)
@@ -657,7 +657,7 @@ static void CalcCullingPlanes(Plane* pPlanes, const H3DVec3& projMin, const H3DV
 	plane.m_fDistance = -projMin.y;
 	pPlanes[1] = plane;
 
-	// ¹¹ÔìËÄ¸ö²Ã¼ôÆ½Ãæ
+	// ï¿½ï¿½ï¿½ï¿½ï¿½Ä¸ï¿½ï¿½Ã¼ï¿½Æ½ï¿½ï¿½
 	plane.m_Normal = lispRight;
 	plane.m_fDistance = -projMin.x;
 	pPlanes[2] = plane;
@@ -735,11 +735,11 @@ static void CalcShadowViewProjMatrix(H3DMat4& out, const H3DVec3& projMin, const
 static void CalcLightSpaceCoord(const H3DVec3& lightDir, const H3DVec3& lookDir, Camera* pCam,
 								H3DVec3& lightRight, H3DVec3& lightUp)
 {
-	// to do: ¹âÏßÓëÊÓÏß·½Ïò¼¸ºõÒ»ÖÂÊ±
+	// to do: ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ß·ï¿½ï¿½ò¼¸ºï¿½Ò»ï¿½ï¿½Ê±
 	lightRight = lookDir.Cross(lightDir);
 	if (lightRight.LengthSqr() < 0.01f)
 	{
-		// ¹âÏßÓëÊÓÏß·½Ïò¼¸ºõÏà·´Ê±
+		// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ß·ï¿½ï¿½ò¼¸ºï¿½ï¿½à·´Ê±
 		lightRight = pCam->GetRight();
 	}
 
@@ -804,7 +804,7 @@ static AABB CullCasters(const AABB& cullingAABB, const H3DVector<Renderable*>& c
 
 int ShadowStrategyX52::RenderLightImplDirectional(int nBeginAtlas, PrePassLightDirectional* pLight)
 {
-	// Èç¹ûatlas²»¹»ÓÃÁË£¬Ìø¹ý¸Ã¹âÔ´µÄÒõÓ°¼ÆËã
+	// ï¿½ï¿½ï¿½atlasï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ë£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ã¹ï¿½Ô´ï¿½ï¿½ï¿½ï¿½Ó°ï¿½ï¿½ï¿½ï¿½
 	if (nBeginAtlas + m_ShadowParameter.nNumPass > m_ShadowParameter.nNumPass)
 	{
 		return 0;
@@ -868,7 +868,7 @@ int ShadowStrategyX52::RenderLightImplDirectional(int nBeginAtlas, PrePassLightD
 	pRenderDevice->SetSlopScaleDepthBias(m_ShadowParameter.fSlopDepthBias);
 	pRenderDevice->SetColorMask(false, false, false, false);
 
-	//¼¤»î2¸öRT
+	//ï¿½ï¿½ï¿½ï¿½2ï¿½ï¿½RT
 	
 	GetShadowMap()->Activate(0);
 	GetShadowDepthBuffer()->Activate(0);
@@ -904,7 +904,7 @@ int ShadowStrategyX52::RenderLightImplDirectional(int nBeginAtlas, PrePassLightD
 		H3DMat4 matLightVP;
 		CalcShadowViewProjMatrix(matLightVP, projMin, projMax, vLightDir, vLightUp);
 
-		// ÉèÖÃÒõÓ°Í¶Ó°¾ØÕó
+		// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó°Í¶Ó°ï¿½ï¿½ï¿½ï¿½
 		GlobalShaderConst* pManager = SingletonManager::GetSingleton().m_RenderingContex.GetGlobalShaderConstManager();
 		pManager->SetMatrixTranspose("ShadowmapViewProjMatrix", matLightVP);
 
@@ -929,8 +929,8 @@ int ShadowStrategyX52::RenderLightImplDirectional(int nBeginAtlas, PrePassLightD
 
 
 
-	// Èç¹ûÕû¸öÒõÓ°¹ÜÏßÖ»ÓÐÒ»¸ö·½Ïò¹â£¬ÔÚÕâÀï¾ÍÓ¦ÓÃÍ¶Ó°¾ØÕó,²»ÓÃµÈµ½shding¹ÜÏßÔÚÉè
-	// ÓÃÓÚÈüÂíµÄÏîÄ¿
+	// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó°ï¿½ï¿½ï¿½ï¿½Ö»ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½â£¬ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó¦ï¿½ï¿½Í¶Ó°ï¿½ï¿½ï¿½ï¿½,ï¿½ï¿½ï¿½ÃµÈµï¿½shdingï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+	// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ä¿
 	if (m_Lights.size() == 1)
 	{
 		pLight->ApplyShadow();
@@ -963,7 +963,7 @@ void ShadowStrategyX52::CollectSceneShadow(PrePassLight* pLight, const H3DMat4* 
 
 	m_pScreenSpaceShadowRT->Deactivate();
 
-	/// ÊÍ·ÅÒõÓ°Éî¶ÈÍ¼
+	/// ï¿½Í·ï¿½ï¿½ï¿½Ó°ï¿½ï¿½ï¿½Í¼
 	pManager->ResetTexture("ShadowMapTexture");	
 	ReturnRenderTarget();
 }
@@ -1082,10 +1082,10 @@ void ShadowStrategyX52::RenderCharacterShadow()
 		H3DMat4 mat;
 		CalcShadowProjMatrix(mat, aabb.GetCorners(), 8, vLightDir);
 		GlobalShaderConst* pManager = SingletonManager::GetSingleton().m_RenderingContex.GetGlobalShaderConstManager();
-		// ÉèÖÃÒõÓ°Í¶Ó°¾ØÕó
+		// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó°Í¶Ó°ï¿½ï¿½ï¿½ï¿½
 		pManager->SetMatrix("ShadowmapViewProjMatrix", mat);
 
-		// äÖÈ¾shadow map
+		// ï¿½ï¿½È¾shadow map
 		H3DVector<Renderable*>* pAllRenderables = (*itChar)->GetAllRenderable();
 		for (H3DVector<Renderable*>::iterator it = pAllRenderables->begin(); it != pAllRenderables->end(); ++it)
 		{
@@ -1095,7 +1095,7 @@ void ShadowStrategyX52::RenderCharacterShadow()
 		RenderTarget*  ShadowMapColor= GetShadowMap();
 		RenderTarget*  ShadowMapdepth= GetShadowDepthBuffer();
 
-		//¼¤»î2¸öRT
+		//ï¿½ï¿½ï¿½ï¿½2ï¿½ï¿½RT
 		ShadowMapColor->Activate(0);
 		ShadowMapdepth->Activate(0);
 
@@ -1107,7 +1107,7 @@ void ShadowStrategyX52::RenderCharacterShadow()
 		RenderRenderable();
 
 		H3DMat4 unProjMat = CalcTexProjMatrix(mat, 0);
-		// ÔÚshaderÀïÔÝÊ±¸´ÓÃÕâ¸ö¾ØÕó
+		// ï¿½ï¿½shaderï¿½ï¿½ï¿½ï¿½Ê±ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 		pManager->SetMatrix("ShadowmapViewProjMatrix", unProjMat);
 
 		ShadowMapColor->Deactivate();
@@ -1132,7 +1132,7 @@ void ShadowStrategyX52::CollectCharacterShadow(PrePassLight* pLight, const H3DMa
 	SceneManager::GetSingleton().GetRenderSystem()->Clear(CF_Stencil);
 
 	{
-		// äÖÈ¾ÃÉ°æ
+		// ï¿½ï¿½È¾ï¿½É°ï¿½
 		pDevice->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
 		Renderable* pRenderable = m_pEntityShadowMask->GetSubEntityByIndex(0);
 		RenderDevice* pRenderDevice = SceneManager::GetSingleton().GetRenderSystem()->GetRenderDevice();
@@ -1170,7 +1170,7 @@ void ShadowStrategyX52::CollectCharacterShadow(PrePassLight* pLight, const H3DMa
 
 	{
 		pDevice->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_MIN);
-		// Ê¹ÓÃÃÉ°æ,¿Ù³ö½ÇÉ«ÒõÓ°
+		// Ê¹ï¿½ï¿½ï¿½É°ï¿½,ï¿½Ù³ï¿½ï¿½ï¿½É«ï¿½ï¿½Ó°
 		Renderable* pRenderable = m_pEntityCharacterCollecter->GetSubEntityByIndex(0);
 
 		RenderWindow *pWindow = SceneManager::GetSingleton().GetRenderSystem()->GetCurrentRenderWindow(SceneManager::GetSingleton().GetPostProcessManager()->GetRenderWindowId());
@@ -1280,15 +1280,15 @@ void ShadowStrategyX52::SetupViewPort(int nAtlas)
 	SceneManager::GetSingleton().GetRenderSystem()->SetViewPort(vp);
 }
 
-///·ÅÖÃRenderable
+///ï¿½ï¿½ï¿½ï¿½Renderable
 void ShadowStrategyX52::ActiveRenderableToPass(Renderable* pRenderable)
 {
-	//»ñµÃframe id
+	//ï¿½ï¿½ï¿½frame id
 	unsigned long lastframeID=SceneManager::GetSingleton().GetLastFrameCount();
 	MaterialLayer* pLayer=pRenderable->GetMaterialLayer();
 	H3DMaterial* pMat=pLayer->GetNewMaterial();
 
-	Entity* pEntity=((SubEntity*)(pRenderable))->GetParent(); //ÌØÐ§Õ¦°ì?
+	Entity* pEntity=((SubEntity*)(pRenderable))->GetParent(); //ï¿½ï¿½Ð§Õ¦ï¿½ï¿½?
 
 	if (!IsCached(pRenderable))
 	{
@@ -1304,20 +1304,20 @@ void ShadowStrategyX52::ActiveRenderableToPass(Renderable* pRenderable)
 
 		FxHelpInfo* pHelpInfo=&(op.m_macros);
 
-		///// !!! ´ËMacroÖ»¸úcastshadow¡¢lppPrepass¹ÜÏßÏà¹Ø...ÒªÃ´Ð´ÔÚGetMacrosÖÐ£¬ÔÝÌØ»¯ÓÚ´Ë
+		///// !!! ï¿½ï¿½MacroÖ»ï¿½ï¿½castshadowï¿½ï¿½lppPrepassï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½...ÒªÃ´Ð´ï¿½ï¿½GetMacrosï¿½Ð£ï¿½ï¿½ï¿½ï¿½Ø»ï¿½ï¿½Ú´ï¿½
 		//bool bHasAlphaTest = pMat->HasAlphaTest(CS_CACHE);
 		//if (bHasAlphaTest)
 		//{
 		//	H3DShaderMacro* pATestMacro=SingletonManager::GetSingleton().m_H3DShaderMacroManager.GetMacro(RCATEST);
 		//	pHelpInfo->m_fx_marcos.push_back(pATestMacro);
 		//}
-		pMat->GetMacros(CastShadow_Shader,pRenderable,pHelpInfo);//»ñÈ¡Ä£°åÖÐ¶¨ÒåµÄºê£¬²»°üÀ¨äÖÈ¾»·¾³
+		pMat->GetMacros(CastShadow_Shader,pRenderable,pHelpInfo);//ï¿½ï¿½È¡Ä£ï¿½ï¿½ï¿½Ð¶ï¿½ï¿½ï¿½Äºê£¬ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½È¾ï¿½ï¿½ï¿½ï¿½
 		SingletonManager::GetSingleton().m_H3DShaderMacroManager.GetDefautMacro(ST_CASTSHADOW,CastShadow_Shader,&(op.m_macros.m_fx_enumMacros));
 		pShaderGen->GenerateH3DShader(op);
 		//GetLppShaderGen()->GenerateSingleShader(Lpp_PreLight_Shader,ST_LPP,SHG_NOSKL_NOBUMP, pRenderable, pMat);
 		//m_ShaderGen.GenerateSingleShader(CastShadow_Shader,ST_CASTSHADOW,SHG_NOSKL_NOBUMP,pRenderable,pMat,false);
 
-		//°´Ãû×Ö·Åµ½ÏàÓ¦µÄFxGroupÖÐ
+		//ï¿½ï¿½ï¿½ï¿½ï¿½Ö·Åµï¿½ï¿½ï¿½Ó¦ï¿½ï¿½FxGroupï¿½ï¿½
 		AssignFxGroup(pRenderable,pMat);
 	}
 }
@@ -1336,7 +1336,7 @@ void ShadowStrategyX52::RenderRenderable()
 
 void ShadowStrategyX52::AssignFxGroup(Renderable* pRenderable,H3DMaterial* pMat)
 {
-	//È¡³öfxµÄÃû×Ö
+	//È¡ï¿½ï¿½fxï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 	H3DShader* pShader=pMat->GetLastFrameShader(CS_CACHE);
 	H3DString& fxname=pShader->GetFxFileName();
 	FxGroup* pFxGroup=GetFxGroup(fxname);
@@ -1370,12 +1370,12 @@ bool ShadowStrategyX52::IsCached(Renderable* pSubEntity)
 	H3DMaterial* pMat=pLayer->GetNewMaterial();
 	SHADER_CACHE_RESULT _state=pLayer->GetNewMaterial()->GetReCreateState(CS_CACHE);
 
-	//ÅÐ¶Ï×ÔÉíÊÇ·ñ±»¸Ä±ä
+	//ï¿½Ð¶ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ç·ñ±»¸Ä±ï¿½
 	bool RCS=(_state==SCR_RECREATE_ALL); 
 
 	if (!RCS)
 	{
-		//ÅÐ¶ÏÊÇ·ñÒÑ¾­ÓÐCacheµÄ RenderOp
+		//ï¿½Ð¶ï¿½ï¿½Ç·ï¿½ï¿½Ñ¾ï¿½ï¿½ï¿½Cacheï¿½ï¿½ RenderOp
 
 		NewRenderOperation* op=pMat->GetCacheOp(CS_CACHE);
 
@@ -1394,7 +1394,7 @@ bool ShadowStrategyX52::IsCached(Renderable* pSubEntity)
 	return false;
 }
 
-///²éÕÒcacheµÄrender op,Èç¹û³É¹¦ Ö±½ÓÊ¹ÓÃcacheµÄop
+///ï¿½ï¿½ï¿½ï¿½cacheï¿½ï¿½render op,ï¿½ï¿½ï¿½ï¿½É¹ï¿½ Ö±ï¿½ï¿½Ê¹ï¿½ï¿½cacheï¿½ï¿½op
 bool ShadowStrategyX52::ActiveCacheOp(H3DString& fxPath,H3DString& matName,MAT_ID id,NewRenderOperation* op,FxGroup* pFxGroup,MaterialBallGroup* pMatBallGroup)
 {
 	if(pFxGroup && pMatBallGroup)
@@ -1414,7 +1414,7 @@ bool ShadowStrategyX52::ActiveCacheOp(H3DString& fxPath,H3DString& matName,MAT_I
 
 int ShadowStrategyX52::RenderLightImplSpot(int nBeginAtlas, PrePassLightSpot* pLight)
 {
-	// Èç¹ûatlas²»¹»ÓÃÁË£¬Ìø¹ý¸Ã¹âÔ´µÄÒõÓ°¼ÆËã
+	// ï¿½ï¿½ï¿½atlasï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ë£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ã¹ï¿½Ô´ï¿½ï¿½ï¿½ï¿½Ó°ï¿½ï¿½ï¿½ï¿½
 	if (nBeginAtlas + 1 > m_ShadowParameter.nNumPass)
 	{
 		return 0;
@@ -1427,7 +1427,7 @@ int ShadowStrategyX52::RenderLightImplSpot(int nBeginAtlas, PrePassLightSpot* pL
 	float innerAngle = 0.0f, outterAngle = 0.0f;
 	pLight->GetAngle(innerAngle, outterAngle);
 
-	// ÓÉ¹âÔ´µÄÄ¬ÈÏ³¯Ïò¹¹Ôì¹âÔ´µÄ±¾µØ×ø±êÏµ
+	// ï¿½É¹ï¿½Ô´ï¿½ï¿½Ä¬ï¿½Ï³ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ô´ï¿½Ä±ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ïµ
 	H3DVec3 x = qRot * vec3_unitX;
 	H3DVec3 y = qRot * vec3_unitZ;
 	H3DVec3 z = qRot * SceneNode::m_sInitDirection;
@@ -1454,19 +1454,19 @@ int ShadowStrategyX52::RenderLightImplSpot(int nBeginAtlas, PrePassLightSpot* pL
 	H3DMat4 matViewProj = matView * matProj;
 
 	GlobalShaderConst* pManager = SingletonManager::GetSingleton().m_RenderingContex.GetGlobalShaderConstManager();
-	// ÉèÖÃÒõÓ°Í¶Ó°¾ØÕó
+	// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó°Í¶Ó°ï¿½ï¿½ï¿½ï¿½
 	pManager->SetMatrix("ShadowmapViewProjMatrix", matViewProj);
 
 	SetupViewPort(nBeginAtlas);
 
-	// ¾Û¹âµÆ²»Ê¹ÓÃÌÞ³ýÆ½Ãæ£¬Ö±½ÓÊ¹ÓÃ×Ô¼ºµÄÌÞ³ýËã·¨
+	// ï¿½Û¹ï¿½Æ²ï¿½Ê¹ï¿½ï¿½ï¿½Þ³ï¿½Æ½ï¿½æ£¬Ö±ï¿½ï¿½Ê¹ï¿½ï¿½ï¿½Ô¼ï¿½ï¿½ï¿½ï¿½Þ³ï¿½ï¿½ã·¨
 	H3DVector<Plane> dummyCullingPlanes;
 
 	// render shadow map atlas
 	RenderOneAtlas(pLight, dummyCullingPlanes);
 
-	// ¼ÆËãÌùÍ¼¿Õ¼äÍ¶Ó°¾ØÕó
-	// ÎªÁË½â¾ö×ÔÒõÓ°µÄÎÊÌâ£¬½«Ô¶½ØÃæÒÆ½üÒ»Ð©£¬ÖØÐÂ¼ÆËãÍ¶Ó°¾ØÕó
+	// ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Í¼ï¿½Õ¼ï¿½Í¶Ó°ï¿½ï¿½ï¿½ï¿½
+	// Îªï¿½Ë½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó°ï¿½ï¿½ï¿½ï¿½ï¿½â£¬ï¿½ï¿½Ô¶ï¿½ï¿½ï¿½ï¿½ï¿½Æ½ï¿½Ò»Ð©ï¿½ï¿½ï¿½ï¿½ï¿½Â¼ï¿½ï¿½ï¿½Í¶Ó°ï¿½ï¿½ï¿½ï¿½
 	//matProj[3][2] = matProj[3][2] - 0.008f;
 
 	/*zf *= 1.6f;

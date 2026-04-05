@@ -1,22 +1,22 @@
 ﻿// GaEngine10.cpp : 定义应用程序的入口点。
 //
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include <tchar.h>
-#include "Application.h"
-#include "Camera.h"
-#include "Renderer.h"
-#include "DeviceWindow.h"
-#include "Controller.h"
-#include "CmdSystem.h"
-#include "FileSystem.h"
-#include "SimpleRendering.h"
-#include "Mesh.h"
-#include "Transform.h"
-#include "CGeometry.h"
-#include "Renderer.h"
-#include "HelperDraw.h"
-#include "Gui.h"
-#include "Platform.h"
+#include "Core/Application.h"
+#include "Scene/Camera.h"
+#include "Render/Renderer.h"
+#include "Render/DeviceWindow.h"
+#include "Scene/Controller.h"
+#include "Core/CmdSystem.h"
+#include "Resource/FileSystem.h"
+#include "Render/SimpleRendering.h"
+#include "Scene/Mesh.h"
+#include "Scene/Transform.h"
+#include "Scene/CGeometry.h"
+#include "Render/Renderer.h"
+#include "Render/HelperDraw.h"
+#include "Render/Gui.h"
+#include "System/Platform.h"
 
 
 using namespace Aurora;

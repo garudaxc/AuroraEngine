@@ -1,7 +1,7 @@
-﻿#include "stdHeader.h"
-#include "Controller.h"
-#include "DeviceWindow.h"
-#include "Console.h"
+﻿#include "Core/stdheader.h"
+#include "Scene/Controller.h"
+#include "Render/DeviceWindow.h"
+#include "Core/Console.h"
 
 namespace Aurora
 {

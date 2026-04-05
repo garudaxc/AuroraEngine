@@ -1,10 +1,10 @@
-﻿#include "stdHeader.h"
-#include "Texture.h"
-#include "Renderer.h"
-#include "Console.h"
-#include "Config.h"
-#include "Util.h"
-#include "FileSystem.h"
+﻿#include "Core/stdheader.h"
+#include "Resource/Texture.h"
+#include "Render/Renderer.h"
+#include "Core/Console.h"
+#include "Core/Config.h"
+#include "System/Util.h"
+#include "Resource/FileSystem.h"
 
 namespace Aurora
 {

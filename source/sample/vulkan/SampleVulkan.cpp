@@ -1,24 +1,24 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include <tchar.h>
 #include <shellapi.h>
 #include <time.h>
 #include <sstream>
-#include "Application.h"
-#include "Camera.h"
-#include "Renderer.h"
-#include "Util.h"
-#include "DeviceWindow.h"
-#include "Controller.h"
-#include "Platform.h"
-#include "CmdSystem.h"
-#include "FileSystem.h"
-#include "SimpleRendering.h"
-#include "Mesh.h"
-#include "Transform.h"
-#include "CGeometry.h"
-#include "Renderer.h"
-#include "HelperDraw.h"
-#include "Gui.h"
+#include "Core/Application.h"
+#include "Scene/Camera.h"
+#include "Render/Renderer.h"
+#include "System/Util.h"
+#include "Render/DeviceWindow.h"
+#include "Scene/Controller.h"
+#include "System/Platform.h"
+#include "Core/CmdSystem.h"
+#include "Resource/FileSystem.h"
+#include "Render/SimpleRendering.h"
+#include "Scene/Mesh.h"
+#include "Scene/Transform.h"
+#include "Scene/CGeometry.h"
+#include "Render/Renderer.h"
+#include "Render/HelperDraw.h"
+#include "Render/Gui.h"
 
 
 

@@ -1,21 +1,21 @@
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 
 #include <d3d10.h>
 #include <d3dx10.h>
 #include <DXGI.h>
 
-#include "Renderer.h"
-#include "Types.h"
+#include "Render/Renderer.h"
+#include "Core/Types.h"
 #include "Geometry.h"
-#include "Texture.h"
-#include "Console.h"
-#include "Engine.h"
-#include "Material.h"
-#include "Shader.h"
-#include "Log.h"
-#include "Shader.h"
-#include "Util.h"
-#include "MaterialInstance.h"
+#include "Resource/Texture.h"
+#include "Core/Console.h"
+#include "Core/Engine.h"
+#include "Resource/Material.h"
+#include "Shader/Shader.h"
+#include "Core/Log.h"
+#include "Shader/Shader.h"
+#include "System/Util.h"
+#include "Resource/MaterialInstance.h"
 
 #pragma comment (lib, "d3d10.lib") 
 #pragma comment (lib, "DXGI.lib") 

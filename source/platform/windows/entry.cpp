@@ -1,11 +1,11 @@
-#include "Application.h"
-#include "stdHeader.h"
-#include "Engine.h"
-#include "Timer.h"
-#include "Renderer.h"
+#include "Core/Application.h"
+#include "Core/stdheader.h"
+#include "Core/Engine.h"
+#include "Core/Timer.h"
+#include "Render/Renderer.h"
 #include "imgui.h"
-#include "Platform.h"
-#include "Log.h"
+#include "System/Platform.h"
+#include "Core/Log.h"
 
 IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 

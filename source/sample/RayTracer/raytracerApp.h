@@ -1,7 +1,7 @@
 #ifndef RAYTRACER_H
 #define RAYTRACER_H
 
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include <QtGui/QMainWindow>
 #include <QTimer>
 #include "qmainwindow.h"

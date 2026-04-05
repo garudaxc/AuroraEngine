@@ -1,7 +1,7 @@
 #pragma once
-#include "Renderer.h"
-#include "stdheader.h"
-#include "Util.h"
+#include "Render/Renderer.h"
+#include "Core/stdheader.h"
+#include "System/Util.h"
 
 
 namespace Aurora

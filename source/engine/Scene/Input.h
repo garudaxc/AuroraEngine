@@ -1,8 +1,8 @@
 #ifndef GAINPUT_H
 #define GAINPUT_H
 #include <windows.h>
-#include "Engine.h"
-#include "Types.h"
+#include "Core/Engine.h"
+#include "Core/Types.h"
 namespace Aurora
 {
 

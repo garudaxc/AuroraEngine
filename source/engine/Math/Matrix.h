@@ -7,7 +7,7 @@
 #include <memory.h>
 #pragma warning( disable : 4201 )
 
-#include <Quaternion.h>
+#include "Math/Quaternion.h"
 
 namespace Aurora
 {

@@ -1,7 +1,7 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 #include "vulkan/vulkan.hpp"
 #include "vulkan/vulkan_win32.h"
-#include "VulkanUtil.h"
+#include "vulkan/VulkanUtil.h"
 
 namespace Aurora
 {

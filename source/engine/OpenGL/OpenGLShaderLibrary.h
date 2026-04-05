@@ -1,7 +1,7 @@
 #pragma once
 
-#include "Renderer.h"
-#include "Types.h"
+#include "Render/Renderer.h"
+#include "Core/Types.h"
 
 namespace Aurora
 {

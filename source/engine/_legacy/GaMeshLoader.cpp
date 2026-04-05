@@ -1,5 +1,5 @@
-#include "stdHeader.h"
-#include "GaMeshLoader.h"
+#include "Core/stdheader.h"
+#include "Resource/GaMeshLoader.h"
 #include <fstream>
 #include <boost/format.hpp>
 #include "GaUtil.h"

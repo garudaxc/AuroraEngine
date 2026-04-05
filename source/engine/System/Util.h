@@ -1,7 +1,7 @@
 #ifndef GAUTIL_H
 #define GAUTIL_H
-#include "stdheader.h"
-#include "Types.h"
+#include "Core/stdheader.h"
+#include "Core/Types.h"
 
 namespace Aurora
 {

@@ -1,8 +1,8 @@
-#include "stdheader.h"
+#include "Core/stdheader.h"
 
 #if !defined(USE_DX11)
 
-#include "Gui.h"
+#include "Render/Gui.h"
 
 namespace Aurora
 {

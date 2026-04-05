@@ -1,4 +1,4 @@
-#include "stdHeader.h"
+#include "Core/stdheader.h"
 #include "GaRendererDX9.h"
 #include "GaConsole.h"
 #include "GaEngine.h"
@@ -1561,10 +1561,10 @@ void HALSetScissorTest(bool enable, int left, int top, int right, int bottom)
 //
 //
 //
-//// Ö»¶¯Ì¬´´½¨£¬´Ó²»ÊÍ·Å£¨ÄÚ´æ£©£¬³ÌÐò½áÊøÊ±ÓÉÏµÍ³×Ô¶¯»ØÊÕÄÚ´æ
+//// Ö»ï¿½ï¿½Ì¬ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó²ï¿½ï¿½Í·Å£ï¿½ï¿½Ú´æ£©ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê±ï¿½ï¿½ÏµÍ³ï¿½Ô¶ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ú´ï¿½
 //vector<DepthStencilStateOjbect*> DepthStencilStatePool;
 //
-//// Èç¹ûÕÒ²»µ½Æ¥Åä£¬·µ»¹NULL
+//// ï¿½ï¿½ï¿½ï¿½Ò²ï¿½ï¿½ï¿½Æ¥ï¿½ä£¬ï¿½ï¿½ï¿½ï¿½NULL
 //static DepthStencilStateOjbect* FindDepthStencilStateInPool(const DepthStencilStateOjbect::Desc& desc)
 //{
 //	for (vector<DepthStencilStateOjbect*>::iterator it = DepthStencilStatePool.begin();
@@ -1631,7 +1631,7 @@ void HALSetScissorTest(bool enable, int left, int top, int right, int bottom)
 //
 //vector<RasterStateObject*>	RasterStateObjectPool;
 //
-//// Èç¹ûÕÒ²»µ½Æ¥Åä£¬·µ»¹NULL
+//// ï¿½ï¿½ï¿½ï¿½Ò²ï¿½ï¿½ï¿½Æ¥ï¿½ä£¬ï¿½ï¿½ï¿½ï¿½NULL
 //static RasterStateObject* FindRasterStateObjectInPool(const RasterStateObject::Desc& desc)
 //{
 //	for (vector<RasterStateObject*>::iterator it = RasterStateObjectPool.begin();

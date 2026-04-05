@@ -1,7 +1,7 @@
 #include "H3DSTLHeader.h"
-#include "DebugConsole.h"
+#include "Core/DebugConsole.h"
 #include "Globals.h"
-#include "CommandSystem.h"
+#include "Core/CommandSystem.h"
 
 namespace H3D
 {
@@ -93,7 +93,7 @@ static LONG WINAPI ConWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 			} 
 			else if ( wParam == QUIT_ID ) 
 			{
-				// Òþ²Øconsole´°¿Ú
+				// ï¿½ï¿½ï¿½ï¿½consoleï¿½ï¿½ï¿½ï¿½
 				Sys_ShowConsole(0);
 			} 
 			else if ( wParam == CLEAR_ID ) 
@@ -102,8 +102,8 @@ static LONG WINAPI ConWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 				SendMessage( s_wcd.hwndBuffer, EM_REPLACESEL, FALSE, ( LPARAM ) "" );
 				UpdateWindow( s_wcd.hwndBuffer );
 			}
-			// .net»·¾³ÖÐ£¬Ó¦ÔÚedit¿Ø¼þÖÐÊÕµ½µÄ»Ø³µ¼üÏûÏ¢»á±»×ª»»³ÉidÎª1µÄcommandÏûÏ¢
-			// Òò´ËÐèÒªÔÚÕâÀïÏìÓ¦Ò»ÏÂ£¬´¦ÀíÃüÁîÊäÈë
+			// .netï¿½ï¿½ï¿½ï¿½ï¿½Ð£ï¿½Ó¦ï¿½ï¿½editï¿½Ø¼ï¿½ï¿½ï¿½ï¿½Õµï¿½ï¿½Ä»Ø³ï¿½ï¿½ï¿½ï¿½ï¿½Ï¢ï¿½á±»×ªï¿½ï¿½ï¿½ï¿½idÎª1ï¿½ï¿½commandï¿½ï¿½Ï¢
+			// ï¿½ï¿½ï¿½ï¿½ï¿½Òªï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó¦Ò»ï¿½Â£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 			else if (wParam == ENTERKEY_ID)
 			{
 				OnExcute();
@@ -391,7 +391,7 @@ void Win_SetErrorText( const char *buf ) {
 			s_wcd.hWnd, 
 			( HMENU ) OPENLOG_ID,	// child window ID
 			s_wcd.hInstance, NULL );
-		SendMessage( s_wcd.hwndButtonCopy, WM_SETTEXT, 0, ( LPARAM ) "´ò¿ªÈÕÖ¾ÎÄ¼þ" );
+		SendMessage( s_wcd.hwndButtonCopy, WM_SETTEXT, 0, ( LPARAM ) "ï¿½ï¿½ï¿½ï¿½Ö¾ï¿½Ä¼ï¿½" );
 
 
 		s_wcd.hwndButtonQuit = CreateWindow( "button", NULL, BS_PUSHBUTTON | WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON,
@@ -399,7 +399,7 @@ void Win_SetErrorText( const char *buf ) {
 			s_wcd.hWnd, 
 			( HMENU ) QUIT_ID,	// child window ID
 			s_wcd.hInstance, NULL );
-		SendMessage( s_wcd.hwndButtonQuit, WM_SETTEXT, 0, ( LPARAM ) "¹Ø±Õ" );
+		SendMessage( s_wcd.hwndButtonQuit, WM_SETTEXT, 0, ( LPARAM ) "ï¿½Ø±ï¿½" );
 
 
 		//

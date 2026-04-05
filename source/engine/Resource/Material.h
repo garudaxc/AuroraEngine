@@ -1,5 +1,5 @@
 #pragma once
-#include "ResourceManager.h"
+#include "Resource/ResourceManager.h"
 #include <d3d10.h>
 namespace Aurora
 {

@@ -2,8 +2,8 @@
 Module:  VMQuery.cpp  
 Notices: Copyright (c) 2000 Jeffrey Richter  
 ******************************************************************************/   
-#include "VMQuery.h" 
-#include "umconverter.h"
+#include "System/vmquery.h" 
+#include "System/umconverter.h"
 #include <iostream>
 #include <fstream>
 //#include <client_utilities/um_converter.h>   

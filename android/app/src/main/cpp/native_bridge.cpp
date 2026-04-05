@@ -7,16 +7,16 @@
 #include <jni.h>
 #include <cstddef>
 
-#include "Config.h"
-#include "GltfMeshLoader.h"
-#include "Log.h"
+#include "Core/Config.h"
+#include "Resource/GltfMeshLoader.h"
+#include "Core/Log.h"
 
 #if defined(__ANDROID__)
 #include <android/asset_manager_jni.h>
 #endif
 #include "OpenGLContextEGL.h"
-#include "Platform.h"
-#include "Renderer.h"
+#include "System/Platform.h"
+#include "Render/Renderer.h"
 
 #define LOG_TAG "GaEngineNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)

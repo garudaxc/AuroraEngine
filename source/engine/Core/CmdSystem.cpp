@@ -1,5 +1,5 @@
-#include "stdheader.h"
-#include "CmdSystem.h"
+#include "Core/stdheader.h"
+#include "Core/CmdSystem.h"
 
 namespace Aurora
 {

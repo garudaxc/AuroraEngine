@@ -34,7 +34,7 @@
 #include <windows.h>
 #endif
 
-#include "glad.h"
+#include "OpenGL/glad.h"
 
 #ifndef __glad_wglext_h_
 

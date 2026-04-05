@@ -1,10 +1,10 @@
-#include "CGeometry.h"
+#include "Scene/CGeometry.h"
 #include "GPUShaderObjectGLES.h"
-#include "Renderer.h"
-#include "Log.h"
+#include "Render/Renderer.h"
+#include "Core/Log.h"
 #include "OpenGLContextEGL.h"
 #include "OpenGL/OpenGLShaderLibrary.h"
-#include "Shader.h"
+#include "Shader/Shader.h"
 
 #include <cassert>
 #include <cstdint>

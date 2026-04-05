@@ -1,8 +1,8 @@
-#include "stdHeader.h"
-#include "CommandSystem.h"
+#include "Core/stdheader.h"
+#include "Core/CommandSystem.h"
 #include "FilePathStringHelper.h"
 #include "Globals.h"
-#include "GlobalVar.h"
+#include "Core/GlobalVar.h"
 namespace Aurora
 {
 	CommandInitializer* CommandInitializer::Link = NULL;
@@ -80,7 +80,7 @@ namespace Aurora
 
 
 		// init static command
-		AddCommand("ListCommand", cmdListCommand, "ÁÐ³öµ±Ç°ËùÓÐCommand");
+		AddCommand("ListCommand", cmdListCommand, "ï¿½Ð³ï¿½ï¿½ï¿½Ç°ï¿½ï¿½ï¿½ï¿½Command");
 	}
 
 	void CommandSystemImpl::Destroy()
@@ -126,7 +126,7 @@ namespace Aurora
 		{			
 			if (commandLines[i].size() >= 2 && commandLines[i][0] == '/' && commandLines[i][1] == '/')
 			{
-				// Ìø¹ý×¢ÊÍ
+				// ï¿½ï¿½ï¿½ï¿½×¢ï¿½ï¿½
 				continue;
 			}
 

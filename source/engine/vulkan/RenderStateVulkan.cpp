@@ -1,6 +1,6 @@
-#include "RenderState.h"
-#include "Log.h"
-#include "Renderer.h"
+#include "Render/RenderState.h"
+#include "Core/Log.h"
+#include "Render/Renderer.h"
 
 namespace Aurora
 {

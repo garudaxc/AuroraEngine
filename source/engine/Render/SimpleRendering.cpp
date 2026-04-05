@@ -1,13 +1,13 @@
-#include "stdheader.h"
-#include "SimpleRendering.h"
-#include "Renderer.h"
-#include "FileSystem.h"
-#include "Texture.h"
-#include "RenderState.h"
-#include "HelperDraw.h"
-#include "Shader.h"
-#include "Camera.h"
-#include "CGeometry.h"
+#include "Core/stdheader.h"
+#include "Render/SimpleRendering.h"
+#include "Render/Renderer.h"
+#include "Resource/FileSystem.h"
+#include "Resource/Texture.h"
+#include "Render/RenderState.h"
+#include "Render/HelperDraw.h"
+#include "Shader/Shader.h"
+#include "Scene/Camera.h"
+#include "Scene/CGeometry.h"
 
 namespace Aurora
 {

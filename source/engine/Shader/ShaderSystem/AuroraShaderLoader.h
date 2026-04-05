@@ -1,8 +1,8 @@
 #pragma once
 
-#include "AuroraShaderDiagnostics.h"
-#include "AuroraShaderDocument.h"
-#include "Renderer.h"
+#include "Shader/ShaderSystem/AuroraShaderDiagnostics.h"
+#include "Shader/ShaderSystem/AuroraShaderDocument.h"
+#include "Render/Renderer.h"
 
 namespace Aurora
 {

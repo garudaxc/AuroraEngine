@@ -1,13 +1,13 @@
-#include "stdheader.h"
-#include "CGeometry.h"
+#include "Core/stdheader.h"
+#include "Scene/CGeometry.h"
 #include <assert.h>
 #include <cstring>
-#include "MathFunction.h"
-#include "Util.h"
-#include "Renderer.h"
-#include "FileSystem.h"
-#include "GltfMeshLoader.h"
-#include "Log.h"
+#include "Math/MathFunction.h"
+#include "System/Util.h"
+#include "Render/Renderer.h"
+#include "Resource/FileSystem.h"
+#include "Resource/GltfMeshLoader.h"
+#include "Core/Log.h"
 namespace Aurora
 {
 

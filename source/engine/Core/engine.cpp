@@ -1,20 +1,20 @@
-#include "stdheader.h"
-#include "Engine.h"
-#include "Renderer.h"
-#include "Log.h"
-#include "Timer.h"
-#include "ResourceManager.h"
-#include "Input.h"
-#include "Engine.h"
-#include "Material.h"
-#include "MaterialInstance.h"
-#include "Texture.h"
-#include "Config.h"
-#include "dirent.h"
-#include "Mesh.h"
-#include "Gui.h"
-#include "Util.h"
-#include "Application.h"
+#include "Core/stdheader.h"
+#include "Core/Engine.h"
+#include "Render/Renderer.h"
+#include "Core/Log.h"
+#include "Core/Timer.h"
+#include "Resource/ResourceManager.h"
+#include "Scene/Input.h"
+#include "Core/Engine.h"
+#include "Resource/Material.h"
+#include "Resource/MaterialInstance.h"
+#include "Resource/Texture.h"
+#include "Core/Config.h"
+#include "System/dirent.h"
+#include "Scene/Mesh.h"
+#include "Render/Gui.h"
+#include "System/Util.h"
+#include "Core/Application.h"
 
 
 
@@ -68,7 +68,7 @@ namespace Aurora
 
 		if (!mRendererTypeFromCommandLine)
 		{
-			Application* app = Application::GetCurrentApplication();
+			Application* app = Aurora::Application::GetCurrentApplication();
 			if (app != nullptr)
 			{
 				mRendererType = app->GetPreferredRendererType();

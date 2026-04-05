@@ -1,5 +1,5 @@
-#include "stdheader.h"
-#include "Primitive.h"
+#include "Core/stdheader.h"
+#include "Scene/Primitive.h"
 
 namespace Aurora
 {

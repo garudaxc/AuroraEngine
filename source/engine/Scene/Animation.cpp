@@ -1,11 +1,11 @@
-#include "stdheader.h"
-#include "Animation.h"
+#include "Core/stdheader.h"
+#include "Scene/Animation.h"
 #include <algorithm>
-#include "Util.h"
-#include "MathFunction.h"
+#include "System/Util.h"
+#include "Math/MathFunction.h"
 
 //#include "MeshLoader.h"
-#include "Skeleton.h"
+#include "Scene/Skeleton.h"
 namespace Aurora
 {
 
