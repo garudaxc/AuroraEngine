@@ -117,6 +117,7 @@ bool CreateOpenGLDevice(CScreen* InScreen)
     InitializeOpenGLShaderCodeDatabase();
 
     GRenderDevice = &GLRenderDevice;
+    GActiveRendererType = RendererType::OpenGL;
 
     return true;
 }

@@ -56,6 +56,10 @@ public:
 
         while (std::getline(codeStream, line))
         {
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.pop_back();
+            }
             if (line.find(IncludeIndentifier) != String::npos)
             {
                 const String target = GetIncludeNameFromString(line);

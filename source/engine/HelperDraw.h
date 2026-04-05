@@ -26,8 +26,6 @@ namespace Aurora
 		Handle		VertexBuffer_	= -1;
 		Handle		IndexBuffer_	= -1;
 	};
-
-
-	extern CHelperDraw HelperDraw;
+	
 
 }

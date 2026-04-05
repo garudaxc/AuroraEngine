@@ -207,6 +207,8 @@ namespace Aurora
         virtual void BindRasterizerState(RenderStateObject* handle)     {}
     };
 
+    extern RendererType GActiveRendererType;
+
     extern IRenderDevice* GRenderDevice;
 
     #include "RenderStateBlendRaster.h"

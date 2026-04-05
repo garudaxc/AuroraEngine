@@ -21,6 +21,7 @@ add_library(gaengine_core STATIC
     ${GAENGINE_SOURCE_DIR}/engine/Shader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Config.cpp
     ${GAENGINE_SOURCE_DIR}/engine/CGeometry.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/GltfMeshLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Util.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Mesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/MathObject.cpp
@@ -38,6 +39,7 @@ target_compile_features(gaengine_core PUBLIC cxx_std_17)
 target_include_directories(gaengine_core PUBLIC
     ${GAENGINE_SOURCE_DIR}/engine
     ${GAENGINE_SOURCE_DIR}/ThirdParty
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/tinygltf
     ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml
     ${GAENGINE_SOURCE_DIR}/platform/android
 )

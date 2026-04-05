@@ -124,11 +124,11 @@ bool OpenGLTest::OnInitApp()
 
     GSimpleRendering.Initialize();
 
-    m_gunGeometry = GMeshManager.GetMesh("resource:Model/White_GrenadeLauncher.mesh");
+    m_gunGeometry = GMeshManager.GetMesh("resource:Model/test.gltf");
     if (m_gunGeometry == nullptr)
     {
         GLog->Warning(
-            "OpenGLTest: mesh \"resource:Model/White_GrenadeLauncher.mesh\" missing (see .model Mesh entry under res). "
+            "OpenGLTest: mesh \"resource:Model/test.gltf\" missing (place test.gltf and buffers under res/Model). "
             "Gun draw skipped until asset exists.");
     }
     else if (GRenderDevice != nullptr)
@@ -159,10 +159,12 @@ bool OpenGLTest::OnInitApp()
         }
 
         const String shaderDir = "../dev/data/shader/";
-        m_demoVs.InitBase(BaseShader::VERTEX_SHADER, shaderDir + "opengltest_triangle.vert");
-        m_demoPs.InitBase(BaseShader::PIXEL_SHADER, shaderDir + "opengltest_triangle.frag");
+        const bool demoVsOk =
+            m_demoVs.LoadShaderFromFile(BaseShader::VERTEX_SHADER, shaderDir + "opengltest_triangle.vert");
+        const bool demoPsOk =
+            m_demoPs.LoadShaderFromFile(BaseShader::PIXEL_SHADER, shaderDir + "opengltest_triangle.frag");
 
-        if (m_demoVs.mDeviceHandle != nullptr && m_demoPs.mDeviceHandle != nullptr)
+        if (demoVsOk && demoPsOk)
         {
             auto* vo = static_cast<Aurora::GPUShaderObjectOGL*>(m_demoVs.mDeviceHandle);
             auto* fo = static_cast<Aurora::GPUShaderObjectOGL*>(m_demoPs.mDeviceHandle);
@@ -175,7 +177,8 @@ bool OpenGLTest::OnInitApp()
         else
         {
             GLog->Warning(
-                "OpenGLTest: demo shader InitBase failed (working dir should be Binaries; need ../dev/data/shader/opengltest_triangle.*).");
+                "OpenGLTest: demo shader LoadShaderFromFile failed (working dir should be Binaries; need "
+                "../dev/data/shader/opengltest_triangle.*).");
         }
     }
 

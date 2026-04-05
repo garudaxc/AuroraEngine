@@ -6,6 +6,7 @@
 #include "Util.h"
 #include "Renderer.h"
 #include "FileSystem.h"
+#include "GltfMeshLoader.h"
 #include "Log.h"
 namespace Aurora
 {
@@ -1213,6 +1214,20 @@ namespace Aurora
 
         }
 
+        if (ext == "gltf" || ext == "glb")
+        {
+            std::string gltfErr;
+            CGeometry* loaded = LoadGltfMesh(pathName, &gltfErr);
+            if (loaded != nullptr)
+            {
+                delete pMesh;
+                return loaded;
+            }
+            if (GLog != nullptr)
+            {
+                GLog->Warning("MeshManager: glTF load failed for %s: %s", pathName.c_str(), gltfErr.c_str());
+            }
+        }
 
         return pMesh;
     }

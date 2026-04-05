@@ -1,5 +1,6 @@
 package com.gaengine.app;
 
+import android.content.res.AssetManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,9 +40,12 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private native void nativeDraw();
 
+    private native void nativeInitAssetManager(AssetManager am);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        nativeInitAssetManager(getAssets());
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
         FrameLayout root = new FrameLayout(this);

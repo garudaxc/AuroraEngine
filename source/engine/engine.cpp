@@ -26,6 +26,7 @@ namespace Aurora
 	static Engine* GEngine;
 	
 	IRenderDevice* GRenderDevice = nullptr;
+	RendererType GActiveRendererType = RendererType::OpenGL;
 
 	Engine* GetEngine()
 	{

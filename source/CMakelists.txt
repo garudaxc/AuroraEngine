@@ -36,6 +36,7 @@ include_directories(ThirdParty)
 include_directories(ThirdParty/TinyXml)
 include_directories(ThirdParty/dxTools)
 include_directories(ThirdParty/imgui)
+include_directories(ThirdParty/tinygltf)
 
 aux_source_directory(engine srcs)
 aux_source_directory(ThirdParty/TinyXml srcs)
@@ -45,7 +46,7 @@ aux_source_directory(ThirdParty/dxTools srcs)
 aux_source_directory(ThirdParty/imgui srcs)
 
 
-file(GLOB H_FILES "engine/*.h" "ThirdParty/TinyXml/*.h" "ThirdParty/zip/*.h" "ThirdParty/stb/*.h" "ThirdParty/dxTools/*.h" "ThirdParty/imgui/*.h")
+file(GLOB H_FILES "engine/*.h" "ThirdParty/TinyXml/*.h" "ThirdParty/zip/*.h" "ThirdParty/stb/*.h" "ThirdParty/dxTools/*.h" "ThirdParty/imgui/*.h" "ThirdParty/tinygltf/*.h")
 file(GLOB SHADER_FILES "../dev/data/shader/*.shader")
 
 
@@ -105,6 +106,7 @@ source_group_by_dir(SHADER_FILES)
 # set_target_properties(engine PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 
 add_library(engine STATIC ${srcs} ${H_FILES} ${SHADER_FILES} ${PLATFORM_H_FILES})
+target_compile_features(engine PUBLIC cxx_std_17)
 
 ######
 

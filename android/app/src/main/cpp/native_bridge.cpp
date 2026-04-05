@@ -8,7 +8,12 @@
 #include <cstddef>
 
 #include "Config.h"
+#include "GltfMeshLoader.h"
 #include "Log.h"
+
+#if defined(__ANDROID__)
+#include <android/asset_manager_jni.h>
+#endif
 #include "OpenGLContextEGL.h"
 #include "Platform.h"
 #include "Renderer.h"
@@ -100,6 +105,14 @@ bool initEgl(ANativeWindow* window)
 }
 
 }  // namespace
+
+extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeInitAssetManager(JNIEnv* env, jobject,
+                                                                                            jobject assetManager)
+{
+#if defined(__ANDROID__)
+    Aurora::SetGltfAndroidAssetManager(AAssetManager_fromJava(env, assetManager));
+#endif
+}
 
 extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeSurfaceCreated(JNIEnv* env, jobject,
                                                                                           jobject jsurface)

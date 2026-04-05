@@ -23,7 +23,7 @@ struct GLSLBuildOptions
 inline GLSLBuildOptions DefaultDesktopGLSLBuildOptions()
 {
     GLSLBuildOptions o;
-    o.versionLine = "#version 460\n";
+    o.versionLine = "#version 330 core\n";
     return o;
 }
 

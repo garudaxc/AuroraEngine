@@ -1,6 +1,7 @@
 #include "Application.h"
 #include "stdHeader.h"
 #include "Engine.h"
+#include "Timer.h"
 #include "Renderer.h"
 #include "imgui.h"
 #include "Platform.h"

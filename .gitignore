@@ -43,3 +43,4 @@ android/app/.cxx/
 *.vcxproj.user.filters
 *.vcxproj.user.filters
 source/build
+build_test

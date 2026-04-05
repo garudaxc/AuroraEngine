@@ -614,6 +614,7 @@ namespace Aurora
 		ImmediateContext->RSSetViewports(1, &vp);
 		
 		GRenderDevice = &GRendererDx11;
+		GActiveRendererType = RendererType::DirectX11;
 		return true;
 	}
 	

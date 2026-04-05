@@ -18,6 +18,77 @@ namespace Aurora
 namespace
 {
 
+#include "AndroidOpenGLTestErrorShader.inl"
+
+static void TryCompileUnityErrorShaderFromDevErrorshaderTxt()
+{
+    // 使用原始 GLSL 源码直接交给驱动编译，绕过 BuildGLSLShaderSource 注入的 #version 310 es，
+    // 以便与 dev/errorshader.txt（Unity 导出的 #version 300 es）一致。
+
+    const GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+    const char* vsrc = kErrorShaderFromUnityVert;
+    glShaderSource(vs, 1, &vsrc, nullptr);
+    glCompileShader(vs);
+    GLint ok = 0;
+    glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
+    if (ok != GL_TRUE)
+    {
+        if (GLog != nullptr)
+        {
+            GLog->Error("AndroidOpenGLTest: errorshader vertex compile failed: %s", GetGLShaderInfoLog(vs).c_str());
+        }
+        glDeleteShader(vs);
+        return;
+    }
+    if (GLog != nullptr)
+    {
+        GLog->Info("AndroidOpenGLTest: dev/errorshader.txt vertex shader compile OK on device");
+    }
+
+    const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+    const char* fsrc = kErrorShaderFromUnityFrag;
+    glShaderSource(fs, 1, &fsrc, nullptr);
+    glCompileShader(fs);
+    glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
+    if (ok != GL_TRUE)
+    {
+        if (GLog != nullptr)
+        {
+            GLog->Error("AndroidOpenGLTest: errorshader fragment compile failed: %s", GetGLShaderInfoLog(fs).c_str());
+        }
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        return;
+    }
+    if (GLog != nullptr)
+    {
+        GLog->Info("AndroidOpenGLTest: dev/errorshader.txt fragment shader compile OK on device");
+    }
+
+    const GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (ok != GL_TRUE)
+    {
+        if (GLog != nullptr)
+        {
+            GLog->Error("AndroidOpenGLTest: errorshader link failed: %s", GetGLProgramInfoLog(prog).c_str());
+        }
+    }
+    else if (GLog != nullptr)
+    {
+        GLog->Info("AndroidOpenGLTest new : dev/errorshader.txt VS+FS link OK on device");
+    }
+
+    glDetachShader(prog, vs);
+    glDetachShader(prog, fs);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    glDeleteProgram(prog);
+}
+
 static const char kOpenglTestTriangleVert[] = R"(
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
@@ -106,6 +177,8 @@ bool AndroidOpenGLTest_Init(CScreen* mainScreen)
         GLog->Error("AndroidOpenGLTest_Init: GRenderDevice is null");
         return false;
     }
+
+    TryCompileUnityErrorShaderFromDevErrorshaderTxt();
 
     g_demoTriangleGeom = CreateUnitTrianglePNTT();
     if (g_demoTriangleGeom == nullptr)

@@ -53,15 +53,18 @@ ViewUniforms SimpleRendering::MakeViewUniforms(const Camera& cam, const RectSize
     return v;
 }
 
+    
 void SimpleRendering::Initialize()
 {
     BaseShader glTestShader;
-    glTestShader.InitBase(BaseShader::VERTEX_SHADER, "../dev/data/shader/shader330.vert");
-
-    bool Result = ViewShaderParameter.CreateDeviceObject();
+    bool Result =
+        glTestShader.LoadShaderFromFile(BaseShader::VERTEX_SHADER, "../dev/data/shader/shader330.vert");
     assert(Result);
 
-    HelperDraw.Init();
+    Result = ViewShaderParameter.CreateDeviceObject();
+    assert(Result);
+
+    // HelperDraw.Init();
 
     modelvs_.Initialize();
     modelps_.Initialize();

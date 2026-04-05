@@ -1,4 +1,3 @@
-#include "glInclude.shader"
 
 uniform vec3 vLightDir = vec3(1, -1, 1);
 uniform vec3 vLightColor = vec3(1, 1, 1);

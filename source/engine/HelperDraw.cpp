@@ -15,7 +15,7 @@ namespace Aurora
 	void CDrawLineVertexShader::Initialize()
 	{
 		AddShaderParameterBuffer(CViewShaderParameterBuffer::Instance);
-		InitBase(BaseShader::VERTEX_SHADER, "..\\dev\\data\\shader\\Helper.shader");
+		LoadShaderFromFile(BaseShader::VERTEX_SHADER, "..\\dev\\data\\shader\\Helper.shader");
 	}
 
 
@@ -28,7 +28,7 @@ namespace Aurora
 
 	void CDrawLinePixelShader::Initialize()
 	{
-		InitBase(BaseShader::PIXEL_SHADER, "..\\dev\\data\\shader\\Helper.shader");
+		LoadShaderFromFile(BaseShader::PIXEL_SHADER, "..\\dev\\data\\shader\\Helper.shader");
 	}
 
 	CDrawLineVertexShader	DrawLineVertexShader;
@@ -152,7 +152,7 @@ namespace Aurora
 	}
 
 
-	CHelperDraw HelperDraw;
+	// CHelperDraw HelperDraw;
 
 
 	CHelperDraw::CHelperDraw()

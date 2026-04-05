@@ -382,6 +382,7 @@ bool CreateOpenGLESDevice(CScreen*)
 
     static GLRenderDeviceGLES s_device;
     GRenderDevice = &s_device;
+    GActiveRendererType = RendererType::OpenGL;
     if (GLog != nullptr)
     {
         GLog->Info("CreateOpenGLESDevice: minimal GLES device active");

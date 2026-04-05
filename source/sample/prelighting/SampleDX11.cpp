@@ -154,11 +154,11 @@ void DrawGrid()
         Vector3f a0(step, -sideLength, 0.f);
         Vector3f b0(step, sideLength, 0.f);
 
-        HelperDraw.AddLine(a0, b0, color, 0.f);
+        // HelperDraw.AddLine(a0, b0, color, 0.f);
 
         Vector3f a1(-sideLength, step, 0.f);
         Vector3f b1( sideLength, step, 0.f);
-        HelperDraw.AddLine(a1, b1, color, 0.f);
+        // HelperDraw.AddLine(a1, b1, color, 0.f);
     }
 }
 

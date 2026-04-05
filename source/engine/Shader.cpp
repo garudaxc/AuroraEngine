@@ -32,17 +32,38 @@ namespace Aurora
     {
     }
 
-    void BaseShader::InitBase(ShaderType type, const String& pathname)
+    bool BaseShader::LoadShaderFromFile(ShaderType type, const String& pathname)
     {
         mType = type;
         pathname_ = pathname;
+        mDeviceHandle = nullptr;
+
+        if (GFileSys == nullptr)
+        {
+            if (GLog != nullptr)
+            {
+                GLog->Error("BaseShader::LoadShaderFromFile: GFileSys is null (\"%s\")", pathname_.c_str());
+            }
+            return false;
+        }
+
+        if (GRenderDevice == nullptr)
+        {
+            if (GLog != nullptr)
+            {
+                GLog->Error("BaseShader::LoadShaderFromFile: GRenderDevice is null (\"%s\")", pathname_.c_str());
+            }
+            return false;
+        }
 
         FilePtr file(GFileSys->OpenFile(pathname_, false));
         if (!file)
         {
-            GLog->Error("BaseShader::InitBase: cannot open shader file \"%s\"", pathname_.c_str());
-            mDeviceHandle = nullptr;
-            return;
+            if (GLog != nullptr)
+            {
+                GLog->Error("BaseShader::LoadShaderFromFile: cannot open shader file \"%s\"", pathname_.c_str());
+            }
+            return false;
         }
 
         ShaderCode code;
@@ -61,9 +82,20 @@ namespace Aurora
         }
 
         mDeviceHandle = GRenderDevice->CreateGPUShaderObject(code, this);
+        if (mDeviceHandle == nullptr)
+        {
+            if (GLog != nullptr)
+            {
+                GLog->Error("BaseShader::LoadShaderFromFile: CreateGPUShaderObject failed for \"%s\"",
+                            pathname_.c_str());
+            }
+            return false;
+        }
+
+        return true;
     }
 
-    void BaseShader::InitFromShaderCode(ShaderType type, const string& name, const string& source)
+    bool BaseShader::InitFromShaderCode(ShaderType type, const string& name, const string& source) 
     {
         mType = type;
         pathname_.clear();
@@ -73,7 +105,7 @@ namespace Aurora
         {
             GLog->Error("BaseShader::InitFromShaderCode: GRenderDevice is null (%s)", name.c_str());
             mDeviceHandle = nullptr;
-            return;
+            return false;
         }
 
         ShaderCode code;
@@ -92,6 +124,12 @@ namespace Aurora
         }
 
         mDeviceHandle = GRenderDevice->CreateGPUShaderObject(code, this);
+        if (mDeviceHandle == nullptr)
+        {
+            GLog->Error("BaseShader::InitFromShaderCode: CreateGPUShaderObject failed for \"%s\"", name.c_str());
+            return false;
+        }
+        return true;
     }
 
     void BaseShader::CommitShaderParameter()
@@ -142,7 +180,9 @@ namespace Aurora
     void ModelShaderVS::Initialize()
     {
         AddShaderParameterBuffer(CViewShaderParameterBuffer::Instance);
-        InitBase(VERTEX_SHADER, "..\\dev\\data\\shader\\testVS.shader");
+        const char* path = (GActiveRendererType == RendererType::OpenGL) ? "..\\dev\\data\\shader\\model_gl.vert"
+                                                                          : "..\\dev\\data\\shader\\testVS.shader";
+        LoadShaderFromFile(VERTEX_SHADER, path);
     }
 
     ModelShaderPS::ModelShaderPS()
@@ -156,7 +196,9 @@ namespace Aurora
     void ModelShaderPS::Initialize()
     {
         AddShaderParameterBuffer(CViewShaderParameterBuffer::Instance);
-        InitBase(PIXEL_SHADER, "..\\dev\\data\\shader\\testPS2.shader");
+        const char* path = (GActiveRendererType == RendererType::OpenGL) ? "..\\dev\\data\\shader\\model_gl.frag"
+                                                                          : "..\\dev\\data\\shader\\testPS2.shader";
+        LoadShaderFromFile(PIXEL_SHADER, path);
     }
 
     // void ModelShaderPS::CreateBindings()
