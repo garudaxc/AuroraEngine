@@ -19,6 +19,10 @@ add_library(gaengine_core STATIC
     ${GAENGINE_SOURCE_DIR}/engine/stdheader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Application.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/ShaderSystem/AuroraShaderLexer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/ShaderSystem/AuroraShaderParser.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/ShaderSystem/AuroraShaderPreprocessor.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/ShaderSystem/AuroraShaderLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Config.cpp
     ${GAENGINE_SOURCE_DIR}/engine/CGeometry.cpp
     ${GAENGINE_SOURCE_DIR}/engine/GltfMeshLoader.cpp

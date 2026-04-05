@@ -1,0 +1,48 @@
+// Aurora shader asset v1 — do not put #version here; engine adds it via GLSLBuildOptions.
+Shader "UnlitModel"
+{
+    Properties
+    {
+        float4 _Color = (1, 1, 1, 1);
+    }
+
+    VertexShader GLSL
+    {
+        layout(location = 0) in vec4 vPosition;
+        layout(location = 1) in vec3 vNormal;
+        layout(location = 2) in vec2 vUV;
+
+        uniform mat4 mWorld;
+        uniform mat4 mView;
+        uniform mat4 mProj;
+
+        out vec3 v_normal;
+        out vec2 v_texcoord;
+
+        void main()
+        {
+            vec4 worldPos = mWorld * vPosition;
+            vec4 viewPos = mView * worldPos;
+            gl_Position = mProj * viewPos;
+
+            v_normal = mat3(mWorld) * vNormal;
+            v_texcoord = vUV;
+        }
+    }
+
+    PixelShader GLSL
+    {
+        in vec3 v_normal;
+        in vec2 v_texcoord;
+
+        uniform vec4 _Color;
+
+        out vec4 fragColor;
+
+        void main()
+        {
+            vec3 n = normalize(v_normal);
+            fragColor = vec4(_Color.rgb * (0.5 + 0.5 * n.z), _Color.a);
+        }
+    }
+}

@@ -39,6 +39,7 @@ include_directories(ThirdParty/imgui)
 include_directories(ThirdParty/tinygltf)
 
 aux_source_directory(engine srcs)
+aux_source_directory(engine/ShaderSystem srcs)
 aux_source_directory(ThirdParty/TinyXml srcs)
 aux_source_directory(ThirdParty/zip srcs)
 aux_source_directory(ThirdParty/stb srcs)
@@ -46,7 +47,7 @@ aux_source_directory(ThirdParty/dxTools srcs)
 aux_source_directory(ThirdParty/imgui srcs)
 
 
-file(GLOB H_FILES "engine/*.h" "ThirdParty/TinyXml/*.h" "ThirdParty/zip/*.h" "ThirdParty/stb/*.h" "ThirdParty/dxTools/*.h" "ThirdParty/imgui/*.h" "ThirdParty/tinygltf/*.h")
+file(GLOB H_FILES "engine/*.h" "engine/ShaderSystem/*.h" "ThirdParty/TinyXml/*.h" "ThirdParty/zip/*.h" "ThirdParty/stb/*.h" "ThirdParty/dxTools/*.h" "ThirdParty/imgui/*.h" "ThirdParty/tinygltf/*.h")
 file(GLOB SHADER_FILES "../dev/data/shader/*.shader")
 
 
@@ -122,6 +123,12 @@ endfunction()
 
 DefineAProject(SampleDX11 sample/prelighting/SampleDX11.cpp)
 DefineAProject(OpenGLTest sample/OpenGLTest/NewOpenGLTest.cpp)
+
+add_executable(ShaderSystemTest ${CMAKE_CURRENT_SOURCE_DIR}/sample/ShaderSystemTest/ShaderSystemTest.cpp)
+target_link_libraries(ShaderSystemTest winmm.lib engine)
+target_compile_features(ShaderSystemTest PUBLIC cxx_std_17)
+set_target_properties(ShaderSystemTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
+set_target_properties(ShaderSystemTest PROPERTIES PDB_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 # DefineAProject(SampleVulkan sample/vulkan/SampleVulkan.cpp)
 
 

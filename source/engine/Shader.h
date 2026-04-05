@@ -37,8 +37,13 @@ namespace Aurora
         }
 
         ShaderParameterBase* FindParameter(const String& InName);
-        
-        
+
+        bool SetParameterFloat(const String& name, float v);
+        bool SetParameterFloat2(const String& name, const Vector2f& v);
+        bool SetParameterFloat3(const String& name, const Vector3f& v);
+        bool SetParameterFloat4(const String& name, const Vector4f& v);
+        bool SetParameterMatrix(const String& name, const Matrix4f& v);
+
         vector<ShaderParameterBase*>    mParameterBindings;
         vector<int8>    mBufferMemory;
 
@@ -249,6 +254,8 @@ namespace Aurora
         {
             Instance = this;
         }
+
+        ~CViewShaderParameterBuffer() override;
         
         DEFINE_SHADER_PARAMETER(mViewMatrix, ShaderParameterMatrix);
         DEFINE_SHADER_PARAMETER(mViewMatrixInverse, ShaderParameterMatrix);
@@ -279,6 +286,8 @@ namespace Aurora
         ~ModelShaderPS() override;
 
         void Initialize();
+
+        DEFINE_SHADER_PARAMETER(_Color, ShaderParameterFloat4);
 
     private:
         ShaderTextureBinding texBinding_;

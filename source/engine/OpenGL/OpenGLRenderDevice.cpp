@@ -427,7 +427,7 @@ void GLRenderDevice::BindBlendState(RenderStateObject* handle, const Color& Blen
 
 RenderStateObject* GLRenderDevice::CreateRasterizerState(bool FrontCounterClockwise, CullMode cullMode, FillMode fillMode, int DepthBias, int SlopeScaledDepthBias, bool AntialiasedLineEnable)
 {
-    return new RenderStateObject;
+    return new RenderStateObject();
 }
 
 void GLRenderDevice::BindRasterizerState(RenderStateObject* handle)

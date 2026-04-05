@@ -108,6 +108,11 @@ public:
             stream << opts.preambleAfterVersion;
         }
 
+        for (const auto& macro : mMarcos)
+        {
+            stream << "#define " << macro.first << " " << macro.second << "\n";
+        }
+
         IncludeCode(stream, mBaseCode);
 
         return stream.str();
@@ -123,6 +128,13 @@ int UniformDataSize(GLenum InUniformType)
 {
     switch (InUniformType)
     {
+    case GL_FLOAT:
+        return static_cast<int>(sizeof(float));
+    case GL_INT:
+    case GL_UNSIGNED_INT:
+    case GL_BOOL:
+        return static_cast<int>(sizeof(int));
+
     case GL_FLOAT_VEC2:
     case GL_INT_VEC2:
         return 2 * static_cast<int>(sizeof(float));
@@ -148,6 +160,12 @@ int UniformDataSize(GLenum InUniformType)
     case GL_FLOAT_MAT3x4:
     case GL_FLOAT_MAT4x3:
         return 3 * 4 * static_cast<int>(sizeof(float));
+
+    case GL_SAMPLER_2D:
+    case GL_SAMPLER_CUBE:
+    case GL_SAMPLER_3D:
+        /// CPU parameter buffer does not store sampler slots in this path; size 0 avoids bogus layout.
+        return 0;
 
     default:
         assert(0);
@@ -209,7 +227,6 @@ String BuildGLSLShaderSource(const String& baseCode,
                              const CShaderCodeDataBase& includeDb,
                              const GLSLBuildOptions& opts)
 {
-    (void)defines;
     GLShaderCodeBuilder builder(baseCode, shaderName);
     builder.mMarcos = defines;
     return builder.Build(&includeDb, opts);
@@ -338,7 +355,8 @@ void CollectGLProgramUniformInfomation(unsigned int program, BaseShader* InShade
     GLog->Info("active uniforms %d\n", numUniform);
 
     {
-        uint16 Offset = 0;
+        /// `Size` from glGetActiveUniform is the number of array elements (>=1), not bytes.
+        uint32 Offset = 0;
         for (int Index = 0; Index < numUniform; Index++)
         {
             char Name[256];
@@ -351,16 +369,38 @@ void CollectGLProgramUniformInfomation(unsigned int program, BaseShader* InShade
             auto ParameterBinding = InShader->FindParameter(String(Name));
             if (ParameterBinding)
             {
-                ParameterBinding->mSizeInByte = (uint16)UniformDataSize(type);
-                ParameterBinding->mOffset = Offset;
-                Offset += Size;
+                const int elemBytes = UniformDataSize(type);
+                if (elemBytes < 0)
+                {
+                    GLog->Warning("Unknown uniform type 0x%x for %s", static_cast<unsigned>(type), Name);
+                    InShader->mBufferMemory.resize(static_cast<size_t>(Offset));
+                    continue;
+                }
+                if (elemBytes == 0)
+                {
+                    /// Samplers etc.: no CPU buffer bytes in this layout.
+                    InShader->mBufferMemory.resize(static_cast<size_t>(Offset));
+                    continue;
+                }
+
+                const uint32 totalBytes = static_cast<uint32>(elemBytes) * static_cast<uint32>(Size);
+                if (totalBytes > 65535u)
+                {
+                    GLog->Warning("Uniform %s exceeds parameter buffer offset range", Name);
+                    InShader->mBufferMemory.resize(static_cast<size_t>(Offset));
+                    continue;
+                }
+
+                ParameterBinding->mSizeInByte = static_cast<uint16>(totalBytes);
+                ParameterBinding->mOffset = static_cast<uint16>(Offset);
+                Offset += totalBytes;
             }
             else
             {
                 GLog->Warning("Can't find parameter %s in %s", Name, InShader->pathname_.c_str());
             }
 
-            InShader->mBufferMemory.resize(Offset);
+            InShader->mBufferMemory.resize(static_cast<size_t>(Offset));
         }
     }
 }

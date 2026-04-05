@@ -4,6 +4,7 @@
 #include "ResourceManager.h"
 #include "FileSystem.h"
 #include "Log.h"
+#include "ShaderSystem/AuroraShaderLoader.h"
 
 
 namespace Aurora
@@ -22,6 +23,67 @@ namespace Aurora
             }
         }
         return nullptr;
+    }
+
+    bool CShaderParameterContainer::SetParameterFloat(const String& name, float v)
+    {
+        ShaderParameterBase* p = FindParameter(name);
+        if (p == nullptr || p->GetType() != ShaderParameterBase::FLOAT)
+        {
+            return false;
+        }
+        const float data[] = {v, 0, 0, 0};
+        p->Update(reinterpret_cast<const uint8*>(data));
+        return true;
+    }
+
+    bool CShaderParameterContainer::SetParameterFloat2(const String& name, const Vector2f& v)
+    {
+        ShaderParameterBase* p = FindParameter(name);
+        if (p == nullptr || p->GetType() != ShaderParameterBase::FLOAT2)
+        {
+            return false;
+        }
+        const float data[] = {v.x, v.y, 0, 0};
+        p->Update(reinterpret_cast<const uint8*>(data));
+        return true;
+    }
+
+    bool CShaderParameterContainer::SetParameterFloat3(const String& name, const Vector3f& v)
+    {
+        ShaderParameterBase* p = FindParameter(name);
+        if (p == nullptr || p->GetType() != ShaderParameterBase::FLOAT3)
+        {
+            return false;
+        }
+        const float data[] = {v.x, v.y, v.z, 0};
+        p->Update(reinterpret_cast<const uint8*>(data));
+        return true;
+    }
+
+    bool CShaderParameterContainer::SetParameterFloat4(const String& name, const Vector4f& v)
+    {
+        ShaderParameterBase* p = FindParameter(name);
+        if (p == nullptr || p->GetType() != ShaderParameterBase::FLOAT4)
+        {
+            return false;
+        }
+        const float data[] = {v.x, v.y, v.z, v.w};
+        p->Update(reinterpret_cast<const uint8*>(data));
+        return true;
+    }
+
+    bool CShaderParameterContainer::SetParameterMatrix(const String& name, const Matrix4f& m)
+    {
+        ShaderParameterBase* p = FindParameter(name);
+        if (p == nullptr || p->GetType() != ShaderParameterBase::MATRIX4X4)
+        {
+            return false;
+        }
+        Matrix4f t = m;
+        t.TransposeSelf();
+        p->Update(reinterpret_cast<const uint8*>(t.Ptr()));
+        return true;
     }
     
     BaseShader::BaseShader()
@@ -154,6 +216,16 @@ namespace Aurora
         }
     }
 
+    CViewShaderParameterBuffer::~CViewShaderParameterBuffer()
+    {
+        /// Clear before member ShaderParameter* subobjects are destroyed; mParameterBindings holds pointers to them.
+        mParameterBindings.clear();
+        if (Instance == this)
+        {
+            Instance = nullptr;
+        }
+    }
+
     bool CShaderParameterBuffer::CreateDeviceObject()
     {
         assert(mGPUBuffer == nullptr);
@@ -175,14 +247,29 @@ namespace Aurora
 
     ModelShaderVS::~ModelShaderVS()
     {
+        mParameterBindings.clear();
     }
 
     void ModelShaderVS::Initialize()
     {
         AddShaderParameterBuffer(CViewShaderParameterBuffer::Instance);
-        const char* path = (GActiveRendererType == RendererType::OpenGL) ? "..\\dev\\data\\shader\\model_gl.vert"
-                                                                          : "..\\dev\\data\\shader\\testVS.shader";
-        LoadShaderFromFile(VERTEX_SHADER, path);
+        if (GActiveRendererType == RendererType::OpenGL)
+        {
+            const char* asset = "..\\dev\\data\\shader\\model_unlit.aurashader";
+            AuroraLoadedShaderStages loaded;
+            const AuroraShaderError err = AuroraLoadShaderAssetFromFile(asset, RendererType::OpenGL, loaded);
+            if (err.ok && InitFromShaderCode(VERTEX_SHADER, asset, loaded.vertexSource))
+            {
+                return;
+            }
+            if (GLog != nullptr && !err.ok)
+            {
+                GLog->Error("ModelShaderVS: Aurora shader load failed (%s), falling back.", err.message.c_str());
+            }
+            LoadShaderFromFile(VERTEX_SHADER, "..\\dev\\data\\shader\\model_gl.vert");
+            return;
+        }
+        LoadShaderFromFile(VERTEX_SHADER, "..\\dev\\data\\shader\\testVS.shader");
     }
 
     ModelShaderPS::ModelShaderPS()
@@ -191,14 +278,30 @@ namespace Aurora
 
     ModelShaderPS::~ModelShaderPS()
     {
+        mParameterBindings.clear();
     }
 
     void ModelShaderPS::Initialize()
     {
         AddShaderParameterBuffer(CViewShaderParameterBuffer::Instance);
-        const char* path = (GActiveRendererType == RendererType::OpenGL) ? "..\\dev\\data\\shader\\model_gl.frag"
-                                                                          : "..\\dev\\data\\shader\\testPS2.shader";
-        LoadShaderFromFile(PIXEL_SHADER, path);
+        if (GActiveRendererType == RendererType::OpenGL)
+        {
+            const char* asset = "..\\dev\\data\\shader\\model_unlit.aurashader";
+            AuroraLoadedShaderStages loaded;
+            const AuroraShaderError err = AuroraLoadShaderAssetFromFile(asset, RendererType::OpenGL, loaded);
+            if (err.ok && InitFromShaderCode(PIXEL_SHADER, asset, loaded.pixelSource))
+            {
+                AuroraApplyPropertyDefaults(*this, loaded.document.properties);
+                return;
+            }
+            if (GLog != nullptr && !err.ok)
+            {
+                GLog->Error("ModelShaderPS: Aurora shader load failed (%s), falling back.", err.message.c_str());
+            }
+            LoadShaderFromFile(PIXEL_SHADER, "..\\dev\\data\\shader\\model_gl.frag");
+            return;
+        }
+        LoadShaderFromFile(PIXEL_SHADER, "..\\dev\\data\\shader\\testPS2.shader");
     }
 
     // void ModelShaderPS::CreateBindings()

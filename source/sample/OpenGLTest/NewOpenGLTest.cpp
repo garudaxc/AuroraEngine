@@ -10,6 +10,7 @@
 #include "CGeometry.h"
 #include "Shader.h"
 #include "Renderer.h"
+#include "ShaderSystem/AuroraShaderLoader.h"
 #include "OpenGL/OpenGLShaderLibrary.h"
 #include "OpenGL/glad.h"
 #include "Mesh.h"
@@ -159,10 +160,36 @@ bool OpenGLTest::OnInitApp()
         }
 
         const String shaderDir = "../dev/data/shader/";
-        const bool demoVsOk =
-            m_demoVs.LoadShaderFromFile(BaseShader::VERTEX_SHADER, shaderDir + "opengltest_triangle.vert");
-        const bool demoPsOk =
-            m_demoPs.LoadShaderFromFile(BaseShader::PIXEL_SHADER, shaderDir + "opengltest_triangle.frag");
+        const String auroraAsset = shaderDir + "opengltest_triangle.aurashader";
+        AuroraLoadedShaderStages aurora;
+        const AuroraShaderError auroraErr = AuroraLoadShaderAssetFromFile(auroraAsset, RendererType::OpenGL, aurora);
+
+        bool demoVsOk = false;
+        bool demoPsOk = false;
+
+        if (auroraErr.ok)
+        {
+            demoVsOk = m_demoVs.InitFromShaderCode(BaseShader::VERTEX_SHADER, auroraAsset, aurora.vertexSource);
+            demoPsOk = m_demoPs.InitFromShaderCode(BaseShader::PIXEL_SHADER, auroraAsset, aurora.pixelSource);
+        }
+
+        if (!auroraErr.ok || !demoVsOk || !demoPsOk)
+        {
+            if (GLog != nullptr)
+            {
+                if (!auroraErr.ok)
+                {
+                    GLog->Warning("OpenGLTest: Aurora shader \"%s\" failed (%s), using split .vert/.frag.",
+                                  auroraAsset.c_str(), auroraErr.message.c_str());
+                }
+                else if (!demoVsOk || !demoPsOk)
+                {
+                    GLog->Warning("OpenGLTest: InitFromShaderCode after Aurora load failed, using split .vert/.frag.");
+                }
+            }
+            demoVsOk = m_demoVs.LoadShaderFromFile(BaseShader::VERTEX_SHADER, shaderDir + "opengltest_triangle.vert");
+            demoPsOk = m_demoPs.LoadShaderFromFile(BaseShader::PIXEL_SHADER, shaderDir + "opengltest_triangle.frag");
+        }
 
         if (demoVsOk && demoPsOk)
         {
