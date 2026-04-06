@@ -128,6 +128,10 @@ public:
 
 	const ViewPort& GetViewPort()	const	{ return m_ViewPort; }
 
+	/// World right-handed, Z up. Transform_ is camera local → world (same as Transform::LootAt).
+	void SetLookAt(const Vector3f& eye, const Vector3f& lookAt, const Vector3f& worldUp = Vector3f::UNIT_Z);
+	Matrix4f GetViewMatrix() const;
+	const Vector3f& GetEye() const { return Transform_.GetTranslation(); }
 
 	virtual void GetPickRay(Vector3f& origin, Vector3f& dir, const DeviceWindow* pWindow);
 

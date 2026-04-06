@@ -44,7 +44,7 @@ void InitRandomSampleing();
 ViewUniforms SimpleRendering::MakeViewUniforms(const Camera& cam, const RectSize& viewSize)
 {
     ViewUniforms v;
-    v.matView = cam.Transform_.Inverse().GetMatrix();
+    v.matView = cam.GetViewMatrix();
     const float aspect = viewSize.Height > 0 ? viewSize.Width / static_cast<float>(viewSize.Height) : cam.GetAspect();
     v.matProj = Matrix4f::PerspectiveFovRH(cam.GetFov(), aspect, cam.GetNearPlane(), cam.GetFarPlane());
     v.matViewProj = v.matView * v.matProj;

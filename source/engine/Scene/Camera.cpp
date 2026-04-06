@@ -262,6 +262,16 @@ m_fAspect(1.0f),m_fWidth(100.0f),m_fHeight(100.0f)
 {
 }
 
+void Camera::SetLookAt(const Vector3f& eye, const Vector3f& lookAt, const Vector3f& worldUp)
+{
+	Transform_.LootAt(eye, lookAt, worldUp);
+}
+
+Matrix4f Camera::GetViewMatrix() const
+{
+	return Transform_.Inverse().GetMatrix();
+}
+
 
 //---------------------------------------------------------------------------
 void Camera::SetViewPort(unsigned int Width,	unsigned int Height,

@@ -4,15 +4,14 @@
 #include "Core/Application.h"
 #include "Scene/Camera.h"
 #include "Scene/Controller.h"
-#include "Render/SimpleRendering.h"
 #include "System/Platform.h"
 #include "Core/Log.h"
 #include "Scene/CGeometry.h"
 #include "Shader/Shader.h"
 #include "Render/Renderer.h"
-#include "Shader/ShaderSystem/AuroraShaderLoader.h"
-#include "OpenGL/OpenGLShaderLibrary.h"
-#include "OpenGL/glad.h"
+#include "Resource/Material.h"
+#include "Resource/MaterialInstance.h"
+#include "Resource/MaterialSystem.h"
 #include "Scene/Mesh.h"
 #include "Scene/Transform.h"
 
@@ -24,7 +23,109 @@ using namespace Aurora;
 namespace
 {
 
-std::unique_ptr<CGeometry> CreateUnitTrianglePNTT()
+struct FrameViewUniforms
+{
+    Matrix4f matView;
+    Matrix4f matProj;
+};
+
+FrameViewUniforms ComputeFrameViewUniforms(const Camera& cam, const RectSize& viewSize)
+{
+    FrameViewUniforms v;
+    v.matView = cam.GetViewMatrix();
+    const float aspect = cam.GetAspect();
+    v.matProj = Matrix4f::PerspectiveFovRH(cam.GetFov(), aspect, cam.GetNearPlane(), cam.GetFarPlane());
+    return v;
+}
+
+class OpenGLPNTTForwardDraw
+{
+public:
+    bool Init()
+    {
+        if (GRenderDevice == nullptr)
+        {
+            return false;
+        }
+
+        m_material_ = MaterialSystem::Create("resource:shader/model_unlit.aurashader");
+        if (m_material_ == nullptr)
+        {
+            if (GLog != nullptr)
+            {
+                GLog->Warning("OpenGLPNTTForwardDraw: MaterialSystem::Create failed.");
+            }
+            return false;
+        }
+        m_drawInstance_ = m_material_->CreateInstance();
+        if (m_drawInstance_ == nullptr)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    void Shutdown()
+    {
+        m_drawInstance_.reset();
+        m_material_.reset();
+    }
+
+    void ApplyFrame(const Camera& cam, int32 fbW, int32 fbH)
+    {
+        if (m_material_ == nullptr || fbW <= 0 || fbH <= 0)
+        {
+            return;
+        }
+
+        const FrameViewUniforms view = ComputeFrameViewUniforms(cam, RectSize(fbW, fbH));
+        m_material_->SetMatrix("mViewMatrix", view.matView);
+        m_material_->SetMatrix("mProjectionMatrix", view.matProj);
+
+        Vector3f lightDir(1.f, -1.f, 1.f);
+        lightDir.Normalize();
+        m_material_->SetFloat3("DirectionLightDirection0", lightDir);
+        m_material_->SetFloat4("DirectionLightColor0", Vector4f(Color::WHITE.r, Color::WHITE.g, Color::WHITE.b, Color::WHITE.a));
+    }
+
+    void SetWorldMatrix(const Matrix4f& world)
+    {
+        if (m_drawInstance_ == nullptr)
+        {
+            return;
+        }
+        m_drawInstance_->SetMatrix("mWorldMatrix", world);
+    }
+
+    void DrawPNTTMesh(CGeometry* geometry, CGPUGeometryBuffer* gpuBuffer)
+    {
+        if (geometry == nullptr || gpuBuffer == nullptr || m_drawInstance_ == nullptr)
+        {
+            return;
+        }
+
+        GRenderDevice->BindMaterial(m_drawInstance_.get());
+
+        const uint nElem = geometry->GetNumElement();
+        for (uint e = 0; e < nElem; ++e)
+        {
+            const MeshElement& elem = geometry->mElements[e];
+            RenderOperator op(gpuBuffer,
+                              RenderOperator::PT_TRIANGLELIST,
+                              0,
+                              static_cast<uint>(elem.IndexStart),
+                              elem.IndexCount,
+                              CVertexFactoryPNTT::Instance);
+            GRenderDevice->ExecuteOperator(op);
+        }
+    }
+
+private:
+    shared_ptr<Material> m_material_;
+    shared_ptr<MaterialInstance> m_drawInstance_;
+};
+
+std::unique_ptr<CGeometry> CreateWorldTrianglePNTT()
 {
     auto g = std::make_unique<CGeometry>(3, 1);
 
@@ -34,9 +135,9 @@ std::unique_ptr<CGeometry> CreateUnitTrianglePNTT()
     idx[2] = 2;
 
     Vector3f* pos = reinterpret_cast<Vector3f*>(g->AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3));
-    pos[0] = Vector3f(-0.65f, -0.55f, 0.f);
-    pos[1] = Vector3f(0.65f, -0.55f, 0.f);
-    pos[2] = Vector3f(0.f, 0.7f, 0.f);
+    pos[0] = Vector3f(-0.35f, -0.25f, 0.f);
+    pos[1] = Vector3f(0.35f, -0.25f, 0.f);
+    pos[2] = Vector3f(0.f, 0.4f, 0.f);
 
     Vector3f* nrm = reinterpret_cast<Vector3f*>(g->AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3));
     nrm[0] = nrm[1] = nrm[2] = Vector3f(0.f, 0.f, 1.f);
@@ -82,27 +183,22 @@ public:
 
     CScreen* mMainScreen = nullptr;
 
-    int32 m_fbW = 0;
-    int32 m_fbH = 0;
+    int32 frameBufferWidth = 0;
+    int32 frameBufferHeight = 0;
 
     std::unique_ptr<CGeometry> m_demoTriangleGeom;
     CGPUGeometryBuffer* m_demoGpuBuffer = nullptr;
-    BaseShader m_demoVs;
-    BaseShader m_demoPs;
-    uint32 m_demoDrawProgram = 0;
 
     CGeometry* m_gunGeometry = nullptr;
     CGPUGeometryBuffer* m_gunGpuBuffer = nullptr;
     Transform m_gunTransform;
+
+    OpenGLPNTTForwardDraw m_forwardDraw;
 };
 
 OpenGLTest::~OpenGLTest()
 {
-    if (m_demoDrawProgram != 0)
-    {
-        glDeleteProgram(static_cast<GLuint>(m_demoDrawProgram));
-        m_demoDrawProgram = 0;
-    }
+    m_forwardDraw.Shutdown();
     delete m_demoGpuBuffer;
     m_demoGpuBuffer = nullptr;
     delete m_gunGpuBuffer;
@@ -113,17 +209,16 @@ OpenGLTest::~OpenGLTest()
 bool OpenGLTest::OnInitApp()
 {
     mMainScreen = CPlatform::MainScreen;
-    cameraControl_.Transform_.LootAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
+    cameraControl_.ResetOrbitFromLookAt(Vector3f(0.f, -10.0f, 4.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
+    camera_.SetLookAt(Vector3f(0.f, -10.0f, 4.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
 
     camera_.SetFov(Mathf::PI / 4.0f);
 
     GEventDisPatcher->AddKeyEventListener(this);
     GEventDisPatcher->AddMouseEventListener(this);
 
-    GEventDisPatcher->AddMouseEventListener(&m_CamController);
+    GEventDisPatcher->AddKeyEventListener(&cameraControl_);
     GEventDisPatcher->AddMouseEventListener(&cameraControl_);
-
-    GSimpleRendering.Initialize();
 
     m_gunGeometry = GMeshManager.GetMesh("resource:Model/test.gltf");
     if (m_gunGeometry == nullptr)
@@ -145,11 +240,14 @@ bool OpenGLTest::OnInitApp()
     if (mMainScreen != nullptr)
     {
         RectSize sz = mMainScreen->GetSize();
-        m_fbW = sz.Width;
-        m_fbH = sz.Height;
+        frameBufferWidth = sz.Width;
+        frameBufferHeight = sz.Height;
     }
+    
+    camera_.SetAspect((float)frameBufferWidth / (float)frameBufferHeight);
+    // camera_.SetAspect((float)height / width);
 
-    m_demoTriangleGeom = CreateUnitTrianglePNTT();
+    m_demoTriangleGeom = CreateWorldTrianglePNTT();
     if (GRenderDevice != nullptr && m_demoTriangleGeom != nullptr)
     {
         m_demoGpuBuffer =
@@ -158,54 +256,15 @@ bool OpenGLTest::OnInitApp()
         {
             GLog->Warning("OpenGLTest: CreateGeometryBuffer failed for demo triangle.");
         }
+    }
 
-        const String shaderDir = "../dev/data/shader/";
-        const String auroraAsset = shaderDir + "opengltest_triangle.aurashader";
-        AuroraLoadedShaderStages aurora;
-        const AuroraShaderError auroraErr = AuroraLoadShaderAssetFromFile(auroraAsset, RendererType::OpenGL, aurora);
-
-        bool demoVsOk = false;
-        bool demoPsOk = false;
-
-        if (auroraErr.ok)
-        {
-            demoVsOk = m_demoVs.InitFromShaderCode(BaseShader::VERTEX_SHADER, auroraAsset, aurora.vertexSource);
-            demoPsOk = m_demoPs.InitFromShaderCode(BaseShader::PIXEL_SHADER, auroraAsset, aurora.pixelSource);
-        }
-
-        if (!auroraErr.ok || !demoVsOk || !demoPsOk)
-        {
-            if (GLog != nullptr)
-            {
-                if (!auroraErr.ok)
-                {
-                    GLog->Warning("OpenGLTest: Aurora shader \"%s\" failed (%s), using split .vert/.frag.",
-                                  auroraAsset.c_str(), auroraErr.message.c_str());
-                }
-                else if (!demoVsOk || !demoPsOk)
-                {
-                    GLog->Warning("OpenGLTest: InitFromShaderCode after Aurora load failed, using split .vert/.frag.");
-                }
-            }
-            demoVsOk = m_demoVs.LoadShaderFromFile(BaseShader::VERTEX_SHADER, shaderDir + "opengltest_triangle.vert");
-            demoPsOk = m_demoPs.LoadShaderFromFile(BaseShader::PIXEL_SHADER, shaderDir + "opengltest_triangle.frag");
-        }
-
-        if (demoVsOk && demoPsOk)
-        {
-            auto* vo = static_cast<Aurora::GPUShaderObjectOGL*>(m_demoVs.mDeviceHandle);
-            auto* fo = static_cast<Aurora::GPUShaderObjectOGL*>(m_demoPs.mDeviceHandle);
-            m_demoDrawProgram = Aurora::CombineGLSingleStagePrograms(vo->program, fo->program);
-            if (m_demoDrawProgram == 0)
-            {
-                GLog->Warning("OpenGLTest: CombineGLSingleStagePrograms failed (check shader paths and logs).");
-            }
-        }
-        else
+    if (GRenderDevice != nullptr)
+    {
+        if (!m_forwardDraw.Init())
         {
             GLog->Warning(
-                "OpenGLTest: demo shader LoadShaderFromFile failed (working dir should be Binaries; need "
-                "../dev/data/shader/opengltest_triangle.*).");
+                "OpenGLTest: forward PNTT material init failed (working dir should be Binaries; need "
+                "../dev/data/shader/model_unlit.aurashader).");
         }
     }
 
@@ -214,15 +273,13 @@ bool OpenGLTest::OnInitApp()
 
 void OpenGLTest::OnResizeFrameBuffer(int width, int height)
 {
-    camera_.SetAspect(width / (float)height);
-    m_fbW = width;
-    m_fbH = height;
+
 }
 
 void OpenGLTest::OnUpdate(float dt)
 {
-    (void)dt;
-    camera_.Transform_ = cameraControl_.Transform_;
+    cameraControl_.Tick(dt);
+    cameraControl_.ApplyToCamera(camera_);
 }
 
 void OpenGLTest::OnRender()
@@ -230,21 +287,28 @@ void OpenGLTest::OnRender()
     GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
                          Color(0.2f, 0.2f, 0.2f, 1.f));
 
-    if (m_demoDrawProgram != 0 && m_demoGpuBuffer != nullptr && m_fbW > 0 && m_fbH > 0)
+    if (frameBufferWidth <= 0 || frameBufferHeight <= 0)
     {
-        GRenderDevice->SetViewport(0, 0, static_cast<uint>(m_fbW), static_cast<uint>(m_fbH));
-        GRenderDevice->BindGraphicsProgram(m_demoDrawProgram);
-        RenderOperator demoOp(m_demoGpuBuffer, RenderOperator::PT_TRIANGLELIST, 0, 0, 3, CVertexFactoryPNTT::Instance);
-        GRenderDevice->ExecuteOperator(demoOp);
-        GRenderDevice->BindGraphicsProgram(0);
+        return;
     }
 
-    if (m_gunGeometry != nullptr && m_gunGpuBuffer != nullptr && m_fbW > 0 && m_fbH > 0)
+    GRenderDevice->SetViewport(0, 0, static_cast<uint>(frameBufferWidth), static_cast<uint>(frameBufferHeight));
+
+    m_forwardDraw.ApplyFrame(camera_, frameBufferWidth, frameBufferHeight);
+
+    if (m_demoGpuBuffer != nullptr && m_demoTriangleGeom != nullptr)
     {
-        const ViewUniforms view = SimpleRendering::MakeViewUniforms(camera_, RectSize(m_fbW, m_fbH));
-        DrawItem gun{m_gunTransform.GetMatrix(), m_gunGeometry, m_gunGpuBuffer};
-        GSimpleRendering.Render(view, &gun, 1, false);
+        m_forwardDraw.SetWorldMatrix(Matrix4f::IDENTITY);
+        m_forwardDraw.DrawPNTTMesh(m_demoTriangleGeom.get(), m_demoGpuBuffer);
     }
+
+    if (m_gunGeometry != nullptr && m_gunGpuBuffer != nullptr)
+    {
+        m_forwardDraw.SetWorldMatrix(m_gunTransform.GetMatrix());
+        m_forwardDraw.DrawPNTTMesh(m_gunGeometry, m_gunGpuBuffer);
+    }
+
+    GRenderDevice->BindGraphicsProgram(0);
 }
 
 void OpenGLTest::OnKeyEvent(const KeyEvent& event)

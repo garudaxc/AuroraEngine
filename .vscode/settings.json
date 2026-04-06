@@ -1,0 +1,10 @@
+{
+  // clangd.path: 不写死；本机 LLVM 在 PATH 中即可，否则在「用户」settings.json 里设置。
+  // 与 Microsoft C/C++ 扩展同时开时，请关闭 IntelliSense，否则易与 clangd 抢语言服务。
+  "C_Cpp.intelliSenseEngine": "disabled",
+  "clangd.arguments": [
+    "--background-index",
+    "--compile-commands-dir=${workspaceFolder}/build",
+    "--query-driver=**/cl.exe"
+  ]
+}

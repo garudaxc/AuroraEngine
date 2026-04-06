@@ -66,11 +66,12 @@ bool MyApp::OnInitApp()
 
 bool MyApp::OnCreateDevice(const RectSize& mainView)
 {
-	cameraControl_.Transform_.LootAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
+	cameraControl_.ResetOrbitFromLookAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
+	camera_.SetLookAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
 	camera_.SetFov(Mathf::PI / 4.0f);
 	mainView_ = mainView;
 	GSimpleRendering.Initialize();
-	GEventDisPatcher->AddMouseEventListener(&m_CamController);
+	GEventDisPatcher->AddKeyEventListener(&cameraControl_);
 	GEventDisPatcher->AddMouseEventListener(&cameraControl_);
 
 	m_gunGeometry = GMeshManager.GetMesh("resource:Model/White_GrenadeLauncher.mesh");
@@ -92,7 +93,8 @@ void MyApp::OnResizeFrameBuffer(int width, int height)
 
 void MyApp::OnUpdate(float dt)
 {
-	camera_.Transform_ = cameraControl_.Transform_;
+	cameraControl_.Tick(dt);
+	cameraControl_.ApplyToCamera(camera_);
 }
 
 void DrawGrid()

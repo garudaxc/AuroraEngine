@@ -19,6 +19,7 @@ namespace Aurora
     class CShaderParameterContainer;
     class CVertexFactory;
     class CScreen;
+    class MaterialBase;
 
     enum RendererType
     {
@@ -181,6 +182,9 @@ namespace Aurora
 
         /// Opaque graphics program handle; on OpenGL this is a `GLuint` program name. Zero unbinds.
         virtual void BindGraphicsProgram(uint32 program) {}
+
+        /// High-level material bind entry. Backends can keep this as a no-op if unused.
+        virtual void BindMaterial(const MaterialBase* material) {}
 
         virtual void BindVertexShader(GPUShaderObject* shaderHandle) = 0;
         virtual void BindPixelShader(GPUShaderObject* shaderHandle) = 0;

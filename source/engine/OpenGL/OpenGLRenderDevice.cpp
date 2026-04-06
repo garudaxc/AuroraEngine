@@ -1,4 +1,5 @@
 #include "Resource/FileSystem.h"
+#include "Resource/MaterialBase.h"
 #include "Shader/Shader.h"
 #include "Core/Log.h"
 #include "Render/Renderer.h"
@@ -80,6 +81,7 @@ public:
     void ExecuteOperator(const RenderOperator& op) override;
     void SetViewport(int x, int y, uint width, uint height) override;
     void BindGraphicsProgram(uint32 program) override;
+    void BindMaterial(const MaterialBase* material) override;
     void BindVertexShader(GPUShaderObject* shaderHandle) override;
     void BindPixelShader(GPUShaderObject* shaderHandle) override;
     Handle CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings) override;
@@ -346,6 +348,15 @@ void GLRenderDevice::SetViewport(int x, int y, uint width, uint height)
 void GLRenderDevice::BindGraphicsProgram(uint32 program)
 {
     glUseProgram(static_cast<GLuint>(program));
+}
+
+void GLRenderDevice::BindMaterial(const MaterialBase* material)
+{
+    if (material == nullptr)
+    {
+        return;
+    }
+    material->Bind();
 }
 
 void GLRenderDevice::ExecuteOperator(const RenderOperator& op)

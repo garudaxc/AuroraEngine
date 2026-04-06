@@ -237,15 +237,45 @@ private:
 };
 
 
-class CameraControllerUE : public MouseEventListener
+class Camera;
+
+/// Orbit editor camera (Z-up): yaw around world Z, pitch in elevation; orbitTarget + spherical offset.
+class CameraControllerUE : public MouseEventListener, public KeyEventListener
 {
 public:
+	CameraControllerUE();
 
-	virtual void		OnMouseEvent(const MouseEvent& event);
-	Transform		Transform_;
-	
+	virtual void OnMouseEvent(const MouseEvent& event);
+	virtual void OnKeyEvent(const KeyEvent& event);
 
-	float	FocusDistance_ = 1.f;
+	void ResetOrbitFromLookAt(const Vector3f& eye, const Vector3f& lookAt,
+		const Vector3f& worldUp = Vector3f::UNIT_Z);
+	void Tick(float dt);
+	void ApplyToCamera(Camera& cam);
+
+	const Vector3f& GetEye() const { return eye_; }
+
+	float FocusDistance_ = 1.f;
+
+private:
+	Vector3f ComputeForward() const;
+	Vector3f ComputeRight() const;
+
+	Vector3f eye_ = Vector3f::ZERO;
+	float yaw_ = 0.f;
+	float pitch_ = 0.f;
+
+	bool rButtonDown_ = false;
+	bool mButtonDown_ = false;
+	int lastMouseX_ = 0;
+	int lastMouseY_ = 0;
+
+	bool keyDown_[KeyEvent::KEYCODE_MAX] = {};
+
+	float moveSpeed_ = 1.f;
+	float lookSpeed_ = 0.003f;
+	float panSpeed_ = 0.01f;
+	float speedBoost_ = 4.f;
 };
 
 }

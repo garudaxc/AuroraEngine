@@ -8,6 +8,7 @@
 #include "Core/Engine.h"
 #include "Resource/Material.h"
 #include "Resource/MaterialInstance.h"
+#include "Resource/MaterialSystem.h"
 #include "Resource/Texture.h"
 #include "Core/Config.h"
 #include "System/dirent.h"
@@ -93,6 +94,7 @@ namespace Aurora
 		GMaterialInstanceManager.Initialize();
 
 		GShaderManager.Initialize();
+		MaterialSystem::Initialize();
 
 		m_pTimer->Reset();
 
@@ -108,6 +110,7 @@ namespace Aurora
 		delete m_pResourceManager;
 
 		GMaterialInstanceManager.Finalize();
+		MaterialSystem::Shutdown();
 
 		GMaterialTemplateManager.Finalize();
 

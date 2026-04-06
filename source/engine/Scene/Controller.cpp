@@ -1,5 +1,6 @@
 ﻿#include "Core/stdheader.h"
 #include "Scene/Controller.h"
+#include "Scene/Camera.h"
 #include "Render/DeviceWindow.h"
 #include "Core/Console.h"
 
@@ -591,45 +592,169 @@ void EditorCameraMover::SolveRotation()
 
 
 
-MouseEvent lastEvent_;
-Transform  lastTransform_;
-bool lButtonDown_ = false;
-bool rButtonDown_ = false;
+CameraControllerUE::CameraControllerUE()
+{
+    FocusDistance_ = moveSpeed_;
+}
+
+Vector3f CameraControllerUE::ComputeForward() const
+{
+    const float cp = Mathf::Cos(pitch_);
+    const float sp = Mathf::Sin(pitch_);
+    Vector3f forward(cp * Mathf::Cos(yaw_), cp * Mathf::Sin(yaw_), sp);
+    if (forward.LengthSQ() < 1e-6f) {
+        return Vector3f::UNIT_X;
+    }
+    forward.Normalize();
+    return forward;
+}
+
+Vector3f CameraControllerUE::ComputeRight() const
+{
+    Vector3f right = Vector3f::Cross(ComputeForward(), Vector3f::UNIT_Z);
+    if (right.LengthSQ() < 1e-6f) {
+        return Vector3f::UNIT_Y;
+    }
+    right.Normalize();
+    return right;
+}
+
+void CameraControllerUE::ResetOrbitFromLookAt(const Vector3f& eye, const Vector3f& lookAt,
+    const Vector3f& /*worldUp*/)
+{
+    eye_ = eye;
+    Vector3f forward = lookAt - eye;
+    if (forward.LengthSQ() < 1e-6f) {
+        forward = Vector3f::UNIT_X;
+    } else {
+        forward.Normalize();
+    }
+    pitch_ = Mathf::ASin(Mathf::Clamp(forward.z, -1.f, 1.f));
+    yaw_ = Mathf::ATan2(forward.y, forward.x);
+}
+
+void CameraControllerUE::Tick(float dt)
+{
+    if (FocusDistance_ < 0.01f) {
+        FocusDistance_ = 0.01f;
+    }
+    moveSpeed_ = FocusDistance_;
+
+    if (!rButtonDown_) {
+        return;
+    }
+
+    Vector3f move = Vector3f::ZERO;
+    const Vector3f forward = ComputeForward();
+    const Vector3f right = ComputeRight();
+    const Vector3f up = Vector3f::UNIT_Z;
+
+    if (keyDown_[KeyEvent::KEYCODE_W]) {
+        move += forward;
+    }
+    if (keyDown_[KeyEvent::KEYCODE_S]) {
+        move -= forward;
+    }
+    if (keyDown_[KeyEvent::KEYCODE_D]) {
+        move += right;
+    }
+    if (keyDown_[KeyEvent::KEYCODE_A]) {
+        move -= right;
+    }
+    if (keyDown_[KeyEvent::KEYCODE_E]) {
+        move += up;
+    }
+    if (keyDown_[KeyEvent::KEYCODE_Q]) {
+        move -= up;
+    }
+
+    if (move.LengthSQ() < 1e-6f) {
+        return;
+    }
+
+    move.Normalize();
+    float speed = moveSpeed_;
+    if (keyDown_[KeyEvent::KEYCODE_SHIFT]) {
+        speed *= speedBoost_;
+    }
+    eye_ += move * speed * dt;
+}
+
+void CameraControllerUE::ApplyToCamera(Camera& cam)
+{
+    cam.SetLookAt(eye_, eye_ + ComputeForward(), Vector3f::UNIT_Z);
+}
 
 void CameraControllerUE::OnMouseEvent(const MouseEvent& event)
 {
-    if (event.Type == MouseEvent::LButtonDown) {
-        lastEvent_ = event;
-        lastTransform_ = Transform_;
-        lButtonDown_ = true;
+    if (event.Type == MouseEvent::RButtonDown) {
+        rButtonDown_ = true;
+        lastMouseX_ = event.xPos;
+        lastMouseY_ = event.yPos;
+        event.pWindow->SetCapture();
+        return;
     }
 
-    if (event.Type == MouseEvent::LButtonUp) {
-        lButtonDown_ = false;
+    if (event.Type == MouseEvent::RButtonUp) {
+        rButtonDown_ = false;
+        if (!mButtonDown_) {
+            event.pWindow->ReleaseCapture();
+        }
+        return;
+    }
+
+    if (event.Type == MouseEvent::MButtonDown) {
+        mButtonDown_ = true;
+        lastMouseX_ = event.xPos;
+        lastMouseY_ = event.yPos;
+        event.pWindow->SetCapture();
+        return;
+    }
+
+    if (event.Type == MouseEvent::MButtonUp) {
+        mButtonDown_ = false;
+        if (!rButtonDown_) {
+            event.pWindow->ReleaseCapture();
+        }
+        return;
+    }
+
+    if (event.Type == MouseEvent::MouseWheel) {
+        if (event.zDelta > 0) {
+            moveSpeed_ *= 1.15f;
+        } else if (event.zDelta < 0) {
+            moveSpeed_ *= 0.87f;
+        }
+        moveSpeed_ = Mathf::Clamp(moveSpeed_, 0.01f, 200.f);
+        FocusDistance_ = moveSpeed_;
+        return;
     }
 
     if (event.Type == MouseEvent::MouseMove) {
-        int dx = event.xPos - lastEvent_.xPos;
-        int dy = event.yPos - lastEvent_.yPos;
-        
+        const float dx = static_cast<float>(event.xPos - lastMouseX_);
+        const float dy = static_cast<float>(event.yPos - lastMouseY_);
+        lastMouseX_ = event.xPos;
+        lastMouseY_ = event.yPos;
 
-        if (lButtonDown_) {
-
-
-            if (event.Param & MouseEvent::PM_Control) {
-            }
-            else {
-
-            }
-                        
-            Quaternionf rot(Vector3f::UNIT_Z, dx * -0.01f);
-            Transform_ = lastTransform_;
-            Transform_.Rotate(rot);
-            
-            Transform_.SetTranslation(rot.Transform(Transform_.GetTranslation()));
+        if (rButtonDown_) {
+            yaw_ -= dx * lookSpeed_;
+            pitch_ -= dy * lookSpeed_;
+            const float maxPitch = Mathf::HALF_PI * 0.99f;
+            pitch_ = Mathf::Clamp(pitch_, -maxPitch, maxPitch);
+        } else if (mButtonDown_) {
+            const Vector3f right = ComputeRight();
+            const Vector3f up = Vector3f::UNIT_Z;
+            eye_ += right * (-dx * panSpeed_) + up * (dy * panSpeed_);
         }
-
     }
+}
+
+void CameraControllerUE::OnKeyEvent(const KeyEvent& event)
+{
+    if (event.Code >= KeyEvent::KEYCODE_MAX) {
+        return;
+    }
+    keyDown_[event.Code] = (event.Type == KeyEvent::KeyDown);
 }
 
 }
