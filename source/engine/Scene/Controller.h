@@ -255,6 +255,10 @@ public:
 
 	const Vector3f& GetEye() const { return eye_; }
 
+	void SetMoveSpeed(float speed) { moveSpeed_ = speed; }
+	void SetLookSpeed(float speed) { lookSpeed_ = speed; }
+	void SetPanSpeed(float speed) { panSpeed_ = speed; }
+
 	float FocusDistance_ = 1.f;
 
 private:

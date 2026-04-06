@@ -176,7 +176,6 @@ public:
     void OnKeyEvent(const KeyEvent& event) override;
     void OnMouseEvent(const MouseEvent& event) override;
 
-    EditorCameraMover m_CamController;
     CameraControllerUE cameraControl_;
 
     Camera camera_;
@@ -208,9 +207,10 @@ OpenGLTest::~OpenGLTest()
 
 bool OpenGLTest::OnInitApp()
 {
+    cameraControl_.SetMoveSpeed(5.f);
     mMainScreen = CPlatform::MainScreen;
     cameraControl_.ResetOrbitFromLookAt(Vector3f(0.f, -10.0f, 4.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
-    camera_.SetLookAt(Vector3f(0.f, -10.0f, 4.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
+    // camera_.SetLookAt(Vector3f(0.f, -10.0f, 4.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
 
     camera_.SetFov(Mathf::PI / 4.0f);
 

@@ -1,7 +1,6 @@
 #if defined(_WIN32)
 
 #include "OpenGL/OpenGLContextWGL.h"
-
 #include "Core/Log.h"
 #include "OpenGL/glad.h"
 #include "OpenGL/glad_wgl.h"
@@ -9,6 +8,11 @@
 #include <strsafe.h>
 
 #pragma comment(lib, "opengl32.lib")
+
+// WGL_ARB_framebuffer_sRGB — not in minimal glad_wgl.h
+#ifndef WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB
+#define WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB 0x20A9
+#endif
 
 static HDC s_WGLDeviceContext = nullptr;
 static HGLRC s_WGLRenderContext = nullptr;
@@ -122,7 +126,27 @@ bool InitializeOpenGL(HWND hwnd, int screenWidth, int screenHeight, bool vsync)
         return false;
     }
 
-    const int attribList[] = {
+    const int attribListSRGB[] = {
+        WGL_DRAW_TO_WINDOW_ARB,
+        GL_TRUE,
+        WGL_SUPPORT_OPENGL_ARB,
+        GL_TRUE,
+        WGL_DOUBLE_BUFFER_ARB,
+        GL_TRUE,
+        WGL_PIXEL_TYPE_ARB,
+        WGL_TYPE_RGBA_ARB,
+        WGL_COLOR_BITS_ARB,
+        32,
+        WGL_DEPTH_BITS_ARB,
+        24,
+        WGL_STENCIL_BITS_ARB,
+        8,
+        WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB,
+        GL_TRUE,
+        0,
+    };
+
+    const int attribListPlain[] = {
         WGL_DRAW_TO_WINDOW_ARB,
         GL_TRUE,
         WGL_SUPPORT_OPENGL_ARB,
@@ -140,11 +164,19 @@ bool InitializeOpenGL(HWND hwnd, int screenWidth, int screenHeight, bool vsync)
         0,
     };
 
-    result = wglChoosePixelFormatARB(s_WGLDeviceContext, attribList, NULL, 1, pixelFormat, &formatCount);
+    result = wglChoosePixelFormatARB(s_WGLDeviceContext, attribListSRGB, NULL, 1, pixelFormat, &formatCount);
     if (result != 1 || formatCount == 0)
     {
-        GLog->Error("open gl wglChoosePixelFormatARB failed!");
-        return false;
+        result = wglChoosePixelFormatARB(s_WGLDeviceContext, attribListPlain, NULL, 1, pixelFormat, &formatCount);
+        if (result != 1 || formatCount == 0)
+        {
+            GLog->Error("open gl wglChoosePixelFormatARB failed!");
+            return false;
+        }
+        if (GLog != nullptr)
+        {
+            GLog->Warning("OpenGL: no sRGB-capable pixel format; linear-to-display gamma may be wrong.");
+        }
     }
 
     PIXELFORMATDESCRIPTOR pfd = {0};
@@ -175,13 +207,13 @@ bool InitializeOpenGL(HWND hwnd, int screenWidth, int screenHeight, bool vsync)
     }
 
     glClearDepth(1.0f);
-
     glEnable(GL_DEPTH_TEST);
-
-    glFrontFace(GL_CW);
-
+    glFrontFace(GL_CCW);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
+
+    // Linear lighting: shader writes linear RGB; sRGB conversion on write to default framebuffer.
+    glEnable(GL_FRAMEBUFFER_SRGB);
 
     if (vsync)
     {
