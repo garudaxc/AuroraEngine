@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "Core/Engine.h"
 #include "Core/Types.h"
+#include <algorithm>
 namespace Aurora
 {
 
@@ -215,6 +216,16 @@ public:
 	
 	inline void			AddMouseEventListener(MouseEventListener* pListener);
 	inline void			AddKeyEventListener(KeyEventListener* pListener);
+    void RemoveMouseEventListener(MouseEventListener* listener)
+    {
+        auto& listeners = m_MouseEventListeners;
+        listeners.erase(std::remove(listeners.begin(), listeners.end(), listener), listeners.end());
+    }
+    void RemoveKeyEventListener(KeyEventListener* listener)
+    {
+        auto& listeners = m_KeyEventListeners;
+        listeners.erase(std::remove(listeners.begin(), listeners.end(), listener), listeners.end());
+    }
 protected:
 
 	inline void			DispatchMouseEvent(const MouseEvent& event);

@@ -114,7 +114,7 @@ namespace Aurora
     class RenderStateObject
     {
     public:
-        
+        virtual ~RenderStateObject() = default;
     };
 
     

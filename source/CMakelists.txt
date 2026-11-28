@@ -132,6 +132,17 @@ endfunction()
 DefineAProject(SampleDX11 sample/prelighting/SampleDX11.cpp)
 DefineAProject(OpenGLTest sample/OpenGLTest/NewOpenGLTest.cpp)
 
+if(WIN32 AND USE_DX11)
+	add_library(ufbx STATIC ThirdParty/ufbx/ufbx.c)
+	target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
+	add_executable(FBXViewer
+		tools/FBXViewer/FBXViewer.cpp
+		tools/FBXViewer/FbxScene.cpp
+		tools/FBXViewer/FbxPreview.cpp)
+	target_compile_features(FBXViewer PRIVATE cxx_std_17)
+	target_link_libraries(FBXViewer PRIVATE engine ufbx winmm ole32 windowscodecs)
+endif()
+
 add_executable(ShaderSystemTest ${CMAKE_CURRENT_SOURCE_DIR}/sample/ShaderSystemTest/ShaderSystemTest.cpp)
 target_link_libraries(ShaderSystemTest winmm.lib engine)
 target_compile_features(ShaderSystemTest PUBLIC cxx_std_17)
@@ -144,6 +155,9 @@ if(MSVC)
 	set(_ga_msvc_link_deps_props "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MSBuildLinkLibraryDependencies.props")
 	if(EXISTS "${_ga_msvc_link_deps_props}")
 		set_property(TARGET OpenGLTest SampleDX11 ShaderSystemTest PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+		if(TARGET FBXViewer)
+			set_property(TARGET FBXViewer PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+		endif()
 	endif()
 endif()
 

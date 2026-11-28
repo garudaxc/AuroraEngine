@@ -1,7 +1,7 @@
 #include "Core/LogBackend.h"
 
-#include <cassert>
 #include <fstream>
+#include <windows.h>
 
 namespace Aurora
 {
@@ -14,7 +14,6 @@ std::ofstream g_logFile;
 void LogBackendOpen()
 {
     g_logFile.open("GaEngine.log", std::ios_base::out | std::ios_base::trunc);
-    assert(g_logFile.is_open());
 }
 
 void LogBackendClose()
@@ -27,11 +26,20 @@ void LogBackendClose()
 
 void LogBackendWrite(LogSeverity level, const char* messageUtf8)
 {
-    if (!g_logFile.is_open() || messageUtf8 == nullptr)
+    if (messageUtf8 == nullptr)
     {
         return;
     }
-    g_logFile << LogSeverityPrefix(level) << messageUtf8 << std::endl << std::flush;
+    if (g_logFile.is_open())
+    {
+        g_logFile << LogSeverityPrefix(level) << messageUtf8 << std::endl;
+    }
+    else
+    {
+        OutputDebugStringA(LogSeverityPrefix(level));
+        OutputDebugStringA(messageUtf8);
+        OutputDebugStringA("\n");
+    }
 }
 
 }  // namespace Aurora

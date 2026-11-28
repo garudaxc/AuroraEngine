@@ -1,6 +1,7 @@
 #include "Core/stdheader.h"
 #include "Scene/Input.h"
 #include "Render/DeviceWindow.h"
+#include <windowsx.h>
 
 #ifndef WM_MOUSEWHEEL
 #define WM_MOUSEWHEEL 0x020A // (not always defined)
@@ -54,8 +55,8 @@ namespace Aurora
 				mouseEvent.Type = eventType[message - 0x0200];
 				mouseEvent.Param = (uint16)wParam;
 
-				mouseEvent.xPos = (int)LOWORD(lParam); 
-				mouseEvent.yPos = (int)HIWORD(lParam); 
+				mouseEvent.xPos = GET_X_LPARAM(lParam);
+				mouseEvent.yPos = GET_Y_LPARAM(lParam);
 
 				if (message == WM_MOUSEWHEEL)
 					mouseEvent.zDelta = (short)HIWORD(wParam);

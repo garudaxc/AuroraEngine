@@ -4,6 +4,8 @@
 #include <wrl/client.h>
 #include <DXGI.h>
 #include <D3Dcompiler.h>
+#include <cstring>
+#include "DX11/FrameReadbackDX11.h"
 #include "Render/Renderer.h"
 #include "Shader/Shader.h"
 #include "Core/Log.h"
@@ -1678,6 +1680,62 @@ namespace Aurora
 		return CreateFrameBuffer(width, height);
 	}
 
+	bool ReadDx11Frame(Dx11Frame& frame)
+	{
+		if (!SwapChain)
+			return false;
+
+		ComPtr<ID3D11Texture2D> backBuffer;
+		HRESULT hr = SwapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()));
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 capture GetBuffer failed: 0x%08lX", hr);
+			return false;
+		}
+
+		D3D11_TEXTURE2D_DESC desc{};
+		backBuffer->GetDesc(&desc);
+		if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.SampleDesc.Count != 1)
+		{
+			GLog->Error("DX11 capture requires a single-sample RGBA8 back buffer.");
+			return false;
+		}
+
+		desc.Usage = D3D11_USAGE_STAGING;
+		desc.BindFlags = 0;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		desc.MiscFlags = 0;
+		ComPtr<ID3D11Texture2D> staging;
+		hr = D3D11Device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 capture staging texture failed: 0x%08lX", hr);
+			return false;
+		}
+
+		Dx11Frame captured;
+		captured.width = desc.Width;
+		captured.height = desc.Height;
+		const size_t rowBytes = static_cast<size_t>(desc.Width) * 4;
+		captured.rgba.resize(rowBytes * desc.Height);
+		ImmediateContext->CopyResource(staging.Get(), backBuffer.Get());
+
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		hr = ImmediateContext->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 capture Map failed: 0x%08lX", hr);
+			return false;
+		}
+		const auto* source = static_cast<const uint8*>(mapped.pData);
+		for (uint y = 0; y < desc.Height; ++y)
+			std::memcpy(captured.rgba.data() + y * rowBytes, source + y * mapped.RowPitch, rowBytes);
+		ImmediateContext->Unmap(staging.Get(), 0);
+
+		frame = std::move(captured);
+		return true;
+	}
+
 	RenderTarget* RendererDx11::GetFrameBuffer()
 	{
 		return nullptr;
@@ -2098,11 +2156,8 @@ namespace Aurora
 	{
 	public:
 		int32	Flag = 0;
-		union {
-			ID3D11BlendState* BlendState;
-			ID3D11DepthStencilState* DepthStencilState;
-			ID3D11RasterizerState* RasterizerState;
-		};
+		ComPtr<ID3D11BlendState> BlendState;
+		ComPtr<ID3D11RasterizerState> RasterizerState;
 	};
 
 	
@@ -2129,7 +2184,7 @@ namespace Aurora
 
 		RenderStateObjectDx11* obj = new RenderStateObjectDx11();
 		obj->Flag = (int)RenderStateFlag::RASTERIZER;
-		obj->RasterizerState = rasterizerState;
+		obj->RasterizerState.Attach(rasterizerState);
 
 		return obj;
 	}
@@ -2138,7 +2193,7 @@ namespace Aurora
 	{
 		RenderStateObjectDx11* obj = (RenderStateObjectDx11*)handle;
 		assert(obj->Flag == (int)RenderStateFlag::RASTERIZER);
-		ImmediateContext->RSSetState(obj->RasterizerState);
+		ImmediateContext->RSSetState(obj->RasterizerState.Get());
 	}
 
 	RenderStateObject*	RendererDx11::CreateBlendState(bool BlendEnable, BlendFactor SrcBlend, BlendFactor DestBlend,
@@ -2166,7 +2221,7 @@ namespace Aurora
 
 		RenderStateObjectDx11* obj = new RenderStateObjectDx11();
 		obj->Flag = (int)RenderStateFlag::BLEND;
-		obj->BlendState = blendState;
+		obj->BlendState.Attach(blendState);
 
 		return obj;
 	}
@@ -2176,7 +2231,7 @@ namespace Aurora
 	{
 		RenderStateObjectDx11* obj = (RenderStateObjectDx11*)handle;
 		assert(obj->Flag == (int)RenderStateFlag::BLEND);
-		ImmediateContext->OMSetBlendState(obj->BlendState, BlendFactor.Ptr(), 0xffffffff);
+		ImmediateContext->OMSetBlendState(obj->BlendState.Get(), BlendFactor.Ptr(), 0xffffffff);
 	}
 
 

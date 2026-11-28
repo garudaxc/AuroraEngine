@@ -2,6 +2,7 @@
 #include "Core/Log.h"
 #include "Core/Timer.h"
 #include "System/Platform.h"
+#include "PlatformWin.h"
 #include "imgui.h"
 
 #include <memory>
@@ -64,10 +65,10 @@ static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM
         WindowsInputWndProc(window, message, wParam, lParam);
     }
 
-    return DefWindowProc(window, message, wParam, lParam);
+    return DefWindowProcW(window, message, wParam, lParam);
 }
 
-static bool CreateCanvas(int width, int height)
+static bool CreateCanvas(const WindowsApplicationOptions& options)
 {
     const HINSTANCE instance = GetModuleHandle(nullptr);
     const wchar_t windowClass[] = L"Aurora Engine";
@@ -85,13 +86,13 @@ static bool CreateCanvas(int width, int height)
     }
 
     constexpr DWORD style = WS_OVERLAPPEDWINDOW;
-    RECT frame{0, 0, width, height};
+    RECT frame{0, 0, options.width, options.height};
     if (!AdjustWindowRect(&frame, style, FALSE))
     {
         return false;
     }
 
-    GMainScreen.MainHWnd = CreateWindowExW(WS_EX_APPWINDOW, windowClass, L"Aurora", style,
+    GMainScreen.MainHWnd = CreateWindowExW(WS_EX_APPWINDOW, windowClass, options.title, style,
         CW_USEDEFAULT, CW_USEDEFAULT, frame.right - frame.left, frame.bottom - frame.top,
         nullptr, nullptr, instance, nullptr);
     if (!GMainScreen.MainHWnd)
@@ -103,8 +104,11 @@ static bool CreateCanvas(int width, int height)
     GetClientRect(GMainScreen.MainHWnd, &client);
     GMainScreen.mScreenSize = RectSize(client.right - client.left, client.bottom - client.top);
     GMainScreen.ResizePending = false;
-    ShowWindow(GMainScreen.MainHWnd, SW_SHOW);
-    UpdateWindow(GMainScreen.MainHWnd);
+    if (!options.captureFrame)
+    {
+        ShowWindow(GMainScreen.MainHWnd, SW_SHOW);
+        UpdateWindow(GMainScreen.MainHWnd);
+    }
     return true;
 }
 
@@ -116,14 +120,14 @@ static int EngineLoop(Engine& engine, Application& app)
     for (;;)
     {
         MSG msg{};
-        if (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+        if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
             if (msg.message == WM_QUIT)
             {
                 return static_cast<int>(msg.wParam);
             }
             TranslateMessage(&msg);
-            DispatchMessage(&msg);
+            DispatchMessageW(&msg);
             continue;
         }
 
@@ -180,9 +184,9 @@ static int EngineLoop(Engine& engine, Application& app)
     }
 }
 
-static int EngineMain(const char* commandLine)
+int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptions& options)
 {
-    if (!CreateCanvas(1200, 800))
+    if (!CreateCanvas(options))
     {
         OutputDebugStringA("GaEngine: failed to create the main Win32 window.\n");
         return EXIT_FAILURE;
@@ -199,7 +203,15 @@ static int EngineMain(const char* commandLine)
         {
             if (app->OnInitApp())
             {
-                result = EngineLoop(*engine, *app);
+                if (options.captureFrame)
+                {
+                    app->OnRender();
+                    result = options.captureFrame() ? EXIT_SUCCESS : EXIT_FAILURE;
+                }
+                else
+                {
+                    result = EngineLoop(*engine, *app);
+                }
             }
             else
             {
@@ -223,5 +235,5 @@ static int EngineMain(const char* commandLine)
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR commandLine, int)
 {
-    return Aurora::EngineMain(commandLine);
+    return Aurora::RunWindowsApplication(commandLine);
 }
