@@ -68,7 +68,7 @@ public:
     Texture* CreateTexture(Texture::Type type, const Texture::Desc& desc) override;
     RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) override;
     void Clear(int clearMask, const Color& clearColor, float fDepth, uint8 nStencil) override;
-    void Present() override;
+    bool Present() override;
     CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory) override;
     GPUShaderParameterBuffer* CreateShaderParameterBuffer(CShaderParameterBuffer* InBuffer) override;
     void UpdateGPUShaderParameterBuffer(GPUShaderParameterBuffer* InBuffer, const Array<int8>& InData) override;
@@ -164,11 +164,13 @@ void GLRenderDevice::Clear(int clearMask, const Color& clearColor, float fDepth,
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 }
 
-void GLRenderDevice::Present()
+bool GLRenderDevice::Present()
 {
     glFlush();
 #if defined(_WIN32)
-    PresentOpenGLDeviceWGL();
+    return PresentOpenGLDeviceWGL();
+#else
+    return true;
 #endif
 }
 

@@ -17,17 +17,17 @@ IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScree
     if (InType == RendererType::DirectX11)
     {
 #if defined(USE_DX11)
-        CreateDX11Device(InScreen);
+        return CreateDX11Device(InScreen) ? GRenderDevice : nullptr;
 #else
         GLog->Error("CreateDevice: DirectX11 requested but engine was built without USE_DX11.");
 #endif
     }
     else if (InType == RendererType::OpenGL)
     {
-        CreateOpenGLDevice(InScreen);
+        return CreateOpenGLDevice(InScreen) ? GRenderDevice : nullptr;
     }
 
-    return GRenderDevice;
+    return nullptr;
 }
 
 #elif defined(__ANDROID__)

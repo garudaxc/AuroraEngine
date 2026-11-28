@@ -19,7 +19,7 @@ namespace Aurora
         static Engine* Create();
 
         ~Engine();
-        void Init(CScreen* InScreen);
+        bool Init(CScreen* InScreen);
         void Destroy();
 
         IRenderDevice* GetRenderer();
@@ -29,8 +29,8 @@ namespace Aurora
         void ResetDevice();
         void LostDevice();
 
-        void RenderOneFrame();
-        void ResizeFrameBuffer(int width, int height);
+        bool RenderOneFrame(float elapsedTime);
+        bool ResizeFrameBuffer(uint width, uint height);
         int IssuePickupTest(int x, int y, int windowSize);
 
         float GetFPS() const;
@@ -47,6 +47,9 @@ namespace Aurora
         ResourceManager* m_pResourceManager;
 
         float m_fps;
+        float mFrameTime = 0.0f;
+        uint mFrameCount = 0;
+        bool mPlatformInitialized = false;
 
         RendererType mRendererType = DirectX11;
         bool mRendererTypeFromCommandLine = false;

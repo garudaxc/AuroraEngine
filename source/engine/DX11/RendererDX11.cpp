@@ -1,13 +1,10 @@
 #include "Core/stdheader.h"
 #include <d3d11.h>
-#include <d3d11_1.h>
-#include <d3d11_2.h>
-#include <d3d11_3.h>
-#include <d3d11_4.h>
+#include <d3d11sdklayers.h>
+#include <wrl/client.h>
 #include <DXGI.h>
 #include <D3Dcompiler.h>
 #include "Render/Renderer.h"
-#include "Core/Console.h"
 #include "Shader/Shader.h"
 #include "Core/Log.h"
 #include "System/Util.h"
@@ -308,6 +305,8 @@ namespace Aurora
 		SHADER_FLAG_GEOMETRY	= 0x00040000,
 	};
 
+	using Microsoft::WRL::ComPtr;
+
 	class RendererDx11 : public IRenderDevice
 	{
 	public:
@@ -326,7 +325,9 @@ namespace Aurora
 
 		void Clear(int clearMask, const Color& clearColor = Color::BLUE, float fDepth = 1.0f, uint8 nStencil = 0) override;
 
-		void Present() override;
+		bool Present() override;
+		bool ResizeFrameBuffer(uint width, uint height) override;
+		void Shutdown() override;
 
 		RenderTarget* GetFrameBuffer() override;
 		RenderTarget* GetDepthStencil() override;
@@ -350,7 +351,7 @@ namespace Aurora
 		Handle CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings) override;
 		void BindTexture(Handle binding, Texture* texture) override;
 
-		Handle CreateVertexLayoutHandle(const vector<VertexLayoutItem>& layoutItems);
+		ID3D11InputLayout* GetOrCreateVertexLayout(const vector<VertexLayoutItem>& layoutItems);
 
 
 		Handle CreateVertexBufferHandle(const void* data, int32 size);
@@ -376,15 +377,16 @@ namespace Aurora
 	static RendererDx11 GRendererDx11;
 
 	ID3D11Device* D3D11Device = nullptr;
-	ID3D11Device3* D3D11Device3 = nullptr;
 
 	ID3D11DeviceContext* ImmediateContext = nullptr;
 	static IDXGISwapChain* SwapChain = nullptr;
 
 
-	static ID3D11RenderTargetView* RenderTargetView = nullptr;
-	static ID3D11Texture2D* DepthStencil = nullptr;
-	static ID3D11DepthStencilView* DepthStencilView = nullptr;
+	static ComPtr<ID3D11RenderTargetView> RenderTargetView;
+	static ComPtr<ID3D11DepthStencilView> DepthStencilView;
+	static uint FrameBufferWidth = 0;
+	static uint FrameBufferHeight = 0;
+	static uint64 DeviceGeneration = 0;
 
 	struct DeviceState11
 	{
@@ -416,7 +418,7 @@ namespace Aurora
 			class GPUShaderParameterBufferDX11*	Buffer = nullptr;
 		};
 		
-		GPUShaderObjectDX11() = default;
+		~GPUShaderObjectDX11() override;
 		
 		string Name;
 
@@ -434,8 +436,12 @@ namespace Aurora
 	{
 	public:
 
-		Handle mVertexBufferHandle = 0;
-		Handle mIndexBufferHandle = 0;		
+		~CGPUGeometryBufferDX11() override;
+
+		Handle mVertexBufferHandle = -1;
+		Handle mIndexBufferHandle = -1;
+		ComPtr<ID3D11InputLayout> mLayout;
+		const uint64 mDeviceGeneration = DeviceGeneration;
 	};
 
 	
@@ -450,6 +456,12 @@ namespace Aurora
 
 	struct GPUShaderParameterBufferDX11 : public GPUShaderParameterBuffer
 	{
+		~GPUShaderParameterBufferDX11()
+		{
+			if (D3DBuffer)
+				D3DBuffer->Release();
+		}
+
 		string	Name;
 		int32	Slot = 0;
 		int32	Size = 0;
@@ -471,153 +483,160 @@ namespace Aurora
 		return static_cast<GPUShaderObjectDX11*>(InBase);
 	}	
 
+	GPUShaderObjectDX11::~GPUShaderObjectDX11()
+	{
+		delete ParameterBuffer;
+		if (Reflector)
+			Reflector->Release();
+		if (PixelShader)
+			PixelShader->Release();
+		if (VertexShader)
+			VertexShader->Release();
+	}
+
+	static void ReleaseFrameBuffer()
+	{
+		ImmediateContext->OMSetRenderTargets(0, nullptr, nullptr);
+		GDeviceState = {};
+		DepthStencilView.Reset();
+		RenderTargetView.Reset();
+		FrameBufferWidth = 0;
+		FrameBufferHeight = 0;
+	}
+
+	static bool CreateFrameBuffer(uint width, uint height)
+	{
+		ComPtr<ID3D11Texture2D> backBuffer;
+		HRESULT hr = SwapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()));
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 GetBuffer failed: 0x%08lX", hr);
+			return false;
+		}
+
+		ComPtr<ID3D11RenderTargetView> target;
+		hr = D3D11Device->CreateRenderTargetView(backBuffer.Get(), nullptr, target.GetAddressOf());
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 CreateRenderTargetView failed: 0x%08lX", hr);
+			return false;
+		}
+
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = width;
+		desc.Height = height;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+
+		ComPtr<ID3D11Texture2D> depth;
+		hr = D3D11Device->CreateTexture2D(&desc, nullptr, depth.GetAddressOf());
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 depth texture creation failed for %ux%u: 0x%08lX", width, height, hr);
+			return false;
+		}
+
+		ComPtr<ID3D11DepthStencilView> depthView;
+		hr = D3D11Device->CreateDepthStencilView(depth.Get(), nullptr, depthView.GetAddressOf());
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 CreateDepthStencilView failed: 0x%08lX", hr);
+			return false;
+		}
+
+		RenderTargetView = std::move(target);
+		DepthStencilView = std::move(depthView);
+		GDeviceState.rts[0] = RenderTargetView.Get();
+		GDeviceState.ds = DepthStencilView.Get();
+		ImmediateContext->OMSetRenderTargets(1, GDeviceState.rts, GDeviceState.ds);
+		GRendererDx11.SetViewport(0, 0, width, height);
+		FrameBufferWidth = width;
+		FrameBufferHeight = height;
+		return true;
+	}
+
 	bool CreateDX11Device(CScreen* InScreen)
 	{
-		D3D_DRIVER_TYPE         driverType = D3D_DRIVER_TYPE_NULL;
-		D3D_FEATURE_LEVEL       featureLevel = D3D_FEATURE_LEVEL_11_0;
+		const RectSize size = InScreen->GetSize();
+		DXGI_SWAP_CHAIN_DESC desc{};
+		desc.BufferCount = 1;
+		desc.BufferDesc.Width = size.Width;
+		desc.BufferDesc.Height = size.Height;
+		desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		desc.OutputWindow = GetHWNDFromScreen(InScreen);
+		desc.SampleDesc.Count = 1;
+		desc.Windowed = TRUE;
 
-		HRESULT hr = S_OK;
-
-		HWND MainHWnd = GetHWNDFromScreen(InScreen);
-		UINT width = InScreen->GetSize().Width;
-		UINT height = InScreen->GetSize().Height;
-
-		UINT createDeviceFlags = 0;
+		const D3D_FEATURE_LEVEL featureLevels[] = {
+			D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+			D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
+		};
+		const D3D_DRIVER_TYPE drivers[] = {
+			D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_REFERENCE,
+		};
+		UINT flags = 0;
 #ifdef _DEBUG
-		createDeviceFlags |= D3D11_CREATE_DEVICE_DEBUG;
+		flags = D3D11_CREATE_DEVICE_DEBUG;
 #endif
 
-		D3D_DRIVER_TYPE driverTypes[] =
+		D3D_FEATURE_LEVEL featureLevel{};
+		HRESULT hr = E_FAIL;
+		for (const auto driver : drivers)
 		{
-			D3D_DRIVER_TYPE_HARDWARE,
-			D3D_DRIVER_TYPE_WARP,
-			D3D_DRIVER_TYPE_REFERENCE,
-		};
-		UINT numDriverTypes = ARRAYSIZE(driverTypes);
+			ComPtr<IDXGISwapChain> swapChain;
+			ComPtr<ID3D11Device> device;
+			ComPtr<ID3D11DeviceContext> context;
+			auto create = [&](UINT firstFeatureLevel)
+			{
+				return D3D11CreateDeviceAndSwapChain(nullptr, driver, nullptr, flags,
+					featureLevels + firstFeatureLevel, ARRAYSIZE(featureLevels) - firstFeatureLevel,
+					D3D11_SDK_VERSION, &desc, swapChain.ReleaseAndGetAddressOf(),
+					device.ReleaseAndGetAddressOf(), &featureLevel, context.ReleaseAndGetAddressOf());
+			};
 
-		D3D_FEATURE_LEVEL featureLevels[] =
-		{
-			D3D_FEATURE_LEVEL_11_1,
-			D3D_FEATURE_LEVEL_11_0,
-			D3D_FEATURE_LEVEL_10_1,
-			D3D_FEATURE_LEVEL_10_0,
-		};
-		UINT numFeatureLevels = ARRAYSIZE(featureLevels);
+			hr = create(0);
+			if (hr == DXGI_ERROR_SDK_COMPONENT_MISSING && flags != 0)
+			{
+				GLog->Warning("DX11 debug layer is unavailable. Retrying without it.");
+				flags = 0;
+				hr = create(0);
+			}
+			if (hr == E_INVALIDARG)
+				hr = create(1); // Older D3D11 runtimes do not accept feature level 11.1.
 
-		DXGI_SWAP_CHAIN_DESC sd;
-		ZeroMemory(&sd, sizeof(sd));
-		sd.BufferCount = 1;
-		sd.BufferDesc.Width = width;
-		sd.BufferDesc.Height = height;
-		sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-		sd.BufferDesc.RefreshRate.Numerator = 60;
-		sd.BufferDesc.RefreshRate.Denominator = 1;
-		sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-		sd.OutputWindow = MainHWnd;
-		sd.SampleDesc.Count = 1;
-		sd.SampleDesc.Quality = 0;
-		sd.Windowed = TRUE;
-
-		for (UINT driverTypeIndex = 0; driverTypeIndex < numDriverTypes; driverTypeIndex++) {
-			driverType = driverTypes[driverTypeIndex];
-			hr = D3D11CreateDeviceAndSwapChain(nullptr, driverType, nullptr, createDeviceFlags, featureLevels, numFeatureLevels,
-				D3D11_SDK_VERSION, &sd, &SwapChain, &D3D11Device, &featureLevel, &ImmediateContext);
 			if (SUCCEEDED(hr))
+			{
+				SwapChain = swapChain.Detach();
+				D3D11Device = device.Detach();
+				ImmediateContext = context.Detach();
 				break;
+			}
+			GLog->Warning("DX11 device creation failed for driver %d: 0x%08lX", driver, hr);
 		}
 
-		if (FAILED(hr)) {
-			GLog->Error("D3D11CreateDeviceAndSwapChain failed! hr = %d", hr);
-			return false;
-		}
-		
-		const char* featureLevelsName[] = {
-			"11.1",
-			"11.0",
-			"10.1",
-			"10.0",
-			"unknow"
-		};
-
-		auto featureItem = find(featureLevels, featureLevels + numFeatureLevels, featureLevel);
-		int featureIndex = distance(featureLevels, featureItem);
-		GLog->Info("D3D11 device created with feature level %s", featureLevelsName[featureIndex]);
-
-
-		hr = D3D11Device->QueryInterface(__uuidof (ID3D11Device3), (void**)&D3D11Device3);
-		if (FAILED(hr) || D3D11Device3 == nullptr) {
-			GLog->Error("Query ID3D11Device3 interface failed!");
-		}
-
-		// Create a render target view
-		ID3D11Texture2D* pBackBuffer = nullptr;
-		hr = SwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (LPVOID*)&pBackBuffer);
-		if (FAILED(hr)) {
-			GLog->Error("SwapChain->GetBuffer failed! hr = %d", hr);
-			SwapChain->Release();
-			ImmediateContext->Release();
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 device and swap chain creation failed: 0x%08lX", hr);
 			return false;
 		}
 
-		hr = D3D11Device->CreateRenderTargetView(pBackBuffer, nullptr, &RenderTargetView);
-		pBackBuffer->Release();
-		if (FAILED(hr)) {
-			GLog->Error("D3D11Device->CreateRenderTargetView failed! hr = %d", hr);
-			return false;
-		}
-		GDeviceState.rts[0] = RenderTargetView;
-
-
-		// Create depth stencil texture
-		D3D11_TEXTURE2D_DESC descDepth;
-		ZeroMemory(&descDepth, sizeof(descDepth));
-		descDepth.Width = width;
-		descDepth.Height = height;
-		descDepth.MipLevels = 1;
-		descDepth.ArraySize = 1;
-		descDepth.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-		descDepth.SampleDesc.Count = 1;
-		descDepth.SampleDesc.Quality = 0;
-		descDepth.Usage = D3D11_USAGE_DEFAULT;
-		descDepth.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-		descDepth.CPUAccessFlags = 0;
-		descDepth.MiscFlags = 0;
-		hr = D3D11Device->CreateTexture2D(&descDepth, nullptr, &DepthStencil);
-		if (FAILED(hr)) {
-			GLog->Error("D3D11Device->CreateTexture2D Create depth RT failed! hr = %d", hr);
+		if (!CreateFrameBuffer(size.Width, size.Height))
+		{
+			GRendererDx11.Shutdown();
 			return false;
 		}
 
-		// Create the depth stencil view
-		D3D11_DEPTH_STENCIL_VIEW_DESC descDSV;
-		ZeroMemory(&descDSV, sizeof(descDSV));
-		descDSV.Format = descDepth.Format;
-		descDSV.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-		descDSV.Texture2D.MipSlice = 0;
-		hr = D3D11Device->CreateDepthStencilView(DepthStencil, &descDSV, &DepthStencilView);
-		if (FAILED(hr)) {
-			GLog->Error("D3D11Device->CreateDepthStencilView failed! hr = %d", hr);
-			return false;
-		}
-		GDeviceState.ds = DepthStencilView;
-
-		ImmediateContext->OMSetRenderTargets(1, &RenderTargetView, DepthStencilView);
-
-		// Setup the viewport
-		D3D11_VIEWPORT vp;
-		vp.Width = (FLOAT)width;
-		vp.Height = (FLOAT)height;
-		vp.MinDepth = 0.0f;
-		vp.MaxDepth = 1.0f;
-		vp.TopLeftX = 0;
-		vp.TopLeftY = 0;
-		ImmediateContext->RSSetViewports(1, &vp);
-		
+		GLog->Info("D3D11 device created with feature level %u.%u",
+			static_cast<unsigned>(featureLevel) >> 12, (static_cast<unsigned>(featureLevel) >> 8) & 0xf);
 		GRenderDevice = &GRendererDx11;
 		GActiveRendererType = RendererType::DirectX11;
 		return true;
 	}
-	
 
 	RendererDx11::RendererDx11()
 	{
@@ -802,96 +821,73 @@ namespace Aurora
 			ParameterBufferCode = stream.str();
 		}
 
-		ID3DBlob* pCompiledShader = nullptr;
-		ID3DBlob* pError = nullptr;
-
-		UINT flag = 0;
-#ifdef _DEBUG
-		flag |= D3DCOMPILE_DEBUG;
-#endif
-
-		char* target = "vs_4_0";
-		if (code.type == BaseShader::PIXEL_SHADER) {
+		const char* target = nullptr;
+		switch (code.type)
+		{
+		case BaseShader::VERTEX_SHADER:
+			target = "vs_4_0";
+			break;
+		case BaseShader::PIXEL_SHADER:
 			target = "ps_4_0";
-		}
-		else if (code.type == BaseShader::GEOM_SHADER) {
-
-		}
-		else if (code.type == BaseShader::COMPUTE_SHADER) {
-
-		}
-
-		MyInclude includeObject;
-		includeObject.mIncludePath = Util::GetPath(code.name);
-		includeObject.mParametersCode = ParameterCode;
-		includeObject.mParameterBufferCode = ParameterBufferCode;
-
-		//HRESULT hr = D3DCompile(code.text.c_str(), code.text.length(), code.name.c_str(),
-		//	&macros[0], D3D_COMPILE_STANDARD_FILE_INCLUDE, "Main",
-		//	target, flag, 0, &pCompiledShader, &pError);
-
-		String FinalCode = code.text;
-		// GLog->Info("%s", FinalCode.c_str());
-
-		HRESULT hr = D3DCompile(FinalCode.c_str(), FinalCode.size(), code.name.c_str(),
-			&macros[0], &includeObject, "Main",
-			target, flag, 0, &pCompiledShader, &pError);
-
-
-		if (FAILED(hr)) {
-			std::string msg = "compile shader error. material: ";
-			msg += '\n';
-			Console::AppendText(msg.c_str());
-			if (pError)
-			{
-				std::string strError = (const char*)pError->GetBufferPointer();
-				Console::AppendText(strError.c_str());
-				GLog->Error(strError.c_str());
-				pError->Release();
-			}
-
+			break;
+		default:
+			GLog->Error("DX11 shader '%s' has an unsupported stage: %d", code.name.c_str(), code.type);
 			return nullptr;
+		}
+
+		UINT flags = 0;
+#ifdef _DEBUG
+		flags = D3DCOMPILE_DEBUG;
+#endif
+		MyInclude include;
+		include.mIncludePath = Util::GetPath(code.name);
+		include.mParametersCode = ParameterCode;
+		include.mParameterBufferCode = ParameterBufferCode;
+
+		ComPtr<ID3DBlob> bytecode;
+		ComPtr<ID3DBlob> errors;
+		HRESULT hr = D3DCompile(code.text.data(), code.text.size(), code.name.c_str(),
+			macros.data(), &include, "Main", target, flags, 0, bytecode.GetAddressOf(), errors.GetAddressOf());
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 compilation failed for '%s': 0x%08lX", code.name.c_str(), hr);
+			if (errors)
+				GLog->Error("%s", static_cast<const char*>(errors->GetBufferPointer()));
+			return nullptr;
+		}
+
+		auto obj = std::make_unique<GPUShaderObjectDX11>();
+		obj->Name = code.name;
+		if (code.type == BaseShader::VERTEX_SHADER)
+		{
+			hr = D3D11Device->CreateVertexShader(bytecode->GetBufferPointer(),
+				bytecode->GetBufferSize(), nullptr, &obj->VertexShader);
 		}
 		else
 		{
-			if(InShader)
-			{
-				GLog->Info("%s shader %s created", InShader->mType == BaseShader::VERTEX_SHADER ? "Vertex" : "Pixel", InShader->pathname_.c_str());				
-			}
+			hr = D3D11Device->CreatePixelShader(bytecode->GetBufferPointer(),
+				bytecode->GetBufferSize(), nullptr, &obj->PixelShader);
 		}
-
-		auto obj = new GPUShaderObjectDX11();
-		obj->Name = code.name;
-		if (code.type == BaseShader::VERTEX_SHADER) {
-
-			ID3D11VertexShader* pVertexShader = nullptr;
-			hr = D3D11Device->CreateVertexShader(pCompiledShader->GetBufferPointer(),
-				pCompiledShader->GetBufferSize(), nullptr, &pVertexShader);
-			assert(SUCCEEDED(hr));
-			obj->VertexShader = pVertexShader;
-		}
-		else if (code.type == BaseShader::PIXEL_SHADER) {
-			ID3D11PixelShader* pixelShader = nullptr;
-			hr = D3D11Device->CreatePixelShader(pCompiledShader->GetBufferPointer(),
-				pCompiledShader->GetBufferSize(), nullptr, &pixelShader);
-			assert(SUCCEEDED(hr));
-			obj->PixelShader = pixelShader;
-		}
-
-		ID3D11ShaderReflection* pReflector = nullptr;
-		D3DReflect(pCompiledShader->GetBufferPointer(), pCompiledShader->GetBufferSize(),
-			IID_ID3D11ShaderReflection, (void**)&pReflector);
-		pCompiledShader->Release();
-		pCompiledShader = nullptr;
-
-		obj->Reflector = pReflector;
-
-		obj->ParameterBuffer = CollectShaderParameters(pReflector, "$Globals", InShader);
-		if(InShader)
+		if (FAILED(hr))
 		{
+			GLog->Error("DX11 shader creation failed for '%s': 0x%08lX", code.name.c_str(), hr);
+			return nullptr;
+		}
+
+		hr = D3DReflect(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
+			IID_ID3D11ShaderReflection, reinterpret_cast<void**>(&obj->Reflector));
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 shader reflection failed for '%s': 0x%08lX", code.name.c_str(), hr);
+			return nullptr;
+		}
+
+		if (InShader)
+		{
+			obj->ParameterBuffer = CollectShaderParameters(obj->Reflector, "$Globals", InShader);
 			InShader->mGPUBuffer = obj->ParameterBuffer;
 		}
-		
+
 		if(InShader && !InShader->mParameterBuffers.empty())
 		{
 			for(auto ParameterBuffer : InShader->mParameterBuffers)
@@ -899,7 +895,7 @@ namespace Aurora
 				auto GPUBuffer = static_cast<GPUShaderParameterBufferDX11*>(ParameterBuffer->mGPUBuffer);
 				assert(GPUBuffer);
 
-				auto ConstBuffer = pReflector->GetConstantBufferByName(GPUBuffer->Name.c_str());
+				auto ConstBuffer = obj->Reflector->GetConstantBufferByName(GPUBuffer->Name.c_str());
 				if(ConstBuffer == nullptr)
 				{
 					continue;
@@ -911,7 +907,7 @@ namespace Aurora
 				}
 				
 				D3D11_SHADER_INPUT_BIND_DESC bindDesc;
-				if (FAILED(pReflector->GetResourceBindingDescByName(GPUBuffer->Name.c_str(), &bindDesc))) {
+				if (FAILED(obj->Reflector->GetResourceBindingDescByName(GPUBuffer->Name.c_str(), &bindDesc))) {
 					continue;
 				}			
 
@@ -920,7 +916,7 @@ namespace Aurora
 			}
 		}
 
-		return obj;
+		return obj.release();
 	}
 	
 
@@ -1385,7 +1381,25 @@ namespace Aurora
 	};
 
 
-	vector<GeometryBufferInfo>		GeometryBufferInfos_;
+	static vector<GeometryBufferInfo> GeometryBufferInfos_;
+
+	static void ReleaseGeometryBuffer(GeometryBufferInfo& buffer)
+	{
+		if (buffer.d3dBuffer)
+			buffer.d3dBuffer->Release();
+		buffer = {};
+	}
+
+	CGPUGeometryBufferDX11::~CGPUGeometryBufferDX11()
+	{
+		if (mDeviceGeneration != DeviceGeneration)
+			return;
+
+		if (mVertexBufferHandle >= 0)
+			ReleaseGeometryBuffer(GeometryBufferInfos_[mVertexBufferHandle]);
+		if (mIndexBufferHandle >= 0)
+			ReleaseGeometryBuffer(GeometryBufferInfos_[mIndexBufferHandle]);
+	}
 
 
 	Handle RendererDx11::CreateVertexBufferHandle(const void* data, int32 size)
@@ -1483,34 +1497,30 @@ namespace Aurora
 	}
 	
 	
-	CGPUGeometryBuffer* RendererDx11::CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory)
+	CGPUGeometryBuffer* RendererDx11::CreateGeometryBuffer(const CGeometry* geometry, CVertexFactory* vertexFactory)
 	{
-		if(InVertexFactory->VertexLayout == -1)
-		{
-			InVertexFactory->VertexLayout = CreateVertexLayoutHandle(InVertexFactory->mVertexLayouts);
-		}
-		
-		Handle VertexBufferHandle = 0;
-		Handle IndexBufferHandle = 0;
-		vector<int8> vertexData;
-		InGeometry->PrepareVertexData(vertexData, InVertexFactory->mVertexLayouts);
-		VertexBufferHandle = CreateVertexBufferHandle(vertexData.data(), vertexData.size());
-		 
-		vector<int8> IndexData;
-		InGeometry->PrepareIndexData(IndexData);
-		if(!IndexData.empty())
-		{
-			IndexBufferHandle = CreateIndexBufferHandle(IndexData.data(), IndexData.size());
-		}
+		auto buffer = std::make_unique<CGPUGeometryBufferDX11>();
+		buffer->mLayout = GetOrCreateVertexLayout(vertexFactory->mVertexLayouts);
+		if (!buffer->mLayout)
+			return nullptr;
 
-		auto GPUBuffer = new CGPUGeometryBufferDX11();
-		GPUBuffer->mVertexBufferHandle = VertexBufferHandle;
-		GPUBuffer->mIndexBufferHandle = IndexBufferHandle;
+		vector<int8> vertices;
+		geometry->PrepareVertexData(vertices, vertexFactory->mVertexLayouts);
+		buffer->mVertexBufferHandle = CreateVertexBufferHandle(vertices.data(), vertices.size());
+		if (buffer->mVertexBufferHandle < 0)
+			return nullptr;
 
-		return  GPUBuffer;
+		vector<int8> indices;
+		geometry->PrepareIndexData(indices);
+		if (!indices.empty())
+		{
+			buffer->mIndexBufferHandle = CreateIndexBufferHandle(indices.data(), indices.size());
+			if (buffer->mIndexBufferHandle < 0)
+				return nullptr;
+		}
+		return buffer.release();
 	}
-	
-	
+
 	GPUShaderParameterBuffer* RendererDx11::CreateShaderParameterBuffer(CShaderParameterBuffer* InBuffer)
 	{
 		stringstream stream;
@@ -1539,13 +1549,13 @@ namespace Aurora
 		code.text = stream.str();
 		code.type = BaseShader::VERTEX_SHADER;
 
-		GPUShaderObjectDX11* ShaderObject = AsDX11Type(this->CreateGPUShaderObject(code, nullptr));
+		std::unique_ptr<GPUShaderObjectDX11> shader(AsDX11Type(CreateGPUShaderObject(code, nullptr)));
+		if (!shader)
+			return nullptr;
 
-		ID3D11ShaderReflection* Reflector = ShaderObject->Reflector;
-
-		GPUShaderParameterBufferDX11* GPUShaderParameterBuffer = CollectShaderParameters(Reflector, BufferName, InBuffer);
-
-		GPUShaderParameterBuffer->HLSLCode = std::move(HLSLCode);
+		GPUShaderParameterBufferDX11* GPUShaderParameterBuffer = CollectShaderParameters(shader->Reflector, BufferName, InBuffer);
+		if (GPUShaderParameterBuffer)
+			GPUShaderParameterBuffer->HLSLCode = HLSLCode;
 		
 		return GPUShaderParameterBuffer;
 	}
@@ -1642,9 +1652,30 @@ namespace Aurora
 		}
 	}
 	
-	void RendererDx11::Present()
+	bool RendererDx11::Present()
 	{
-		SwapChain->Present(0, 0);
+		const HRESULT hr = SwapChain->Present(1, 0);
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 Present failed: 0x%08lX (device status 0x%08lX)", hr, D3D11Device->GetDeviceRemovedReason());
+			return false;
+		}
+		return true;
+	}
+
+	bool RendererDx11::ResizeFrameBuffer(uint width, uint height)
+	{
+		if (width == 0 || height == 0 || (width == FrameBufferWidth && height == FrameBufferHeight))
+			return true;
+
+		ReleaseFrameBuffer();
+		const HRESULT hr = SwapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 ResizeBuffers failed for %ux%u: 0x%08lX", width, height, hr);
+			return false;
+		}
+		return CreateFrameBuffer(width, height);
 	}
 
 	RenderTarget* RendererDx11::GetFrameBuffer()
@@ -1698,7 +1729,8 @@ namespace Aurora
 
 	void RendererDx11::GetFrameBufferSize(uint& nWidth, uint& nHeight)
 	{
-
+		nWidth = FrameBufferWidth;
+		nHeight = FrameBufferHeight;
 	}
 
 
@@ -1858,7 +1890,7 @@ namespace Aurora
 
 
 
-	static ID3DBlob* CreateSignatureWithVertexLayout(const vector<VertexLayoutItem>& layoutItems)
+	static ComPtr<ID3DBlob> CreateSignatureWithVertexLayout(const vector<VertexLayoutItem>& layoutItems)
 	{
 
 		string vsInputCode = "struct GeomVertexInput {\n";
@@ -1887,107 +1919,120 @@ namespace Aurora
 		";
 
 
-		ID3D10Blob* pShader = nullptr;
-		ID3D10Blob* pError = nullptr;
-
-		HRESULT hr = S_FALSE;
-		hr = D3DCompile(signatureCode.c_str(), signatureCode.size(), "CreateShaderSignature shader", 
-						nullptr, nullptr, "Main", "vs_4_0", 0, 0, &pShader, &pError);
-
-		if (FAILED(hr)) {
-			int code = HRESULT_CODE(hr);
-			if (pError) {
-				string errorMsg = (const char*)pError->GetBufferPointer();
-				GLog->Error("CreateShaderSignature error : %s", errorMsg);
-			}			
-			pError->Release();
-
-			return nullptr;
+		ComPtr<ID3DBlob> shader;
+		ComPtr<ID3DBlob> errors;
+		const HRESULT hr = D3DCompile(signatureCode.data(), signatureCode.size(), "DX11 input layout",
+			nullptr, nullptr, "Main", "vs_4_0", 0, 0, shader.GetAddressOf(), errors.GetAddressOf());
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 input layout signature compilation failed: 0x%08lX", hr);
+			if (errors)
+				GLog->Error("%s", static_cast<const char*>(errors->GetBufferPointer()));
+			return {};
 		}
-
-		ID3DBlob* pInputSig = nullptr;
-		hr = D3DGetInputSignatureBlob(pShader->GetBufferPointer(), pShader->GetBufferSize(), &pInputSig);
-		assert(SUCCEEDED(hr));
-
-		hr = pShader->Release();
-		assert(SUCCEEDED(hr));
-
-		return pInputSig;
-	}   
-
+		return shader;
+	}
 
 	struct VertexLayoutInfo
 	{
-		string	VertexInputCode;
-		ID3D11InputLayout* d3d11InputLayout = nullptr;
+		vector<VertexLayoutItem> items;
+		ComPtr<ID3D11InputLayout> layout;
 	};
 
+	static vector<VertexLayoutInfo> VertexLayouts_;
 
-	static vector<VertexLayoutInfo*>  VertexLayouts_;
-
-
-	Handle RendererDx11::CreateVertexLayoutHandle(const vector<VertexLayoutItem>& layoutItems)
+	ID3D11InputLayout* RendererDx11::GetOrCreateVertexLayout(const vector<VertexLayoutItem>& items)
 	{
+		for (const auto& cached : VertexLayouts_)
+		{
+			if (std::equal(cached.items.begin(), cached.items.end(), items.begin(), items.end(),
+				[](const VertexLayoutItem& a, const VertexLayoutItem& b)
+				{
+					return a.type == b.type && a.usage == b.usage && a.usageIndex == b.usageIndex;
+				}))
+				return cached.layout.Get();
+		}
 
-		vector<D3D11_INPUT_ELEMENT_DESC> elemDesc;
-		for (auto item = layoutItems.begin(); item != layoutItems.end(); ++item) {
-			D3D11_INPUT_ELEMENT_DESC desc = {0};
+		vector<D3D11_INPUT_ELEMENT_DESC> elements;
+		for (const auto& item : items)
+		{
+			D3D11_INPUT_ELEMENT_DESC desc{};
+			desc.SemanticName = MapDX11SemanticName(static_cast<Vertex::ElemUsage>(item.usage));
+			desc.SemanticIndex = item.usageIndex;
+			desc.Format = MapDX11VertexElemType(static_cast<Vertex::ElemType>(item.type));
+			desc.AlignedByteOffset = D3D11_APPEND_ALIGNED_ELEMENT;
+			desc.InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
+			elements.push_back(desc);
+		}
 
-			desc.SemanticName = MapDX11SemanticName((Vertex::ElemUsage)item->usage);
-			desc.SemanticIndex	= item->usageIndex;
-			desc.Format			= MapDX11VertexElemType((Vertex::ElemType)item->type);
-			desc.InputSlot		= 0;
-			desc.AlignedByteOffset	= D3D11_APPEND_ALIGNED_ELEMENT;
-			desc.InputSlotClass		= D3D11_INPUT_PER_VERTEX_DATA;
-			desc.InstanceDataStepRate = 0;
+		auto signature = CreateSignatureWithVertexLayout(items);
+		if (!signature)
+			return nullptr;
 
-			elemDesc.push_back(desc);
-		}		
+		ComPtr<ID3D11InputLayout> layout;
+		const HRESULT hr = D3D11Device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()),
+			signature->GetBufferPointer(), signature->GetBufferSize(), layout.GetAddressOf());
+		if (FAILED(hr))
+		{
+			GLog->Error("DX11 CreateInputLayout failed: 0x%08lX", hr);
+			return nullptr;
+		}
 
-		ID3D10Blob* pInputSig = CreateSignatureWithVertexLayout(layoutItems);
-		ID3D11InputLayout* d3dLayout = nullptr;		
-
-		HRESULT hr = D3D11Device->CreateInputLayout(&elemDesc[0], elemDesc.size(),
-			pInputSig->GetBufferPointer(), pInputSig->GetBufferSize(), &d3dLayout);
-			   		 
-		assert(SUCCEEDED(hr));
-		pInputSig->Release();
-
-		auto info = new VertexLayoutInfo();
-		info->d3d11InputLayout = d3dLayout;
-
-		Handle slot = FindAvailableSlot(VertexLayouts_);
-		VertexLayouts_[slot] = info;
-
-		return slot;
+		VertexLayouts_.push_back({items, std::move(layout)});
+		return VertexLayouts_.back().layout.Get();
 	}
-
 
 	void RendererDx11::ExecuteOperator(const RenderOperator& op)
 	{
+		const auto* buffer = AsDX11Type(op.GeometryBuffer);
+		ID3D11Buffer* vertex = GeometryBufferInfos_[buffer->mVertexBufferHandle].d3dBuffer;
+		const UINT stride = op.mVertexFactory->GetStride();
+		const UINT offset = 0;
+
 		ImmediateContext->IASetPrimitiveTopology(D3D11Mapping::PrimitiveTopology(op.PrimType));
-
-		assert(op.mVertexFactory->VertexLayout != -1);
-		
-		auto layout = VertexLayouts_[op.mVertexFactory->VertexLayout];
-		CGPUGeometryBufferDX11* GPUBuffer = AsDX11Type(op.GeometryBuffer);
-		auto vertex = GeometryBufferInfos_[GPUBuffer->mVertexBufferHandle];
-		auto index = GeometryBufferInfos_[GPUBuffer->mIndexBufferHandle];
-
-		ImmediateContext->IASetIndexBuffer(index.d3dBuffer, DXGI_FORMAT_R32_UINT, 0);
-
-		UINT strides[] = { op.mVertexFactory->GetStride() };
-		UINT offsets[] = { 0 };
-
-		ImmediateContext->IASetVertexBuffers(0, 1, &vertex.d3dBuffer, strides, offsets);
-		ImmediateContext->IASetInputLayout(layout->d3d11InputLayout);
-
-		ImmediateContext->DrawIndexed(op.IndexCount, op.StartIndex, op.BaseVertexIndex);
+		ImmediateContext->IASetVertexBuffers(0, 1, &vertex, &stride, &offset);
+		ImmediateContext->IASetInputLayout(buffer->mLayout.Get());
+		if (buffer->mIndexBufferHandle >= 0)
+		{
+			ID3D11Buffer* index = GeometryBufferInfos_[buffer->mIndexBufferHandle].d3dBuffer;
+			ImmediateContext->IASetIndexBuffer(index, DXGI_FORMAT_R32_UINT, 0);
+			ImmediateContext->DrawIndexed(op.IndexCount, op.StartIndex, op.BaseVertexIndex);
+		}
+		else
+		{
+			ImmediateContext->Draw(op.IndexCount, op.BaseVertexIndex);
+		}
 	}
 
+	void RendererDx11::Shutdown()
+	{
+		if (!D3D11Device)
+			return;
 
-	/***************************************************************/
+		ImmediateContext->ClearState();
+		ReleaseFrameBuffer();
+		VertexLayouts_.clear();
+		for (auto& buffer : GeometryBufferInfos_)
+			ReleaseGeometryBuffer(buffer);
+		GeometryBufferInfos_.clear();
+		++DeviceGeneration;
 
+		SwapChain->Release();
+		SwapChain = nullptr;
+		ImmediateContext->Flush();
+		ImmediateContext->Release();
+		ImmediateContext = nullptr;
+
+#ifdef _DEBUG
+		ComPtr<ID3D11Debug> debug;
+		if (SUCCEEDED(D3D11Device->QueryInterface(IID_PPV_ARGS(debug.GetAddressOf()))))
+		{
+			debug->ReportLiveDeviceObjects(static_cast<D3D11_RLDO_FLAGS>(D3D11_RLDO_DETAIL | D3D11_RLDO_IGNORE_INTERNAL));
+		}
+#endif
+		D3D11Device->Release();
+		D3D11Device = nullptr;
+	}
 
 	D3D11_BLEND MapBlendFactor(BlendFactor factor)
 	{

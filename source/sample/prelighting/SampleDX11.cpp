@@ -1,233 +1,101 @@
-﻿// GaEngine10.cpp : 定义应用程序的入口点。
-//
-#include "Core/stdheader.h"
-#include <tchar.h>
 #include "Core/Application.h"
-#include "Scene/Camera.h"
+#include "Core/Log.h"
 #include "Render/Renderer.h"
-#include "Render/DeviceWindow.h"
-#include "Scene/Controller.h"
-#include "Core/CmdSystem.h"
-#include "Resource/FileSystem.h"
-#include "Render/SimpleRendering.h"
-#include "Scene/Mesh.h"
-#include "Scene/Transform.h"
-#include "Scene/CGeometry.h"
-#include "Render/Renderer.h"
-#include "Render/HelperDraw.h"
-#include "Render/Gui.h"
-#include "System/Platform.h"
+#include "Shader/Shader.h"
 
+#include <cstring>
+#include <memory>
 
-using namespace Aurora;
-
-
-void TestRapidjson()
+namespace Aurora
 {
-    GFileSys->SetRootPath("E:/develop/GaEngine/res", false);
-    Aurora::StringBuffer buffer("test.json");
+namespace
+{
 
-    Document document;
-    document.Parse(buffer.Ptr());
-
-    string s = document["hello"].GetString();
-    bool b = document["t"].GetBool();
-
-
-    //Document document;
-
-    //Value s;
-    //s = "rapidjson";
-    //
-    //Value contact(kObjectType);
-    //contact.AddMember("name", "Milo", document.GetAllocator());
-    //contact.AddMember("married", true, document.GetAllocator());
-    //contact.AddMember("value", s, document.GetAllocator());
-
-
-
-    //FILE* fp = fopen("e:\\output.json", "wb"); // non-Windows use "w"
-
-    //char writeBuffer[65536];
-    //FileWriteStream os(fp, writeBuffer, sizeof(writeBuffer));
-    //Writer<FileWriteStream> writer(os);
-    //contact.Accept(writer);
-    //fclose(fp);
-
+constexpr char TriangleVS[] = R"(
+float4 Main(float4 position : SV_POSITION) : SV_POSITION
+{
+    return position;
 }
+)";
 
+constexpr char TrianglePS[] = R"(
+float4 Main() : SV_TARGET
+{
+    return float4(0.20, 0.78, 0.93, 1.0);
+}
+)";
 
-class MyApp : public Application, public KeyEventListener, public MouseEventListener
+class TriangleVertexFactory : public CVertexFactory
 {
 public:
-    MyApp():Application("MyApp")
+    TriangleVertexFactory()
     {
-        
+        AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+        mStride = CalcVertexStride();
     }
-
-    ~MyApp() override;
-    
-    bool		OnInitApp() override;
-
-    void		OnResizeFrameBuffer(int width, int height) override;
-    void		OnUpdate(float dt) override;
-    void		OnRender() override;
-
-    void	OnKeyEvent(const KeyEvent& event) override;
-    void	OnMouseEvent(const MouseEvent& event) override;
-
-
-    EditorCameraMover m_CamController;
-    CameraControllerUE  cameraControl_;
-
-    Camera camera_;
-
-    CScreen*    mMainScreen = nullptr;
-
-    CGeometry* m_gunGeometry = nullptr;
-    CGPUGeometryBuffer* m_gunGpuBuffer = nullptr;
-    Transform m_gunTransform;
 };
 
-
-MyApp::~MyApp()
+class SampleDX11 : public Application
 {
-    delete m_gunGpuBuffer;
-    m_gunGpuBuffer = nullptr;
-}
+public:
+    SampleDX11() : Application("SampleDX11") {}
 
-bool MyApp::OnInitApp()
-{
-    mMainScreen = CPlatform::MainScreen;
-    
-    cameraControl_.ResetOrbitFromLookAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
-    camera_.SetLookAt(Vector3f(0.f, -2.0f, 1.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
-
-    camera_.SetFov(Mathf::PI / 4.0f);
-
-    GSimpleRendering.Initialize();
-        
-    GEventDisPatcher->AddKeyEventListener(this);
-    GEventDisPatcher->AddMouseEventListener(this);
-        
-    GEventDisPatcher->AddKeyEventListener(&cameraControl_);
-    GEventDisPatcher->AddMouseEventListener(&cameraControl_);
-
-    m_gunGeometry = GMeshManager.GetMesh("resource:Model/White_GrenadeLauncher.mesh");
-    if (m_gunGeometry != nullptr && GRenderDevice != nullptr)
+    bool OnInitApp() override
     {
-        m_gunGpuBuffer = GRenderDevice->CreateGeometryBuffer(m_gunGeometry, CVertexFactoryPNTT::Instance);
+        if (GActiveRendererType != RendererType::DirectX11)
+        {
+            GLog->Error("SampleDX11 requires the DirectX 11 renderer.");
+            return false;
+        }
+
+        vertexShader_.reset(GRenderDevice->CreateGPUShaderObject(
+            {BaseShader::VERTEX_SHADER, "SampleDX11/triangle.vs", TriangleVS}, nullptr));
+        pixelShader_.reset(GRenderDevice->CreateGPUShaderObject(
+            {BaseShader::PIXEL_SHADER, "SampleDX11/triangle.ps", TrianglePS}, nullptr));
+        if (!vertexShader_ || !pixelShader_)
+        {
+            return false;
+        }
+
+        constexpr float positions[][3] = {
+            {0.0f, 0.65f, 0.5f},
+            {0.65f, -0.55f, 0.5f},
+            {-0.65f, -0.55f, 0.5f},
+        };
+        constexpr uint32 indices[] = {0, 1, 2};
+        CGeometry triangle(3, 1);
+        std::memcpy(triangle.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), positions, sizeof(positions));
+        std::memcpy(triangle.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), indices, sizeof(indices));
+
+        geometry_.reset(GRenderDevice->CreateGeometryBuffer(&triangle, &vertexFactory_));
+        return geometry_ != nullptr;
     }
-    m_gunTransform.Rotate(Quaternionf(Vector3f::UNIT_X, Mathf::PI));
 
-    return true;
-}
-
-
-
-void MyApp::OnResizeFrameBuffer(int width, int height)
-{
-    camera_.SetAspect(width / (float)height);
-}
-
-
-void MyApp::OnUpdate(float dt)
-{
-    //m_pCamera->SetTransform(m_CamController.GetTransfrom());
-
-    //if (!m_bMultiThread)
-    //{
-    //	Update();
-    //}
-
-    //camera_.Transform_ = m_CamController.Transform_;
-    cameraControl_.Tick(dt);
-    cameraControl_.ApplyToCamera(camera_);
-}
-
-void DrawGrid()
-{
-    float sideLength = 1.f;
-    int32 gridCount = 10;
-    Color color = Color::GRAY;
-
-    for (int i = 0; i < gridCount + 1; i++) {
-        float step = -sideLength + (2 * sideLength * i) / gridCount;
-        Vector3f a0(step, -sideLength, 0.f);
-        Vector3f b0(step, sideLength, 0.f);
-
-        // HelperDraw.AddLine(a0, b0, color, 0.f);
-
-        Vector3f a1(-sideLength, step, 0.f);
-        Vector3f b1( sideLength, step, 0.f);
-        // HelperDraw.AddLine(a1, b1, color, 0.f);
-    }
-}
-
-bool show_demo_window = true;
-Color  clearColor;
-
-void MyApp::OnRender()
-{
-    if (mMainScreen != nullptr && m_gunGeometry != nullptr && m_gunGpuBuffer != nullptr)
-    {
-        const RectSize sz = mMainScreen->GetSize();
-        const ViewUniforms view = SimpleRendering::MakeViewUniforms(camera_, sz);
-        DrawItem gun{m_gunTransform.GetMatrix(), m_gunGeometry, m_gunGpuBuffer};
-        GSimpleRendering.Render(view, &gun, 1, true);
-    }
-    else if (GRenderDevice != nullptr)
+    void OnRender() override
     {
         GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
-                             Color(0.15f, 0.15f, 0.2f, 1.f));
+                            Color(0.05f, 0.08f, 0.13f, 1.0f));
+        GRenderDevice->BindVertexShader(vertexShader_.get());
+        GRenderDevice->BindPixelShader(pixelShader_.get());
+        GRenderDevice->ExecuteOperator(
+            RenderOperator(geometry_.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &vertexFactory_));
     }
 
-    // DrawGrid();
-
-    GuiNewFrame();
-    // 2. Show a simple window that we create ourselves. We use a Begin/End pair to created a named window.
+    void OnShutdownApp() override
     {
-        static float f = 0.0f;
-        static int counter = 0;
-
-        ImGui::Begin("Hello, world!");                          // Create a window called "Hello, world!" and append into it.
-
-        ImGui::Text("This is some useful text.");               // Display some text (you can use a format strings too)
-        ImGui::Checkbox("Demo Window", &show_demo_window);      // Edit bools storing our window open/close state
-
-        ImGui::SliderFloat("float", &f, 0.0f, 1.0f);            // Edit 1 float using a slider from 0.0f to 1.0f
-        ImGui::ColorEdit3("clear color", clearColor.Ptr()); // Edit 3 floats representing a color
-
-        if (ImGui::Button("Button"))                            // Buttons return true when clicked (most widgets return true when edited/activated)
-            counter++;
-        ImGui::SameLine();
-        ImGui::Text("counter = %d", counter);
-
-        ImGui::Text("Application average %.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
-        ImGui::End();
+        geometry_.reset();
+        pixelShader_.reset();
+        vertexShader_.reset();
     }
 
+private:
+    TriangleVertexFactory vertexFactory_;
+    std::unique_ptr<GPUShaderObject> vertexShader_;
+    std::unique_ptr<GPUShaderObject> pixelShader_;
+    std::unique_ptr<CGPUGeometryBuffer> geometry_;
+};
 
-}
+SampleDX11 sample;
 
-
-void MyApp::OnKeyEvent(const KeyEvent& event) 
-{
-    if (event.Code == KeyEvent::KEYCODE_1) {
-        int a = 0;
-        a++;
-    }
-}
-
-
-void MyApp::OnMouseEvent(const MouseEvent& event)
-{
-}
-
-void MyCommand(const Arguments& args)
-{
-    MessageBox(nullptr, args.Args(1), args.Args(2), MB_OK);
-}
-
-
-MyApp app;
+} // namespace
+} // namespace Aurora

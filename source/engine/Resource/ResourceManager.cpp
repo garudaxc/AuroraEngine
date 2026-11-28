@@ -18,11 +18,16 @@ ResPtrHolder::ResPtrHolder(Resource* pResource):m_pResource(pResource),m_nRefCou
 ResPtrHolder::~ResPtrHolder()
 {
 	assert(m_nRefCount == 0);
+	delete m_pResource;
 }
 
 void ResPtrHolder::ResetResource(Resource* pResource)
 {
-	m_pResource = pResource;
+	if (m_pResource != pResource)
+	{
+		delete m_pResource;
+		m_pResource = pResource;
+	}
 }
 		
 
@@ -106,8 +111,7 @@ void ResourceManager::AddGeometryData(const IDType& id, CGeometry* pGeom)
 	map<string, ResPtrHolder*>::iterator it = m_Resources.find(id);
 	if (it != m_Resources.end())
 	{
-		delete it->second;
-		it->second = new ResPtrHolder(pGeom);
+		it->second->ResetResource(pGeom);
 	}
 	else
 	{

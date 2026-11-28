@@ -50,7 +50,8 @@ namespace Aurora
 
 	Engine::~Engine()
 	{
-
+		Destroy();
+		GEngine = nullptr;
 	}
 
 	bool IRenderDevice::Initialized()
@@ -59,11 +60,12 @@ namespace Aurora
 	}
 
 	
-	void Engine::Init(CScreen* InScreen)
+	bool Engine::Init(CScreen* InScreen)
 	{
 		Config::Initialize();
 
 		GLog->Initialize();
+		mPlatformInitialized = true;
 
 		ParseCommandLine(mCommandLine);
 
@@ -78,9 +80,14 @@ namespace Aurora
 
 		InitPlatform();
 
-		m_pTimer = new Timer();		
-		
 		m_pRenderer = IRenderDevice::CreateDevice(mRendererType, InScreen);
+		if (!m_pRenderer)
+		{
+			GLog->Error("Engine initialization failed: renderer creation failed.");
+			return false;
+		}
+
+		m_pTimer = new Timer();
 
 		m_pResourceManager = new ResourceManager();
 		m_pResourceManager->Init();
@@ -99,33 +106,40 @@ namespace Aurora
 		m_pTimer->Reset();
 
 		GuiInit(InScreen);
+		return true;
 	}
 
 
 	void Engine::Destroy()
 	{
-		GuiCleanup();
+		if (m_pResourceManager)
+		{
+			GuiCleanup();
+			GMaterialInstanceManager.Finalize();
+			MaterialSystem::Shutdown();
+			GMaterialTemplateManager.Finalize();
+			GMeshManager.Finalize();
+			GTextureManager.Finalize();
+			m_pResourceManager->CleanUp();
+			delete m_pResourceManager;
+			m_pResourceManager = nullptr;
+		}
 
-		m_pResourceManager->CleanUp();
-		delete m_pResourceManager;
-
-		GMaterialInstanceManager.Finalize();
-		MaterialSystem::Shutdown();
-
-		GMaterialTemplateManager.Finalize();
-
-		GMeshManager.Finalize();
-
-		GTextureManager.Finalize();
-
-		//delete m_pRenderer;
-		//m_pRenderer = nullptr;
+		if (m_pRenderer)
+		{
+			m_pRenderer->Shutdown();
+			m_pRenderer = nullptr;
+			GRenderDevice = nullptr;
+		}
 
 		delete m_pTimer;
-		
-		GLog->Finalize();
-
-		Config::Finalize();
+		m_pTimer = nullptr;
+		if (mPlatformInitialized)
+		{
+			GLog->Finalize();
+			Config::Finalize();
+			mPlatformInitialized = false;
+		}
 	}
 
 	// create all device object
@@ -142,39 +156,25 @@ namespace Aurora
 		GetResourceManager()->OnLostDevice();
 	}
 
-	void Engine::RenderOneFrame()
+	bool Engine::RenderOneFrame(float elapsedTime)
 	{
-		static float fTimes = 0.0f;
-		static uint frames = 0;
-
-		float timeElapsed = GetTimer()->GetElapsedTime();
-		fTimes += timeElapsed;
-		frames++;
-		if (fTimes > 1.0f)
+		mFrameTime += elapsedTime;
+		++mFrameCount;
+		if (mFrameTime > 1.0f)
 		{
-			m_fps = (float)frames / fTimes;
-			frames = 0;
-			fTimes = 0.0f;
+			m_fps = static_cast<float>(mFrameCount) / mFrameTime;
+			mFrameCount = 0;
+			mFrameTime = 0.0f;
 		}
 
 		GuiRender();
-
-		//GetScene()->UpdateWorld(timeElapsed);
-		//GetScene()->FlushToPipeline(m_pPipeline.get());
-		//GetPipeline()->BeginPipe();
-		//GetPipeline()->Render();
-		//GetPipeline()->EndPipe();
-
-		
-		GRenderDevice->Present();
+		return m_pRenderer->Present();
 	}
 
-	void Engine::ResizeFrameBuffer(int nWidth, int nHeight)
+	bool Engine::ResizeFrameBuffer(uint width, uint height)
 	{
-		LostDevice();
-		ResetDevice();
+		return m_pRenderer->ResizeFrameBuffer(width, height);
 	}
-
 
 	int Engine::IssuePickupTest(int x, int y, int windowSize)
 	{

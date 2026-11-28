@@ -21,6 +21,8 @@ namespace Aurora
 
 
         virtual bool OnInitApp() = 0;
+        // Also called after a failed OnInitApp, while the render device is still available.
+        virtual void OnShutdownApp() {}
 
         virtual void OnResizeFrameBuffer(int width, int height)
         {

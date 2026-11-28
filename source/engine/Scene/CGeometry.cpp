@@ -222,6 +222,15 @@ namespace Aurora
     CGeometry::CGeometry(): mNumVertex(0), mNumIndex(0)
     {
     }
+
+    CGeometry::~CGeometry()
+    {
+        delete mGeometryBuffer;
+        for (const auto& stream : mStreams)
+        {
+            delete[] stream.data;
+        }
+    }
     
     uint CGeometry::GetIndexStride() const
     {

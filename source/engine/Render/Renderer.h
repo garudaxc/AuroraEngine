@@ -102,7 +102,7 @@ namespace Aurora
     class GPUShaderObject
     {
     public:
-        
+        virtual ~GPUShaderObject() = default;
     };
 
     class GPUShaderParameterBuffer
@@ -165,7 +165,9 @@ namespace Aurora
         //////////////////////////////////////////////////////////////////////////
 
         virtual void Clear(int clearMask, const Color& clearColor = Color::BLUE, float fDepth = 1.0f, uint8 nStencil = 0) = 0;
-        virtual void Present() = 0;
+        virtual bool Present() = 0;
+        virtual bool ResizeFrameBuffer(uint width, uint height) { return false; }
+        virtual void Shutdown() {}
 
         virtual RenderTarget* GetFrameBuffer() = 0;
         virtual RenderTarget* GetDepthStencil() = 0;

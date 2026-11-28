@@ -170,7 +170,9 @@ namespace Aurora
 
         CGeometry(uint InNumVertex, uint InNumTriangle);
         CGeometry();
-        ~CGeometry() override = default;
+        ~CGeometry() override;
+        CGeometry(const CGeometry&) = delete;
+        CGeometry& operator=(const CGeometry&) = delete;
 
         uint GetIndexStride() const;
 

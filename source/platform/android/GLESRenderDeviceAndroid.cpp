@@ -21,7 +21,7 @@ public:
     RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) override;
 
     void Clear(int clearMask, const Color& clearColor, float fDepth, uint8 nStencil) override;
-    void Present() override;
+    bool Present() override;
 
     RenderTarget* GetFrameBuffer() override;
     RenderTarget* GetDepthStencil() override;
@@ -108,12 +108,14 @@ void GLRenderDeviceGLES::Clear(int clearMask, const Color& clearColor, float fDe
     glClear(mask);
 }
 
-void GLRenderDeviceGLES::Present()
+bool GLRenderDeviceGLES::Present()
 {
-    if (!OpenGLContextEGL::Instance().swapBuffers() && GLog != nullptr)
+    const bool presented = OpenGLContextEGL::Instance().swapBuffers();
+    if (!presented && GLog != nullptr)
     {
         GLog->Error("GLRenderDeviceGLES::Present: eglSwapBuffers failed");
     }
+    return presented;
 }
 
 RenderTarget* GLRenderDeviceGLES::GetFrameBuffer()
