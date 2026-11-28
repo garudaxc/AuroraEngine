@@ -28,6 +28,7 @@ function Invoke-Viewer([string]$Name, [int]$ExpectedCode, [string[]]$Arguments, 
         RedirectStandardError = Join-Path $runDirectory.FullName "$Name.stderr.txt"
     }
     $process = Start-Process @settings
+    [void]$process.Handle
     if (!$process.WaitForExit(20000)) {
         Stop-Process -InputObject $process -ErrorAction SilentlyContinue
         throw "$Name timed out."
@@ -74,6 +75,60 @@ function Get-ForegroundCount([string]$Path) {
     }
 }
 
+function New-TestTexture([string]$Path, [Drawing.Imaging.ImageFormat]$Format, [switch]$Pattern) {
+    $bitmap = [Drawing.Bitmap]::new(16, 16)
+    try {
+        for ($y = 0; $y -lt 16; ++$y) {
+            for ($x = 0; $x -lt 16; ++$x) {
+                $color = [Drawing.Color]::Magenta
+                if ($Pattern -and $x -lt 8) {
+                    $color = if ($y -lt 8) { [Drawing.Color]::Red } else { [Drawing.Color]::Lime }
+                }
+                $bitmap.SetPixel($x, $y, $color)
+            }
+        }
+        $bitmap.Save($Path, $Format)
+    }
+    finally {
+        $bitmap.Dispose()
+    }
+}
+
+function Get-PreviewColors([string]$Path) {
+    $bitmap = [Drawing.Bitmap]::new($Path)
+    try {
+        $counts = @{ Red = 0; Green = 0; Blue = 0; Magenta = 0; Warm = 0 }
+        $background = $bitmap.GetPixel(0, 0).ToArgb()
+        for ($y = 0; $y -lt $bitmap.Height; $y += 4) {
+            for ($x = 0; $x -lt $bitmap.Width; $x += 4) {
+                $p = $bitmap.GetPixel($x, $y)
+                if ($p.ToArgb() -eq $background) { continue }
+                if ($p.R -gt ($p.G + 25) -and $p.B -gt ($p.G + 25)) { ++$counts.Magenta }
+                elseif ($p.R -gt ($p.G + 25) -and $p.R -gt ($p.B + 25)) { ++$counts.Red }
+                elseif ($p.G -gt ($p.R + 25) -and $p.G -gt ($p.B + 25)) { ++$counts.Green }
+                elseif ($p.B -gt ($p.R + 25) -and $p.B -gt ($p.G + 25)) { ++$counts.Blue }
+                elseif ($p.R -gt $p.G -and $p.G -gt $p.B -and $p.B -gt 100) { ++$counts.Warm }
+            }
+        }
+        return $counts
+    }
+    finally {
+        $bitmap.Dispose()
+    }
+}
+
+function Write-TestFbx([string]$Name, [string]$Content) {
+    $path = Join-Path $materialDirectory "$Name.fbx"
+    [IO.File]::WriteAllText($path, $Content)
+    return $path
+}
+
+function Read-TestInspection([string]$Name, [string]$InputPath) {
+    $path = Join-Path $runDirectory.FullName "$Name.json"
+    Invoke-Viewer $Name 0 @('--inspect', $InputPath, '--output', $path)
+    return Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+
 $cubeJson = Join-Path $runDirectory.FullName "$unicodeName cube.json"
 $transformsJson = Join-Path $runDirectory.FullName 'transforms.json'
 $solidPng = Join-Path $runDirectory.FullName 'solid.png'
@@ -102,6 +157,134 @@ Invoke-Viewer 'missing-input' 3 @('--inspect', (Join-Path $runDirectory.FullName
 Invoke-Viewer 'invalid-input' 3 @('--inspect', $invalidFbx, '--output', $cubeJson)
 Invoke-Viewer 'input-overwrite' 5 @('--inspect', $unicodeCube, '--output', $unicodeCube)
 Invoke-Viewer 'json-output-error' 5 @('--inspect', $cube, '--output', (Join-Path $runDirectory.FullName 'missing/report.json'))
+
+Add-Type -AssemblyName System.Drawing
+$materialDirectory = (New-Item -ItemType Directory -Path (Join-Path $runDirectory.FullName "$unicodeName materials")).FullName
+$maps = (New-Item -ItemType Directory -Path (Join-Path $materialDirectory 'maps')).FullName
+$materialTemplate = Get-Content -LiteralPath (Join-Path $assets 'material-uv.fbx') -Raw
+$textureName = "$unicodeName paint.png"
+$materialFbx = Write-TestFbx 'material' ($materialTemplate.Replace('paint.png', $textureName))
+$preferred = Join-Path $maps $textureName
+$sibling = Join-Path $materialDirectory $textureName
+New-TestTexture $preferred ([Drawing.Imaging.ImageFormat]::Png) -Pattern
+New-TestTexture $sibling ([Drawing.Imaging.ImageFormat]::Png)
+$materials = Read-TestInspection 'inspect-material' $materialFbx
+Assert-Inspection $materials 1 4 @(-2, -1, 0) @(2, 1, 0)
+$node = $materials.nodes[0]
+$texture = $materials.materials[0].base_color_texture
+$ranges = $materials.draw_ranges
+if ($materials.vertex_count -ne 6 -or ($node.material_slots -join ',') -ne '0,1' -or
+    ($node.uv_sets.name -join ',') -ne 'Lightmap,Diffuse' -or ($node.uv_sets.valid_corner_count -join ',') -ne '12,12' -or
+    $node.uv_sets[0].bounds.min[0] -ge 0 -or $node.uv_sets[0].bounds.max[1] -le 1 -or
+    ($ranges.material_slot -join ',') -ne '0,1' -or ($ranges.triangle_count -join ',') -ne '2,2' -or
+    $ranges[0].material_uv_set -ne 1 -or !$ranges[0].uses_base_color_texture -or $ranges[1].uses_base_color_texture -or
+    $texture.status -ne 'ready' -or $texture.uv_set -ne 'Diffuse' -or $texture.original -ne "maps/$textureName" -or
+    $texture.resolved_path -ne $preferred -or $texture.attempted_paths.Count -ne 1) {
+    throw 'Unexpected face materials, UV sets or preferred Unicode texture path.'
+}
+
+$siblingFbx = Write-TestFbx 'sibling' ($materialTemplate.Replace('maps/paint.png', "absent/$textureName"))
+$fallback = (Read-TestInspection 'inspect-sibling' $siblingFbx).materials[0].base_color_texture
+if ($fallback.status -ne 'ready' -or $fallback.resolved_path -ne $sibling -or $fallback.attempted_paths.Count -ne 2) {
+    throw 'Missing relative texture did not fall back to the model directory.'
+}
+$badName = 'broken.png'
+$bad = Join-Path $maps $badName
+[IO.File]::WriteAllBytes($bad, [byte[]]@(137, 80, 78, 71, 13, 10, 26, 10))
+New-TestTexture (Join-Path $materialDirectory $badName) ([Drawing.Imaging.ImageFormat]::Png)
+$corruptFbx = Write-TestFbx 'corrupt' ($materialTemplate.Replace('paint.png', $badName))
+$corrupt = Read-TestInspection 'inspect-corrupt' $corruptFbx
+$badTexture = $corrupt.materials[0].base_color_texture
+if ($badTexture.status -ne 'decode_failed' -or $badTexture.resolved_path -ne $bad -or
+    $badTexture.attempted_paths.Count -ne 1 -or $corrupt.draw_ranges[0].uses_base_color_texture) {
+    throw 'Corrupt preferred texture should report its failure and use the material color.'
+}
+
+$jpegName = 'paint.jpg'
+New-TestTexture (Join-Path $maps $jpegName) ([Drawing.Imaging.ImageFormat]::Jpeg)
+$jpegFbx = Write-TestFbx 'jpeg' ($materialTemplate.Replace('paint.png', $jpegName))
+$jpegInspection = Read-TestInspection 'inspect-jpeg' $jpegFbx
+if ($jpegInspection.materials[0].base_color_texture.status -ne 'ready' -or !$jpegInspection.draw_ranges[0].uses_base_color_texture) {
+    throw 'JPEG texture was not usable.'
+}
+$absoluteName = 'outside.png'
+$absolute = Join-Path $runDirectory.FullName $absoluteName
+New-TestTexture $absolute ([Drawing.Imaging.ImageFormat]::Png)
+$absoluteFbx = Write-TestFbx 'absolute' ($materialTemplate.Replace('maps/paint.png', $absolute.Replace('\', '/')))
+$absoluteInspection = Read-TestInspection 'inspect-absolute' $absoluteFbx
+$absoluteTexture = $absoluteInspection.materials[0].base_color_texture
+if ($absoluteTexture.status -ne 'missing' -or $absoluteTexture.attempted_paths.Count -ne 1 -or
+    $absoluteTexture.attempted_paths[0] -ne (Join-Path $materialDirectory $absoluteName)) {
+    throw 'Only the basename of an original absolute path should participate in lookup.'
+}
+$documentUrlFbx = Write-TestFbx 'document-url' ($materialTemplate.Replace('        RelativeFilename: "maps/paint.png"', '').
+    Replace('C:/fbx-authoring/paint.png', $absolute.Replace('\', '/')).
+    Replace('Objects: {', @"
+SceneInfo: "SceneInfo::GlobalInfo", "UserData" {
+    Type: "UserData"
+    Version: 100
+    Properties70: {
+        P: "DocumentUrl", "KString", "Url", "", "$(($materialDirectory.Replace('\', '/')) + '/document-url.fbx')"
+    }
+}
+Objects: {
+"@))
+$documentUrl = (Read-TestInspection 'inspect-document-url' $documentUrlFbx).materials[0].base_color_texture
+if ($documentUrl.status -ne 'missing' -or $documentUrl.attempted_paths.Count -ne 1 -or
+    $documentUrl.attempted_paths[0] -ne (Join-Path $materialDirectory $absoluteName)) {
+    throw 'DocumentUrl must not reintroduce the original absolute texture location.'
+}
+$textureTemplate = $materialTemplate.Replace('paint.png', $textureName)
+$noUvFbx = Write-TestFbx 'no-uv' ($textureTemplate.Replace('LayerElementUV:', 'IgnoredLayer:'))
+$noUv = Read-TestInspection 'inspect-no-uv' $noUvFbx
+if ($noUv.nodes[0].uv_sets.Count -ne 0 -or $noUv.draw_ranges[0].uv_issue -ne 'no_uv_sets' -or
+    $noUv.draw_ranges[0].uses_base_color_texture) {
+    throw 'An unwrapped mesh must stay inspectable and fall back to the material color.'
+}
+$missingUvFbx = Write-TestFbx 'missing-uv' ($textureTemplate.Replace('Name: "Diffuse"', 'Name: "Other"'))
+$ambiguousUvFbx = Write-TestFbx 'ambiguous-uv' ($textureTemplate.Replace('Name: "Lightmap"', 'Name: "Diffuse"'))
+$invalidUvFbx = Write-TestFbx 'invalid-uv' ($textureTemplate.Replace('UVIndex: *8 { a: 0,1,2,3,4,5,6,7 }',
+    'UVIndex: *8 { a: 100,1,2,3,4,5,6,7 }'))
+foreach ($case in @(
+    @{ Name = 'missing'; Path = $missingUvFbx; Issue = 'missing_uv_set' },
+    @{ Name = 'ambiguous'; Path = $ambiguousUvFbx; Issue = 'ambiguous_uv_set' },
+    @{ Name = 'invalid'; Path = $invalidUvFbx; Issue = 'invalid_uv_corners' }
+)) {
+    $report = Read-TestInspection "inspect-$($case.Name)-uv" $case.Path
+    if ($report.draw_ranges[0].uv_issue -ne $case.Issue -or $report.draw_ranges[0].uses_base_color_texture) {
+        throw "Unexpected diagnostic for $($case.Name) UVs."
+    }
+}
+$unnamedUvFbx = Write-TestFbx 'default-uv' ($textureTemplate.Replace('"", "Diffuse"', '"", ""'))
+$defaultUv = Read-TestInspection 'inspect-default-uv' $unnamedUvFbx
+if ($defaultUv.draw_ranges[0].material_uv_set -ne 0 -or !$defaultUv.draw_ranges[0].uses_base_color_texture) {
+    throw 'A texture with no UV set name should use the first set.'
+}
+$instanceFbx = Write-TestFbx 'material-instances' ($textureTemplate.Replace('    Material: 110,', @"
+    Model: 102,"Model::MirroredUV","Mesh" {
+        Version: 232
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "", "A",0,3,0
+            P: "Lcl Scaling", "Lcl Scaling", "", "A",-1,1,1
+        }
+    }
+    Material: 110,
+"@).Replace('    C: "OO",101,0', @"
+    C: "OO",101,0
+    C: "OO",100,102
+    C: "OO",102,0
+    C: "OO",111,102
+    C: "OO",110,102
+"@))
+$instances = Read-TestInspection 'inspect-material-instances' $instanceFbx
+Assert-Inspection $instances 2 8 @(-2, -1, 0) @(2, 4, 0)
+$mirroredUv = $instances.nodes | Where-Object name -eq 'MirroredUV'
+$mirroredRanges = $instances.draw_ranges | Where-Object node_id -eq $mirroredUv.id
+if (($mirroredUv.material_slots -join ',') -ne '1,0' -or $mirroredRanges[0].uses_base_color_texture -or
+    !$mirroredRanges[1].uses_base_color_texture -or $mirroredRanges[1].material_uv_set -ne 1) {
+    throw 'The mirrored instance must use its own material ordering and matching UV sets.'
+}
+
 if (Test-Path -LiteralPath (Join-Path $runDirectory.FullName 'GaEngine.log')) {
     throw 'Inspect unexpectedly initialized the engine.'
 }
@@ -110,13 +293,34 @@ Invoke-Viewer 'render-wireframe' 0 @('--render', $unicodeCube, '--output', $wire
 Invoke-Viewer 'render-transforms' 0 @('--render', $transforms, '--output', $transformsPng)
 Invoke-Viewer 'png-output-error' 5 @('--render', $cube, '--output', (Join-Path $runDirectory.FullName 'missing/frame.png'))
 
+$materialPng = Join-Path $runDirectory.FullName 'material.png'
+$checkerPng = Join-Path $runDirectory.FullName 'checker.png'
+$checkerSolidPng = Join-Path $runDirectory.FullName 'checker-solid.png'
+$jpegPng = Join-Path $runDirectory.FullName 'jpeg.png'
+$fallbackPng = Join-Path $runDirectory.FullName 'fallback.png'
+Invoke-Viewer 'render-material' 0 @('--render', $materialFbx, '--output', $materialPng, '--mode', 'material')
+Invoke-Viewer 'render-checker' 0 @('--render', $materialFbx, '--output', $checkerPng, '--mode', 'checker')
+Invoke-Viewer 'render-checker-solid' 0 @('--render', $materialFbx, '--output', $checkerSolidPng, '--mode', 'solid')
+Invoke-Viewer 'render-jpeg' 0 @('--render', $jpegFbx, '--output', $jpegPng, '--mode', 'material')
+Invoke-Viewer 'render-fallback' 0 @('--render', $noUvFbx, '--output', $fallbackPng, '--mode', 'material')
+$paint = Get-PreviewColors $materialPng
+$jpeg = Get-PreviewColors $jpegPng
+$unwrapped = Get-PreviewColors $fallbackPng
+if ($paint.Red -lt 100 -or $paint.Green -lt 100 -or $paint.Blue -lt 100 -or $paint.Magenta -ne 0 -or
+    $jpeg.Magenta -lt 100 -or $jpeg.Blue -lt 100 -or $unwrapped.Warm -lt 100 -or $unwrapped.Blue -lt 100) {
+    throw "Unexpected material or fallback colors: $($paint | ConvertTo-Json -Compress) / $($jpeg | ConvertTo-Json -Compress) / $($unwrapped | ConvertTo-Json -Compress)."
+}
+if ((Get-ForegroundCount $checkerPng) -lt 100 -or
+    (Get-FileHash -LiteralPath $checkerPng).Hash -eq (Get-FileHash -LiteralPath $checkerSolidPng).Hash) {
+    throw 'Checker render did not produce a distinct visible result.'
+}
+
 if ($SwitchTest) {
     $switchExe = (Resolve-Path -LiteralPath $SwitchTest).Path
-    Invoke-Viewer 'switch-model' 0 @($unicodeCube, $transforms, $invalidFbx) $switchExe
+    Invoke-Viewer 'switch-model' 0 @($unicodeCube, $transforms, $invalidFbx, $instanceFbx) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
 }
 
-Add-Type -AssemblyName System.Drawing
 $solid = Get-ForegroundCount $solidPng
 $wire = Get-ForegroundCount $wirePng
 $transformed = Get-ForegroundCount $transformsPng

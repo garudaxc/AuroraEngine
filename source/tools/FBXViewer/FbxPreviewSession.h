@@ -23,9 +23,15 @@ struct PreviewModel
     std::filesystem::path path;
     Scene scene;
     std::unique_ptr<Aurora::CGPUGeometryBuffer> geometry;
+    std::vector<std::unique_ptr<Aurora::Texture>> textures;
+    std::optional<std::size_t> checkerNode;
+    std::size_t checkerSet = 0;
     std::unordered_map<std::uint32_t, std::size_t> nodeIndices;
     std::vector<std::vector<std::size_t>> children;
     std::vector<std::size_t> roots;
+
+    const UvSet* CheckerUv(std::size_t node) const;
+    const Material* MaterialFor(const DrawRange& range) const;
 };
 
 class PreviewSession
@@ -34,6 +40,7 @@ public:
     PreviewSession();
     bool OpenModel(const std::filesystem::path& path, std::string& error);
     bool ReplaceModel(const std::filesystem::path& path, Scene scene, std::string& error);
+    bool SetCheckerUv(std::optional<std::size_t> node, std::size_t set, std::string& error);
     void Clear();
 
     const PreviewModel* Model() const { return model_.get(); }

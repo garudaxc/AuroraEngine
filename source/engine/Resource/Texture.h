@@ -3,6 +3,7 @@
 
 #include "Core/Types.h"
 #include "Resource/ResourceManager.h"
+#include <memory>
 namespace Aurora
 {
 
@@ -21,6 +22,7 @@ struct Surface
 		FMT_D16,
 		FMT_NULL,
 		FMT_INTZ,
+		FMT_R8G8B8A8_SRGB,
 	};
 
 	enum Usage
@@ -67,6 +69,13 @@ public:
 
 		uint bDynamic : 1;
 		uint bMultiSample : 1;
+	};
+
+	struct InitialData
+	{
+		const void* pixels = nullptr;
+		size_t size = 0;
+		uint rowPitch = 0;
 	};
 
 
@@ -139,7 +148,7 @@ private:
 	Texture*		Find(const ResourceID& id);
 	Texture*		Load(const ResourceID& id);
 
-	map<ResourceID, Texture*>		m_ResourcePool;
+	map<ResourceID, std::unique_ptr<Texture>>	m_ResourcePool;
 };
 
 extern TextureManager GTextureManager;

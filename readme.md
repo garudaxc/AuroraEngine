@@ -22,22 +22,28 @@ cmake --build build/dx11 --config Debug --target SampleDX11 --parallel
 cmake -S source -B build/fbxviewer -G "Visual Studio 16 2019" -A x64 -DUSE_DX11=ON '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
 cmake --build build/fbxviewer --config Release --target FBXViewer FBXViewerSwitchTest --parallel
 $viewer = '.\build\fbxviewer\Release\FBXViewer.exe'
-$model = '.\tests\assets\fbx\cube.fbx'
+$model = '.\tests\assets\fbx\material-uv.fbx'
 & $viewer $model
 & $viewer --inspect $model --output .\build\model.json
 & $viewer --render $model --output .\build\solid.png
 & $viewer --render $model --output .\build\wireframe.png --mode wireframe
+& $viewer --render $model --output .\build\material.png --mode material
+& $viewer --render $model --output .\build\checker.png --mode checker
 .\tools\verify_fbx.ps1 -SwitchTest .\build\fbxviewer\Release\FBXViewerSwitchTest.exe
 ```
 
 双击 EXE 可进入空窗口，再用「Open FBX…」、`Ctrl+O` 或拖放打开模型。新模型加载成功后会在同一窗口重新取景，打开失败时保留当前模型、相机和节点选择。
-左侧节点树支持展开和选择，属性面板显示父节点、网格和三角面数。在右侧视口拖动鼠标左键可环绕，滚轮缩放，`F` 重新取景，`Tab` 切换实体和三角网格线框。
+左侧节点树支持展开和选择，属性面板显示父节点、网格、三角面数、材质槽和 UV 集。在右侧 3D 视口拖动鼠标左键可环绕，滚轮缩放，`F` 重新取景。`3D mode` 默认是 `Material`，可以切换为灰模、线框或 `UV Checker`。`Tab` 在线框和上一次使用的 3D 模式之间切换。
 
-`--inspect` 无需创建窗口或 DX11 设备。它将包围盒输出为右手 Z-up、米制坐标，并分别报告唯一网格数、实例数及按实例计算的三角面数。每个节点带有场景内 ID、父节点 ID、网格 ID 和三角面数。
-`--render` 使用同一绘制路径，由 DX11 读回 1280×720 PNG 后退出。省略 `--mode` 时使用实体模式。两个命令都支持带空格和中文的路径。
+选择网格节点后，可通过 `UV set` 切换命名 UV 集。棋盘按所选节点的 UV 集绘制，其他节点用各自的第一套。勾选 `UV Space` 查看所选节点的二维三角网格、U/V 轴和 0–1 方框，方框外的 UV 也会显示。拖动鼠标左键平移，滚轮缩放，`Fit UV` 或视口内的 `F` 重新取景。
+
+材质模式显示不透明基础色和外部 PNG、JPEG 贴图。先从 FBX 文件所在目录解析引用中的相对路径，找不到再从同一目录按文件名查找。原始绝对路径只用于提取文件名。找到的贴图无法读取或解码时，受影响的面使用材质基础色。贴图按其指定的 UV 集采样，未指定时用第一套。指定的 UV 集缺失、重名或角点数据无效时也回退到基础色。材质槽详情提供路径和回退原因。
+
+`--inspect` 无需创建窗口或 DX11 设备。它以右手 Z-up、米制坐标输出包围盒，并报告模型统计、节点层级、命名 UV 集及其范围、每段三角面的材质槽和贴图诊断。
+`--render` 使用同一绘制路径，由 DX11 读回 1280×720 PNG 后退出。省略 `--mode` 时使用灰模，棋盘模式按各网格的第一套 UV 绘制。两个命令都支持带空格和中文的路径。
 
 命令返回 `0` 表示成功，`2` 表示参数错误，`3` 表示导入失败，`4` 表示 DX11 初始化或绘制失败，`5` 表示输出失败。DX11 运行日志写入启动目录的 `GaEngine.log`。
-验证脚本会从只放置 EXE 的子目录启动程序，检查模型统计、节点层级、实体与线框图像及失败诊断。传入 `-SwitchTest` 时还会验证连续打开两个模型以及失败后保留当前状态。结果保存在 `tools/out/fbx`。
+验证脚本会从只放置 EXE 的子目录启动程序，检查模型统计、节点层级、贴图优先级和回退、命名 UV 集以及四种渲染模式。传入 `-SwitchTest` 时还会验证模型切换、打开失败后的状态保留，以及同一进程中重建 DX11 设备前后的纹理、采样和光栅化输出。结果保存在 `tools/out/fbx`。
 
 ## Android 构建
 

@@ -5,6 +5,7 @@
 #include "Scene/CGeometry.h"
 #include "Resource/Texture.h"
 #include "Render/RenderState.h"
+#include <memory>
 
 namespace Aurora
 {
@@ -159,6 +160,9 @@ namespace Aurora
 
         virtual Texture* CreateTexture(Texture::Type type, const Texture::Desc& desc) = 0;
 
+        // Uploads an immutable, single-mip RGBA8 texture. The caller owns the returned texture.
+        virtual std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc&, const Texture::InitialData&) { return {}; }
+
         virtual RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) = 0;
 
 
@@ -192,7 +196,11 @@ namespace Aurora
         virtual void BindPixelShader(GPUShaderObject* shaderHandle) = 0;
 
         virtual Handle CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings) = 0;
+        // A null texture clears the reflected shader slot.
         virtual void BindTexture(Handle binding, Texture* texture) = 0;
+        virtual Handle CreateShaderSamplerBinding(GPUShaderObject*, const char*) { return -1; }
+        // A null descriptor unbinds the sampler. Native states are owned by the device.
+        virtual bool SetSampler(Handle, const SamplerDesc*) { return false; }
 
         virtual CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory) { return nullptr; }
 
@@ -211,6 +219,8 @@ namespace Aurora
             FillMode fillMode, int DepthBias, int SlopeScaledDepthBias, bool AntialiasedLineEnable)     { return nullptr; }
 
         virtual void BindRasterizerState(RenderStateObject* handle)     {}
+        // Binds the described state using a device-owned cache.
+        virtual bool SetRasterizerState(const RasterizerDesc&) { return false; }
     };
 
     extern RendererType GActiveRendererType;

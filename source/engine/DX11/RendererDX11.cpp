@@ -5,6 +5,7 @@
 #include <DXGI.h>
 #include <D3Dcompiler.h>
 #include <cstring>
+#include <limits>
 #include "DX11/FrameReadbackDX11.h"
 #include "Render/Renderer.h"
 #include "Shader/Shader.h"
@@ -205,7 +206,7 @@ namespace Aurora
 			(Surface::Format)0,					//	= 26,
 			(Surface::Format)0,					//	= 27,
 			Surface::FMT_R8G8B8A8,				//	= 28,
-			(Surface::Format)0,					//	= 29,
+			Surface::FMT_R8G8B8A8_SRGB,			//	= 29,
 			(Surface::Format)0,					//	= 30,
 			(Surface::Format)0,					//	= 31,
 			(Surface::Format)0,					//	= 32,
@@ -235,7 +236,7 @@ namespace Aurora
 			(Surface::Format)0,					//	= 56,	
 		};
 
-		return table[fmt];
+		return fmt < ARRAYSIZE(table) ? table[fmt] : Surface::FMT_NULL;
 	}
 
 	DXGI_FORMAT FormatEngineToD3D(Surface::Format fmt)
@@ -253,6 +254,7 @@ namespace Aurora
 			DXGI_FORMAT_D16_UNORM,
 			DXGI_FORMAT_UNKNOWN,
 			DXGI_FORMAT_UNKNOWN,
+			DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
 		};
 
 		return table[(int)fmt];
@@ -321,6 +323,7 @@ namespace Aurora
 		Texture* CreateTexture(File* file) override;
 
 		Texture* CreateTexture(Texture::Type type, const Texture::Desc& desc) override;
+		std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc& desc, const Texture::InitialData& data) override;
 
 		RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) override;
 
@@ -352,6 +355,8 @@ namespace Aurora
 
 		Handle CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings) override;
 		void BindTexture(Handle binding, Texture* texture) override;
+		Handle CreateShaderSamplerBinding(GPUShaderObject* shaderHandle, const char* name) override;
+		bool SetSampler(Handle binding, const SamplerDesc* desc) override;
 
 		ID3D11InputLayout* GetOrCreateVertexLayout(const vector<VertexLayoutItem>& layoutItems);
 
@@ -372,6 +377,11 @@ namespace Aurora
 		RenderStateObject* CreateRasterizerState(bool FrontCounterClockwise, CullMode cullMode, FillMode fillMode, int DepthBias, int SlopeScaledDepthBias, bool AntialiasedLineEnable) override;
 		
 		void BindRasterizerState(RenderStateObject* handle) override;
+		bool SetRasterizerState(const RasterizerDesc& desc) override;
+
+	private:
+		vector<pair<RasterizerDesc, std::unique_ptr<RenderStateObject>>> rasterizerStates_;
+		vector<pair<SamplerDesc, ComPtr<ID3D11SamplerState>>> samplerStates_;
 	};
 
 	
@@ -922,48 +932,78 @@ namespace Aurora
 	}
 	
 
-	Handle RendererDx11::CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings)
+	static Handle FindShaderBinding(GPUShaderObject* shaderHandle, const char* name,
+		D3D_SHADER_INPUT_TYPE type, int32 resourceFlag)
 	{
-		auto shader = AsDX11Type(shaderHandle);
-		ID3D11ShaderReflection* Reflector = shader->Reflector;
-				
-		D3D11_SHADER_DESC Desc;
-		Reflector->GetDesc(&Desc);
+		if (!shaderHandle || !name || !*name)
+			return -1;
 
-		GLog->Info("shader %d InstructionCount %d BoundResources %d", Desc.Creator, Desc.InstructionCount, Desc.BoundResources);
-
-		// for(int Index = 0; Index < Desc.BoundResources; Index++)
-		// {
-		// 	
-		// 	D3D11_SHADER_INPUT_BIND_DESC bindDesc;
-		// 	HRESULT hr = Reflector->GetResourceBindingDesc(Index, &bindDesc);
-		// 	GLog->Info("bound resource %d %s", Index, bindDesc.Name);
-		// }
-		
-		D3D11_SHADER_INPUT_BIND_DESC bindDesc;	
-		
-		HRESULT hr = Reflector->GetResourceBindingDescByName(bindings.Name.c_str(), &bindDesc);
-		if (FAILED(hr)) {
-			GLog->Error("can not find binding texture %s in shader %s", bindings.Name.c_str(), shader->Name.c_str());
+		const auto* shader = AsDX11Type(shaderHandle);
+		D3D11_SHADER_INPUT_BIND_DESC desc{};
+		if (!shader->Reflector || FAILED(shader->Reflector->GetResourceBindingDescByName(name, &desc)) || desc.Type != type)
+		{
+			GLog->Error("Shader %s has no matching resource binding for %s", shader->Name.c_str(), name);
 			return -1;
 		}
 
-		//Reflector->GetResourceBindingDescByName("g_samLinear", &bindDesc);
+		const auto stage = shader->VertexShader ? SHADER_FLAG_VERTEX : SHADER_FLAG_PIXEL;
+		return static_cast<Handle>(desc.BindPoint) | resourceFlag | stage;
+	}
 
-		int32 handle = 0;
-		assert(bindDesc.Type == D3D_SIT_TEXTURE);
+	Handle RendererDx11::CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings)
+	{
+		return FindShaderBinding(shaderHandle, bindings.Name.c_str(), D3D_SIT_TEXTURE, RESOURCE_FLAG_TEXTURE);
+	}
 
-		handle = bindDesc.BindPoint;
-		handle |= RESOURCE_FLAG_TEXTURE;
-		if (shader->VertexShader != nullptr) {
-			handle |= SHADER_FLAG_VERTEX;
+	Handle RendererDx11::CreateShaderSamplerBinding(GPUShaderObject* shaderHandle, const char* name)
+	{
+		return FindShaderBinding(shaderHandle, name, D3D_SIT_SAMPLER, RESOURCE_FLAG_SAMPLER);
+	}
+
+	bool RendererDx11::SetSampler(Handle binding, const SamplerDesc* desc)
+	{
+		if (binding < 0 || !(binding & RESOURCE_FLAG_SAMPLER))
+			return false;
+
+		ID3D11SamplerState* state = nullptr;
+		if (desc)
+		{
+			auto cached = std::find_if(samplerStates_.begin(), samplerStates_.end(),
+				[&](const auto& item) { return item.first == *desc; });
+			if (cached != samplerStates_.end())
+				state = cached->second.Get();
+			else
+			{
+				const auto address = [](TextureAddress mode) {
+					return mode == TextureAddress::Clamp ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
+				};
+				D3D11_SAMPLER_DESC native{};
+				native.Filter = desc->filter == TextureFilter::Point ? D3D11_FILTER_MIN_MAG_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+				native.AddressU = address(desc->addressU);
+				native.AddressV = address(desc->addressV);
+				native.AddressW = address(desc->addressW);
+				native.MaxAnisotropy = 1;
+				native.ComparisonFunc = D3D11_COMPARISON_NEVER;
+				native.MaxLOD = D3D11_FLOAT32_MAX;
+
+				ComPtr<ID3D11SamplerState> sampler;
+				const HRESULT hr = D3D11Device->CreateSamplerState(&native, sampler.GetAddressOf());
+				if (FAILED(hr))
+				{
+					GLog->Error("DX11 sampler creation failed: 0x%08lX", hr);
+					return false;
+				}
+				state = sampler.Get();
+				samplerStates_.emplace_back(*desc, std::move(sampler));
+			}
 		}
 
-		if (shader->PixelShader != nullptr) {
-			handle |= SHADER_FLAG_PIXEL;
-		}
-
-		return handle;
+		const UINT slot = binding & 0xffff;
+		if (binding & SHADER_FLAG_VERTEX)
+			ImmediateContext->VSSetSamplers(slot, 1, &state);
+		if (binding & SHADER_FLAG_PIXEL)
+			ImmediateContext->PSSetSamplers(slot, 1, &state);
+		return true;
 	}
 
 	void RendererDx11::SetViewport(int x, int y, uint width, uint height)
@@ -1019,13 +1059,13 @@ namespace Aurora
 		if(shader->ParameterBuffer)
 		{
 			auto binding = shader->ParameterBuffer;
-			ImmediateContext->VSSetConstantBuffers(binding->Slot, 1, &binding->D3DBuffer);			
+			ImmediateContext->PSSetConstantBuffers(binding->Slot, 1, &binding->D3DBuffer);
 		}
 
 		for(auto& ReferenceBuffer : shader->ReferencedBuffers)
 		{
 			auto binding = ReferenceBuffer.Buffer;
-			ImmediateContext->VSSetConstantBuffers(ReferenceBuffer.Slot, 1, &binding->D3DBuffer);
+			ImmediateContext->PSSetConstantBuffers(ReferenceBuffer.Slot, 1, &binding->D3DBuffer);
 		}
 
 		// for (int i = 0; i < shader->constBuffers.size(); i++) {
@@ -1035,220 +1075,131 @@ namespace Aurora
 
 
 
-	struct TextureResourceInfo
+	class SampledTextureDx11 final : public Texture
 	{
-		D3D11_SRV_DIMENSION ViewDimension;
-
-		union
+	public:
+		SampledTextureDx11(const Desc& desc, Type type, ComPtr<ID3D11ShaderResourceView> view)
+			: Texture(desc), view_(std::move(view))
 		{
-			ID3D11Texture1D* d3DTexture1d = nullptr;
-			ID3D11Texture2D* d3DTexture2d;
-			ID3D11Texture3D*	d3DTexture3d;
-		};
+			type_ = type;
+			HALHandle = view_.Get();
+		}
 
-		ID3D11ShaderResourceView* pResourceView = nullptr;
+	private:
+		ComPtr<ID3D11ShaderResourceView> view_;
 	};
 
+	std::unique_ptr<Texture> RendererDx11::CreateTexture2D(const Texture::Desc& desc, const Texture::InitialData& data)
+	{
+		if (!data.pixels || desc.nWidth == 0 || desc.nHeight == 0 ||
+			desc.nWidth > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || desc.nHeight > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+			desc.nMipLevels != 1 || desc.nDepth != 1 || desc.nUsage != Surface::USAGE_DEFAULT || desc.bDynamic || desc.bMultiSample ||
+			(desc.nFormat != Surface::FMT_R8G8B8A8 && desc.nFormat != Surface::FMT_R8G8B8A8_SRGB))
+			return {};
 
+		const uint rowBytes = desc.nWidth * Surface::GetStride(desc.nFormat);
+		const uint64 requiredSize = uint64(desc.nHeight - 1) * data.rowPitch + rowBytes;
+		if (data.rowPitch < rowBytes || data.size < requiredSize)
+			return {};
 
+		D3D11_TEXTURE2D_DESC native{};
+		native.Width = desc.nWidth;
+		native.Height = desc.nHeight;
+		native.MipLevels = 1;
+		native.ArraySize = 1;
+		native.Format = FormatEngineToD3D(desc.nFormat);
+		native.SampleDesc.Count = 1;
+		native.Usage = D3D11_USAGE_IMMUTABLE;
+		native.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		const D3D11_SUBRESOURCE_DATA initial{data.pixels, data.rowPitch, 0};
 
-	Surface::Format FormatD3DToEngine(uint fmt);
-	DXGI_FORMAT FormatEngineToD3D(Surface::Format fmt);
+		ComPtr<ID3D11Texture2D> texture;
+		ComPtr<ID3D11ShaderResourceView> view;
+		if (FAILED(D3D11Device->CreateTexture2D(&native, &initial, texture.GetAddressOf())) ||
+			FAILED(D3D11Device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf())))
+			return {};
 
-
-
+		return std::make_unique<SampledTextureDx11>(desc, Texture::TP_2D, std::move(view));
+	}
 
 	Texture* RendererDx11::CreateTexture(File* file)
 	{
-		vector<uint8> buffer;
-		buffer.resize(file->Size());
-		file->Read(&buffer[0], file->Size());
+		const auto size = file->Size();
+		if (!size || size > (std::numeric_limits<int>::max)())
+			return nullptr;
+		vector<uint8> bytes(size);
+		if (!file->Read(bytes.data(), static_cast<int>(size)))
+			return nullptr;
 
-		HRESULT hr = S_FALSE;
-		ID3D11Texture2D* d3dTexture = nullptr;
-		ID3D11Resource* pResource = nullptr;
-		ID3D11ShaderResourceView* pResourceView = nullptr;
-
-		string ext = Util::GetFileNameExt(file->Pathname());
-		if (ext == "dds") {
-			hr = DirectX::CreateDDSTextureFromMemory(D3D11Device, &buffer[0], buffer.size(), &pResource, &pResourceView, 0, nullptr);
-			if (FAILED(hr)) {
+		if (Util::GetFileNameExt(file->Pathname()) == "dds")
+		{
+			ComPtr<ID3D11Resource> resource;
+			ComPtr<ID3D11ShaderResourceView> view;
+			if (FAILED(DirectX::CreateDDSTextureFromMemory(D3D11Device, bytes.data(), bytes.size(),
+				resource.GetAddressOf(), view.GetAddressOf(), 0, nullptr)))
+			{
 				GLog->Error("create texture from %s failed!", file->Pathname().c_str());
 				return nullptr;
 			}
 
-		} else {
-			
-			int x = 0, y = 0, comp = 0;
-			uint8* texbuffer = stbi_load_from_memory(&buffer[0], buffer.size(), &x, &y, &comp, 4);
-
-			D3D11_TEXTURE2D_DESC texDesc = { 0 };
-			texDesc.Width = x;
-			texDesc.Height = y;
-			texDesc.MipLevels = 1;
-			texDesc.ArraySize = 1;
-			texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-			texDesc.SampleDesc.Count = 1;
-			texDesc.SampleDesc.Quality = 0;
-			texDesc.Usage = D3D11_USAGE_DEFAULT;
-			texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-			texDesc.CPUAccessFlags = 0;
-			texDesc.MiscFlags = 0;
-
-			D3D11_SUBRESOURCE_DATA data = { texbuffer, (UINT)x * 4, 0 };
-
-			hr = D3D11Device->CreateTexture2D(&texDesc, &data, &d3dTexture);
-			stbi_image_free(texbuffer);
-
-			if (FAILED(hr)) {
-				GLog->Error("create texture from %s failed!", file->Pathname().c_str());
+			D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+			view->GetDesc(&viewDesc);
+			if (viewDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D &&
+				viewDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURECUBE)
 				return nullptr;
-			}
 
-			hr = D3D11Device->CreateShaderResourceView(d3dTexture, nullptr, &pResourceView);
-			if (FAILED(hr)) {
-				GLog->Error("create shader resource view from %s failed!", file->Pathname().c_str());
+			ComPtr<ID3D11Texture2D> texture;
+			if (FAILED(resource.As(&texture)))
 				return nullptr;
-			}
-		}
-		
-		D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc = { 0 };
-		pResourceView->GetDesc(&viewDesc);
-		pResourceView->GetResource(&pResource);
-
-		D3D11_RESOURCE_DIMENSION resType;
-		pResource->GetType(&resType);
-			   
-		Texture* pTexture = nullptr;
-
-		if (resType == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
-			d3dTexture = (ID3D11Texture2D*)pResource;
-
-
-			ID3D11Texture2D* pD3DTex2d = (ID3D11Texture2D*)pResource;
-			D3D11_TEXTURE2D_DESC d3dDesc;
-			pD3DTex2d->GetDesc(&d3dDesc);
-
-			Texture::Desc desc;
-			memset(&desc, 0, sizeof(desc));
-			desc.nWidth		= d3dDesc.Width;
-			desc.nHeight	= d3dDesc.Height;
-			desc.nMipLevels	= d3dDesc.MipLevels;
-			desc.nFormat	= FormatD3DToEngine(d3dDesc.Format);
-			desc.nUsage		= Surface::USAGE_DEFAULT;
-			desc.nDepth		= 1;
-			desc.bMultiSample = d3dDesc.SampleDesc.Quality > 0;
-			desc.bDynamic = (d3dDesc.Usage == D3D10_USAGE_DYNAMIC);
-
-			pTexture = new Texture(desc);
-			auto handle = new TextureResourceInfo();
-			handle->ViewDimension = viewDesc.ViewDimension;
-			handle->d3DTexture2d = d3dTexture;
-			handle->pResourceView = pResourceView;
-
-
-			if (viewDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) {
-				pTexture->type_ = Texture::TP_2D;
-				pTexture->HALHandle = handle;
-			}
-
-			if (viewDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE) {
-				pTexture->type_ = Texture::TP_CUBE;
-				pTexture->HALHandle = handle;
-			}
+			D3D11_TEXTURE2D_DESC native{};
+			texture->GetDesc(&native);
+			Texture::Desc desc{};
+			desc.nWidth = native.Width;
+			desc.nHeight = native.Height;
+			desc.nDepth = 1;
+			desc.nMipLevels = native.MipLevels;
+			desc.nFormat = FormatD3DToEngine(native.Format);
+			desc.bMultiSample = native.SampleDesc.Count > 1;
+			desc.bDynamic = native.Usage == D3D11_USAGE_DYNAMIC;
+			const auto type = viewDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE ? Texture::TP_CUBE : Texture::TP_2D;
+			return new SampledTextureDx11(desc, type, std::move(view));
 		}
 
-		return pTexture;
+		int width = 0, height = 0, channels = 0;
+		const std::unique_ptr<uint8, decltype(&stbi_image_free)> pixels(
+			stbi_load_from_memory(bytes.data(), static_cast<int>(size), &width, &height, &channels, STBI_rgb_alpha),
+			&stbi_image_free);
+		std::unique_ptr<Texture> texture;
+		if (pixels && width > 0 && height > 0)
+		{
+			Texture::Desc desc{};
+			desc.nWidth = width;
+			desc.nHeight = height;
+			desc.nDepth = desc.nMipLevels = 1;
+			desc.nFormat = Surface::FMT_R8G8B8A8;
+			const uint rowPitch = static_cast<uint>(width) * 4;
+			texture = CreateTexture2D(desc, {pixels.get(), size_t(rowPitch) * height, rowPitch});
+		}
+		if (!texture)
+			GLog->Error("create texture from %s failed!", file->Pathname().c_str());
+		return texture.release();
 	}
-
-
-
 
 	void RendererDx11::BindTexture(Handle binding, Texture* texture)
 	{
-		assert((binding & RESOURCE_FLAG_TEXTURE) == RESOURCE_FLAG_TEXTURE);
-		assert(texture);
-		int32 slot = binding & 0xffff;
+		if (binding < 0 || !(binding & RESOURCE_FLAG_TEXTURE))
+			return;
 
-		TextureResourceInfo* info = (TextureResourceInfo*)texture->HALHandle;
-
-		if (binding & SHADER_FLAG_VERTEX) {
-			ImmediateContext->VSSetShaderResources(slot, 1, &info->pResourceView);
-		}
-
-		if (binding & SHADER_FLAG_PIXEL) {
-			ImmediateContext->PSSetShaderResources(slot, 1, &info->pResourceView);
-		}
+		const UINT slot = binding & 0xffff;
+		auto* view = texture ? static_cast<ID3D11ShaderResourceView*>(texture->HALHandle) : nullptr;
+		if (binding & SHADER_FLAG_VERTEX)
+			ImmediateContext->VSSetShaderResources(slot, 1, &view);
+		if (binding & SHADER_FLAG_PIXEL)
+			ImmediateContext->PSSetShaderResources(slot, 1, &view);
 	}
 
-
-
-	Texture* RendererDx11::CreateTexture(Texture::Type type, const Texture::Desc& desc)
+	Texture* RendererDx11::CreateTexture(Texture::Type, const Texture::Desc&)
 	{
-		/*if (type == Texture::TP_2D)
-		{
-			D3D11_TEXTURE2D_DESC d3dDesc;
-			d3dDesc.Width = (UINT)desc.nWidth;
-			d3dDesc.Height = (UINT)desc.nHeight;
-			d3dDesc.MipLevels = (UINT)desc.nMipLevels;
-			d3dDesc.ArraySize = 1;
-			d3dDesc.Format = FormatEngineToD3D(desc.nFormat);
-			d3dDesc.SampleDesc.Count = 1;
-			d3dDesc.SampleDesc.Quality = 0;
-			d3dDesc.Usage = desc.bDynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
-			d3dDesc.BindFlags = D3D10_BIND_SHADER_RESOURCE;
-			d3dDesc.CPUAccessFlags = 0;
-			d3dDesc.MiscFlags = 0;
-
-			Texture2DDx11* pTexture = new Texture2DDx11(desc);
-			HRESULT hr = D3D11Device->CreateTexture2D(&d3dDesc, nullptr, &pTexture->m_pD3DTexture);
-			assert(SUCCEEDED(hr));
-
-			D3D11_SHADER_RESOURCE_VIEW_DESC resViewDesc;
-			resViewDesc.Format = d3dDesc.Format;
-			resViewDesc.ViewDimension = D3D10_SRV_DIMENSION_TEXTURE2D;
-			resViewDesc.Texture2D.MipLevels = d3dDesc.MipLevels;
-			resViewDesc.Texture2D.MostDetailedMip = 0;
-
-			ID3D11ShaderResourceView* pD3DResView = nullptr;
-			hr = D3D11Device->CreateShaderResourceView(pTexture->m_pD3DTexture, &resViewDesc, &pD3DResView);
-			assert(SUCCEEDED(hr));
-			pTexture->HALHandle = pD3DResView;
-
-			return pTexture;
-		}
-		else if (type == Texture::TP_3D)
-		{
-			D3D11_TEXTURE3D_DESC d3dDesc;
-			d3dDesc.Width = (UINT)desc.nWidth;
-			d3dDesc.Height = (UINT)desc.nHeight;
-			d3dDesc.Depth = (UINT)desc.nDepth;
-			d3dDesc.MipLevels = (UINT)desc.nMipLevels;
-			d3dDesc.Format = FormatEngineToD3D(desc.nFormat);
-			d3dDesc.Usage = desc.bDynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
-			d3dDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-			d3dDesc.CPUAccessFlags = 0;
-			d3dDesc.MiscFlags = 0;
-
-			Texture3DDx11* pTexture = new Texture3DDx11(desc);
-			HRESULT hr = D3D11Device->CreateTexture3D(&d3dDesc, nullptr, &pTexture->m_pD3DTexture);
-			assert(SUCCEEDED(hr));
-
-			D3D11_SHADER_RESOURCE_VIEW_DESC resViewDesc;
-			resViewDesc.Format = d3dDesc.Format;
-			resViewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
-			resViewDesc.Texture3D.MipLevels = d3dDesc.MipLevels;
-			resViewDesc.Texture3D.MostDetailedMip = 0;
-
-			ID3D11ShaderResourceView* pD3DResView = nullptr;
-			hr = D3D11Device->CreateShaderResourceView(pTexture->m_pD3DTexture, &resViewDesc, &pD3DResView);
-			assert(SUCCEEDED(hr));
-			pTexture->HALHandle = pD3DResView;
-
-			return pTexture;
-		}*/
-
-		assert(0);
 		return nullptr;
 	}
 
@@ -2068,6 +2019,8 @@ namespace Aurora
 			return;
 
 		ImmediateContext->ClearState();
+		samplerStates_.clear();
+		rasterizerStates_.clear();
 		ReleaseFrameBuffer();
 		VertexLayouts_.clear();
 		for (auto& buffer : GeometryBufferInfos_)
@@ -2176,17 +2129,17 @@ namespace Aurora
 		desc.MultisampleEnable	= FALSE;
 		desc.AntialiasedLineEnable = (BOOL)AntialiasedLineEnable;
 
-		ID3D11RasterizerState* rasterizerState = nullptr;
-		if (FAILED(D3D11Device->CreateRasterizerState(&desc, &rasterizerState))) {
+		ComPtr<ID3D11RasterizerState> rasterizerState;
+		if (FAILED(D3D11Device->CreateRasterizerState(&desc, rasterizerState.GetAddressOf()))) {
 			GLog->Error("create d3d11 Rasterizer state object failed!");
 			return nullptr;
 		}
 
-		RenderStateObjectDx11* obj = new RenderStateObjectDx11();
+		auto obj = std::make_unique<RenderStateObjectDx11>();
 		obj->Flag = (int)RenderStateFlag::RASTERIZER;
-		obj->RasterizerState.Attach(rasterizerState);
+		obj->RasterizerState = std::move(rasterizerState);
 
-		return obj;
+		return obj.release();
 	}
 
 	void RendererDx11::BindRasterizerState(RenderStateObject* handle)
@@ -2194,6 +2147,25 @@ namespace Aurora
 		RenderStateObjectDx11* obj = (RenderStateObjectDx11*)handle;
 		assert(obj->Flag == (int)RenderStateFlag::RASTERIZER);
 		ImmediateContext->RSSetState(obj->RasterizerState.Get());
+	}
+
+	bool RendererDx11::SetRasterizerState(const RasterizerDesc& desc)
+	{
+		const auto cached = std::find_if(rasterizerStates_.begin(), rasterizerStates_.end(),
+			[&](const auto& item) { return item.first == desc; });
+		if (cached != rasterizerStates_.end())
+		{
+			BindRasterizerState(cached->second.get());
+			return true;
+		}
+
+		std::unique_ptr<RenderStateObject> state(CreateRasterizerState(desc.frontCounterClockwise,
+			desc.cullMode, desc.fillMode, desc.depthBias, desc.slopeScaledDepthBias, desc.antialiasedLine));
+		if (!state)
+			return false;
+		rasterizerStates_.emplace_back(desc, std::move(state));
+		BindRasterizerState(rasterizerStates_.back().second.get());
+		return true;
 	}
 
 	RenderStateObject*	RendererDx11::CreateBlendState(bool BlendEnable, BlendFactor SrcBlend, BlendFactor DestBlend,

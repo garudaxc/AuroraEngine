@@ -16,6 +16,44 @@ struct Vertex
     std::array<float, 3> normal;
 };
 
+using Uv = std::array<float, 2>;
+
+struct UvSet
+{
+    std::string name;
+    // One entry per emitted triangle corner, in draw order.
+    std::vector<std::optional<Uv>> corners;
+    Uv min{};
+    Uv max{};
+    std::size_t validCount = 0;
+
+    void Append(std::optional<Uv> uv);
+};
+
+struct TextureImage
+{
+    int width = 0;
+    int height = 0;
+    std::vector<unsigned char> rgba;
+};
+
+struct TextureReference
+{
+    std::string original;
+    std::string uvSet;
+    std::vector<std::filesystem::path> attempted;
+    std::filesystem::path resolved;
+    std::optional<std::size_t> image;
+    const char* status = "none";
+};
+
+struct Material
+{
+    std::string name;
+    std::array<float, 3> color;
+    TextureReference texture;
+};
+
 struct SceneNode
 {
     std::uint32_t id;
@@ -24,6 +62,19 @@ struct SceneNode
     std::optional<std::uint32_t> meshId;
     std::string meshName;
     std::size_t triangleCount = 0;
+    std::size_t firstIndex = 0;
+    std::vector<UvSet> uvSets;
+    std::vector<std::optional<std::size_t>> materialSlots;
+};
+
+struct DrawRange
+{
+    std::size_t node;
+    std::size_t firstIndex;
+    std::size_t indexCount;
+    std::optional<std::size_t> materialSlot;
+    std::optional<std::size_t> materialUv;
+    const char* uvIssue = nullptr;
 };
 
 struct Scene
@@ -38,6 +89,9 @@ struct Scene
     std::size_t meshInstanceCount = 0;
     std::vector<SceneNode> nodes;
     std::vector<std::string> warnings;
+    std::vector<Material> materials;
+    std::vector<TextureImage> images;
+    std::vector<DrawRange> ranges;
 };
 
 std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& error);

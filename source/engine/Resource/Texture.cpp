@@ -46,6 +46,7 @@ namespace Aurora
 		{2, 1, "FMT_D16"},
 		{0, 1, "FMT_NULL"},
 		{4, 1, "FMT_INTZ"},
+		{4, 4, "FMT_R8G8B8A8_SRGB"},
 	};
 
 
@@ -65,7 +66,7 @@ extern IRenderDevice* GRenderDevice;
 
 Texture::Texture(const Texture::Desc& desc):m_Desc(desc)
 {
-
+	HALHandle = nullptr;
 }
 
 Texture::~Texture()
@@ -150,10 +151,10 @@ Texture* TextureManager::GetTexture(const ResourceID& id)
 
 Texture* TextureManager::Find(const ResourceID& id)
 {
-	map<ResourceID, Texture*>::iterator it = m_ResourcePool.find(id);
+	const auto it = m_ResourcePool.find(id);
 	if (it != m_ResourcePool.end())
 	{
-		return it->second;
+		return it->second.get();
 	}
 	return nullptr;
 }
@@ -167,15 +168,14 @@ Texture* TextureManager::Load(const ResourceID& id)
 		return nullptr;
 	}
 
-	Texture* pTexture = GRenderDevice->CreateTexture(file.get());
+	std::unique_ptr<Texture> texture(GRenderDevice->CreateTexture(file.get()));
 
-	if (pTexture == nullptr) {
+	if (!texture) {
 		// log crate texture failed
 		return nullptr;
 	}
 
-	m_ResourcePool.insert(make_pair(id, pTexture));
-	return pTexture;
+	return m_ResourcePool.emplace(id, std::move(texture)).first->second.get();
 }
 
 

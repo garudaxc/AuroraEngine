@@ -45,6 +45,40 @@ namespace Aurora
 		Solid,
 	};
 
+	struct RasterizerDesc
+	{
+		bool frontCounterClockwise = false;
+		CullMode cullMode = CullMode::Back;
+		FillMode fillMode = FillMode::Solid;
+		int depthBias = 0;
+		int slopeScaledDepthBias = 0;
+		bool antialiasedLine = false;
+
+		bool operator==(const RasterizerDesc& other) const
+		{
+			return frontCounterClockwise == other.frontCounterClockwise && cullMode == other.cullMode &&
+				fillMode == other.fillMode && depthBias == other.depthBias &&
+				slopeScaledDepthBias == other.slopeScaledDepthBias && antialiasedLine == other.antialiasedLine;
+		}
+	};
+
+	enum class TextureFilter : uint8 { Point, Linear };
+	enum class TextureAddress : uint8 { Wrap, Clamp };
+
+	struct SamplerDesc
+	{
+		TextureFilter filter = TextureFilter::Linear;
+		TextureAddress addressU = TextureAddress::Wrap;
+		TextureAddress addressV = TextureAddress::Wrap;
+		TextureAddress addressW = TextureAddress::Wrap;
+
+		bool operator==(const SamplerDesc& other) const
+		{
+			return filter == other.filter && addressU == other.addressU &&
+				addressV == other.addressV && addressW == other.addressW;
+		}
+	};
+
 	enum class CompareFunc : uint8
 	{
 		Never = 0,

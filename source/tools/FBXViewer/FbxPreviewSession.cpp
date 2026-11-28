@@ -1,16 +1,128 @@
 #include "FbxPreviewSession.h"
 
+#include "ufbx.h"
+
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace FbxViewer
 {
+namespace
+{
+
+struct RenderVertex
+{
+    Vertex geometry;
+    Uv materialUv;
+    Uv checkerUv;
+};
+
+static_assert(sizeof(RenderVertex) == 10 * sizeof(float));
+
+std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
+    const PreviewModel& model, Aurora::CVertexFactory& factory, std::string& error)
+{
+    const auto& scene = model.scene;
+    if (scene.indices.empty() || scene.indices.size() > (std::numeric_limits<std::int32_t>::max)() / sizeof(RenderVertex))
+    {
+        error = "model exceeds the supported DX11 buffer size";
+        return {};
+    }
+
+    std::array<double, 3> center{};
+    std::array<double, 3> halfExtent{};
+    for (std::size_t axis = 0; axis < center.size(); ++axis)
+    {
+        halfExtent[axis] = (scene.boundsMax[axis] - scene.boundsMin[axis]) * 0.5;
+        center[axis] = (scene.boundsMin[axis] - scene.vertexOrigin[axis]) + halfExtent[axis];
+    }
+    const double radius = std::hypot(halfExtent[0], halfExtent[1], halfExtent[2]);
+    if (radius <= 0.0 || !std::isfinite(radius))
+    {
+        error = "model bounds have no usable extent";
+        return {};
+    }
+
+    std::vector<RenderVertex> vertices;
+    vertices.reserve(scene.indices.size());
+    for (const auto& range : scene.ranges)
+    {
+        const auto& node = scene.nodes[range.node];
+        const auto* materialUv = range.materialUv ? &node.uvSets[*range.materialUv] : nullptr;
+        const auto* checkerUv = model.CheckerUv(range.node);
+        for (std::size_t i = range.firstIndex; i < range.firstIndex + range.indexCount; ++i)
+        {
+            RenderVertex vertex{scene.vertices[scene.indices[i]], {}, {}};
+            for (std::size_t axis = 0; axis < center.size(); ++axis)
+                vertex.geometry.position[axis] = static_cast<float>((vertex.geometry.position[axis] - center[axis]) / radius);
+            const auto corner = i - node.firstIndex;
+            if (materialUv)
+                vertex.materialUv = materialUv->corners[corner].value_or(Uv{});
+            if (checkerUv)
+                vertex.checkerUv = checkerUv->corners[corner].value_or(Uv{});
+            vertices.push_back(vertex);
+        }
+    }
+
+    ufbx_vertex_stream stream{vertices.data(), vertices.size(), sizeof(RenderVertex)};
+    std::vector<std::uint32_t> indices(vertices.size());
+    ufbx_error indexError{};
+    const auto vertexCount = ufbx_generate_indices(&stream, 1, indices.data(), indices.size(), nullptr, &indexError);
+    if (!vertexCount)
+    {
+        char message[1024]{};
+        ufbx_format_error(message, sizeof(message), &indexError);
+        error = message;
+        return {};
+    }
+
+    using GeometryVertex = Aurora::Vertex;
+    Aurora::CGeometry geometry(static_cast<unsigned>(vertexCount), static_cast<unsigned>(indices.size() / 3));
+    auto* positions = geometry.AddStream(GeometryVertex::USAGE_POSITION, GeometryVertex::TYPE_FLOAT3);
+    auto* normals = geometry.AddStream(GeometryVertex::USAGE_NORMAL, GeometryVertex::TYPE_FLOAT3);
+    auto* materialUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
+    auto* checkerUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
+    for (std::size_t i = 0; i < vertexCount; ++i)
+    {
+        const auto& vertex = vertices[i];
+        std::memcpy(positions + i * sizeof(vertex.geometry.position), vertex.geometry.position.data(), sizeof(vertex.geometry.position));
+        std::memcpy(normals + i * sizeof(vertex.geometry.normal), vertex.geometry.normal.data(), sizeof(vertex.geometry.normal));
+        std::memcpy(materialUvs + i * sizeof(Uv), vertex.materialUv.data(), sizeof(Uv));
+        std::memcpy(checkerUvs + i * sizeof(Uv), vertex.checkerUv.data(), sizeof(Uv));
+    }
+    auto* indexData = geometry.AddStream(GeometryVertex::USAGE_INDEX, GeometryVertex::TYPE_UINT);
+    std::memcpy(indexData, indices.data(), indices.size() * sizeof(indices[0]));
+
+    std::unique_ptr<Aurora::CGPUGeometryBuffer> result(Aurora::GRenderDevice->CreateGeometryBuffer(&geometry, &factory));
+    if (!result)
+        error = "DX11 mesh upload failed";
+    return result;
+}
+
+} // namespace
+
+const UvSet* PreviewModel::CheckerUv(std::size_t node) const
+{
+    const auto& sets = scene.nodes[node].uvSets;
+    return sets.empty() ? nullptr : &sets[checkerNode == node ? checkerSet : 0];
+}
+
+const Material* PreviewModel::MaterialFor(const DrawRange& range) const
+{
+    if (!range.materialSlot)
+        return nullptr;
+    const auto material = scene.nodes[range.node].materialSlots[*range.materialSlot];
+    return material ? &scene.materials[*material] : nullptr;
+}
 
 PreviewSession::PreviewSession()
 {
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_POSITION, 0});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_NORMAL, 0});
-    vertexFactory_.mStride = 6 * sizeof(float);
+    vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 0});
+    vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 1});
+    vertexFactory_.mStride = sizeof(RenderVertex);
 }
 
 bool PreviewSession::OpenModel(const std::filesystem::path& path, std::string& error)
@@ -29,44 +141,33 @@ bool PreviewSession::OpenModel(const std::filesystem::path& path, std::string& e
 
 bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene, std::string& error)
 {
-    std::array<double, 3> center{};
-    std::array<double, 3> halfExtent{};
-    for (std::size_t axis = 0; axis < center.size(); ++axis)
-    {
-        halfExtent[axis] = (scene.boundsMax[axis] - scene.boundsMin[axis]) * 0.5;
-        center[axis] = (scene.boundsMin[axis] - scene.vertexOrigin[axis]) + halfExtent[axis];
-    }
-    const double radius = std::hypot(halfExtent[0], halfExtent[1], halfExtent[2]);
-    if (radius <= 0.0)
-    {
-        error = "model bounds have no extent";
-        return false;
-    }
-
-    using GeometryVertex = Aurora::Vertex;
-    Aurora::CGeometry geometry(static_cast<unsigned>(scene.vertices.size()), static_cast<unsigned>(scene.indices.size() / 3));
-    auto* positions = geometry.AddStream(GeometryVertex::USAGE_POSITION, GeometryVertex::TYPE_FLOAT3);
-    auto* normals = geometry.AddStream(GeometryVertex::USAGE_NORMAL, GeometryVertex::TYPE_FLOAT3);
-    for (std::size_t i = 0; i < scene.vertices.size(); ++i)
-    {
-        std::array<float, 3> position{};
-        for (std::size_t axis = 0; axis < position.size(); ++axis)
-            position[axis] = static_cast<float>((scene.vertices[i].position[axis] - center[axis]) / radius);
-        std::memcpy(positions + i * sizeof(position), position.data(), sizeof(position));
-        std::memcpy(normals + i * sizeof(position), scene.vertices[i].normal.data(), sizeof(position));
-    }
-    auto* indices = geometry.AddStream(GeometryVertex::USAGE_INDEX, GeometryVertex::TYPE_UINT);
-    std::memcpy(indices, scene.indices.data(), scene.indices.size() * sizeof(scene.indices[0]));
-
     auto next = std::make_unique<PreviewModel>();
-    next->geometry.reset(Aurora::GRenderDevice->CreateGeometryBuffer(&geometry, &vertexFactory_));
-    if (!next->geometry)
-    {
-        error = "DX11 mesh upload failed";
-        return false;
-    }
     next->path = path;
     next->scene = std::move(scene);
+    next->geometry = UploadGeometry(*next, vertexFactory_, error);
+    if (!next->geometry)
+        return false;
+    next->textures.reserve(next->scene.images.size());
+    for (const auto& image : next->scene.images)
+    {
+        Aurora::Texture::Desc desc{};
+        desc.nWidth = image.width;
+        desc.nHeight = image.height;
+        desc.nDepth = desc.nMipLevels = 1;
+        desc.nFormat = Aurora::Surface::FMT_R8G8B8A8_SRGB;
+        const Aurora::Texture::InitialData pixels{image.rgba.data(), image.rgba.size(), desc.nWidth * 4};
+        next->textures.push_back(Aurora::GRenderDevice->CreateTexture2D(desc, pixels));
+    }
+    for (auto& material : next->scene.materials)
+    {
+        auto& texture = material.texture;
+        if (texture.image && !next->textures[*texture.image])
+        {
+            texture.image.reset();
+            texture.status = "upload_failed";
+        }
+    }
+    next->scene.images.clear();
     const auto& nodes = next->scene.nodes;
     next->children.resize(nodes.size());
     for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -82,6 +183,44 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
     model_ = std::move(next);
     selectedNode.reset();
     orbit = {};
+    error.clear();
+    return true;
+}
+
+bool PreviewSession::SetCheckerUv(std::optional<std::size_t> node, std::size_t set, std::string& error)
+{
+    if (!model_)
+        return true;
+    if (set != 0 && (!node || *node >= model_->scene.nodes.size() || set >= model_->scene.nodes[*node].uvSets.size()))
+    {
+        error = "selected checker UV set is unavailable";
+        return false;
+    }
+    if (set == 0)
+        node.reset(); // Every instance already uses its first set by default.
+    if (model_->checkerNode == node && model_->checkerSet == set)
+        return true;
+
+    const auto previousNode = model_->checkerNode;
+    const auto previousSet = model_->checkerSet;
+    model_->checkerNode = node;
+    model_->checkerSet = set;
+    std::unique_ptr<Aurora::CGPUGeometryBuffer> geometry;
+    try
+    {
+        geometry = UploadGeometry(*model_, vertexFactory_, error);
+    }
+    catch (const std::exception& failure)
+    {
+        error = failure.what();
+    }
+    if (!geometry)
+    {
+        model_->checkerNode = previousNode;
+        model_->checkerSet = previousSet;
+        return false;
+    }
+    model_->geometry = std::move(geometry);
     error.clear();
     return true;
 }

@@ -68,7 +68,6 @@ void SimpleRendering::Initialize()
 
     modelvs_.Initialize();
     modelps_.Initialize();
-    rasterState.CreateDeviceObject();
 
     pTexture = GTextureManager.GetTexture("resource:Model/T_White_GrenadeLauncher_D.TGA");
     TextureEnvCube = GTextureManager.GetTexture("resource:sky_cube_mipmap.dds");

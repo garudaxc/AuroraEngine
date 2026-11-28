@@ -21,6 +21,7 @@
 #include <utility>
 #include <iostream>
 #include <memory>
+#include <string_view>
 
 namespace FbxViewer
 {
@@ -30,6 +31,10 @@ namespace
 using namespace Aurora;
 using Microsoft::WRL::ComPtr;
 
+constexpr RasterizerDesc SolidRasterizer{true, CullMode::Back, FillMode::Solid};
+constexpr RasterizerDesc WireRasterizer{true, CullMode::Back, FillMode::WireFrame};
+constexpr SamplerDesc BaseColorSampler{};
+
 constexpr char PreviewVS[] = R"(
 float4x4 ViewProjection;
 
@@ -37,13 +42,18 @@ struct VertexOutput
 {
     float4 position : SV_POSITION;
     float3 normal : NORMAL;
+    float2 materialUv : TEXCOORD0;
+    float2 checkerUv : TEXCOORD1;
 };
 
-VertexOutput Main(float4 position : SV_POSITION, float3 normal : NORMAL)
+VertexOutput Main(float4 position : SV_POSITION, float3 normal : NORMAL,
+                  float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1)
 {
     VertexOutput output;
     output.position = mul(position, ViewProjection);
     output.normal = normal;
+    output.materialUv = materialUv;
+    output.checkerUv = checkerUv;
     return output;
 }
 )";
@@ -58,10 +68,45 @@ float4 Main(float4 position : SV_POSITION, float3 normal : NORMAL) : SV_TARGET
 }
 )";
 
+constexpr char MaterialPS[] = R"(
+float4 BaseColor;
+float DisplayPattern;
+Texture2D BaseTexture : register(t0);
+SamplerState BaseSampler : register(s0);
+
+float4 Main(float4 position : SV_POSITION, float3 normal : NORMAL,
+            float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1) : SV_TARGET
+{
+    float3 n = normal * rsqrt(max(dot(normal, normal), 1e-12));
+    float light = saturate(dot(n, normalize(float3(0.5, -0.7, 1.0))));
+    float3 color = BaseColor.rgb;
+    if (DisplayPattern == 1.0)
+        color *= BaseTexture.Sample(BaseSampler, float2(materialUv.x, 1.0 - materialUv.y)).rgb;
+    else if (DisplayPattern == 2.0)
+    {
+        float2 cell = checkerUv * 8.0;
+        float parity = frac(0.5 * (floor(cell.x) + floor(cell.y))) * 2.0;
+        float blend = saturate(max(fwidth(cell.x), fwidth(cell.y)));
+        color = lerp(0.055, 0.8, lerp(parity, 0.5, blend));
+    }
+    float3 litColor = saturate(color * (0.32 + 0.68 * light));
+    float3 srgb = lerp(litColor * 12.92, 1.055 * pow(litColor, 1.0 / 2.4) - 0.055,
+        step(0.0031308, litColor));
+    return float4(srgb, 1.0);
+}
+)";
+
 class PreviewVertexShader : public BaseShader
 {
 public:
     ShaderParameterMatrix viewProjection{"ViewProjection", this};
+};
+
+class PreviewMaterialShader : public BaseShader
+{
+public:
+    ShaderParameterFloat4 baseColor{"BaseColor", this};
+    ShaderParameterFloat pattern{"DisplayPattern", this};
 };
 
 HRESULT PickFbxFile(HWND window, std::filesystem::path& path)
@@ -161,9 +206,9 @@ void DrawNode(const PreviewModel& model, std::size_t index, std::optional<std::u
 class PreviewApp : public Application, public MouseEventListener, public KeyEventListener
 {
 public:
-    PreviewApp(std::filesystem::path input, bool interactive, bool wireframe, std::optional<Scene> initialScene)
+    PreviewApp(std::filesystem::path input, bool interactive, PreviewMode mode, std::optional<Scene> initialScene)
         : Application("FBXViewer"), pendingPath_(std::move(input)), initialScene_(std::move(initialScene)),
-          interactive_(interactive), wireframe_(wireframe)
+          interactive_(interactive), mode_(mode)
     {
     }
 
@@ -179,10 +224,21 @@ public:
         }
         pixelShader_.reset(GRenderDevice->CreateGPUShaderObject(
             {BaseShader::PIXEL_SHADER, "FBXViewer.ps", PreviewPS}, nullptr));
-        solidState_.reset(GRenderDevice->CreateRasterizerState(true, CullMode::Back, FillMode::Solid, 0, 0, false));
-        wireState_.reset(GRenderDevice->CreateRasterizerState(true, CullMode::Back, FillMode::WireFrame, 0, 0, false));
-        if (!pixelShader_ || !solidState_ || !wireState_)
+        if (!materialShader_.InitFromShaderCode(BaseShader::PIXEL_SHADER, "FBXViewer.material.ps", MaterialPS))
             return false;
+        materialShaderHandle_.reset(materialShader_.mDeviceHandle);
+        if (!materialShader_.baseColor.IsBind() || !materialShader_.pattern.IsBind())
+        {
+            std::cerr << "error: material shader did not bind its parameters\n";
+            return false;
+        }
+        baseTextureBinding_ = GRenderDevice->CreateShaderTextureBinding(materialShader_.mDeviceHandle, {"BaseTexture"});
+        baseSamplerBinding_ = GRenderDevice->CreateShaderSamplerBinding(materialShader_.mDeviceHandle, "BaseSampler");
+        if (!pixelShader_ || baseTextureBinding_ < 0 || baseSamplerBinding_ < 0 ||
+            !GRenderDevice->SetRasterizerState(WireRasterizer) || !GRenderDevice->SetRasterizerState(SolidRasterizer) ||
+            !GRenderDevice->SetSampler(baseSamplerBinding_, &BaseColorSampler))
+            return false;
+        GRenderDevice->SetSampler(baseSamplerBinding_, nullptr);
 
         if (initialScene_)
         {
@@ -275,6 +331,11 @@ public:
             {
                 viewportFocused_ = true;
                 resetTreeScroll_ = true;
+                SetMode(PreviewMode::Material);
+                uvView_ = false;
+                uvChoices_.clear();
+                fitUv_ = true;
+                checkerError_.clear();
             }
         }
     }
@@ -288,12 +349,22 @@ public:
         {
             GuiNewFrame();
             DrawInspector(sidebar, height);
+            if (uvView_ && width > static_cast<uint>(sidebar) && height > 0)
+                DrawUvView(sidebar, width, height);
         }
         GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
                             Color(0.07f, 0.09f, 0.12f, 1.0f));
         const auto* model = session_.Model();
-        if (!model || width <= static_cast<uint>(sidebar) || height == 0)
+        if (uvView_ || !model || width <= static_cast<uint>(sidebar) || height == 0)
             return;
+
+        if (mode_ == PreviewMode::Checker)
+        {
+            const auto node = SelectedNodeIndex(*model);
+            const auto set = node ? ChosenUv(model->scene.nodes[*node]) : 0;
+            if (!session_.SetCheckerUv(node, set, checkerError_))
+                SetMode(PreviewMode::Solid);
+        }
 
         GRenderDevice->SetViewport(sidebar, 0, width - sidebar, height);
         const float aspect = static_cast<float>(width - sidebar) / height;
@@ -310,16 +381,14 @@ public:
         vertexShader_.viewProjection = camera_.GetViewMatrix() * projection;
         vertexShader_.CommitShaderParameter();
 
-        GRenderDevice->BindRasterizerState(wireframe_ ? wireState_.get() : solidState_.get());
+        GRenderDevice->SetRasterizerState(mode_ == PreviewMode::Wireframe ? WireRasterizer : SolidRasterizer);
         vertexShader_.BindShader();
-        GRenderDevice->BindPixelShader(pixelShader_.get());
-        GRenderDevice->ExecuteOperator(RenderOperator(model->geometry.get(), RenderOperator::PT_TRIANGLELIST,
-            0, 0, static_cast<int32>(model->scene.indices.size()), &session_.VertexFactory()));
+        DrawModel(*model);
     }
 
     void OnMouseEvent(const MouseEvent& event) override
     {
-        if (!session_.Model())
+        if (uvView_ || !session_.Model())
             return;
 
         auto& orbit = session_.orbit;
@@ -344,10 +413,15 @@ public:
     {
         if (event.Type != KeyEvent::KeyUp || !viewportFocused_ || !session_.Model())
             return;
-        if (event.Code == KeyEvent::KEYCODE_TAB)
-            wireframe_ = !wireframe_;
+        if (event.Code == KeyEvent::KEYCODE_TAB && !uvView_)
+            SetMode(mode_ == PreviewMode::Wireframe ? shadedMode_ : PreviewMode::Wireframe);
         else if (event.Code == KeyEvent::KEYCODE_F)
-            session_.orbit.zoom = 1.0f;
+        {
+            if (uvView_)
+                fitUv_ = true;
+            else
+                session_.orbit.zoom = 1.0f;
+        }
     }
 
     void OnShutdownApp() override
@@ -357,15 +431,88 @@ public:
         GEventDisPatcher->RemoveMouseEventListener(this);
         GEventDisPatcher->RemoveKeyEventListener(this);
         session_.Clear();
-        wireState_.reset();
-        solidState_.reset();
         pixelShader_.reset();
+        materialShaderHandle_.reset();
+        materialShader_.mDeviceHandle = nullptr;
+        materialShader_.mGPUBuffer = nullptr;
         vertexShaderHandle_.reset();
         vertexShader_.mDeviceHandle = nullptr;
         vertexShader_.mGPUBuffer = nullptr;
     }
 
 private:
+    void SetMode(PreviewMode mode)
+    {
+        if (mode != PreviewMode::Wireframe)
+            shadedMode_ = mode;
+        mode_ = mode;
+    }
+
+    void DrawModel(const PreviewModel& model)
+    {
+        const auto draw = [&](std::size_t first, std::size_t count)
+        {
+            GRenderDevice->ExecuteOperator(RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
+                0, static_cast<uint>(first), static_cast<int32>(count), &session_.VertexFactory()));
+        };
+        if (mode_ == PreviewMode::Solid || mode_ == PreviewMode::Wireframe)
+        {
+            GRenderDevice->BindPixelShader(pixelShader_.get());
+            draw(0, model.scene.indices.size());
+            return;
+        }
+
+        materialShader_.BindShader();
+        const bool materialMode = mode_ == PreviewMode::Material;
+        if (materialMode)
+            GRenderDevice->SetSampler(baseSamplerBinding_, &BaseColorSampler);
+        for (const auto& range : model.scene.ranges)
+        {
+            Texture* texture = nullptr;
+            float pattern = 0.0f;
+            std::array<float, 3> color{0.32f, 0.32f, 0.32f};
+            if (mode_ == PreviewMode::Checker)
+            {
+                const auto* set = model.CheckerUv(range.node);
+                if (set && set->validCount == set->corners.size())
+                    pattern = 2.0f;
+            }
+            else if (const auto* material = model.MaterialFor(range))
+            {
+                color = material->color;
+                if (range.materialUv && material->texture.image)
+                {
+                    texture = model.textures[*material->texture.image].get();
+                    pattern = 1.0f;
+                }
+            }
+            if (materialMode)
+                GRenderDevice->BindTexture(baseTextureBinding_, texture);
+            materialShader_.baseColor = Vector4f(color[0], color[1], color[2], 1.0f);
+            materialShader_.pattern = pattern;
+            materialShader_.CommitShaderParameter();
+            draw(range.firstIndex, range.indexCount);
+        }
+        if (materialMode)
+        {
+            GRenderDevice->BindTexture(baseTextureBinding_, nullptr);
+            GRenderDevice->SetSampler(baseSamplerBinding_, nullptr);
+        }
+    }
+
+    std::optional<std::size_t> SelectedNodeIndex(const PreviewModel& model) const
+    {
+        if (session_.selectedNode)
+            return model.nodeIndices.at(*session_.selectedNode);
+        return {};
+    }
+
+    std::size_t ChosenUv(const SceneNode& node) const
+    {
+        const auto choice = uvChoices_.find(node.id);
+        return choice == uvChoices_.end() ? 0 : choice->second;
+    }
+
     int SidebarWidth() const
     {
         RECT client{};
@@ -384,13 +531,26 @@ private:
             if (ImGui::Button("Open FBX..."))
                 openDialog_ = true;
             ImGui::SameLine();
-            ImGui::Checkbox("Wireframe", &wireframe_);
+            if (ImGui::Checkbox("UV Space", &uvView_))
+            {
+                orbiting_ = false;
+                fitUv_ = true;
+            }
+            const char* modes[] = {"Material", "Solid", "Wireframe", "UV Checker"};
+            int mode = static_cast<int>(mode_);
+            if (ImGui::Combo("3D mode", &mode, modes, IM_ARRAYSIZE(modes)))
+            {
+                SetMode(static_cast<PreviewMode>(mode));
+                checkerError_.clear();
+            }
             if (!error_.empty())
             {
                 ImGui::PushTextWrapPos();
                 ImGui::TextColored(ImVec4(1.0f, 0.51f, 0.42f, 1.0f), "%s", error_.c_str());
                 ImGui::PopTextWrapPos();
             }
+            if (!checkerError_.empty())
+                ImGui::TextWrapped("Checker UV update failed: %s", checkerError_.c_str());
             const auto* model = session_.Model();
             if (model)
                 DrawModelInspector(*model);
@@ -411,7 +571,8 @@ private:
         ImGui::Separator();
         ImGui::TextUnformatted("Nodes");
         ImGui::PushID(&model);
-        const float treeHeight = (std::max)(50.0f, ImGui::GetContentRegionAvail().y - 118.0f);
+        const float treeHeight = (std::max)(50.0f, ImGui::GetContentRegionAvail().y * 0.4f);
+        const auto previousNode = session_.selectedNode;
         if (ImGui::BeginChild("nodes", ImVec2(0, treeHeight), true))
         {
             if (std::exchange(resetTreeScroll_, false))
@@ -421,10 +582,12 @@ private:
         }
         ImGui::EndChild();
         ImGui::PopID();
+        if (previousNode != session_.selectedNode)
+            fitUv_ = true;
 
-        if (session_.selectedNode)
+        if (const auto index = SelectedNodeIndex(model))
         {
-            const auto& node = model.scene.nodes[model.nodeIndices.at(*session_.selectedNode)];
+            const auto& node = model.scene.nodes[*index];
             ImGui::TextWrapped("Node: %s", NodeName(node));
             const char* parentName = node.parent
                 ? NodeName(model.scene.nodes[model.nodeIndices.at(*node.parent)]) : "(root)";
@@ -432,20 +595,224 @@ private:
             const char* mesh = !node.meshId ? "(none)" : node.meshName.empty() ? "(unnamed)" : node.meshName.c_str();
             ImGui::TextWrapped("Mesh: %s", mesh);
             ImGui::Text("Triangles: %zu", node.triangleCount);
+            DrawNodeUv(node);
+            DrawNodeMaterials(model, *index);
         }
         else
             ImGui::TextUnformatted("Select a node to view its properties.");
     }
 
+    void DrawNodeUv(const SceneNode& node)
+    {
+        if (node.uvSets.empty())
+        {
+            if (node.meshId)
+                ImGui::TextUnformatted("No UV sets.");
+            return;
+        }
+        const auto choice = ChosenUv(node);
+        const auto label = [](const UvSet& set) { return set.name.empty() ? "(unnamed)" : set.name.c_str(); };
+        if (ImGui::BeginCombo("UV set", label(node.uvSets[choice])))
+        {
+            for (std::size_t i = 0; i < node.uvSets.size(); ++i)
+            {
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(label(node.uvSets[i]), i == choice))
+                {
+                    uvChoices_[node.id] = i;
+                    fitUv_ = true;
+                }
+                if (i == choice)
+                    ImGui::SetItemDefaultFocus();
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        const auto& set = node.uvSets[ChosenUv(node)];
+        if (set.validCount != set.corners.size())
+            ImGui::TextWrapped("UV corners: %zu / %zu valid", set.validCount, set.corners.size());
+        if (set.validCount)
+            ImGui::TextWrapped("U %.4g to %.4g, V %.4g to %.4g", set.min[0], set.max[0], set.min[1], set.max[1]);
+    }
+
+    void DrawNodeMaterials(const PreviewModel& model, std::size_t index)
+    {
+        const auto& node = model.scene.nodes[index];
+        if (node.materialSlots.empty())
+            return;
+        ImGui::Separator();
+        ImGui::Text("Material slots (%zu)", node.materialSlots.size());
+        for (std::size_t slot = 0; slot < node.materialSlots.size(); ++slot)
+        {
+            if (!node.materialSlots[slot])
+                continue;
+            const auto& material = model.scene.materials[*node.materialSlots[slot]];
+            ImGui::PushID(static_cast<int>(slot));
+            if (ImGui::TreeNode("slot", "%zu  %s", slot, material.name.empty() ? "(unnamed)" : material.name.c_str()))
+            {
+                ImGui::Text("Base color %.3f  %.3f  %.3f", material.color[0], material.color[1], material.color[2]);
+                const auto& texture = material.texture;
+                if (std::string_view(texture.status) == "none")
+                    ImGui::TextUnformatted("No base-color texture.");
+                else
+                {
+                    ImGui::TextWrapped("Texture: %s (%s)", texture.original.c_str(), texture.status);
+                    ImGui::TextWrapped("Texture UV: %s", texture.uvSet.empty() ? "(first set)" : texture.uvSet.c_str());
+                    if (!texture.resolved.empty())
+                        ImGui::TextWrapped("Found: %s", texture.resolved.u8string().c_str());
+                    for (const auto& path : texture.attempted)
+                        ImGui::TextWrapped("Tried: %s", path.u8string().c_str());
+                    std::vector<std::string_view> issues;
+                    bool fallback = false;
+                    bool assigned = false;
+                    const auto& ranges = model.scene.ranges;
+                    const auto first = std::lower_bound(ranges.begin(), ranges.end(), index,
+                        [](const DrawRange& range, std::size_t node) { return range.node < node; });
+                    for (auto range = first; range != ranges.end() && range->node == index; ++range)
+                    {
+                        if (range->materialSlot != slot)
+                            continue;
+                        assigned = true;
+                        fallback |= !range->materialUv || !texture.image;
+                        if (range->uvIssue && std::find(issues.begin(), issues.end(), range->uvIssue) == issues.end())
+                            issues.emplace_back(range->uvIssue);
+                    }
+                    for (const auto issue : issues)
+                        ImGui::TextWrapped("UV issue: %s", issue.data());
+                    if (!assigned)
+                        ImGui::TextUnformatted("No triangles use this slot.");
+                    else if (fallback)
+                        ImGui::TextWrapped("Affected faces use the base color.");
+                }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+    }
+
+    void DrawUvView(int sidebar, uint width, uint height)
+    {
+        ImGui::SetNextWindowPos(ImVec2(static_cast<float>(sidebar), 0));
+        ImGui::SetNextWindowSize(ImVec2(static_cast<float>(width - sidebar), static_cast<float>(height)));
+        constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+            ImGuiWindowFlags_NoScrollWithMouse;
+        if (ImGui::Begin("UV Space", nullptr, flags))
+        {
+            const auto* model = session_.Model();
+            const auto index = model ? SelectedNodeIndex(*model) : std::nullopt;
+            if (!index)
+                ImGui::TextUnformatted("Select a mesh node with UVs.");
+            else
+            {
+                const auto& node = model->scene.nodes[*index];
+                if (node.uvSets.empty())
+                    ImGui::TextWrapped("%s has no UV sets.", NodeName(node));
+                else
+                {
+                    const auto& set = node.uvSets[ChosenUv(node)];
+                    if (ImGui::Button("Fit UV"))
+                        fitUv_ = true;
+                    ImGui::SameLine();
+                    ImGui::TextWrapped("%s / %s", NodeName(node), set.name.empty() ? "(unnamed)" : set.name.c_str());
+                    if (set.validCount)
+                        DrawUvCanvas(set);
+                    else
+                        ImGui::TextUnformatted("This UV set has no valid coordinates.");
+                }
+            }
+        }
+        ImGui::End();
+    }
+
+    void DrawUvCanvas(const UvSet& set)
+    {
+        const auto size = ImGui::GetContentRegionAvail();
+        if (size.x < 8 || size.y < 8)
+            return;
+        const auto origin = ImGui::GetCursorScreenPos();
+        const ImVec2 end(origin.x + size.x, origin.y + size.y);
+        const ImVec2 midpoint(origin.x + size.x * 0.5f, origin.y + size.y * 0.5f);
+        ImGui::InvisibleButton("UV canvas", size);
+        if (fitUv_ || size.x != uvCanvasSize_.x || size.y != uvCanvasSize_.y)
+        {
+            const double left = (std::min)(static_cast<double>(set.min[0]), 0.0);
+            const double bottom = (std::min)(static_cast<double>(set.min[1]), 0.0);
+            const double right = (std::max)(static_cast<double>(set.max[0]), 1.0);
+            const double top = (std::max)(static_cast<double>(set.max[1]), 1.0);
+            uvCenter_ = {(left + right) * 0.5, (bottom + top) * 0.5};
+            uvScale_ = uvFitScale_ = 0.85 * (std::min)(size.x / (right - left), size.y / (top - bottom));
+            uvCanvasSize_ = size;
+            fitUv_ = false;
+        }
+        const auto& mouse = ImGui::GetIO();
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0))
+        {
+            uvCenter_[0] -= mouse.MouseDelta.x / uvScale_;
+            uvCenter_[1] += mouse.MouseDelta.y / uvScale_;
+        }
+        if (ImGui::IsItemHovered() && mouse.MouseWheel != 0.0f)
+        {
+            const double old = uvScale_;
+            uvScale_ = std::clamp(old * std::pow(1.22, mouse.MouseWheel), uvFitScale_ * 0.05, uvFitScale_ * 256.0);
+            const double shift = 1.0 / old - 1.0 / uvScale_;
+            uvCenter_[0] += (mouse.MousePos.x - midpoint.x) * shift;
+            uvCenter_[1] -= (mouse.MousePos.y - midpoint.y) * shift;
+        }
+        const auto point = [&](const Uv& uv)
+        {
+            return ImVec2(static_cast<float>(midpoint.x + (uv[0] - uvCenter_[0]) * uvScale_),
+                          static_cast<float>(midpoint.y - (uv[1] - uvCenter_[1]) * uvScale_));
+        };
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(origin, end, IM_COL32(17, 22, 31, 255));
+        draw->PushClipRect(origin, end, true);
+        const auto zero = point({0.0f, 0.0f});
+        const auto one = point({1.0f, 1.0f});
+        draw->AddLine(ImVec2(origin.x, zero.y), ImVec2(end.x, zero.y), IM_COL32(163, 94, 94, 255));
+        draw->AddLine(ImVec2(zero.x, origin.y), ImVec2(zero.x, end.y), IM_COL32(87, 149, 110, 255));
+        draw->AddRect(ImVec2(zero.x, one.y), ImVec2(one.x, zero.y), IM_COL32(148, 153, 165, 255));
+        draw->AddText(ImVec2(zero.x + 5, zero.y + 2), IM_COL32(193, 198, 210, 255), "(0, 0)");
+        draw->AddText(ImVec2(one.x + 5, one.y + 2), IM_COL32(193, 198, 210, 255), "(1, 1)");
+        draw->AddText(ImVec2(end.x - 19, zero.y + 2), IM_COL32(213, 141, 141, 255), "U");
+        draw->AddText(ImVec2(zero.x + 5, origin.y + 2), IM_COL32(135, 199, 150, 255), "V");
+
+        for (std::size_t i = 0; i + 2 < set.corners.size(); i += 3)
+        {
+            if (!set.corners[i] || !set.corners[i + 1] || !set.corners[i + 2])
+                continue;
+            const auto a = point(*set.corners[i]);
+            const auto b = point(*set.corners[i + 1]);
+            const auto c = point(*set.corners[i + 2]);
+            if ((std::max)({a.x, b.x, c.x}) < origin.x || (std::min)({a.x, b.x, c.x}) > end.x ||
+                (std::max)({a.y, b.y, c.y}) < origin.y || (std::min)({a.y, b.y, c.y}) > end.y)
+                continue;
+            constexpr auto color = IM_COL32(94, 211, 249, 230);
+            draw->AddLine(a, b, color, 1.5f);
+            draw->AddLine(b, c, color, 1.5f);
+            draw->AddLine(c, a, color, 1.5f);
+        }
+        draw->PopClipRect();
+    }
+
     std::filesystem::path pendingPath_;
     std::optional<Scene> initialScene_;
     const bool interactive_;
-    bool wireframe_;
+    PreviewMode mode_;
+    PreviewMode shadedMode_ = PreviewMode::Material;
+    bool uvView_ = false;
+    bool fitUv_ = true;
+    std::array<double, 2> uvCenter_{};
+    double uvScale_ = 1.0;
+    double uvFitScale_ = 1.0;
+    ImVec2 uvCanvasSize_{};
+    std::unordered_map<std::uint32_t, std::size_t> uvChoices_;
     bool openDialog_ = false;
     bool orbiting_ = false;
     bool viewportFocused_ = true;
     bool resetTreeScroll_ = false;
     std::string error_;
+    std::string checkerError_;
     HWND window_ = nullptr;
     POINT previousMouse_{};
     PreviewSession session_;
@@ -453,8 +820,10 @@ private:
     PreviewVertexShader vertexShader_;
     std::unique_ptr<GPUShaderObject> vertexShaderHandle_;
     std::unique_ptr<GPUShaderObject> pixelShader_;
-    std::unique_ptr<RenderStateObject> solidState_;
-    std::unique_ptr<RenderStateObject> wireState_;
+    PreviewMaterialShader materialShader_;
+    std::unique_ptr<GPUShaderObject> materialShaderHandle_;
+    Handle baseTextureBinding_ = -1;
+    Handle baseSamplerBinding_ = -1;
 };
 
 HRESULT SavePng(Dx11Frame& image, const std::filesystem::path& output)
@@ -508,7 +877,7 @@ HRESULT SavePng(Dx11Frame& image, const std::filesystem::path& output)
 
 int RunPreview(const std::filesystem::path& input, std::optional<Scene> scene)
 {
-    PreviewApp app(input, true, false, std::move(scene));
+    PreviewApp app(input, true, PreviewMode::Material, std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
     options.handleMessage = [&](HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -521,9 +890,9 @@ int RunPreview(const std::filesystem::path& input, std::optional<Scene> scene)
     return 4;
 }
 
-int RenderPreview(const std::filesystem::path& input, Scene scene, bool wireframe, const std::filesystem::path& output)
+int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewMode mode, const std::filesystem::path& output)
 {
-    PreviewApp app(input, false, wireframe, std::move(scene));
+    PreviewApp app(input, false, mode, std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
     constexpr int renderFailure = 4;

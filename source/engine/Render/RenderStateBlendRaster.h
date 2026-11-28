@@ -56,45 +56,9 @@
 	class RasterizerState : public RenderStateBase
 	{
 	public:
-		RasterizerState()
-		{
-		}
-
-		virtual void CreateDeviceObject()
-		{
-			if (StaticHandle_ == nullptr)
-			{
-				handle_ = GRenderDevice->CreateRasterizerState(FrontCounterClockwise_, cullMode_, fillMode_, DepthBias_, SlopeScaledDepthBias_,
-					AntialiasedLineEnable_);
-				StaticHandle_ = handle_;
-			}
-			else
-			{
-				handle_ = StaticHandle_;
-			}
-		}
-
 		void BindToDevice()
 		{
-			if (handle_ != nullptr)
-			{
-				GRenderDevice->BindRasterizerState(handle_);
-			}
+			GRenderDevice->SetRasterizerState(
+				{FrontCounterClockwise, cullMode, fillMode, DepthBias, SlopeScaledDepthBias, AntialiasedLineEnable});
 		}
-
-	private:
-		bool FrontCounterClockwise_ = FrontCounterClockwise;
-		int SlopeScaledDepthBias_ = SlopeScaledDepthBias;
-		bool AntialiasedLineEnable_ = AntialiasedLineEnable;
-		CullMode cullMode_ = cullMode;
-		FillMode fillMode_ = fillMode;
-		int DepthBias_ = DepthBias;
-
-		static RenderStateObject* StaticHandle_;
-		RenderStateObject* handle_ = nullptr;
 	};
-
-	template <bool FrontCounterClockwise, CullMode cullMode, FillMode fillMode, int DepthBias, int SlopeScaledDepthBias,
-		bool AntialiasedLineEnable>
-	RenderStateObject* RasterizerState<FrontCounterClockwise, cullMode, fillMode, DepthBias, SlopeScaledDepthBias,
-		AntialiasedLineEnable>::StaticHandle_ = nullptr;
