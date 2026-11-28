@@ -1,5 +1,9 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Normalize text to LF in the repository and working tree.
+* text=auto eol=lf
+
+# Use CRLF in the working tree for Windows batch scripts.
+*.bat text eol=crlf
+*.cmd text eol=crlf
 
 # Custom for Visual Studio
 *.cs     diff=csharp
