@@ -59,7 +59,13 @@ namespace Aurora
 				mouseEvent.yPos = GET_Y_LPARAM(lParam);
 
 				if (message == WM_MOUSEWHEEL)
+				{
 					mouseEvent.zDelta = (short)HIWORD(wParam);
+					POINT client{mouseEvent.xPos, mouseEvent.yPos};
+					ScreenToClient(hWnd, &client);
+					mouseEvent.xPos = client.x;
+					mouseEvent.yPos = client.y;
+				}
 				else
 					mouseEvent.zDelta = 0;
 

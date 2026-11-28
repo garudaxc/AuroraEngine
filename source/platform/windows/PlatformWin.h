@@ -15,6 +15,7 @@ struct WindowsApplicationOptions
     int width = 1200;
     int height = 800;
     std::function<bool()> captureFrame;
+    std::function<bool(HWND, UINT, WPARAM, LPARAM)> handleMessage;
 };
 
 // A capture callback runs after drawing the first frame, before presenting it.

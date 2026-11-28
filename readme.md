@@ -20,23 +20,24 @@ cmake --build build/dx11 --config Debug --target SampleDX11 --parallel
 
 ```powershell
 cmake -S source -B build/fbxviewer -G "Visual Studio 16 2019" -A x64 -DUSE_DX11=ON '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
-cmake --build build/fbxviewer --config Release --target FBXViewer --parallel
+cmake --build build/fbxviewer --config Release --target FBXViewer FBXViewerSwitchTest --parallel
 $viewer = '.\build\fbxviewer\Release\FBXViewer.exe'
 $model = '.\tests\assets\fbx\cube.fbx'
 & $viewer $model
 & $viewer --inspect $model --output .\build\model.json
 & $viewer --render $model --output .\build\solid.png
 & $viewer --render $model --output .\build\wireframe.png --mode wireframe
-.\tools\verify_fbx.ps1
+.\tools\verify_fbx.ps1 -SwitchTest .\build\fbxviewer\Release\FBXViewerSwitchTest.exe
 ```
 
-模型打开时自动取景。按住左键拖动可环绕，滚轮缩放，`F` 重新适配，`Tab` 切换实体和三角网格线框。预览使用统一灰色材质和基础光照。
+双击 EXE 可进入空窗口，再用「Open FBX…」、`Ctrl+O` 或拖放打开模型。新模型加载成功后会在同一窗口重新取景，打开失败时保留当前模型、相机和节点选择。
+左侧节点树支持展开和选择，属性面板显示父节点、网格和三角面数。在右侧视口拖动鼠标左键可环绕，滚轮缩放，`F` 重新取景，`Tab` 切换实体和三角网格线框。
 
-`--inspect` 无需创建窗口或 DX11 设备。它将包围盒输出为右手 Z-up、米制坐标，并分别报告唯一网格数、实例数及按实例计算的三角面数。
+`--inspect` 无需创建窗口或 DX11 设备。它将包围盒输出为右手 Z-up、米制坐标，并分别报告唯一网格数、实例数及按实例计算的三角面数。每个节点带有场景内 ID、父节点 ID、网格 ID 和三角面数。
 `--render` 使用同一绘制路径，由 DX11 读回 1280×720 PNG 后退出。省略 `--mode` 时使用实体模式。两个命令都支持带空格和中文的路径。
 
 命令返回 `0` 表示成功，`2` 表示参数错误，`3` 表示导入失败，`4` 表示 DX11 初始化或绘制失败，`5` 表示输出失败。DX11 运行日志写入启动目录的 `GaEngine.log`。
-验证脚本会从只放置 EXE 的子目录启动程序，检查立方体和节点变换模型的统计、实体与线框图像及失败诊断。结果保存在 `tools/out/fbx`。
+验证脚本会从只放置 EXE 的子目录启动程序，检查模型统计、节点层级、实体与线框图像及失败诊断。传入 `-SwitchTest` 时还会验证连续打开两个模型以及失败后保留当前状态。结果保存在 `tools/out/fbx`。
 
 ## Android 构建
 

@@ -1,6 +1,7 @@
 param(
     [string]$Viewer = (Join-Path $PSScriptRoot '../build/fbxviewer/Release/FBXViewer.exe'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/fbx')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/fbx'),
+    [string]$SwitchTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,9 +17,9 @@ $unicodeName = ([string][char]0x6A21) + [char]0x578B
 $unicodeCube = Join-Path $runDirectory.FullName "$unicodeName cube.fbx"
 Copy-Item -LiteralPath $cube -Destination $unicodeCube
 
-function Invoke-Viewer([string]$Name, [int]$ExpectedCode, [string[]]$Arguments) {
+function Invoke-Viewer([string]$Name, [int]$ExpectedCode, [string[]]$Arguments, [string]$Executable = $exe) {
     $settings = @{
-        FilePath = $exe
+        FilePath = $Executable
         ArgumentList = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
         WindowStyle = 'Hidden'
         PassThru = $true
@@ -86,7 +87,16 @@ Invoke-Viewer 'invalid-arguments' 2 @('--render', $cube, '--mode', 'wireframe')
 Invoke-Viewer 'inspect-cube' 0 @('--inspect', $unicodeCube, '--output', $cubeJson)
 Invoke-Viewer 'inspect-transforms' 0 @('--inspect', $transforms, '--output', $transformsJson)
 Assert-Inspection (Get-Content -LiteralPath $cubeJson -Raw | ConvertFrom-Json) 1 12 @(-1, -1, -1) @(1, 1, 1)
-Assert-Inspection (Get-Content -LiteralPath $transformsJson -Raw | ConvertFrom-Json) 2 8 @(-1, -3.5, 0) @(6, 0, 4)
+$hierarchy = Get-Content -LiteralPath $transformsJson -Raw | ConvertFrom-Json
+Assert-Inspection $hierarchy 2 8 @(-1, -3.5, 0) @(6, 0, 4)
+$parent = $hierarchy.nodes | Where-Object name -eq 'Parent'
+$child = $hierarchy.nodes | Where-Object name -eq 'ScaledChild'
+$mirrored = $hierarchy.nodes | Where-Object name -eq 'MirroredInstance'
+if (!$parent -or !$child -or !$mirrored -or $null -ne $parent.mesh_id -or $null -ne $parent.parent_id -or
+    $child.parent_id -ne $parent.id -or $null -eq $child.mesh_id -or $child.mesh_id -ne $mirrored.mesh_id -or
+    $null -ne $mirrored.parent_id -or $child.triangle_count -ne 4 -or $mirrored.triangle_count -ne 4) {
+    throw 'Unexpected node hierarchy or mesh instances in transforms.fbx.'
+}
 
 Invoke-Viewer 'missing-input' 3 @('--inspect', (Join-Path $runDirectory.FullName 'missing.fbx'), '--output', $cubeJson)
 Invoke-Viewer 'invalid-input' 3 @('--inspect', $invalidFbx, '--output', $cubeJson)
@@ -99,6 +109,12 @@ Invoke-Viewer 'render-solid' 0 @('--render', $unicodeCube, '--output', $solidPng
 Invoke-Viewer 'render-wireframe' 0 @('--render', $unicodeCube, '--output', $wirePng, '--mode', 'wireframe')
 Invoke-Viewer 'render-transforms' 0 @('--render', $transforms, '--output', $transformsPng)
 Invoke-Viewer 'png-output-error' 5 @('--render', $cube, '--output', (Join-Path $runDirectory.FullName 'missing/frame.png'))
+
+if ($SwitchTest) {
+    $switchExe = (Resolve-Path -LiteralPath $SwitchTest).Path
+    Invoke-Viewer 'switch-model' 0 @($unicodeCube, $transforms, $invalidFbx) $switchExe
+    Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
+}
 
 Add-Type -AssemblyName System.Drawing
 $solid = Get-ForegroundCount $solidPng

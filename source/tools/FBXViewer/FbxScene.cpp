@@ -51,7 +51,20 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
     std::vector<std::uint32_t> triangles;
     for (const ufbx_node* node : source->nodes)
     {
+        if (node->is_root)
+            continue;
+
         const ufbx_mesh* mesh = node->mesh;
+        SceneNode& record = scene.nodes.emplace_back();
+        record.id = node->typed_id;
+        if (node->parent && !node->parent->is_root)
+            record.parent = node->parent->typed_id;
+        record.name.assign(node->name.data, node->name.length);
+        if (mesh)
+        {
+            record.meshId = mesh->typed_id;
+            record.meshName.assign(mesh->name.data, mesh->name.length);
+        }
         if (!mesh || mesh->num_triangles == 0)
             continue;
 
@@ -108,7 +121,8 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
             }
         }
 
-        if (scene.vertices.size() != start)
+        record.triangleCount = (scene.vertices.size() - start) / 3;
+        if (record.triangleCount != 0)
         {
             meshes.insert(mesh);
             ++scene.meshInstanceCount;

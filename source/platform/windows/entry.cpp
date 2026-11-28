@@ -23,6 +23,7 @@ public:
     HWND MainHWnd = nullptr;
     bool Minimized = false;
     bool ResizePending = false;
+    const WindowsApplicationOptions* Options = nullptr;
 };
 
 static CScreenWindows GMainScreen;
@@ -56,11 +57,25 @@ static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM
         return 0;
     }
 
+    if (GMainScreen.Options && GMainScreen.Options->handleMessage
+        && GMainScreen.Options->handleMessage(window, message, wParam, lParam))
+    {
+        return 0;
+    }
+
     if (IRenderDevice::Initialized())
     {
         if (ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam))
         {
             return 1;
+        }
+        if (ImGui::GetCurrentContext())
+        {
+            const auto& io = ImGui::GetIO();
+            const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
+            const bool keyboard = message >= WM_KEYFIRST && message <= WM_KEYLAST;
+            if ((mouse && io.WantCaptureMouse) || (keyboard && io.WantCaptureKeyboard))
+                return 0;
         }
         WindowsInputWndProc(window, message, wParam, lParam);
     }
@@ -192,6 +207,7 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
         return EXIT_FAILURE;
     }
 
+    GMainScreen.Options = &options;
     std::unique_ptr<Engine> engine(Engine::Create());
     engine->mCommandLine = commandLine;
 
@@ -226,6 +242,7 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
     }
 
     engine.reset();
+    GMainScreen.Options = nullptr;
     DestroyWindow(GMainScreen.MainHWnd);
     GMainScreen.MainHWnd = nullptr;
     return result;

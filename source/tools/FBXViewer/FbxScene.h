@@ -16,6 +16,16 @@ struct Vertex
     std::array<float, 3> normal;
 };
 
+struct SceneNode
+{
+    std::uint32_t id;
+    std::optional<std::uint32_t> parent;
+    std::string name;
+    std::optional<std::uint32_t> meshId;
+    std::string meshName;
+    std::size_t triangleCount = 0;
+};
+
 struct Scene
 {
     std::vector<Vertex> vertices;
@@ -26,6 +36,7 @@ struct Scene
     std::array<double, 3> vertexOrigin{};
     std::size_t meshCount = 0;
     std::size_t meshInstanceCount = 0;
+    std::vector<SceneNode> nodes;
     std::vector<std::string> warnings;
 };
 

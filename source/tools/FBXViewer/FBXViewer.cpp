@@ -22,11 +22,11 @@ struct ParsedCommand {
 void PrintUsage(std::ostream& out) {
     out << "Usage:\n"
         << "  FBXViewer.exe --help | -h\n"
-        << "  FBXViewer.exe <input.fbx>\n"
+        << "  FBXViewer.exe [input.fbx]\n"
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png> [--mode solid|wireframe]\n"
         << "\n"
-        << "Preview controls: left drag to orbit, wheel to zoom, F to fit, Tab to toggle wireframe.\n"
+        << "Preview controls: Ctrl+O or drop to open, drag to orbit, wheel to zoom, F to fit, Tab to toggle wireframe.\n"
         << "The default render mode is solid. Screenshots are 1280 x 720 PNG.\n";
 }
 
@@ -36,7 +36,7 @@ bool IsPath(std::wstring_view argument) {
 
 ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     if (argc < 2) {
-        return {Operation::Invalid, "missing input path or command"};
+        return {Operation::Preview};
     }
 
     const std::wstring_view first = argv[1];
@@ -103,6 +103,17 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
 
 bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path& input,
                      const std::filesystem::path& output) {
+    nlohmann::json nodes = nlohmann::json::array();
+    for (const auto& node : scene.nodes) {
+        nodes.push_back({
+            {"id", node.id},
+            {"parent_id", node.parent ? nlohmann::json(*node.parent) : nlohmann::json(nullptr)},
+            {"name", node.name},
+            {"mesh_id", node.meshId ? nlohmann::json(*node.meshId) : nlohmann::json(nullptr)},
+            {"mesh_name", node.meshId ? nlohmann::json(node.meshName) : nlohmann::json(nullptr)},
+            {"triangle_count", node.triangleCount},
+        });
+    }
     const nlohmann::json document = {
         {"schema_version", 1},
         {"status", "ready"},
@@ -115,6 +126,7 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
         {"unit", "meter"},
         {"bounds", {{"min", scene.boundsMin}, {"max", scene.boundsMax}}},
         {"warnings", scene.warnings},
+        {"nodes", std::move(nodes)},
     };
     std::ofstream file(output, std::ios::binary);
     file << document.dump(2) << '\n';
@@ -139,6 +151,9 @@ int wmain(int argc, wchar_t* argv[]) {
     try {
         const std::filesystem::path input(command.input);
         const std::filesystem::path output(command.output);
+        if (command.operation == Operation::Preview && input.empty()) {
+            return FbxViewer::RunPreview(input);
+        }
         std::error_code pathError;
         if (!output.empty() && std::filesystem::equivalent(input, output, pathError)) {
             std::cerr << "error: output must not overwrite the input model\n";
@@ -146,7 +161,7 @@ int wmain(int argc, wchar_t* argv[]) {
         }
 
         std::string importError;
-        const auto scene = FbxViewer::LoadFbx(input, importError);
+        auto scene = FbxViewer::LoadFbx(input, importError);
         if (!scene) {
             std::cerr << "error: FBX import failed: " << importError << '\n';
             return 3;
@@ -159,7 +174,10 @@ int wmain(int argc, wchar_t* argv[]) {
             }
             return 0;
         }
-        return FbxViewer::RunPreview(*scene, command.wireframe, output);
+        if (command.operation == Operation::Preview) {
+            return FbxViewer::RunPreview(input, std::move(scene));
+        }
+        return FbxViewer::RenderPreview(input, std::move(*scene), command.wireframe, output);
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << '\n';
         return 3;
