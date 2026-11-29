@@ -141,8 +141,10 @@ if(WIN32 AND USE_DX11)
 	add_executable(FBXViewer
 		tools/FBXViewer/FBXViewer.cpp
 		${fbxViewerModelSources}
-		tools/FBXViewer/FbxPreview.cpp)
+		tools/FBXViewer/FbxPreview.cpp
+		ThirdParty/ImGuizmo/ImGuizmo.cpp)
 	target_compile_features(FBXViewer PRIVATE cxx_std_17)
+	target_include_directories(FBXViewer PRIVATE ThirdParty/ImGuizmo)
 	target_link_libraries(FBXViewer PRIVATE engine ufbx winmm ole32 shell32 windowscodecs)
 	add_executable(FBXViewerSwitchTest tools/FBXViewer/FbxPreviewSwitchTest.cpp ${fbxViewerModelSources})
 	target_link_libraries(FBXViewerSwitchTest PRIVATE engine ufbx winmm)

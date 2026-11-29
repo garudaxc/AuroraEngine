@@ -190,6 +190,41 @@ std::optional<Uv> ReadUv(const ufbx_vertex_vec2& uv, std::size_t corner)
     return Uv{static_cast<float>(value.x), static_cast<float>(value.y)};
 }
 
+void AppendDirection(CornerDirections& destination, const ufbx_vertex_vec3& source,
+                     std::size_t corner, const ufbx_matrix& transform)
+{
+    if (!source.exists)
+        return;
+    Direction direction{};
+    if (corner < source.indices.count && source.indices[corner] < source.values.count)
+    {
+        const auto value = ufbx_transform_direction(&transform, source.values[source.indices[corner]]);
+        const double length = std::hypot(value.x, value.y, value.z);
+        if (length > 0.0 && std::isfinite(length))
+        {
+            for (std::size_t axis = 0; axis < direction.size(); ++axis)
+                direction[axis] = static_cast<float>(value.v[axis] / length);
+            ++destination.validCount;
+        }
+    }
+    destination.corners.push_back(direction);
+}
+
+std::optional<VertexColor> ReadColor(const ufbx_vertex_vec4& source, std::size_t corner)
+{
+    if (corner >= source.indices.count || source.indices[corner] >= source.values.count)
+        return {};
+    const auto value = source.values[source.indices[corner]];
+    VertexColor color{};
+    for (std::size_t channel = 0; channel < color.size(); ++channel)
+    {
+        if (!std::isfinite(value.v[channel]))
+            return {};
+        color[channel] = static_cast<float>(std::clamp(value.v[channel], 0.0, 1.0));
+    }
+    return color;
+}
+
 void ResolveMaterialUv(Scene& scene, DrawRange& range)
 {
     const auto& node = scene.nodes[range.node];
@@ -252,6 +287,11 @@ void UvSet::Append(std::optional<Uv> uv)
     }
 }
 
+std::array<double, 3> BoundsSize(const std::array<double, 3>& min, const std::array<double, 3>& max)
+{
+    return {max[0] - min[0], max[1] - min[1], max[2] - min[2]};
+}
+
 std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& error)
 {
     ufbx_load_opts options{};
@@ -299,6 +339,9 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
         {
             record.meshId = mesh->typed_id;
             record.meshName.assign(mesh->name.data, mesh->name.length);
+            record.sourceVertexCount = mesh->num_vertices;
+            for (const auto& set : mesh->uv_sets)
+                record.uvSets.emplace_back().name = String(set.name);
         }
         if (!mesh || mesh->num_triangles == 0)
             continue;
@@ -315,9 +358,8 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
                 scene.materials.push_back(LoadMaterial(*material, directory, scene, imageCache));
             record.materialSlots.push_back(item.first->second);
         }
-        for (const auto& set : mesh->uv_sets)
-            record.uvSets.emplace_back().name = String(set.name);
-
+        record.boundsMin.fill(inf);
+        record.boundsMax.fill(-inf);
         const auto& transform = node->geometry_to_world;
         const bool mirrored = ufbx_matrix_determinant(&transform) < 0.0;
         const ufbx_matrix normalTransform = ufbx_matrix_for_normals(&transform);
@@ -372,12 +414,27 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
                             }
                             scene.boundsMin[axis] = (std::min)(scene.boundsMin[axis], coordinate);
                             scene.boundsMax[axis] = (std::max)(scene.boundsMax[axis], coordinate);
+                            record.boundsMin[axis] = (std::min)(record.boundsMin[axis], coordinate);
+                            record.boundsMax[axis] = (std::max)(record.boundsMax[axis], coordinate);
                             vertex.position[axis] = static_cast<float>(relative);
                             vertex.normal[axis] = std::isfinite(normal.v[axis]) ? static_cast<float>(normal.v[axis]) : 0.0f;
                         }
                         scene.vertices.push_back(vertex);
+                        if (mesh->vertex_color.exists)
+                        {
+                            const auto color = ReadColor(mesh->vertex_color, corner);
+                            record.vertexColors.push_back(color);
+                            if (color)
+                                ++record.validColorCount;
+                        }
                         for (std::size_t set = 0; set < record.uvSets.size(); ++set)
-                            record.uvSets[set].Append(ReadUv(mesh->uv_sets[set].vertex_uv, corner));
+                        {
+                            auto& destination = record.uvSets[set];
+                            const auto& sourceSet = mesh->uv_sets[set];
+                            destination.Append(ReadUv(sourceSet.vertex_uv, corner));
+                            AppendDirection(destination.tangents, sourceSet.vertex_tangent, corner, transform);
+                            AppendDirection(destination.bitangents, sourceSet.vertex_bitangent, corner, transform);
+                        }
                     }
                 }
             }
@@ -394,7 +451,11 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
         record.triangleCount = (scene.vertices.size() - start) / 3;
         if (record.triangleCount != 0)
         {
-            meshes.insert(mesh);
+            if (meshes.insert(mesh).second)
+            {
+                scene.sourceVertexCount += record.sourceVertexCount;
+                scene.uvSetCount += record.uvSets.size();
+            }
             ++scene.meshInstanceCount;
         }
     }

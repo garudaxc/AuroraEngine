@@ -9,7 +9,9 @@
 
 namespace {
 
-using FbxViewer::PreviewMode;
+using FbxViewer::PreviewStyle;
+using FbxViewer::SurfaceMode;
+using FbxViewer::WireframeMode;
 using nlohmann::json;
 
 enum class Operation { Help, Preview, Inspect, Render, Invalid };
@@ -17,7 +19,7 @@ enum class Operation { Help, Preview, Inspect, Render, Invalid };
 struct ParsedCommand {
     Operation operation;
     const char* diagnostic = nullptr;
-    PreviewMode mode = PreviewMode::Solid;
+    PreviewStyle style{SurfaceMode::Solid};
     std::wstring_view input;
     std::wstring_view output;
 };
@@ -27,7 +29,8 @@ void PrintUsage(std::ostream& out) {
         << "  FBXViewer.exe --help | -h\n"
         << "  FBXViewer.exe [input.fbx]\n"
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
-        << "  FBXViewer.exe --render <input.fbx> --output <output.png> [--mode solid|wireframe|material|checker]\n"
+        << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
+        << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
         << "\n"
         << "Preview controls: Ctrl+O or drop to open, drag to orbit, wheel to zoom, F to fit, Tab to toggle wireframe.\n"
         << "The default render mode is solid. Screenshots are 1280 x 720 PNG.\n";
@@ -62,7 +65,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
         if (argc != 2) {
             return {Operation::Invalid, "preview expects exactly one input path"};
         }
-        return {Operation::Preview, nullptr, PreviewMode::Material, first};
+        return {Operation::Preview, nullptr, {}, first};
     }
 
     if (argc < 3 || !IsPath(argv[2])) {
@@ -70,7 +73,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     }
 
     std::wstring_view outputPath;
-    std::optional<PreviewMode> renderMode;
+    std::optional<PreviewStyle> renderStyle;
     for (int i = 3; i < argc; i += 2) {
         const std::wstring_view option = argv[i];
         const std::wstring_view value = i + 1 < argc ? argv[i + 1] : L"";
@@ -86,19 +89,23 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (!render) {
                 return {Operation::Invalid, "--mode is only available with --render"};
             }
-            if (renderMode) {
+            if (renderStyle) {
                 return {Operation::Invalid, "duplicate --mode"};
             }
             if (value == L"solid")
-                renderMode = PreviewMode::Solid;
+                renderStyle = PreviewStyle{SurfaceMode::Solid};
             else if (value == L"wireframe")
-                renderMode = PreviewMode::Wireframe;
+                renderStyle = PreviewStyle{SurfaceMode::Solid, WireframeMode::Only};
             else if (value == L"material")
-                renderMode = PreviewMode::Material;
+                renderStyle = PreviewStyle{SurfaceMode::Material};
             else if (value == L"checker")
-                renderMode = PreviewMode::Checker;
+                renderStyle = PreviewStyle{SurfaceMode::Checker};
+            else if (value == L"vertex-color")
+                renderStyle = PreviewStyle{SurfaceMode::VertexColor};
+            else if (value == L"material-wireframe")
+                renderStyle = PreviewStyle{SurfaceMode::Material, WireframeMode::Overlay};
             else
-                return {Operation::Invalid, "expected solid, wireframe, material or checker after --mode"};
+                return {Operation::Invalid, "expected solid, wireframe, material, checker, vertex-color or material-wireframe after --mode"};
         } else {
             return {Operation::Invalid, "unexpected command argument"};
         }
@@ -107,7 +114,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     if (outputPath.empty()) {
         return {Operation::Invalid, "missing required --output"};
     }
-    return {inspect ? Operation::Inspect : Operation::Render, nullptr, renderMode.value_or(PreviewMode::Solid),
+    return {inspect ? Operation::Inspect : Operation::Render, nullptr, renderStyle.value_or(PreviewStyle{SurfaceMode::Solid}),
         argv[2], outputPath};
 }
 
@@ -126,6 +133,8 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
                 {"name", set.name},
                 {"valid_corner_count", set.validCount},
                 {"corner_count", set.corners.size()},
+                {"valid_tangent_corner_count", set.tangents.validCount},
+                {"valid_bitangent_corner_count", set.bitangents.validCount},
                 {"bounds", set.validCount ? json{{"min", set.min}, {"max", set.max}} : json(nullptr)},
             });
         }
@@ -139,6 +148,10 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
             {"mesh_id", OptionalValue(node.meshId)},
             {"mesh_name", node.meshId ? json(node.meshName) : json(nullptr)},
             {"triangle_count", node.triangleCount},
+            {"source_vertex_count", node.sourceVertexCount},
+            {"uv_set_count", node.uvSets.size()},
+            {"valid_color_corner_count", node.validColorCount},
+            {"bounds_size", node.triangleCount ? json(FbxViewer::BoundsSize(node.boundsMin, node.boundsMax)) : json(nullptr)},
             {"material_slots", std::move(slots)},
             {"uv_sets", std::move(sets)},
         });
@@ -184,9 +197,12 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
         {"mesh_instance_count", scene.meshInstanceCount},
         {"triangle_count", scene.indices.size() / 3},
         {"vertex_count", scene.vertices.size()},
+        {"source_vertex_count", scene.sourceVertexCount},
+        {"uv_set_count", scene.uvSetCount},
         {"coordinate_system", "right_handed_z_up"},
         {"unit", "meter"},
         {"bounds", {{"min", scene.boundsMin}, {"max", scene.boundsMax}}},
+        {"bounds_size", FbxViewer::BoundsSize(scene.boundsMin, scene.boundsMax)},
         {"warnings", scene.warnings},
         {"nodes", std::move(nodes)},
         {"materials", std::move(materials)},
@@ -241,7 +257,7 @@ int wmain(int argc, wchar_t* argv[]) {
         if (command.operation == Operation::Preview) {
             return FbxViewer::RunPreview(input, std::move(scene));
         }
-        return FbxViewer::RenderPreview(input, std::move(*scene), command.mode, output);
+        return FbxViewer::RenderPreview(input, std::move(*scene), command.style, output);
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << '\n';
         return 3;

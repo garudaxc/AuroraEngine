@@ -16,9 +16,11 @@ struct RenderVertex
     Vertex geometry;
     Uv materialUv;
     Uv checkerUv;
+    VertexColor color;
 };
 
-static_assert(sizeof(RenderVertex) == 10 * sizeof(float));
+static_assert(sizeof(RenderVertex) == 14 * sizeof(float));
+constexpr VertexColor MissingColor{0.5f, 0.5f, 0.5f, 1.0f};
 
 std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
     const PreviewModel& model, Aurora::CVertexFactory& factory, std::string& error)
@@ -27,20 +29,6 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
     if (scene.indices.empty() || scene.indices.size() > (std::numeric_limits<std::int32_t>::max)() / sizeof(RenderVertex))
     {
         error = "model exceeds the supported DX11 buffer size";
-        return {};
-    }
-
-    std::array<double, 3> center{};
-    std::array<double, 3> halfExtent{};
-    for (std::size_t axis = 0; axis < center.size(); ++axis)
-    {
-        halfExtent[axis] = (scene.boundsMax[axis] - scene.boundsMin[axis]) * 0.5;
-        center[axis] = (scene.boundsMin[axis] - scene.vertexOrigin[axis]) + halfExtent[axis];
-    }
-    const double radius = std::hypot(halfExtent[0], halfExtent[1], halfExtent[2]);
-    if (radius <= 0.0 || !std::isfinite(radius))
-    {
-        error = "model bounds have no usable extent";
         return {};
     }
 
@@ -53,14 +41,15 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
         const auto* checkerUv = model.CheckerUv(range.node);
         for (std::size_t i = range.firstIndex; i < range.firstIndex + range.indexCount; ++i)
         {
-            RenderVertex vertex{scene.vertices[scene.indices[i]], {}, {}};
-            for (std::size_t axis = 0; axis < center.size(); ++axis)
-                vertex.geometry.position[axis] = static_cast<float>((vertex.geometry.position[axis] - center[axis]) / radius);
+            RenderVertex vertex{scene.vertices[scene.indices[i]], {}, {}, MissingColor};
+            vertex.geometry.position = model.DisplayPosition(vertex.geometry);
             const auto corner = i - node.firstIndex;
             if (materialUv)
                 vertex.materialUv = materialUv->corners[corner].value_or(Uv{});
             if (checkerUv)
                 vertex.checkerUv = checkerUv->corners[corner].value_or(Uv{});
+            if (!node.vertexColors.empty())
+                vertex.color = node.vertexColors[corner].value_or(MissingColor);
             vertices.push_back(vertex);
         }
     }
@@ -83,6 +72,7 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
     auto* normals = geometry.AddStream(GeometryVertex::USAGE_NORMAL, GeometryVertex::TYPE_FLOAT3);
     auto* materialUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
     auto* checkerUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
+    auto* colors = geometry.AddStream(GeometryVertex::USAGE_COLOR, GeometryVertex::TYPE_FLOAT4);
     for (std::size_t i = 0; i < vertexCount; ++i)
     {
         const auto& vertex = vertices[i];
@@ -90,6 +80,7 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
         std::memcpy(normals + i * sizeof(vertex.geometry.normal), vertex.geometry.normal.data(), sizeof(vertex.geometry.normal));
         std::memcpy(materialUvs + i * sizeof(Uv), vertex.materialUv.data(), sizeof(Uv));
         std::memcpy(checkerUvs + i * sizeof(Uv), vertex.checkerUv.data(), sizeof(Uv));
+        std::memcpy(colors + i * sizeof(VertexColor), vertex.color.data(), sizeof(VertexColor));
     }
     auto* indexData = geometry.AddStream(GeometryVertex::USAGE_INDEX, GeometryVertex::TYPE_UINT);
     std::memcpy(indexData, indices.data(), indices.size() * sizeof(indices[0]));
@@ -101,6 +92,14 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
 }
 
 } // namespace
+
+std::array<float, 3> PreviewModel::DisplayPosition(const Vertex& vertex) const
+{
+    std::array<float, 3> position{};
+    for (std::size_t axis = 0; axis < position.size(); ++axis)
+        position[axis] = static_cast<float>((vertex.position[axis] - center[axis]) / radius);
+    return position;
+}
 
 const UvSet* PreviewModel::CheckerUv(std::size_t node) const
 {
@@ -122,6 +121,7 @@ PreviewSession::PreviewSession()
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_NORMAL, 0});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 0});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 1});
+    vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT4, Aurora::Vertex::USAGE_COLOR, 0});
     vertexFactory_.mStride = sizeof(RenderVertex);
 }
 
@@ -144,6 +144,15 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
     auto next = std::make_unique<PreviewModel>();
     next->path = path;
     next->scene = std::move(scene);
+    const auto size = BoundsSize(next->scene.boundsMin, next->scene.boundsMax);
+    for (std::size_t axis = 0; axis < size.size(); ++axis)
+        next->center[axis] = (next->scene.boundsMin[axis] - next->scene.vertexOrigin[axis]) + size[axis] * 0.5;
+    next->radius = std::hypot(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5);
+    if (next->radius <= 0.0 || !std::isfinite(next->radius))
+    {
+        error = "model bounds have no usable extent";
+        return false;
+    }
     next->geometry = UploadGeometry(*next, vertexFactory_, error);
     if (!next->geometry)
         return false;

@@ -8,7 +8,7 @@ Notices: Copyright (c) 2000 Jeffrey Richter
 
 struct MemoryData
 {
-	//��������ݵ�λ���ֽ�
+	// Memory sizes are in bytes.
 	ULONGLONG m_commitedMem;
 	ULONGLONG m_reservedMem;
 	ULONGLONG m_freeMem;

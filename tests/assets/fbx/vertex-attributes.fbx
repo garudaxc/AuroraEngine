@@ -1,0 +1,90 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Properties70: {
+        P: "UpAxis", "int", "Integer", "",2
+        P: "UpAxisSign", "int", "Integer", "",1
+        P: "FrontAxis", "int", "Integer", "",1
+        P: "FrontAxisSign", "int", "Integer", "",-1
+        P: "CoordAxis", "int", "Integer", "",0
+        P: "CoordAxisSign", "int", "Integer", "",1
+        P: "UnitScaleFactor", "double", "Number", "",100
+    }
+}
+Objects: {
+    Geometry: 100,"Geometry::SeamedQuads","Mesh" {
+        Vertices: *18 { a: -2,-1,0,0,-1,0,2,-1,0,-2,1,0,0,1,0,2,1,0 }
+        PolygonVertexIndex: *8 { a: 0,1,4,-4,1,2,5,-5 }
+        LayerElementNormal: 0 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Normals: *24 { a: 0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,.6,.8,0,.6,.8,0,.6,.8 }
+        }
+        LayerElementColor: 0 {
+            Name: "Paint"
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "IndexToDirect"
+            Colors: *8 { a: 1,0,0,1,0,0,1,1 }
+            ColorIndex: *8 { a: 0,0,0,0,1,1,1,1 }
+        }
+        LayerElementUV: 0 {
+            Name: "Mirrored Islands"
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            UV: *16 { a: 0,0,1,0,1,1,0,1,1,0,0,0,0,1,1,1 }
+        }
+        LayerElementUV: 1 {
+            Name: "Tangent Only"
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            UV: *16 { a: 0,1,0,0,1,0,1,1,0,1,0,0,1,0,1,1 }
+        }
+        LayerElementTangent: 0 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Tangents: *24 { a: 1,0,0,1,0,0,1,0,0,1,0,0,-1,0,0,-1,0,0,-1,0,0,-1,0,0 }
+        }
+        LayerElementBinormal: 0 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Binormals: *24 { a: 0,1,0,0,1,0,0,1,0,0,1,0,0,.8,-.6,0,.8,-.6,0,.8,-.6,0,.8,-.6 }
+        }
+        LayerElementTangent: 1 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Tangents: *24 { a: 0,1,0,0,1,0,0,1,0,0,1,0,0,.8,-.6,0,.8,-.6,0,.8,-.6,0,.8,-.6 }
+        }
+        Layer: 0 {
+            Version: 100
+            LayerElement: { Type: "LayerElementNormal" TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementColor" TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementUV" TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementTangent" TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementBinormal" TypedIndex: 0 }
+        }
+        Layer: 1 {
+            Version: 100
+            LayerElement: { Type: "LayerElementUV" TypedIndex: 1 }
+            LayerElement: { Type: "LayerElementTangent" TypedIndex: 1 }
+        }
+    }
+    Model: 101,"Model::Original","Mesh" {
+        Version: 232
+    }
+    Model: 102,"Model::Mirrored","Mesh" {
+        Version: 232
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "", "A",0,3,0
+            P: "Lcl Scaling", "Lcl Scaling", "", "A",-1,1,1
+        }
+    }
+}
+Connections: {
+    C: "OO",100,101
+    C: "OO",100,102
+    C: "OO",101,0
+    C: "OO",102,0
+}

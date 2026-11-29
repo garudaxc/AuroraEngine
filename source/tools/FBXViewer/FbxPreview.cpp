@@ -9,6 +9,7 @@
 #include "Scene/Camera.h"
 #include "Scene/Input.h"
 #include "Shader/Shader.h"
+#include "ImGuizmo.h"
 
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -18,10 +19,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string_view>
+#include <tuple>
 
 namespace FbxViewer
 {
@@ -33,6 +37,9 @@ using Microsoft::WRL::ComPtr;
 
 constexpr RasterizerDesc SolidRasterizer{true, CullMode::Back, FillMode::Solid};
 constexpr RasterizerDesc WireRasterizer{true, CullMode::Back, FillMode::WireFrame};
+// Wire pixels can sample up to one pixel away from the filled surface's depth sample.
+// The DX11 renderer stores the slope bias in thousandths.
+constexpr RasterizerDesc WireOverlayRasterizer{true, CullMode::Back, FillMode::WireFrame, -16, -1000};
 constexpr SamplerDesc BaseColorSampler{};
 
 constexpr char PreviewVS[] = R"(
@@ -44,17 +51,54 @@ struct VertexOutput
     float3 normal : NORMAL;
     float2 materialUv : TEXCOORD0;
     float2 checkerUv : TEXCOORD1;
+    float4 color : COLOR0;
 };
 
 VertexOutput Main(float4 position : SV_POSITION, float3 normal : NORMAL,
-                  float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1)
+                  float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1, float4 color : COLOR0)
 {
     VertexOutput output;
     output.position = mul(position, ViewProjection);
     output.normal = normal;
     output.materialUv = materialUv;
     output.checkerUv = checkerUv;
+    output.color = color;
     return output;
+}
+)";
+
+constexpr char DirectionVS[] = R"(
+float4x4 ViewProjection;
+
+struct VertexOutput
+{
+    float4 position : SV_POSITION;
+    float4 color : COLOR0;
+};
+
+VertexOutput Main(float4 position : SV_POSITION, float4 color : COLOR0)
+{
+    VertexOutput output;
+    output.position = mul(position, ViewProjection);
+    // Keep lines attached to the visible surface without disabling occlusion.
+    output.position.z -= 0.00001 * output.position.w;
+    output.color = color;
+    return output;
+}
+)";
+
+constexpr char VertexColorPS[] = R"(
+float4 Main(float4 position : SV_POSITION, float3 normal : NORMAL,
+            float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1, float4 color : COLOR0) : SV_TARGET
+{
+    return float4(color.rgb, 1.0);
+}
+)";
+
+constexpr char DirectionPS[] = R"(
+float4 Main(float4 position : SV_POSITION, float4 color : COLOR0) : SV_TARGET
+{
+    return float4(color.rgb, 1.0);
 }
 )";
 
@@ -65,6 +109,13 @@ float4 Main(float4 position : SV_POSITION, float3 normal : NORMAL) : SV_TARGET
     float light = saturate(dot(n, normalize(float3(0.5, -0.7, 1.0))));
     float gray = 0.32 + 0.48 * light;
     return float4(gray, gray, gray, 1.0);
+}
+)";
+
+constexpr char WireOverlayPS[] = R"(
+float4 Main() : SV_TARGET
+{
+    return float4(0.34, 0.91, 1.0, 1.0);
 }
 )";
 
@@ -180,6 +231,66 @@ const char* NodeName(const SceneNode& node)
     return node.name.empty() ? "(unnamed)" : node.name.c_str();
 }
 
+void DrawBoundsSize(const std::array<double, 3>& min, const std::array<double, 3>& max)
+{
+    const auto size = BoundsSize(min, max);
+    ImGui::TextWrapped("Bounds (m): X %.5g / Y %.5g / Z %.5g", size[0], size[1], size[2]);
+}
+
+void DrawDirectionAvailability(const char* label, const CornerDirections& directions, std::size_t cornerCount)
+{
+    if (directions.validCount == 0)
+        ImGui::TextWrapped("%s: missing", label);
+    else if (directions.validCount < cornerCount)
+        ImGui::TextWrapped("%s: missing on %zu of %zu corners", label, cornerCount - directions.validCount, cornerCount);
+}
+
+void DrawReferenceAxes(int sidebar, uint width, uint height, Matrix4f view)
+{
+    constexpr float margin = 12.0f;
+    const float size = (std::min)({92.0f, width - static_cast<float>(sidebar) - 2 * margin,
+                                  height - 2 * margin});
+    if (size < 36.0f)
+        return;
+
+    const ImVec2 topLeft(width - size - margin, margin);
+    const ImVec2 center(topLeft.x + size * 0.5f, topLeft.y + size * 0.5f);
+    view._41 = view._42 = 0.0f;
+    view._43 = -3.0f;
+    const auto projection = Matrix4f::PerspectiveFovRH(0.95f, 1.0f, 0.1f, 8.0f);
+    const auto cube = Matrix4f::Scale(Vector3f(0.28f, 0.28f, 0.28f));
+    constexpr ImU32 colors[] = {IM_COL32(255, 102, 102, 255), IM_COL32(116, 222, 129, 255),
+                               IM_COL32(108, 164, 255, 255)};
+    constexpr const char* labels[] = {"X", "Y", "Z"};
+    const Vector3f axes[] = {{0.86f, 0.0f, 0.0f}, {0.0f, 0.86f, 0.0f}, {0.0f, 0.0f, 0.86f}};
+    ImVec2 ends[3];
+    auto* draw = ImGui::GetForegroundDrawList();
+    draw->AddRectFilled(topLeft, ImVec2(topLeft.x + size, topLeft.y + size), IM_COL32(14, 19, 25, 224), 5.0f);
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        const auto tip = axes[axis] * view;
+        const float scale = size * 0.5f * projection._11 / -tip.z;
+        ends[axis] = ImVec2(center.x + tip.x * scale, center.y - tip.y * scale);
+        draw->AddLine(center, ends[axis], colors[axis], 2.0f);
+    }
+    ImGuizmo::SetDrawlist(draw);
+    ImGuizmo::SetRect(topLeft.x, topLeft.y, size, size);
+    ImGuizmo::DrawCubes(view.Ptr(), projection.Ptr(), cube.Ptr(), 1);
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+        draw->AddCircleFilled(ends[axis], 2.6f, colors[axis]);
+        draw->AddText(ImVec2(ends[axis].x + 4.0f, ends[axis].y - 8.0f), colors[axis], labels[axis]);
+    }
+}
+
+struct DirectionVertex
+{
+    std::array<float, 3> position;
+    VertexColor color;
+};
+
+static_assert(sizeof(DirectionVertex) == 7 * sizeof(float));
+
 void DrawNode(const PreviewModel& model, std::size_t index, std::optional<std::uint32_t>& selection)
 {
     const auto& node = model.scene.nodes[index];
@@ -206,9 +317,9 @@ void DrawNode(const PreviewModel& model, std::size_t index, std::optional<std::u
 class PreviewApp : public Application, public MouseEventListener, public KeyEventListener
 {
 public:
-    PreviewApp(std::filesystem::path input, bool interactive, PreviewMode mode, std::optional<Scene> initialScene)
+    PreviewApp(std::filesystem::path input, bool interactive, PreviewStyle style, std::optional<Scene> initialScene)
         : Application("FBXViewer"), pendingPath_(std::move(input)), initialScene_(std::move(initialScene)),
-          interactive_(interactive), mode_(mode)
+          interactive_(interactive), style_(style)
     {
     }
 
@@ -224,6 +335,20 @@ public:
         }
         pixelShader_.reset(GRenderDevice->CreateGPUShaderObject(
             {BaseShader::PIXEL_SHADER, "FBXViewer.ps", PreviewPS}, nullptr));
+        if (interactive_ || style_.surface == SurfaceMode::VertexColor)
+        {
+            vertexColorShader_.reset(GRenderDevice->CreateGPUShaderObject(
+                {BaseShader::PIXEL_SHADER, "FBXViewer.vertex-color.ps", VertexColorPS}, nullptr));
+            if (!vertexColorShader_)
+                return false;
+        }
+        if (interactive_ || style_.wireframe == WireframeMode::Overlay)
+        {
+            wireOverlayShader_.reset(GRenderDevice->CreateGPUShaderObject(
+                {BaseShader::PIXEL_SHADER, "FBXViewer.wire-overlay.ps", WireOverlayPS}, nullptr));
+            if (!wireOverlayShader_ || !GRenderDevice->SetRasterizerState(WireOverlayRasterizer))
+                return false;
+        }
         if (!materialShader_.InitFromShaderCode(BaseShader::PIXEL_SHADER, "FBXViewer.material.ps", MaterialPS))
             return false;
         materialShaderHandle_.reset(materialShader_.mDeviceHandle);
@@ -257,6 +382,16 @@ public:
         if (!EnableDx11Gui(CPlatform::MainScreen))
             return false;
         LoadInspectorFont();
+        if (!directionShader_.InitFromShaderCode(BaseShader::VERTEX_SHADER, "FBXViewer.directions.vs", DirectionVS))
+            return false;
+        directionShaderHandle_.reset(directionShader_.mDeviceHandle);
+        directionPixelShader_.reset(GRenderDevice->CreateGPUShaderObject(
+            {BaseShader::PIXEL_SHADER, "FBXViewer.directions.ps", DirectionPS}, nullptr));
+        if (!directionShader_.viewProjection.IsBind() || !directionPixelShader_)
+            return false;
+        directionFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_POSITION, 0});
+        directionFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT4, Aurora::Vertex::USAGE_COLOR, 0});
+        directionFactory_.mStride = sizeof(DirectionVertex);
         DragAcceptFiles(window_, TRUE);
         GEventDisPatcher->AddMouseEventListener(this);
         GEventDisPatcher->AddKeyEventListener(this);
@@ -331,11 +466,13 @@ public:
             {
                 viewportFocused_ = true;
                 resetTreeScroll_ = true;
-                SetMode(PreviewMode::Material);
+                style_ = {};
+                previousWireframe_ = WireframeMode::Off;
                 uvView_ = false;
                 uvChoices_.clear();
                 fitUv_ = true;
                 checkerError_.clear();
+                ClearDirections();
             }
         }
     }
@@ -358,12 +495,12 @@ public:
         if (uvView_ || !model || width <= static_cast<uint>(sidebar) || height == 0)
             return;
 
-        if (mode_ == PreviewMode::Checker)
+        if (style_.surface == SurfaceMode::Checker && style_.wireframe != WireframeMode::Only)
         {
             const auto node = SelectedNodeIndex(*model);
             const auto set = node ? ChosenUv(model->scene.nodes[*node]) : 0;
             if (!session_.SetCheckerUv(node, set, checkerError_))
-                SetMode(PreviewMode::Solid);
+                style_.surface = SurfaceMode::Solid;
         }
 
         GRenderDevice->SetViewport(sidebar, 0, width - sidebar, height);
@@ -378,12 +515,18 @@ public:
         camera_.SetLookAt(eye, Vector3f::ZERO);
         const auto projection = Matrix4f::PerspectiveFovRH(
             fov, aspect, (std::max)(0.005f, distance - 1.2f), distance + 1.2f);
-        vertexShader_.viewProjection = camera_.GetViewMatrix() * projection;
+        auto view = camera_.GetViewMatrix();
+        const auto viewProjection = view * projection;
+        vertexShader_.viewProjection = viewProjection;
         vertexShader_.CommitShaderParameter();
 
-        GRenderDevice->SetRasterizerState(mode_ == PreviewMode::Wireframe ? WireRasterizer : SolidRasterizer);
         vertexShader_.BindShader();
         DrawModel(*model);
+        if (interactive_)
+        {
+            DrawDirections(*model, viewProjection);
+            DrawReferenceAxes(sidebar, width, height, view);
+        }
     }
 
     void OnMouseEvent(const MouseEvent& event) override
@@ -414,7 +557,7 @@ public:
         if (event.Type != KeyEvent::KeyUp || !viewportFocused_ || !session_.Model())
             return;
         if (event.Code == KeyEvent::KEYCODE_TAB && !uvView_)
-            SetMode(mode_ == PreviewMode::Wireframe ? shadedMode_ : PreviewMode::Wireframe);
+            SetWireframe(style_.wireframe == WireframeMode::Only ? previousWireframe_ : WireframeMode::Only);
         else if (event.Code == KeyEvent::KEYCODE_F)
         {
             if (uvView_)
@@ -430,7 +573,14 @@ public:
             DragAcceptFiles(window_, FALSE);
         GEventDisPatcher->RemoveMouseEventListener(this);
         GEventDisPatcher->RemoveKeyEventListener(this);
+        ClearDirections();
         session_.Clear();
+        directionShaderHandle_.reset();
+        directionShader_.mDeviceHandle = nullptr;
+        directionShader_.mGPUBuffer = nullptr;
+        directionPixelShader_.reset();
+        vertexColorShader_.reset();
+        wireOverlayShader_.reset();
         pixelShader_.reset();
         materialShaderHandle_.reset();
         materialShader_.mDeviceHandle = nullptr;
@@ -441,29 +591,50 @@ public:
     }
 
 private:
-    void SetMode(PreviewMode mode)
+    void SetWireframe(WireframeMode mode)
     {
-        if (mode != PreviewMode::Wireframe)
-            shadedMode_ = mode;
-        mode_ = mode;
+        if (mode != WireframeMode::Only)
+            previousWireframe_ = mode;
+        style_.wireframe = mode;
+    }
+
+    void DrawTriangles(const PreviewModel& model, std::size_t first, std::size_t count)
+    {
+        GRenderDevice->ExecuteOperator(RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
+            0, static_cast<uint>(first), static_cast<int32>(count), &session_.VertexFactory()));
     }
 
     void DrawModel(const PreviewModel& model)
     {
-        const auto draw = [&](std::size_t first, std::size_t count)
+        if (style_.wireframe == WireframeMode::Only)
         {
-            GRenderDevice->ExecuteOperator(RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
-                0, static_cast<uint>(first), static_cast<int32>(count), &session_.VertexFactory()));
-        };
-        if (mode_ == PreviewMode::Solid || mode_ == PreviewMode::Wireframe)
-        {
+            GRenderDevice->SetRasterizerState(WireRasterizer);
             GRenderDevice->BindPixelShader(pixelShader_.get());
-            draw(0, model.scene.indices.size());
+            DrawTriangles(model, 0, model.scene.indices.size());
+            return;
+        }
+
+        GRenderDevice->SetRasterizerState(SolidRasterizer);
+        DrawSurface(model);
+        if (style_.wireframe == WireframeMode::Overlay)
+        {
+            GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
+            GRenderDevice->BindPixelShader(wireOverlayShader_.get());
+            DrawTriangles(model, 0, model.scene.indices.size());
+        }
+    }
+
+    void DrawSurface(const PreviewModel& model)
+    {
+        if (style_.surface == SurfaceMode::Solid || style_.surface == SurfaceMode::VertexColor)
+        {
+            GRenderDevice->BindPixelShader(style_.surface == SurfaceMode::VertexColor ? vertexColorShader_.get() : pixelShader_.get());
+            DrawTriangles(model, 0, model.scene.indices.size());
             return;
         }
 
         materialShader_.BindShader();
-        const bool materialMode = mode_ == PreviewMode::Material;
+        const bool materialMode = style_.surface == SurfaceMode::Material;
         if (materialMode)
             GRenderDevice->SetSampler(baseSamplerBinding_, &BaseColorSampler);
         for (const auto& range : model.scene.ranges)
@@ -471,7 +642,7 @@ private:
             Texture* texture = nullptr;
             float pattern = 0.0f;
             std::array<float, 3> color{0.32f, 0.32f, 0.32f};
-            if (mode_ == PreviewMode::Checker)
+            if (style_.surface == SurfaceMode::Checker)
             {
                 const auto* set = model.CheckerUv(range.node);
                 if (set && set->validCount == set->corners.size())
@@ -491,7 +662,7 @@ private:
             materialShader_.baseColor = Vector4f(color[0], color[1], color[2], 1.0f);
             materialShader_.pattern = pattern;
             materialShader_.CommitShaderParameter();
-            draw(range.firstIndex, range.indexCount);
+            DrawTriangles(model, range.firstIndex, range.indexCount);
         }
         if (materialMode)
         {
@@ -511,6 +682,116 @@ private:
     {
         const auto choice = uvChoices_.find(node.id);
         return choice == uvChoices_.end() ? 0 : choice->second;
+    }
+
+    void ClearDirections()
+    {
+        directionSelection_.reset();
+        directionGeometry_.reset();
+        directionCount_ = 0;
+        directionError_.clear();
+    }
+
+    void UploadDirections(const PreviewModel& model, const SceneNode& node, const UvSet* set)
+    {
+        constexpr VertexColor normalColor{0.33f, 0.65f, 1.0f, 1.0f};
+        constexpr VertexColor tangentColor{1.0f, 0.28f, 0.28f, 1.0f};
+        constexpr VertexColor bitangentColor{0.31f, 0.95f, 0.40f, 1.0f};
+        constexpr float lineLength = 0.045f;
+        constexpr auto maxVertices = (std::numeric_limits<std::int32_t>::max)() / sizeof(DirectionVertex);
+        const auto cornerCount = node.triangleCount * 3;
+        const auto verticesPerCorner = set ? 6u : 2u;
+        if (cornerCount > maxVertices / verticesPerCorner)
+        {
+            directionError_ = "Selected mesh exceeds the supported direction-line buffer size.";
+            return;
+        }
+
+        std::vector<DirectionVertex> vertices;
+        vertices.reserve(cornerCount * verticesPerCorner);
+        const auto append = [&](const auto& start, const Direction& direction, const VertexColor& color)
+        {
+            if (direction == Direction{})
+                return;
+            auto end = start;
+            for (std::size_t axis = 0; axis < end.size(); ++axis)
+                end[axis] += direction[axis] * lineLength;
+            vertices.push_back({start, color});
+            vertices.push_back({end, color});
+        };
+        for (std::size_t corner = 0; corner < cornerCount; ++corner)
+        {
+            const auto& vertex = model.scene.vertices[model.scene.indices[node.firstIndex + corner]];
+            const auto start = model.DisplayPosition(vertex);
+            append(start, vertex.normal, normalColor);
+            if (set && !set->tangents.corners.empty())
+                append(start, set->tangents.corners[corner], tangentColor);
+            if (set && !set->bitangents.corners.empty())
+                append(start, set->bitangents.corners[corner], bitangentColor);
+        }
+        if (vertices.empty())
+            return;
+
+        // CGeometry sizes its index stream in triples. Draw only the line-list indices.
+        const auto indexTriples = (vertices.size() + 2) / 3;
+        CGeometry geometry(static_cast<uint>(vertices.size()), static_cast<uint>(indexTriples));
+        auto* positions = geometry.AddStream(Aurora::Vertex::USAGE_POSITION, Aurora::Vertex::TYPE_FLOAT3);
+        auto* colors = geometry.AddStream(Aurora::Vertex::USAGE_COLOR, Aurora::Vertex::TYPE_FLOAT4);
+        auto* indices = geometry.AddStream(Aurora::Vertex::USAGE_INDEX, Aurora::Vertex::TYPE_UINT);
+        for (std::size_t i = 0; i < vertices.size(); ++i)
+        {
+            const auto& vertex = vertices[i];
+            const auto index = static_cast<std::uint32_t>(i);
+            std::memcpy(positions + i * sizeof(vertex.position), vertex.position.data(), sizeof(vertex.position));
+            std::memcpy(colors + i * sizeof(vertex.color), vertex.color.data(), sizeof(vertex.color));
+            std::memcpy(indices + i * sizeof(index), &index, sizeof(index));
+        }
+        std::memset(indices + vertices.size() * sizeof(std::uint32_t), 0,
+                    (indexTriples * 3 - vertices.size()) * sizeof(std::uint32_t));
+        directionGeometry_.reset(GRenderDevice->CreateGeometryBuffer(&geometry, &directionFactory_));
+        if (directionGeometry_)
+            directionCount_ = static_cast<int32>(vertices.size());
+        else
+            directionError_ = "Could not upload the direction lines to DX11.";
+    }
+
+    void DrawDirections(const PreviewModel& model, const Matrix4f& viewProjection)
+    {
+        const auto index = SelectedNodeIndex(model);
+        if ((!showNormals_ && !showTangentSpace_) || !index || !model.scene.nodes[*index].triangleCount)
+        {
+            if (directionSelection_)
+                ClearDirections();
+            return;
+        }
+
+        const auto& node = model.scene.nodes[*index];
+        const auto uv = showTangentSpace_ && !node.uvSets.empty()
+            ? std::optional<std::size_t>(ChosenUv(node)) : std::nullopt;
+        const auto selection = std::make_tuple(*index, uv);
+        if (directionSelection_ != selection)
+        {
+            ClearDirections();
+            directionSelection_ = selection;
+            try
+            {
+                UploadDirections(model, node, uv ? &node.uvSets[*uv] : nullptr);
+            }
+            catch (const std::exception& error)
+            {
+                directionError_ = error.what();
+            }
+        }
+        if (!directionGeometry_)
+            return;
+
+        GRenderDevice->SetRasterizerState(SolidRasterizer);
+        directionShader_.viewProjection = viewProjection;
+        directionShader_.CommitShaderParameter();
+        directionShader_.BindShader();
+        GRenderDevice->BindPixelShader(directionPixelShader_.get());
+        GRenderDevice->ExecuteOperator(RenderOperator(directionGeometry_.get(), RenderOperator::PT_LINELIST,
+            0, 0, directionCount_, &directionFactory_));
     }
 
     int SidebarWidth() const
@@ -536,12 +817,23 @@ private:
                 orbiting_ = false;
                 fitUv_ = true;
             }
-            const char* modes[] = {"Material", "Solid", "Wireframe", "UV Checker"};
-            int mode = static_cast<int>(mode_);
-            if (ImGui::Combo("3D mode", &mode, modes, IM_ARRAYSIZE(modes)))
+            const char* surfaces[] = {"Material", "Solid", "UV Checker", "Vertex Color"};
+            int surface = static_cast<int>(style_.surface);
+            if (ImGui::Combo("Surface", &surface, surfaces, IM_ARRAYSIZE(surfaces)))
             {
-                SetMode(static_cast<PreviewMode>(mode));
+                style_.surface = static_cast<SurfaceMode>(surface);
                 checkerError_.clear();
+            }
+            const char* wireframes[] = {"Off", "Overlay", "Only"};
+            int wireframe = static_cast<int>(style_.wireframe);
+            if (ImGui::Combo("Wireframe", &wireframe, wireframes, IM_ARRAYSIZE(wireframes)))
+                SetWireframe(static_cast<WireframeMode>(wireframe));
+            if (!uvView_ && session_.Model())
+            {
+                ImGui::Checkbox("Vertex normals", &showNormals_);
+                ImGui::Checkbox("Tangent space", &showTangentSpace_);
+                if (showTangentSpace_)
+                    ImGui::TextWrapped("N blue / T red / B green");
             }
             if (!error_.empty())
             {
@@ -551,6 +843,8 @@ private:
             }
             if (!checkerError_.empty())
                 ImGui::TextWrapped("Checker UV update failed: %s", checkerError_.c_str());
+            if (!uvView_ && (showNormals_ || showTangentSpace_) && !directionError_.empty())
+                ImGui::TextWrapped("%s", directionError_.c_str());
             const auto* model = session_.Model();
             if (model)
                 DrawModelInspector(*model);
@@ -568,11 +862,19 @@ private:
             ImGui::SetTooltip("%s", model.path.u8string().c_str());
         ImGui::Text("Meshes: %zu   Instances: %zu", model.scene.meshCount, model.scene.meshInstanceCount);
         ImGui::Text("Triangles: %zu", model.scene.indices.size() / 3);
+        ImGui::Text("Source vertices: %zu   UV sets: %zu", model.scene.sourceVertexCount, model.scene.uvSetCount);
+        DrawBoundsSize(model.scene.boundsMin, model.scene.boundsMax);
         ImGui::Separator();
+        const auto previousNode = session_.selectedNode;
         ImGui::TextUnformatted("Nodes");
+        if (session_.selectedNode)
+        {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear selection"))
+                session_.selectedNode.reset();
+        }
         ImGui::PushID(&model);
         const float treeHeight = (std::max)(50.0f, ImGui::GetContentRegionAvail().y * 0.4f);
-        const auto previousNode = session_.selectedNode;
         if (ImGui::BeginChild("nodes", ImVec2(0, treeHeight), true))
         {
             if (std::exchange(resetTreeScroll_, false))
@@ -595,7 +897,17 @@ private:
             const char* mesh = !node.meshId ? "(none)" : node.meshName.empty() ? "(unnamed)" : node.meshName.c_str();
             ImGui::TextWrapped("Mesh: %s", mesh);
             ImGui::Text("Triangles: %zu", node.triangleCount);
+            if (node.meshId)
+            {
+                ImGui::Text("Source vertices: %zu   UV sets: %zu", node.sourceVertexCount, node.uvSets.size());
+                if (node.triangleCount)
+                    DrawBoundsSize(node.boundsMin, node.boundsMax);
+                else
+                    ImGui::TextUnformatted("Bounds: no triangles");
+            }
             DrawNodeUv(node);
+            if (style_.surface == SurfaceMode::VertexColor && style_.wireframe != WireframeMode::Only && node.triangleCount)
+                ImGui::Text("Vertex colors: %zu / %zu corners", node.validColorCount, node.triangleCount * 3);
             DrawNodeMaterials(model, *index);
         }
         else
@@ -607,7 +919,11 @@ private:
         if (node.uvSets.empty())
         {
             if (node.meshId)
+            {
                 ImGui::TextUnformatted("No UV sets.");
+                if (!uvView_ && showTangentSpace_ && node.triangleCount)
+                    ImGui::TextUnformatted("Tangent and bitangent: missing");
+            }
             return;
         }
         const auto choice = ChosenUv(node);
@@ -633,6 +949,11 @@ private:
             ImGui::TextWrapped("UV corners: %zu / %zu valid", set.validCount, set.corners.size());
         if (set.validCount)
             ImGui::TextWrapped("U %.4g to %.4g, V %.4g to %.4g", set.min[0], set.max[0], set.min[1], set.max[1]);
+        if (!uvView_ && showTangentSpace_ && node.triangleCount)
+        {
+            DrawDirectionAvailability("Tangent", set.tangents, set.corners.size());
+            DrawDirectionAvailability("Bitangent", set.bitangents, set.corners.size());
+        }
     }
 
     void DrawNodeMaterials(const PreviewModel& model, std::size_t index)
@@ -798,8 +1119,10 @@ private:
     std::filesystem::path pendingPath_;
     std::optional<Scene> initialScene_;
     const bool interactive_;
-    PreviewMode mode_;
-    PreviewMode shadedMode_ = PreviewMode::Material;
+    PreviewStyle style_;
+    WireframeMode previousWireframe_ = WireframeMode::Off;
+    bool showNormals_ = false;
+    bool showTangentSpace_ = false;
     bool uvView_ = false;
     bool fitUv_ = true;
     std::array<double, 2> uvCenter_{};
@@ -813,6 +1136,7 @@ private:
     bool resetTreeScroll_ = false;
     std::string error_;
     std::string checkerError_;
+    std::string directionError_;
     HWND window_ = nullptr;
     POINT previousMouse_{};
     PreviewSession session_;
@@ -820,6 +1144,15 @@ private:
     PreviewVertexShader vertexShader_;
     std::unique_ptr<GPUShaderObject> vertexShaderHandle_;
     std::unique_ptr<GPUShaderObject> pixelShader_;
+    std::unique_ptr<GPUShaderObject> vertexColorShader_;
+    std::unique_ptr<GPUShaderObject> wireOverlayShader_;
+    PreviewVertexShader directionShader_;
+    std::unique_ptr<GPUShaderObject> directionShaderHandle_;
+    std::unique_ptr<GPUShaderObject> directionPixelShader_;
+    CVertexFactory directionFactory_;
+    std::unique_ptr<CGPUGeometryBuffer> directionGeometry_;
+    std::optional<std::tuple<std::size_t, std::optional<std::size_t>>> directionSelection_;
+    int32 directionCount_ = 0;
     PreviewMaterialShader materialShader_;
     std::unique_ptr<GPUShaderObject> materialShaderHandle_;
     Handle baseTextureBinding_ = -1;
@@ -877,7 +1210,7 @@ HRESULT SavePng(Dx11Frame& image, const std::filesystem::path& output)
 
 int RunPreview(const std::filesystem::path& input, std::optional<Scene> scene)
 {
-    PreviewApp app(input, true, PreviewMode::Material, std::move(scene));
+    PreviewApp app(input, true, {}, std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
     options.handleMessage = [&](HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -890,9 +1223,9 @@ int RunPreview(const std::filesystem::path& input, std::optional<Scene> scene)
     return 4;
 }
 
-int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewMode mode, const std::filesystem::path& output)
+int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style, const std::filesystem::path& output)
 {
-    PreviewApp app(input, false, mode, std::move(scene));
+    PreviewApp app(input, false, style, std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
     constexpr int renderFailure = 4;

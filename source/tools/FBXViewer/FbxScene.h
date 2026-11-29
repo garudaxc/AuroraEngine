@@ -17,6 +17,15 @@ struct Vertex
 };
 
 using Uv = std::array<float, 2>;
+using Direction = std::array<float, 3>;
+using VertexColor = std::array<float, 4>;
+
+struct CornerDirections
+{
+    // Empty if the FBX has no attribute stream. An empty direction marks an invalid corner.
+    std::vector<Direction> corners;
+    std::size_t validCount = 0;
+};
 
 struct UvSet
 {
@@ -26,6 +35,8 @@ struct UvSet
     Uv min{};
     Uv max{};
     std::size_t validCount = 0;
+    CornerDirections tangents;
+    CornerDirections bitangents;
 
     void Append(std::optional<Uv> uv);
 };
@@ -63,7 +74,12 @@ struct SceneNode
     std::string meshName;
     std::size_t triangleCount = 0;
     std::size_t firstIndex = 0;
+    std::size_t sourceVertexCount = 0;
+    std::array<double, 3> boundsMin{};
+    std::array<double, 3> boundsMax{};
     std::vector<UvSet> uvSets;
+    std::vector<std::optional<VertexColor>> vertexColors;
+    std::size_t validColorCount = 0;
     std::vector<std::optional<std::size_t>> materialSlots;
 };
 
@@ -87,6 +103,8 @@ struct Scene
     std::array<double, 3> vertexOrigin{};
     std::size_t meshCount = 0;
     std::size_t meshInstanceCount = 0;
+    std::size_t sourceVertexCount = 0;
+    std::size_t uvSetCount = 0;
     std::vector<SceneNode> nodes;
     std::vector<std::string> warnings;
     std::vector<Material> materials;
@@ -94,6 +112,7 @@ struct Scene
     std::vector<DrawRange> ranges;
 };
 
+std::array<double, 3> BoundsSize(const std::array<double, 3>& min, const std::array<double, 3>& max);
 std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& error);
 
 } // namespace FbxViewer

@@ -13,6 +13,7 @@ Copy-Item -LiteralPath $sourceExe -Destination $exe
 $assets = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../tests/assets/fbx')).Path
 $cube = Join-Path $assets 'cube.fbx'
 $transforms = Join-Path $assets 'transforms.fbx'
+$vertexAttributes = Join-Path $assets 'vertex-attributes.fbx'
 $unicodeName = ([string][char]0x6A21) + [char]0x578B
 $unicodeCube = Join-Path $runDirectory.FullName "$unicodeName cube.fbx"
 Copy-Item -LiteralPath $cube -Destination $unicodeCube
@@ -49,7 +50,8 @@ function Assert-Inspection($Document, [int]$Instances, [int]$Triangles, [double[
     }
     for ($i = 0; $i -lt 3; ++$i) {
         if ([Math]::Abs($Document.bounds.min[$i] - $Min[$i]) -gt 0.00001 -or
-            [Math]::Abs($Document.bounds.max[$i] - $Max[$i]) -gt 0.00001) {
+            [Math]::Abs($Document.bounds.max[$i] - $Max[$i]) -gt 0.00001 -or
+            [Math]::Abs($Document.bounds_size[$i] - ($Max[$i] - $Min[$i])) -gt 0.00001) {
             throw "Unexpected bounds: $($Document.bounds | ConvertTo-Json -Compress)"
         }
     }
@@ -97,12 +99,13 @@ function New-TestTexture([string]$Path, [Drawing.Imaging.ImageFormat]$Format, [s
 function Get-PreviewColors([string]$Path) {
     $bitmap = [Drawing.Bitmap]::new($Path)
     try {
-        $counts = @{ Red = 0; Green = 0; Blue = 0; Magenta = 0; Warm = 0 }
+        $counts = @{ Red = 0; Green = 0; Blue = 0; Magenta = 0; Warm = 0; Overlay = 0 }
         $background = $bitmap.GetPixel(0, 0).ToArgb()
         for ($y = 0; $y -lt $bitmap.Height; $y += 4) {
             for ($x = 0; $x -lt $bitmap.Width; $x += 4) {
                 $p = $bitmap.GetPixel($x, $y)
                 if ($p.ToArgb() -eq $background) { continue }
+                if ($p.R -ge 80 -and $p.R -le 96 -and $p.G -ge 222 -and $p.B -ge 248) { ++$counts.Overlay }
                 if ($p.R -gt ($p.G + 25) -and $p.B -gt ($p.G + 25)) { ++$counts.Magenta }
                 elseif ($p.R -gt ($p.G + 25) -and $p.R -gt ($p.B + 25)) { ++$counts.Red }
                 elseif ($p.G -gt ($p.R + 25) -and $p.G -gt ($p.B + 25)) { ++$counts.Green }
@@ -285,6 +288,21 @@ if (($mirroredUv.material_slots -join ',') -ne '1,0' -or $mirroredRanges[0].uses
     throw 'The mirrored instance must use its own material ordering and matching UV sets.'
 }
 
+$attributes = Read-TestInspection 'inspect-vertex-attributes' $vertexAttributes
+Assert-Inspection $attributes 2 8 @(-2, -1, 0) @(2, 4, 0)
+if ($attributes.source_vertex_count -ne 6 -or $attributes.uv_set_count -ne 2 -or
+    $attributes.vertex_count -le $attributes.source_vertex_count) {
+    throw 'Source vertices and UV sets must count each shared mesh once.'
+}
+foreach ($node in $attributes.nodes) {
+    if ($node.source_vertex_count -ne 6 -or $node.uv_set_count -ne 2 -or
+        ($node.bounds_size -join ',') -ne '4,2,0' -or $node.valid_color_corner_count -ne 12 -or
+        ($node.uv_sets.valid_tangent_corner_count -join ',') -ne '12,12' -or
+        ($node.uv_sets.valid_bitangent_corner_count -join ',') -ne '12,0') {
+        throw "Unexpected vertex attributes for node $($node.name)."
+    }
+}
+
 if (Test-Path -LiteralPath (Join-Path $runDirectory.FullName 'GaEngine.log')) {
     throw 'Inspect unexpectedly initialized the engine.'
 }
@@ -294,16 +312,29 @@ Invoke-Viewer 'render-transforms' 0 @('--render', $transforms, '--output', $tran
 Invoke-Viewer 'png-output-error' 5 @('--render', $cube, '--output', (Join-Path $runDirectory.FullName 'missing/frame.png'))
 
 $materialPng = Join-Path $runDirectory.FullName 'material.png'
+$materialWireframePng = Join-Path $runDirectory.FullName 'material-wireframe.png'
 $checkerPng = Join-Path $runDirectory.FullName 'checker.png'
 $checkerSolidPng = Join-Path $runDirectory.FullName 'checker-solid.png'
 $jpegPng = Join-Path $runDirectory.FullName 'jpeg.png'
 $fallbackPng = Join-Path $runDirectory.FullName 'fallback.png'
 Invoke-Viewer 'render-material' 0 @('--render', $materialFbx, '--output', $materialPng, '--mode', 'material')
+Invoke-Viewer 'render-material-wireframe' 0 @('--render', $materialFbx, '--output', $materialWireframePng, '--mode', 'material-wireframe')
 Invoke-Viewer 'render-checker' 0 @('--render', $materialFbx, '--output', $checkerPng, '--mode', 'checker')
 Invoke-Viewer 'render-checker-solid' 0 @('--render', $materialFbx, '--output', $checkerSolidPng, '--mode', 'solid')
 Invoke-Viewer 'render-jpeg' 0 @('--render', $jpegFbx, '--output', $jpegPng, '--mode', 'material')
 Invoke-Viewer 'render-fallback' 0 @('--render', $noUvFbx, '--output', $fallbackPng, '--mode', 'material')
+$vertexColorPng = Join-Path $runDirectory.FullName 'vertex-color.png'
+Invoke-Viewer 'render-vertex-color' 0 @('--render', $vertexAttributes, '--output', $vertexColorPng, '--mode', 'vertex-color')
+$vertexColors = Get-PreviewColors $vertexColorPng
+if ($vertexColors.Red -lt 100 -or $vertexColors.Blue -lt 100 -or $vertexColors.Magenta -ne 0) {
+    throw "Vertex colors did not preserve the red/blue seam: $($vertexColors | ConvertTo-Json -Compress)."
+}
 $paint = Get-PreviewColors $materialPng
+$overlay = Get-PreviewColors $materialWireframePng
+if ($paint.Overlay -ne 0 -or $overlay.Overlay -lt 10 -or
+    $overlay.Red -lt 100 -or $overlay.Green -lt 100 -or $overlay.Blue -lt 100) {
+    throw "Wireframe overlay did not retain the textured surface: $($overlay | ConvertTo-Json -Compress)."
+}
 $jpeg = Get-PreviewColors $jpegPng
 $unwrapped = Get-PreviewColors $fallbackPng
 if ($paint.Red -lt 100 -or $paint.Green -lt 100 -or $paint.Blue -lt 100 -or $paint.Magenta -ne 0 -or

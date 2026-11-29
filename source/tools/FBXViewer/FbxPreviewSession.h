@@ -29,7 +29,10 @@ struct PreviewModel
     std::unordered_map<std::uint32_t, std::size_t> nodeIndices;
     std::vector<std::vector<std::size_t>> children;
     std::vector<std::size_t> roots;
+    std::array<double, 3> center{};
+    double radius = 0.0;
 
+    std::array<float, 3> DisplayPosition(const Vertex& vertex) const;
     const UvSet* CheckerUv(std::size_t node) const;
     const Material* MaterialFor(const DrawRange& range) const;
 };
