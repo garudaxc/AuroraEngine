@@ -124,6 +124,7 @@ public:
             return true;
         }
         case ShaderValueType::Texture2D:
+        case ShaderValueType::Sampler:
             // Texture binding path is not wired in this milestone.
             return false;
         }

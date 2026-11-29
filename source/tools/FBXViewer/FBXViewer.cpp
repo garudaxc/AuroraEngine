@@ -5,11 +5,14 @@
 
 #include <fstream>
 #include <iostream>
+#include <cmath>
+#include <sstream>
 #include <string_view>
 
 namespace {
 
 using FbxViewer::PreviewStyle;
+using FbxViewer::PreviewShaders;
 using FbxViewer::SurfaceMode;
 using FbxViewer::WireframeMode;
 using nlohmann::json;
@@ -22,15 +25,18 @@ struct ParsedCommand {
     PreviewStyle style{SurfaceMode::Solid};
     std::wstring_view input;
     std::wstring_view output;
+    PreviewShaders shaders;
 };
 
 void PrintUsage(std::ostream& out) {
     out << "Usage:\n"
         << "  FBXViewer.exe --help | -h\n"
-        << "  FBXViewer.exe [input.fbx]\n"
+        << "  FBXViewer.exe [input.fbx] [shader options]\n"
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
+        << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
+        << "      [--light-direction <x,y,z>] [--light-color <r,g,b>] [--light-intensity <value>]\n"
         << "\n"
         << "Preview controls: Ctrl+O or drop to open, drag to orbit, wheel to zoom, F to fit, Tab to toggle wireframe.\n"
         << "The default render mode is solid. Screenshots are 1280 x 720 PNG.\n";
@@ -38,6 +44,17 @@ void PrintUsage(std::ostream& out) {
 
 bool IsPath(std::wstring_view argument) {
     return !argument.empty() && argument.front() != L'-';
+}
+
+bool ParseVector(std::wstring_view value, std::array<float, 3>& result) {
+    std::wistringstream input{std::wstring(value)};
+    wchar_t comma1 = 0, comma2 = 0;
+    if (!(input >> result[0] >> comma1 >> result[1] >> comma2 >> result[2]) ||
+        comma1 != L',' || comma2 != L',' || !std::isfinite(result[0]) ||
+        !std::isfinite(result[1]) || !std::isfinite(result[2]))
+        return false;
+    input >> std::ws;
+    return input.eof();
 }
 
 ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
@@ -55,31 +72,27 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
 
     const bool inspect = first == L"--inspect";
     const bool render = first == L"--render";
-    if (!inspect && !render) {
-        if (first.empty()) {
-            return {Operation::Invalid, "missing input path"};
-        }
-        if (!IsPath(first)) {
-            return {Operation::Invalid, "unknown command option"};
-        }
-        if (argc != 2) {
-            return {Operation::Invalid, "preview expects exactly one input path"};
-        }
-        return {Operation::Preview, nullptr, {}, first};
-    }
-
-    if (argc < 3 || !IsPath(argv[2])) {
-        return {Operation::Invalid, "expected an input path after the command"};
+    std::wstring_view inputPath;
+    int optionsStart = 1;
+    if (inspect || render) {
+        if (argc < 3 || !IsPath(argv[2]))
+            return {Operation::Invalid, "expected an input path after the command"};
+        inputPath = argv[2];
+        optionsStart = 3;
+    } else if (IsPath(first)) {
+        inputPath = first;
+        optionsStart = 2;
     }
 
     std::wstring_view outputPath;
     std::optional<PreviewStyle> renderStyle;
-    for (int i = 3; i < argc; i += 2) {
+    PreviewShaders shaders;
+    for (int i = optionsStart; i < argc; i += 2) {
         const std::wstring_view option = argv[i];
         const std::wstring_view value = i + 1 < argc ? argv[i + 1] : L"";
         if (option == L"--output") {
-            if (!outputPath.empty()) {
-                return {Operation::Invalid, "duplicate --output"};
+            if ((!render && !inspect) || !outputPath.empty()) {
+                return {Operation::Invalid, "unexpected or duplicate --output"};
             }
             if (!IsPath(value)) {
                 return {Operation::Invalid, "expected a path after --output"};
@@ -106,16 +119,43 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
                 renderStyle = PreviewStyle{SurfaceMode::Material, WireframeMode::Overlay};
             else
                 return {Operation::Invalid, "expected solid, wireframe, material, checker, vertex-color or material-wireframe after --mode"};
+        } else if (!inspect && (option == L"--shader-root" || option == L"--shader-pack")) {
+            if (!IsPath(value) || !shaders.sourceRoot.empty() || !shaders.pack.empty())
+                return {Operation::Invalid, "specify one Shader root or pack path"};
+            if (option == L"--shader-root")
+                shaders.sourceRoot = value;
+            else
+                shaders.pack = value;
+        } else if (!inspect && option == L"--shader") {
+            if (!IsPath(value) || !shaders.materialShader.empty())
+                return {Operation::Invalid, "expected one Forward Shader ID after --shader"};
+            shaders.materialShader = std::filesystem::path(value).u8string();
+        } else if (!inspect && option == L"--light-direction") {
+            if (!ParseVector(value, shaders.lightDirection))
+                return {Operation::Invalid, "expected x,y,z after --light-direction"};
+        } else if (!inspect && option == L"--light-color") {
+            if (!ParseVector(value, shaders.lightColor) || shaders.lightColor[0] < 0 ||
+                shaders.lightColor[1] < 0 || shaders.lightColor[2] < 0)
+                return {Operation::Invalid, "expected nonnegative r,g,b after --light-color"};
+        } else if (!inspect && option == L"--light-intensity") {
+            std::wistringstream input{std::wstring(value)};
+            if (!(input >> shaders.lightIntensity) || !std::isfinite(shaders.lightIntensity) ||
+                shaders.lightIntensity < 0)
+                return {Operation::Invalid, "expected a nonnegative number after --light-intensity"};
+            input >> std::ws;
+            if (!input.eof())
+                return {Operation::Invalid, "expected a nonnegative number after --light-intensity"};
         } else {
             return {Operation::Invalid, "unexpected command argument"};
         }
     }
 
-    if (outputPath.empty()) {
+    if ((inspect || render) && outputPath.empty()) {
         return {Operation::Invalid, "missing required --output"};
     }
-    return {inspect ? Operation::Inspect : Operation::Render, nullptr, renderStyle.value_or(PreviewStyle{SurfaceMode::Solid}),
-        argv[2], outputPath};
+    const PreviewStyle defaultStyle{shaders.materialShader.empty() ? SurfaceMode::Solid : SurfaceMode::Material};
+    return {inspect ? Operation::Inspect : (render ? Operation::Render : Operation::Preview), nullptr,
+        renderStyle.value_or(defaultStyle), inputPath, outputPath, std::move(shaders)};
 }
 
 template <class T>
@@ -217,7 +257,7 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
 }  // namespace
 
 int wmain(int argc, wchar_t* argv[]) {
-    const ParsedCommand command = ParseCommandLine(argc, argv);
+    ParsedCommand command = ParseCommandLine(argc, argv);
     if (command.operation == Operation::Help) {
         PrintUsage(std::cout);
         return 0;
@@ -232,7 +272,7 @@ int wmain(int argc, wchar_t* argv[]) {
         const std::filesystem::path input(command.input);
         const std::filesystem::path output(command.output);
         if (command.operation == Operation::Preview && input.empty()) {
-            return FbxViewer::RunPreview(input);
+            return FbxViewer::RunPreview(input, std::move(command.shaders));
         }
         std::error_code pathError;
         if (!output.empty() && std::filesystem::equivalent(input, output, pathError)) {
@@ -255,9 +295,9 @@ int wmain(int argc, wchar_t* argv[]) {
             return 0;
         }
         if (command.operation == Operation::Preview) {
-            return FbxViewer::RunPreview(input, std::move(scene));
+            return FbxViewer::RunPreview(input, std::move(command.shaders), std::move(scene));
         }
-        return FbxViewer::RenderPreview(input, std::move(*scene), command.style, output);
+        return FbxViewer::RenderPreview(input, std::move(*scene), command.style, std::move(command.shaders), output);
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << '\n';
         return 3;

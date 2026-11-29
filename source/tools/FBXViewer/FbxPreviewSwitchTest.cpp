@@ -2,7 +2,9 @@
 
 #include "Core/Application.h"
 #include "DX11/FrameReadbackDX11.h"
+#include "DX11/ShaderProgramDX11.h"
 #include "PlatformWin.h"
+#include "Resource/FileSystem.h"
 #include "Shader/Shader.h"
 
 #include <cmath>
@@ -18,6 +20,30 @@ public:
     TestApp() : Application("FBXViewerSwitchTest") {}
     bool OnInitApp() override { return true; }
 };
+
+bool CheckLocalFile(const std::filesystem::path& path)
+{
+    using Aurora::FileSystem;
+    auto file = FileSystem::OpenLocalFile(path);
+    if (!file || file->Size() == 0)
+        return false;
+    std::array<uint8_t, 2> bytes{};
+    file->Seek(file->Size() - 1);
+    if (file->Read(bytes.data(), static_cast<int>(bytes.size())))
+        return false;
+    file->Seek(file->Size() - 1);
+    if (!file->Read(bytes.data(), 1))
+        return false;
+    try
+    {
+        FileSystem::ReadLocalBytes(path, file->Size() - 1);
+        return false;
+    }
+    catch (const std::runtime_error&)
+    {
+        return true;
+    }
+}
 
 bool CheckDeviceResources()
 {
@@ -114,6 +140,95 @@ float4 Main() : SV_TARGET { return CheckTexture.SampleLevel(CheckSampler, float2
     return result;
 }
 
+bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& asset)
+{
+    using namespace Aurora;
+    if (!asset)
+        return true;
+    CVertexFactory factory;
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 1});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_COLOR, 0});
+    factory.mStride = 14 * sizeof(float);
+
+    CGeometry triangle(3, 1);
+    const float positions[] = {-0.8f, -0.8f, 0.5f, 0.0f, 0.8f, 0.5f, 0.8f, -0.8f, 0.5f};
+    const uint32 indices[] = {0, 1, 2};
+    std::memcpy(triangle.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), positions, sizeof(positions));
+    std::memset(triangle.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3), 0, 9 * sizeof(float));
+    std::memset(triangle.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
+    std::memset(triangle.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
+    std::memset(triangle.AddStream(Vertex::USAGE_COLOR, Vertex::TYPE_FLOAT4), 0, 12 * sizeof(float));
+    std::memcpy(triangle.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), indices, sizeof(indices));
+    const std::unique_ptr<CGPUGeometryBuffer> geometry(CreateShaderGeometryDX11(&triangle, &factory));
+    ShaderProgramDX11 program;
+    std::string error;
+    if (!geometry || !program.Create(asset, error) || !program.Prepare(factory))
+    {
+        std::cerr << "error: could not create the asset-based test draw: " << error << '\n';
+        return false;
+    }
+
+    using Scope = ShaderScopeDX11;
+    auto view = program.MakeParameters(Scope::View);
+    auto object = program.MakeParameters(Scope::Draw);
+    auto red = program.MakeParameters(Scope::Material);
+    auto blue = program.MakeParameters(Scope::Material);
+    const auto projection = program.Find(Scope::View, "ViewProjection");
+    const auto world = program.Find(Scope::Draw, "World");
+    const auto color = program.Find(Scope::Material, "BaseColor");
+    const auto texture = program.FindResource(ShaderValueType::Texture2D, "BaseTexture");
+    const auto sampler = program.FindResource(ShaderValueType::Sampler, "BaseSampler");
+    const Vector4f redColor{1, 0, 0, 1};
+    const Vector4f blueColor{0, 0, 1, 1};
+    if (!view.Set(projection, Matrix4f::IDENTITY) ||
+        !object.Set(world, Matrix4f::IDENTITY) ||
+        !object.Set(program.Find(Scope::Draw, "NormalTransform"), Matrix4f::IDENTITY) ||
+        !red.Set(color, redColor) || !blue.Set(color, blueColor) ||
+        !red.SetTexture(texture, nullptr) || !red.SetSampler(sampler, nullptr))
+    {
+        std::cerr << "error: asset-based test parameters could not be set\n";
+        return false;
+    }
+
+    // A separate layout has the same parameter indices and types.
+    ShaderProgramDX11 other;
+    if (!other.Create(std::make_shared<ShaderAssetDX11>(*asset), error) ||
+        object.Set(projection, Matrix4f::IDENTITY) || view.Set(world, Matrix4f::IDENTITY) ||
+        red.Set(color, 1.0f) || red.Set(other.Find(Scope::Material, "BaseColor"), blueColor) ||
+        red.SetTexture(sampler, nullptr) || red.SetSampler(texture, nullptr) || view.SetSampler(sampler, nullptr))
+    {
+        std::cerr << "error: parameter handles accepted an incorrect layout, scope or type: " << error << '\n';
+        return false;
+    }
+
+    auto& device = *GRenderDevice;
+    const RenderOperator draw(geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
+    constexpr RasterizerDesc solid{false, CullMode::None, FillMode::Solid};
+    uint width = 0, height = 0;
+    device.GetFrameBufferSize(width, height);
+    device.SetViewport(0, 0, width, height);
+    const auto checkColor = [&](const ShaderProgramDX11::Parameters& material, bool isRed)
+    {
+        device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
+        Dx11Frame frame;
+        if (!program.Draw(draw, view, material, object) || !ReadDx11Frame(frame))
+            return false;
+        const auto offset = (size_t(frame.height / 2) * frame.width + frame.width / 2) * 4;
+        return frame.rgba[offset + (isRed ? 0 : 2)] >= 253 &&
+            frame.rgba[offset + (isRed ? 2 : 0)] <= 2 && frame.rgba[offset + 1] <= 2;
+    };
+    if (!device.SetRasterizerState(solid) || !checkColor(red, true) ||
+        !checkColor(blue, false) || !checkColor(red, true))
+    {
+        std::cerr << "error: material parameters did not survive alternating draws\n";
+        return false;
+    }
+    return true;
+}
+
 bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::path& second,
                     const std::filesystem::path& invalid, const std::filesystem::path& textured)
 {
@@ -182,18 +297,37 @@ bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::p
 
 int wmain(int argc, wchar_t* argv[])
 {
-    if (argc != 4 && argc != 5)
+    if (argc < 4 || argc > 6)
     {
-        std::cerr << "Usage: FBXViewerSwitchTest <cube.fbx> <transforms.fbx> <invalid.fbx> [textured.fbx]\n";
+        std::cerr << "Usage: FBXViewerSwitchTest <cube.fbx> <transforms.fbx> <invalid.fbx> [textured.fbx [shader-pack]]\n";
         return 2;
     }
+    if (!CheckLocalFile(argv[1]))
+    {
+        std::cerr << "error: local file failed exact-read or size-limit checks\n";
+        return 1;
+    }
 
+    std::shared_ptr<const Aurora::ShaderAssetDX11> asset;
+    if (argc == 6)
+    {
+        Aurora::ShaderAssetsDX11 shaders;
+        std::string error;
+        if (shaders.OpenPack(argv[5], error))
+            asset = shaders.Load("preview-unlit", error);
+        if (!asset)
+        {
+            std::cerr << "error: " << error << '\n';
+            return 1;
+        }
+    }
     TestApp app;
     Aurora::WindowsApplicationOptions options;
     options.captureFrame = [&]()
     {
         using namespace Aurora;
-        if (!CheckSwitching(argv[1], argv[2], argv[3], argc == 5 ? argv[4] : L"") || !CheckDeviceResources())
+        if (!CheckSwitching(argv[1], argv[2], argv[3], argc >= 5 ? argv[4] : L"") ||
+            !CheckDeviceResources() || !CheckAssetMaterials(asset))
             return false;
         GRenderDevice->Shutdown();
         if (!IRenderDevice::CreateDevice(RendererType::DirectX11, CPlatform::MainScreen))
@@ -201,9 +335,11 @@ int wmain(int argc, wchar_t* argv[])
             std::cerr << "error: DX11 device recreation failed\n";
             return false;
         }
-        if (!CheckDeviceResources())
+        if (!CheckDeviceResources() || !CheckAssetMaterials(asset))
             return false;
         std::cout << "FBXViewerSwitchTest: texture and state readback passed before and after DX11 device recreation\n";
+        if (asset)
+            std::cout << "FBXViewerSwitchTest: asset material readback passed before and after DX11 device recreation\n";
         return true;
     };
     return Aurora::RunWindowsApplication("", options);

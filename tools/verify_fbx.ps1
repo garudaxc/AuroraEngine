@@ -1,7 +1,9 @@
 param(
     [string]$Viewer = (Join-Path $PSScriptRoot '../build/fbxviewer/Release/FBXViewer.exe'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/fbx'),
-    [string]$SwitchTest
+    [string]$SwitchTest,
+    [string]$ShaderPack,
+    [string]$ShaderPackTool
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +12,11 @@ $runDirectory = New-Item -ItemType Directory -Force -Path (Join-Path $OutputDire
 $exeDirectory = New-Item -ItemType Directory -Path (Join-Path $runDirectory.FullName 'portable')
 $exe = Join-Path $exeDirectory.FullName 'FBXViewer.exe'
 Copy-Item -LiteralPath $sourceExe -Destination $exe
+$shaderRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../dev/data/shader/dx11')).Path
+$portablePack = Join-Path $exeDirectory.FullName 'fbxviewer.shaderpack'
+if ($ShaderPack) {
+    Copy-Item -LiteralPath (Resolve-Path -LiteralPath $ShaderPack).Path -Destination $portablePack
+}
 $assets = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../tests/assets/fbx')).Path
 $cube = Join-Path $assets 'cube.fbx'
 $transforms = Join-Path $assets 'transforms.fbx'
@@ -94,6 +101,10 @@ function New-TestTexture([string]$Path, [Drawing.Imaging.ImageFormat]$Format, [s
     finally {
         $bitmap.Dispose()
     }
+}
+
+function Get-Sha256([string]$Path) {
+    return (Get-FileHash -LiteralPath $Path).Hash
 }
 
 function Get-PreviewColors([string]$Path) {
@@ -346,9 +357,90 @@ if ((Get-ForegroundCount $checkerPng) -lt 100 -or
     throw 'Checker render did not produce a distinct visible result.'
 }
 
+foreach ($shader in @('preview-lit', 'preview-unlit')) {
+    $lightA = Join-Path $runDirectory.FullName "$shader-a.png"
+    $lightB = Join-Path $runDirectory.FullName "$shader-b.png"
+    $shaderArgs = @('--render', $unicodeCube, '--shader', $shader)
+    Invoke-Viewer "$shader-a" 0 ($shaderArgs + @('--output', $lightA, '--light-direction', '0.5,-0.7,1'))
+    Invoke-Viewer "$shader-b" 0 ($shaderArgs + @('--output', $lightB, '--light-direction', '-0.5,0.7,-1'))
+    if ((Get-ForegroundCount $lightA) -lt 100 -or (Get-ForegroundCount $lightB) -lt 100) {
+        throw "$shader rendered without visible geometry."
+    }
+    $sameImage = (Get-Sha256 $lightA) -eq (Get-Sha256 $lightB)
+    if ($sameImage -ne ($shader -eq 'preview-unlit')) {
+        throw "$shader did not respond to the light change as expected."
+    }
+    if ($ShaderPack) {
+        $sourceImage = Join-Path $runDirectory.FullName "$shader-source.png"
+        Invoke-Viewer "$shader-source" 0 ($shaderArgs + @('--output', $sourceImage, '--shader-root', $shaderRoot,
+            '--light-direction', '0.5,-0.7,1'))
+        if ((Get-Sha256 $lightA) -ne (Get-Sha256 $sourceImage)) {
+            throw "$shader differs between source and pack rendering."
+        }
+    }
+}
+
+$missingPack = Join-Path $runDirectory.FullName 'missing.shaderpack'
+$failedRender = Join-Path $runDirectory.FullName 'failed-shader-render.png'
+Invoke-Viewer 'missing-shader-pack' 4 @('--render', $cube, '--output', $failedRender, '--shader-pack', $missingPack)
+$badPack = Join-Path $runDirectory.FullName 'damaged.shaderpack'
+[IO.File]::WriteAllText($badPack, 'invalid archive')
+Invoke-Viewer 'damaged-shader-pack' 4 @('--render', $cube, '--output', $failedRender, '--shader-pack', $badPack)
+
+if ($ShaderPackTool) {
+    $publisher = (Resolve-Path -LiteralPath $ShaderPackTool).Path
+    $customRoot = Join-Path $runDirectory.FullName "$unicodeName shader-source"
+    Copy-Item -LiteralPath $shaderRoot -Destination $customRoot -Recurse
+    $customPixel = Join-Path $customRoot 'smoke.ps.hlsl'
+    [IO.File]::WriteAllText($customPixel, 'float4 Main() : SV_TARGET { return float4(1, 0, 0, 1); }')
+    [IO.File]::WriteAllText((Join-Path $customRoot 'smoke.shader'),
+        '{"id":"smoke-red","pass":"Forward","vertex":{"file":"mesh.vs.hlsl"},"pixel":{"file":"smoke.ps.hlsl"}}')
+    $customImage = Join-Path $runDirectory.FullName 'custom-source.png'
+    Invoke-Viewer 'custom-source' 0 @('--render', $cube, '--shader', 'smoke-red', '--output', $customImage,
+        '--shader-root', $customRoot)
+    if ((Get-PreviewColors $customImage).Red -lt 100) {
+        throw 'The asset-only Shader did not render its expected color.'
+    }
+    $customPack = Join-Path $runDirectory.FullName "$unicodeName custom.shaderpack"
+    Invoke-Viewer 'publish-custom' 0 @($customRoot, $customPack) $publisher
+    $customPackHash = Get-Sha256 $customPack
+    $packedImage = Join-Path $runDirectory.FullName 'custom-packed.png'
+    Invoke-Viewer 'custom-packed' 0 @('--render', $cube, '--shader', 'smoke-red', '--output', $packedImage,
+        '--shader-pack', $customPack)
+    if ((Get-Sha256 $customImage) -ne (Get-Sha256 $packedImage)) {
+        throw 'The asset-only Shader differed between the source and the pack.'
+    }
+
+    $corruptPack = Join-Path $runDirectory.FullName 'invalid-crc.shaderpack'
+    $archive = [IO.File]::ReadAllBytes($customPack)
+    $archiveText = [Text.Encoding]::GetEncoding(28591).GetString($archive)
+    $indexStart = $archiveText.IndexOf('{"backend":"dx11","shaders":', [StringComparison]::Ordinal)
+    if ($indexStart -lt 0) {
+        throw 'The stored Shader index was not found for the CRC check.'
+    }
+    $archive[$indexStart] = $archive[$indexStart] -bxor 1
+    [IO.File]::WriteAllBytes($corruptPack, $archive)
+    Invoke-Viewer 'damaged-shader-entry' 4 @('--render', $cube, '--output', $failedRender, '--shader-pack', $corruptPack)
+    if (!(Select-String -LiteralPath (Join-Path $runDirectory.FullName 'damaged-shader-entry.stderr.txt') -SimpleMatch "damaged pack entry 'index.json'")) {
+        throw 'The archive reader did not report the damaged entry.'
+    }
+
+    [IO.File]::WriteAllText($customPixel, 'float4 Main(float3 normal : NORMAL) : SV_TARGET { return float4(normal, 1); }')
+    Invoke-Viewer 'publish-mismatched-shader' 1 @($customRoot, $customPack) $publisher
+    $diagnostic = Join-Path $runDirectory.FullName 'publish-mismatched-shader.stderr.txt'
+    if (!(Select-String -LiteralPath $diagnostic -SimpleMatch 'VS/PS signature mismatch') -or
+        (Get-Sha256 $customPack) -ne $customPackHash) {
+        throw 'The publisher did not diagnose the signature or preserve the previous pack.'
+    }
+}
+
 if ($SwitchTest) {
     $switchExe = (Resolve-Path -LiteralPath $SwitchTest).Path
-    Invoke-Viewer 'switch-model' 0 @($unicodeCube, $transforms, $invalidFbx, $instanceFbx) $switchExe
+    $switchArgs = @($unicodeCube, $transforms, $invalidFbx, $instanceFbx)
+    if ($ShaderPack) {
+        $switchArgs += $portablePack
+    }
+    Invoke-Viewer 'switch-model' 0 $switchArgs $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
 }
 
@@ -359,4 +451,5 @@ if ($solid -lt 100 -or $wire -lt 10 -or $wire -ge $solid -or $transformed -lt 10
     throw "Unexpected PNG foreground counts: solid=$solid wireframe=$wire transforms=$transformed."
 }
 Write-Output "FBX smoke passed. PNG samples: solid=$solid wireframe=$wire transforms=$transformed."
+Write-Output 'Shader smoke passed. Lit responds to the light and Unlit stays unchanged.'
 Write-Output "Artifacts: $($runDirectory.FullName)"

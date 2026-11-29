@@ -8,7 +8,7 @@
 #include "PlatformWin.h"
 #include "Scene/Camera.h"
 #include "Scene/Input.h"
-#include "Shader/Shader.h"
+#include "DX11/ShaderProgramDX11.h"
 #include "ImGuizmo.h"
 
 #include <shellapi.h>
@@ -42,122 +42,103 @@ constexpr RasterizerDesc WireRasterizer{true, CullMode::Back, FillMode::WireFram
 constexpr RasterizerDesc WireOverlayRasterizer{true, CullMode::Back, FillMode::WireFrame, -16, -1000};
 constexpr SamplerDesc BaseColorSampler{};
 
-constexpr char PreviewVS[] = R"(
-float4x4 ViewProjection;
+using ShaderScope = ShaderScopeDX11;
 
-struct VertexOutput
+std::filesystem::path AdjacentShaderPack()
 {
-    float4 position : SV_POSITION;
-    float3 normal : NORMAL;
-    float2 materialUv : TEXCOORD0;
-    float2 checkerUv : TEXCOORD1;
-    float4 color : COLOR0;
-};
-
-VertexOutput Main(float4 position : SV_POSITION, float3 normal : NORMAL,
-                  float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1, float4 color : COLOR0)
-{
-    VertexOutput output;
-    output.position = mul(position, ViewProjection);
-    output.normal = normal;
-    output.materialUv = materialUv;
-    output.checkerUv = checkerUv;
-    output.color = color;
-    return output;
-}
-)";
-
-constexpr char DirectionVS[] = R"(
-float4x4 ViewProjection;
-
-struct VertexOutput
-{
-    float4 position : SV_POSITION;
-    float4 color : COLOR0;
-};
-
-VertexOutput Main(float4 position : SV_POSITION, float4 color : COLOR0)
-{
-    VertexOutput output;
-    output.position = mul(position, ViewProjection);
-    // Keep lines attached to the visible surface without disabling occlusion.
-    output.position.z -= 0.00001 * output.position.w;
-    output.color = color;
-    return output;
-}
-)";
-
-constexpr char VertexColorPS[] = R"(
-float4 Main(float4 position : SV_POSITION, float3 normal : NORMAL,
-            float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1, float4 color : COLOR0) : SV_TARGET
-{
-    return float4(color.rgb, 1.0);
-}
-)";
-
-constexpr char DirectionPS[] = R"(
-float4 Main(float4 position : SV_POSITION, float4 color : COLOR0) : SV_TARGET
-{
-    return float4(color.rgb, 1.0);
-}
-)";
-
-constexpr char PreviewPS[] = R"(
-float4 Main(float4 position : SV_POSITION, float3 normal : NORMAL) : SV_TARGET
-{
-    float3 n = normal * rsqrt(max(dot(normal, normal), 1e-12));
-    float light = saturate(dot(n, normalize(float3(0.5, -0.7, 1.0))));
-    float gray = 0.32 + 0.48 * light;
-    return float4(gray, gray, gray, 1.0);
-}
-)";
-
-constexpr char WireOverlayPS[] = R"(
-float4 Main() : SV_TARGET
-{
-    return float4(0.34, 0.91, 1.0, 1.0);
-}
-)";
-
-constexpr char MaterialPS[] = R"(
-float4 BaseColor;
-float DisplayPattern;
-Texture2D BaseTexture : register(t0);
-SamplerState BaseSampler : register(s0);
-
-float4 Main(float4 position : SV_POSITION, float3 normal : NORMAL,
-            float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1) : SV_TARGET
-{
-    float3 n = normal * rsqrt(max(dot(normal, normal), 1e-12));
-    float light = saturate(dot(n, normalize(float3(0.5, -0.7, 1.0))));
-    float3 color = BaseColor.rgb;
-    if (DisplayPattern == 1.0)
-        color *= BaseTexture.Sample(BaseSampler, float2(materialUv.x, 1.0 - materialUv.y)).rgb;
-    else if (DisplayPattern == 2.0)
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;)
     {
-        float2 cell = checkerUv * 8.0;
-        float parity = frac(0.5 * (floor(cell.x) + floor(cell.y))) * 2.0;
-        float blend = saturate(max(fwidth(cell.x), fwidth(cell.y)));
-        color = lerp(0.055, 0.8, lerp(parity, 0.5, blend));
+        const auto size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (!size)
+            return {};
+        if (size < path.size())
+        {
+            path.resize(size);
+            return std::filesystem::path(path).parent_path() / L"fbxviewer.shaderpack";
+        }
+        path.resize(path.size() * 2);
     }
-    float3 litColor = saturate(color * (0.32 + 0.68 * light));
-    float3 srgb = lerp(litColor * 12.92, 1.055 * pow(litColor, 1.0 / 2.4) - 0.055,
-        step(0.0031308, litColor));
-    return float4(srgb, 1.0);
 }
-)";
 
-class PreviewVertexShader : public BaseShader
+struct PreviewProgram
 {
-public:
-    ShaderParameterMatrix viewProjection{"ViewProjection", this};
-};
+    ShaderProgramDX11 program;
+    ShaderProgramDX11::Parameters view;
+    ShaderProgramDX11::Parameters material;
+    ShaderProgramDX11::Parameters object;
+    Vector4f defaultColor{0.32f, 0.32f, 0.32f, 1.0f};
+    ShaderProgramDX11::Parameter projection, direction, intensity, lightColor, baseColor, pattern, texture;
 
-class PreviewMaterialShader : public BaseShader
-{
-public:
-    ShaderParameterFloat4 baseColor{"BaseColor", this};
-    ShaderParameterFloat pattern{"DisplayPattern", this};
+    bool Create(const std::shared_ptr<const ShaderAssetDX11>& asset, const char* pass,
+        const CVertexFactory& factory, std::string& error)
+    {
+        if (asset->pass != pass)
+        {
+            error = asset->id + ": expected " + pass + " pass";
+            return false;
+        }
+        if (!program.Create(asset, error))
+            return false;
+        if (!program.Prepare(factory))
+        {
+            error = asset->id + ": incompatible DX11 vertex input layout";
+            return false;
+        }
+        view = program.MakeParameters(ShaderScope::View);
+        material = program.MakeParameters(ShaderScope::Material);
+        object = program.MakeParameters(ShaderScope::Draw);
+        projection = program.Find(ShaderScope::View, "ViewProjection");
+        direction = program.Find(ShaderScope::View, "LightDirection");
+        intensity = program.Find(ShaderScope::View, "LightIntensity");
+        lightColor = program.Find(ShaderScope::View, "LightColor");
+        baseColor = program.Find(ShaderScope::Material, "BaseColor");
+        pattern = program.Find(ShaderScope::Material, "DisplayPattern");
+        texture = program.FindResource(ShaderValueType::Texture2D, "BaseTexture");
+        if (const auto sampler = program.FindResource(ShaderValueType::Sampler, "BaseSampler"))
+            material.SetSampler(sampler, &BaseColorSampler);
+
+        const auto color = asset->materialDefaults.find("BaseColor");
+        if (color != asset->materialDefaults.end() && color->second.size() == 4)
+            defaultColor.Set(color->second.data());
+        const PreviewShaders defaults;
+        if (!Assign(view, projection, Matrix4f::IDENTITY) ||
+            !Assign(view, direction, Vector3f(defaults.lightDirection.data())) ||
+            !Assign(view, intensity, defaults.lightIntensity) ||
+            !Assign(view, lightColor, Vector3f(defaults.lightColor.data())) ||
+            !Assign(object, program.Find(ShaderScope::Draw, "World"), Matrix4f::IDENTITY) ||
+            !Assign(object, program.Find(ShaderScope::Draw, "NormalTransform"), Matrix4f::IDENTITY) ||
+            !Assign(material, baseColor, defaultColor) ||
+            !Assign(material, pattern, 0.0f))
+        {
+            error = asset->id + ": incompatible parameter type for FBXViewer";
+            return false;
+        }
+        return true;
+    }
+
+    void SetView(const Matrix4f& matrix, const PreviewShaders& settings)
+    {
+        view.Set(projection, matrix);
+        view.Set(direction, Vector3f(settings.lightDirection.data()));
+        view.Set(intensity, settings.lightIntensity);
+        view.Set(lightColor, Vector3f(settings.lightColor.data()));
+    }
+
+    void SetSurface(const Vector4f& color, float displayPattern, Texture* image)
+    {
+        material.Set(baseColor, color);
+        material.Set(pattern, displayPattern);
+        material.SetTexture(texture, image);
+    }
+
+private:
+    template<class T>
+    static bool Assign(ShaderProgramDX11::Parameters& params, const ShaderProgramDX11::Parameter& parameter,
+        const T& value)
+    {
+        return !parameter || params.Set(parameter, value);
+    }
 };
 
 HRESULT PickFbxFile(HWND window, std::filesystem::path& path)
@@ -317,53 +298,52 @@ void DrawNode(const PreviewModel& model, std::size_t index, std::optional<std::u
 class PreviewApp : public Application, public MouseEventListener, public KeyEventListener
 {
 public:
-    PreviewApp(std::filesystem::path input, bool interactive, PreviewStyle style, std::optional<Scene> initialScene)
+    PreviewApp(std::filesystem::path input, bool interactive, PreviewStyle style, PreviewShaders shaders,
+        std::optional<Scene> initialScene)
         : Application("FBXViewer"), pendingPath_(std::move(input)), initialScene_(std::move(initialScene)),
-          interactive_(interactive), style_(style)
+          interactive_(interactive), style_(style), settings_(std::move(shaders))
     {
     }
 
+    bool ShaderDrawFailed() const { return shaderDrawFailed_; }
+
     bool OnInitApp() override
     {
-        if (!vertexShader_.InitFromShaderCode(BaseShader::VERTEX_SHADER, "FBXViewer.vs", PreviewVS))
-            return false;
-        vertexShaderHandle_.reset(vertexShader_.mDeviceHandle);
-        if (!vertexShader_.viewProjection.IsBind())
+        const auto adjacent = AdjacentShaderPack();
+        const auto pack = !settings_.pack.empty() ? settings_.pack :
+            (settings_.sourceRoot.empty() && std::filesystem::exists(adjacent) ? adjacent : std::filesystem::path{});
+        const auto root = settings_.sourceRoot.empty() ? std::filesystem::path(GA_FBX_SHADER_ROOT) : settings_.sourceRoot;
+        const auto shadersReady = pack.empty() ? assets_.OpenSources(root, error_) : assets_.OpenPack(pack, error_);
+        if (!shadersReady)
         {
-            std::cerr << "error: vertex shader did not bind ViewProjection\n";
+            std::cerr << "error: " << error_ << '\n';
             return false;
         }
-        pixelShader_.reset(GRenderDevice->CreateGPUShaderObject(
-            {BaseShader::PIXEL_SHADER, "FBXViewer.ps", PreviewPS}, nullptr));
+        auto& mesh = session_.VertexFactory();
+        solid_ = LoadProgram("preview-solid", "Forward", mesh);
+        if (!solid_ || !GRenderDevice->SetRasterizerState(WireRasterizer) ||
+            !GRenderDevice->SetRasterizerState(SolidRasterizer))
+            return false;
+
         if (interactive_ || style_.surface == SurfaceMode::VertexColor)
         {
-            vertexColorShader_.reset(GRenderDevice->CreateGPUShaderObject(
-                {BaseShader::PIXEL_SHADER, "FBXViewer.vertex-color.ps", VertexColorPS}, nullptr));
-            if (!vertexColorShader_)
+            vertexColor_ = LoadProgram("preview-vertex-color", "Forward", mesh);
+            if (!vertexColor_)
                 return false;
         }
         if (interactive_ || style_.wireframe == WireframeMode::Overlay)
         {
-            wireOverlayShader_.reset(GRenderDevice->CreateGPUShaderObject(
-                {BaseShader::PIXEL_SHADER, "FBXViewer.wire-overlay.ps", WireOverlayPS}, nullptr));
-            if (!wireOverlayShader_ || !GRenderDevice->SetRasterizerState(WireOverlayRasterizer))
+            wireOverlay_ = LoadProgram("preview-wire-overlay", "Overlay", mesh);
+            if (!wireOverlay_ || !GRenderDevice->SetRasterizerState(WireOverlayRasterizer))
                 return false;
         }
-        if (!materialShader_.InitFromShaderCode(BaseShader::PIXEL_SHADER, "FBXViewer.material.ps", MaterialPS))
-            return false;
-        materialShaderHandle_.reset(materialShader_.mDeviceHandle);
-        if (!materialShader_.baseColor.IsBind() || !materialShader_.pattern.IsBind())
+        if (interactive_ || style_.surface == SurfaceMode::Material || style_.surface == SurfaceMode::Checker)
         {
-            std::cerr << "error: material shader did not bind its parameters\n";
-            return false;
+            currentMaterial_ = LoadProgram(settings_.materialShader.empty() ? "preview-lit" : settings_.materialShader,
+                "Forward", mesh);
+            if (!currentMaterial_)
+                return false;
         }
-        baseTextureBinding_ = GRenderDevice->CreateShaderTextureBinding(materialShader_.mDeviceHandle, {"BaseTexture"});
-        baseSamplerBinding_ = GRenderDevice->CreateShaderSamplerBinding(materialShader_.mDeviceHandle, "BaseSampler");
-        if (!pixelShader_ || baseTextureBinding_ < 0 || baseSamplerBinding_ < 0 ||
-            !GRenderDevice->SetRasterizerState(WireRasterizer) || !GRenderDevice->SetRasterizerState(SolidRasterizer) ||
-            !GRenderDevice->SetSampler(baseSamplerBinding_, &BaseColorSampler))
-            return false;
-        GRenderDevice->SetSampler(baseSamplerBinding_, nullptr);
 
         if (initialScene_)
         {
@@ -382,16 +362,12 @@ public:
         if (!EnableDx11Gui(CPlatform::MainScreen))
             return false;
         LoadInspectorFont();
-        if (!directionShader_.InitFromShaderCode(BaseShader::VERTEX_SHADER, "FBXViewer.directions.vs", DirectionVS))
-            return false;
-        directionShaderHandle_.reset(directionShader_.mDeviceHandle);
-        directionPixelShader_.reset(GRenderDevice->CreateGPUShaderObject(
-            {BaseShader::PIXEL_SHADER, "FBXViewer.directions.ps", DirectionPS}, nullptr));
-        if (!directionShader_.viewProjection.IsBind() || !directionPixelShader_)
-            return false;
         directionFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_POSITION, 0});
         directionFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT4, Aurora::Vertex::USAGE_COLOR, 0});
         directionFactory_.mStride = sizeof(DirectionVertex);
+        directions_ = LoadProgram("preview-directions", "Overlay", directionFactory_);
+        if (!directions_)
+            return false;
         DragAcceptFiles(window_, TRUE);
         GEventDisPatcher->AddMouseEventListener(this);
         GEventDisPatcher->AddKeyEventListener(this);
@@ -517,11 +493,7 @@ public:
             fov, aspect, (std::max)(0.005f, distance - 1.2f), distance + 1.2f);
         auto view = camera_.GetViewMatrix();
         const auto viewProjection = view * projection;
-        vertexShader_.viewProjection = viewProjection;
-        vertexShader_.CommitShaderParameter();
-
-        vertexShader_.BindShader();
-        DrawModel(*model);
+        DrawModel(*model, viewProjection);
         if (interactive_)
         {
             DrawDirections(*model, viewProjection);
@@ -575,19 +547,7 @@ public:
         GEventDisPatcher->RemoveKeyEventListener(this);
         ClearDirections();
         session_.Clear();
-        directionShaderHandle_.reset();
-        directionShader_.mDeviceHandle = nullptr;
-        directionShader_.mGPUBuffer = nullptr;
-        directionPixelShader_.reset();
-        vertexColorShader_.reset();
-        wireOverlayShader_.reset();
-        pixelShader_.reset();
-        materialShaderHandle_.reset();
-        materialShader_.mDeviceHandle = nullptr;
-        materialShader_.mGPUBuffer = nullptr;
-        vertexShaderHandle_.reset();
-        vertexShader_.mDeviceHandle = nullptr;
-        vertexShader_.mGPUBuffer = nullptr;
+        programs_.clear();
     }
 
 private:
@@ -598,50 +558,76 @@ private:
         style_.wireframe = mode;
     }
 
-    void DrawTriangles(const PreviewModel& model, std::size_t first, std::size_t count)
+    PreviewProgram* LoadProgram(const std::string& id, const char* pass, const CVertexFactory& factory)
     {
-        GRenderDevice->ExecuteOperator(RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
+        const auto cached = programs_.find(id);
+        if (cached != programs_.end())
+            return cached->second.get();
+        auto asset = assets_.Load(id, error_);
+        auto program = std::make_unique<PreviewProgram>();
+        if (!asset || !program->Create(asset, pass, factory, error_))
+        {
+            std::cerr << "error: " << error_ << '\n';
+            return nullptr;
+        }
+        auto* result = program.get();
+        programs_.emplace(id, std::move(program));
+        return result;
+    }
+
+    void DrawWith(PreviewProgram& shader, const RenderOperator& op)
+    {
+        if (!shader.program.Draw(op, shader.view, shader.material, shader.object) && !shaderDrawFailed_)
+        {
+            shaderDrawFailed_ = true;
+            error_ = "Could not submit a DX11 Shader draw.";
+            std::cerr << "error: " << error_ << '\n';
+        }
+    }
+
+    void DrawTriangles(PreviewProgram& shader, const PreviewModel& model, std::size_t first, std::size_t count)
+    {
+        DrawWith(shader, RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
             0, static_cast<uint>(first), static_cast<int32>(count), &session_.VertexFactory()));
     }
 
-    void DrawModel(const PreviewModel& model)
+    void DrawModel(const PreviewModel& model, const Matrix4f& viewProjection)
     {
         if (style_.wireframe == WireframeMode::Only)
         {
             GRenderDevice->SetRasterizerState(WireRasterizer);
-            GRenderDevice->BindPixelShader(pixelShader_.get());
-            DrawTriangles(model, 0, model.scene.indices.size());
+            solid_->SetView(viewProjection, settings_);
+            DrawTriangles(*solid_, model, 0, model.scene.indices.size());
             return;
         }
 
         GRenderDevice->SetRasterizerState(SolidRasterizer);
-        DrawSurface(model);
+        DrawSurface(model, viewProjection);
         if (style_.wireframe == WireframeMode::Overlay)
         {
             GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
-            GRenderDevice->BindPixelShader(wireOverlayShader_.get());
-            DrawTriangles(model, 0, model.scene.indices.size());
+            wireOverlay_->SetView(viewProjection, settings_);
+            DrawTriangles(*wireOverlay_, model, 0, model.scene.indices.size());
         }
     }
 
-    void DrawSurface(const PreviewModel& model)
+    void DrawSurface(const PreviewModel& model, const Matrix4f& viewProjection)
     {
         if (style_.surface == SurfaceMode::Solid || style_.surface == SurfaceMode::VertexColor)
         {
-            GRenderDevice->BindPixelShader(style_.surface == SurfaceMode::VertexColor ? vertexColorShader_.get() : pixelShader_.get());
-            DrawTriangles(model, 0, model.scene.indices.size());
+            auto& shader = *(style_.surface == SurfaceMode::VertexColor ? vertexColor_ : solid_);
+            shader.SetView(viewProjection, settings_);
+            DrawTriangles(shader, model, 0, model.scene.indices.size());
             return;
         }
 
-        materialShader_.BindShader();
-        const bool materialMode = style_.surface == SurfaceMode::Material;
-        if (materialMode)
-            GRenderDevice->SetSampler(baseSamplerBinding_, &BaseColorSampler);
+        auto& shader = *currentMaterial_;
+        shader.SetView(viewProjection, settings_);
         for (const auto& range : model.scene.ranges)
         {
             Texture* texture = nullptr;
             float pattern = 0.0f;
-            std::array<float, 3> color{0.32f, 0.32f, 0.32f};
+            auto color = shader.defaultColor;
             if (style_.surface == SurfaceMode::Checker)
             {
                 const auto* set = model.CheckerUv(range.node);
@@ -650,24 +636,15 @@ private:
             }
             else if (const auto* material = model.MaterialFor(range))
             {
-                color = material->color;
+                std::copy(material->color.begin(), material->color.end(), color.Ptr());
                 if (range.materialUv && material->texture.image)
                 {
                     texture = model.textures[*material->texture.image].get();
                     pattern = 1.0f;
                 }
             }
-            if (materialMode)
-                GRenderDevice->BindTexture(baseTextureBinding_, texture);
-            materialShader_.baseColor = Vector4f(color[0], color[1], color[2], 1.0f);
-            materialShader_.pattern = pattern;
-            materialShader_.CommitShaderParameter();
-            DrawTriangles(model, range.firstIndex, range.indexCount);
-        }
-        if (materialMode)
-        {
-            GRenderDevice->BindTexture(baseTextureBinding_, nullptr);
-            GRenderDevice->SetSampler(baseSamplerBinding_, nullptr);
+            shader.SetSurface(color, pattern, texture);
+            DrawTriangles(shader, model, range.firstIndex, range.indexCount);
         }
     }
 
@@ -748,7 +725,7 @@ private:
         }
         std::memset(indices + vertices.size() * sizeof(std::uint32_t), 0,
                     (indexTriples * 3 - vertices.size()) * sizeof(std::uint32_t));
-        directionGeometry_.reset(GRenderDevice->CreateGeometryBuffer(&geometry, &directionFactory_));
+        directionGeometry_.reset(CreateShaderGeometryDX11(&geometry, &directionFactory_));
         if (directionGeometry_)
             directionCount_ = static_cast<int32>(vertices.size());
         else
@@ -786,11 +763,8 @@ private:
             return;
 
         GRenderDevice->SetRasterizerState(SolidRasterizer);
-        directionShader_.viewProjection = viewProjection;
-        directionShader_.CommitShaderParameter();
-        directionShader_.BindShader();
-        GRenderDevice->BindPixelShader(directionPixelShader_.get());
-        GRenderDevice->ExecuteOperator(RenderOperator(directionGeometry_.get(), RenderOperator::PT_LINELIST,
+        directions_->SetView(viewProjection, settings_);
+        DrawWith(*directions_, RenderOperator(directionGeometry_.get(), RenderOperator::PT_LINELIST,
             0, 0, directionCount_, &directionFactory_));
     }
 
@@ -823,6 +797,27 @@ private:
             {
                 style_.surface = static_cast<SurfaceMode>(surface);
                 checkerError_.clear();
+            }
+            if (!uvView_)
+            {
+                if (style_.surface == SurfaceMode::Material && settings_.materialShader.empty())
+                {
+                    bool unlit = unlit_;
+                    if (ImGui::Checkbox("Unlit", &unlit))
+                    {
+                        if (auto* shader = LoadProgram(unlit ? "preview-unlit" : "preview-lit", "Forward", session_.VertexFactory()))
+                        {
+                            currentMaterial_ = shader;
+                            unlit_ = unlit;
+                        }
+                    }
+                }
+                if (ImGui::CollapsingHeader("Directional light"))
+                {
+                    ImGui::DragFloat3("Direction", settings_.lightDirection.data(), 0.02f, -1.0f, 1.0f);
+                    ImGui::ColorEdit3("Light color", settings_.lightColor.data());
+                    ImGui::DragFloat("Intensity", &settings_.lightIntensity, 0.02f, 0.0f, 8.0f);
+                }
             }
             const char* wireframes[] = {"Off", "Overlay", "Only"};
             int wireframe = static_cast<int>(style_.wireframe);
@@ -1141,22 +1136,20 @@ private:
     POINT previousMouse_{};
     PreviewSession session_;
     Camera camera_;
-    PreviewVertexShader vertexShader_;
-    std::unique_ptr<GPUShaderObject> vertexShaderHandle_;
-    std::unique_ptr<GPUShaderObject> pixelShader_;
-    std::unique_ptr<GPUShaderObject> vertexColorShader_;
-    std::unique_ptr<GPUShaderObject> wireOverlayShader_;
-    PreviewVertexShader directionShader_;
-    std::unique_ptr<GPUShaderObject> directionShaderHandle_;
-    std::unique_ptr<GPUShaderObject> directionPixelShader_;
+    ShaderAssetsDX11 assets_;
+    std::unordered_map<std::string, std::unique_ptr<PreviewProgram>> programs_;
+    PreviewProgram* solid_ = nullptr;
+    PreviewProgram* vertexColor_ = nullptr;
+    PreviewProgram* wireOverlay_ = nullptr;
+    PreviewProgram* currentMaterial_ = nullptr;
+    PreviewProgram* directions_ = nullptr;
+    PreviewShaders settings_;
+    bool shaderDrawFailed_ = false;
+    bool unlit_ = false;
     CVertexFactory directionFactory_;
     std::unique_ptr<CGPUGeometryBuffer> directionGeometry_;
     std::optional<std::tuple<std::size_t, std::optional<std::size_t>>> directionSelection_;
     int32 directionCount_ = 0;
-    PreviewMaterialShader materialShader_;
-    std::unique_ptr<GPUShaderObject> materialShaderHandle_;
-    Handle baseTextureBinding_ = -1;
-    Handle baseSamplerBinding_ = -1;
 };
 
 HRESULT SavePng(Dx11Frame& image, const std::filesystem::path& output)
@@ -1208,9 +1201,9 @@ HRESULT SavePng(Dx11Frame& image, const std::filesystem::path& output)
 
 } // namespace
 
-int RunPreview(const std::filesystem::path& input, std::optional<Scene> scene)
+int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene)
 {
-    PreviewApp app(input, true, {}, std::move(scene));
+    PreviewApp app(input, true, {}, std::move(shaders), std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
     options.handleMessage = [&](HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -1223,9 +1216,10 @@ int RunPreview(const std::filesystem::path& input, std::optional<Scene> scene)
     return 4;
 }
 
-int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style, const std::filesystem::path& output)
+int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
+    PreviewShaders shaders, const std::filesystem::path& output)
 {
-    PreviewApp app(input, false, style, std::move(scene));
+    PreviewApp app(input, false, style, std::move(shaders), std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
     constexpr int renderFailure = 4;
@@ -1235,6 +1229,8 @@ int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle 
     options.height = 720;
     options.captureFrame = [&]()
     {
+        if (app.ShaderDrawFailed())
+            return false;
         Dx11Frame frame;
         if (!ReadDx11Frame(frame))
         {

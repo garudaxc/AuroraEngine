@@ -2,22 +2,13 @@
 
 #include "Core/stdheader.h"
 #include "Render/Renderer.h"
+#include "Shader/ShaderValue.h"
 
 namespace Aurora
 {
 
 class BaseShader;
 class Texture;
-
-enum class ShaderValueType : uint8
-{
-    Float,
-    Float2,
-    Float3,
-    Float4,
-    Matrix4x4,
-    Texture2D,
-};
 
 struct ShaderValue
 {

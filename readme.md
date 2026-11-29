@@ -51,7 +51,29 @@ $model = '.\tests\assets\fbx\material-uv.fbx'
 `--render` 使用同一绘制路径，由 DX11 读回 1280×720 PNG 后退出。省略 `--mode` 时使用灰模，棋盘模式按各网格的第一套 UV 绘制。两个命令都支持带空格和中文的路径。
 
 命令返回 `0` 表示成功，`2` 表示参数错误，`3` 表示导入失败，`4` 表示 DX11 初始化或绘制失败，`5` 表示输出失败。DX11 运行日志写入启动目录的 `GaEngine.log`。
-验证脚本会从只放置 EXE 的子目录启动程序，检查模型统计、节点层级、贴图优先级和回退、命名 UV 集、切线缺失以及包括材质叠加线框在内的渲染模式。传入 `-SwitchTest` 时还会验证模型切换、打开失败后的状态保留，以及同一进程中重建 DX11 设备前后的纹理、采样和光栅化输出。结果保存在 `tools/out/fbx`。
+验证脚本从独立工作目录启动程序，检查模型数据、贴图回退和各预览模式。传入 `-SwitchTest` 还会验证模型切换以及 DX11 设备重建。结果保存在 `tools/out/fbx`。
+
+### DX11 Shader 开发与发布
+
+开发时从 `dev/data/shader/dx11` 读取 `.shader` 清单和 HLSL，按需编译。修改资产后重启 `FBXViewer` 即可读取改动。EXE 旁有 `fbxviewer.shaderpack` 时默认读取发布包。用 `--shader-root` 可显式选择源码。
+
+```powershell
+$shaderRoot = '.\dev\data\shader\dx11'
+& $viewer --render $model --output .\build\unlit.png --shader-root $shaderRoot --shader preview-unlit
+& $viewer --render $model --output .\build\lit.png --shader-root $shaderRoot --shader preview-lit --light-direction '0.5,-0.7,1'
+```
+
+新增 Forward Shader 可参考 `preview-unlit.shader`。给清单分配唯一的小写 ID，填写 VS、PS、入口和材质默认值。网格 VS 使用 `POSITION`、`NORMAL`、`TEXCOORD0/1` 和 `COLOR0`。共享顶点输出结构可以保持 VS 与 PS 的签名一致。引擎提供 `ViewParams` 中的相机和灯光，以及 `DrawParams` 中的变换。`MaterialParams` 中的值可在清单中声明默认值。材质预览提供 `BaseColor`、`DisplayPattern`、`BaseTexture` 和 `BaseSampler`。通过 `--shader <ID>` 选择资产。交互预览可以在 `Material` 模式勾选 `Unlit`，也可展开 `Directional light` 调节方向、颜色和强度。
+
+`FBXViewerPublish` 将 DXBC 和反射生成的绑定布局写进 `fbxviewer.shaderpack`。分发时把它放在 `FBXViewer.exe` 旁。可用 `--shader-pack <路径>` 显式指定发布包。
+
+```powershell
+cmake --build build/fbxviewer --config Release --target FBXViewerPublish FBXViewerSwitchTest --parallel
+$release = '.\build\fbxviewer\Release'
+.\tools\verify_fbx.ps1 -Viewer "$release\FBXViewer.exe" -ShaderPack "$release\fbxviewer.shaderpack" -ShaderPackTool "$release\ShaderPackDX11.exe" -SwitchTest "$release\FBXViewerSwitchTest.exe"
+```
+
+发布验证会比较源码与包的截图，检查方向光响应、Unlit 像素一致性、只新增资产的 Shader，以及发布失败时旧包仍可用。
 
 ## Android 构建
 

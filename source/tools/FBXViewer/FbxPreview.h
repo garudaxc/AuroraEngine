@@ -14,7 +14,18 @@ struct PreviewStyle
     WireframeMode wireframe = WireframeMode::Off;
 };
 
-int RunPreview(const std::filesystem::path& input, std::optional<Scene> scene = {});
-int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style, const std::filesystem::path& output);
+struct PreviewShaders
+{
+    std::filesystem::path sourceRoot;
+    std::filesystem::path pack;
+    std::string materialShader;
+    std::array<float, 3> lightDirection{0.5f, -0.7f, 1.0f};
+    std::array<float, 3> lightColor{1.0f, 1.0f, 1.0f};
+    float lightIntensity = 1.0f;
+};
+
+int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene = {});
+int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
+    PreviewShaders shaders, const std::filesystem::path& output);
 
 } // namespace FbxViewer

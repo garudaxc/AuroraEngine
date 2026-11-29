@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include "DX11/FrameReadbackDX11.h"
+#include "DX11/ShaderProgramDX11.h"
 #include "Render/Renderer.h"
 #include "Shader/Shader.h"
 #include "Core/Log.h"
@@ -358,13 +359,17 @@ namespace Aurora
 		Handle CreateShaderSamplerBinding(GPUShaderObject* shaderHandle, const char* name) override;
 		bool SetSampler(Handle binding, const SamplerDesc* desc) override;
 
-		ID3D11InputLayout* GetOrCreateVertexLayout(const vector<VertexLayoutItem>& layoutItems);
+		ID3D11InputLayout* GetOrCreateVertexLayout(const vector<VertexLayoutItem>& layoutItems,
+			const vector<uint8_t>* bytecode = nullptr);
+		void ExecuteOperator(const RenderOperator& op, ID3D11InputLayout* layout);
 
 
 		Handle CreateVertexBufferHandle(const void* data, int32 size);
 		Handle CreateIndexBufferHandle(const void* data, int32 size);
 
 		CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory) override;
+		CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* geometry, CVertexFactory* vertexFactory,
+			bool deferInputLayout);
 		
 		GPUShaderParameterBuffer* CreateShaderParameterBuffer(CShaderParameterBuffer* InBuffer) override;
 
@@ -803,6 +808,28 @@ namespace Aurora
 	
 
 
+	static std::unique_ptr<GPUShaderObjectDX11> CreateStageFromBytecode(
+		bool vertex, const std::string& name, const void* bytes, size_t size)
+	{
+		auto obj = std::make_unique<GPUShaderObjectDX11>();
+		obj->Name = name;
+		const HRESULT result = vertex
+			? D3D11Device->CreateVertexShader(bytes, size, nullptr, &obj->VertexShader)
+			: D3D11Device->CreatePixelShader(bytes, size, nullptr, &obj->PixelShader);
+		if (FAILED(result))
+		{
+			GLog->Error("DX11 shader creation failed for '%s': 0x%08lX", name.c_str(), result);
+			return {};
+		}
+		return obj;
+	}
+
+	std::unique_ptr<GPUShaderObject> CreateShaderStageDX11(
+		bool vertex, const std::string& name, const std::vector<uint8_t>& bytecode)
+	{
+		return CreateStageFromBytecode(vertex, name, bytecode.data(), bytecode.size());
+	}
+
 	GPUShaderObject* RendererDx11::CreateGPUShaderObject(const ShaderCode& code, BaseShader* InShader)
 	{
 		vector<D3D_SHADER_MACRO> macros;
@@ -868,23 +895,10 @@ namespace Aurora
 			return nullptr;
 		}
 
-		auto obj = std::make_unique<GPUShaderObjectDX11>();
-		obj->Name = code.name;
-		if (code.type == BaseShader::VERTEX_SHADER)
-		{
-			hr = D3D11Device->CreateVertexShader(bytecode->GetBufferPointer(),
-				bytecode->GetBufferSize(), nullptr, &obj->VertexShader);
-		}
-		else
-		{
-			hr = D3D11Device->CreatePixelShader(bytecode->GetBufferPointer(),
-				bytecode->GetBufferSize(), nullptr, &obj->PixelShader);
-		}
-		if (FAILED(hr))
-		{
-			GLog->Error("DX11 shader creation failed for '%s': 0x%08lX", code.name.c_str(), hr);
+		auto obj = CreateStageFromBytecode(code.type == BaseShader::VERTEX_SHADER, code.name,
+			bytecode->GetBufferPointer(), bytecode->GetBufferSize());
+		if (!obj)
 			return nullptr;
-		}
 
 		hr = D3DReflect(bytecode->GetBufferPointer(), bytecode->GetBufferSize(),
 			IID_ID3D11ShaderReflection, reinterpret_cast<void**>(&obj->Reflector));
@@ -958,6 +972,13 @@ namespace Aurora
 	Handle RendererDx11::CreateShaderSamplerBinding(GPUShaderObject* shaderHandle, const char* name)
 	{
 		return FindShaderBinding(shaderHandle, name, D3D_SIT_SAMPLER, RESOURCE_FLAG_SAMPLER);
+	}
+
+	int ShaderResourceBindingDX11(bool vertex, ShaderResourceKindDX11 kind, uint32_t slot)
+	{
+		return static_cast<Handle>(slot) |
+			(kind == ShaderResourceKindDX11::Texture ? RESOURCE_FLAG_TEXTURE : RESOURCE_FLAG_SAMPLER) |
+			(vertex ? SHADER_FLAG_VERTEX : SHADER_FLAG_PIXEL);
 	}
 
 	bool RendererDx11::SetSampler(Handle binding, const SamplerDesc* desc)
@@ -1452,10 +1473,24 @@ namespace Aurora
 	
 	CGPUGeometryBuffer* RendererDx11::CreateGeometryBuffer(const CGeometry* geometry, CVertexFactory* vertexFactory)
 	{
+		return CreateGeometryBuffer(geometry, vertexFactory, false);
+	}
+
+	CGPUGeometryBuffer* CreateShaderGeometryDX11(const CGeometry* geometry, CVertexFactory* vertexFactory)
+	{
+		return static_cast<RendererDx11*>(GRenderDevice)->CreateGeometryBuffer(geometry, vertexFactory, true);
+	}
+
+	CGPUGeometryBuffer* RendererDx11::CreateGeometryBuffer(const CGeometry* geometry, CVertexFactory* vertexFactory,
+		bool deferInputLayout)
+	{
 		auto buffer = std::make_unique<CGPUGeometryBufferDX11>();
-		buffer->mLayout = GetOrCreateVertexLayout(vertexFactory->mVertexLayouts);
-		if (!buffer->mLayout)
-			return nullptr;
+		if (!deferInputLayout)
+		{
+			buffer->mLayout = GetOrCreateVertexLayout(vertexFactory->mVertexLayouts);
+			if (!buffer->mLayout)
+				return nullptr;
+		}
 
 		vector<int8> vertices;
 		geometry->PrepareVertexData(vertices, vertexFactory->mVertexLayouts);
@@ -1946,15 +1981,18 @@ namespace Aurora
 	{
 		vector<VertexLayoutItem> items;
 		ComPtr<ID3D11InputLayout> layout;
+		vector<uint8_t> signature;
 	};
 
 	static vector<VertexLayoutInfo> VertexLayouts_;
 
-	ID3D11InputLayout* RendererDx11::GetOrCreateVertexLayout(const vector<VertexLayoutItem>& items)
+	ID3D11InputLayout* RendererDx11::GetOrCreateVertexLayout(const vector<VertexLayoutItem>& items,
+		const vector<uint8_t>* bytecode)
 	{
 		for (const auto& cached : VertexLayouts_)
 		{
-			if (std::equal(cached.items.begin(), cached.items.end(), items.begin(), items.end(),
+			if ((bytecode ? cached.signature == *bytecode : cached.signature.empty()) &&
+				std::equal(cached.items.begin(), cached.items.end(), items.begin(), items.end(),
 				[](const VertexLayoutItem& a, const VertexLayoutItem& b)
 				{
 					return a.type == b.type && a.usage == b.usage && a.usageIndex == b.usageIndex;
@@ -1966,7 +2004,8 @@ namespace Aurora
 		for (const auto& item : items)
 		{
 			D3D11_INPUT_ELEMENT_DESC desc{};
-			desc.SemanticName = MapDX11SemanticName(static_cast<Vertex::ElemUsage>(item.usage));
+			desc.SemanticName = bytecode && item.usage == Vertex::USAGE_POSITION
+				? "POSITION" : MapDX11SemanticName(static_cast<Vertex::ElemUsage>(item.usage));
 			desc.SemanticIndex = item.usageIndex;
 			desc.Format = MapDX11VertexElemType(static_cast<Vertex::ElemType>(item.type));
 			desc.AlignedByteOffset = D3D11_APPEND_ALIGNED_ELEMENT;
@@ -1974,24 +2013,45 @@ namespace Aurora
 			elements.push_back(desc);
 		}
 
-		auto signature = CreateSignatureWithVertexLayout(items);
-		if (!signature)
+		auto signature = bytecode ? ComPtr<ID3DBlob>{} : CreateSignatureWithVertexLayout(items);
+		if (!bytecode && !signature)
 			return nullptr;
 
 		ComPtr<ID3D11InputLayout> layout;
 		const HRESULT hr = D3D11Device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()),
-			signature->GetBufferPointer(), signature->GetBufferSize(), layout.GetAddressOf());
+			bytecode ? bytecode->data() : signature->GetBufferPointer(),
+			bytecode ? bytecode->size() : signature->GetBufferSize(), layout.GetAddressOf());
 		if (FAILED(hr))
 		{
 			GLog->Error("DX11 CreateInputLayout failed: 0x%08lX", hr);
 			return nullptr;
 		}
 
-		VertexLayouts_.push_back({items, std::move(layout)});
+		VertexLayouts_.push_back({items, std::move(layout), bytecode ? *bytecode : vector<uint8_t>{}});
 		return VertexLayouts_.back().layout.Get();
 	}
 
 	void RendererDx11::ExecuteOperator(const RenderOperator& op)
+	{
+		ExecuteOperator(op, AsDX11Type(op.GeometryBuffer)->mLayout.Get());
+	}
+
+	bool ExecuteShaderDrawDX11(const RenderOperator& op, const std::vector<uint8_t>& bytecode)
+	{
+		auto* renderer = static_cast<RendererDx11*>(GRenderDevice);
+		auto* layout = renderer->GetOrCreateVertexLayout(op.mVertexFactory->mVertexLayouts, &bytecode);
+		if (!layout)
+			return false;
+		renderer->ExecuteOperator(op, layout);
+		return true;
+	}
+
+	bool PrepareShaderLayoutDX11(const CVertexFactory& factory, const std::vector<uint8_t>& bytecode)
+	{
+		return static_cast<RendererDx11*>(GRenderDevice)->GetOrCreateVertexLayout(factory.mVertexLayouts, &bytecode) != nullptr;
+	}
+
+	void RendererDx11::ExecuteOperator(const RenderOperator& op, ID3D11InputLayout* layout)
 	{
 		const auto* buffer = AsDX11Type(op.GeometryBuffer);
 		ID3D11Buffer* vertex = GeometryBufferInfos_[buffer->mVertexBufferHandle].d3dBuffer;
@@ -2000,7 +2060,7 @@ namespace Aurora
 
 		ImmediateContext->IASetPrimitiveTopology(D3D11Mapping::PrimitiveTopology(op.PrimType));
 		ImmediateContext->IASetVertexBuffers(0, 1, &vertex, &stride, &offset);
-		ImmediateContext->IASetInputLayout(buffer->mLayout.Get());
+		ImmediateContext->IASetInputLayout(layout);
 		if (buffer->mIndexBufferHandle >= 0)
 		{
 			ID3D11Buffer* index = GeometryBufferInfos_[buffer->mIndexBufferHandle].d3dBuffer;

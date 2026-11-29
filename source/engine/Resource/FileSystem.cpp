@@ -3,6 +3,13 @@
 #include "zip/unzip.h"
 #include "Core/Log.h"
 #include "System/dirent.h"
+#include <limits>
+#include <stdexcept>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 
 namespace Aurora
@@ -66,13 +73,10 @@ namespace Aurora
 
 	bool FileLocal::Read(void* data, int size)
 	{
-		if (mPtr == nullptr){
+		if (mPtr == nullptr || size < 0){
 			return false;
 		}
-
-		int ReadSize = fread(data, 1, size, mPtr);
-		
-		return true;
+		return size == 0 || fread(data, 1, static_cast<size_t>(size), mPtr) == static_cast<size_t>(size);
 	}
 
 	void FileLocal::Seek(size_t pos)
@@ -202,6 +206,71 @@ namespace Aurora
 	{
 		int Position = (int)InBasePath.find_last_not_of("\\/");
 		return  InBasePath.substr(0, Position + 1) + '/' + SubPath;		
+	}
+
+	FilePtr FileSystem::OpenLocalFile(const std::filesystem::path& path)
+	{
+	#if defined(_WIN32)
+		auto* stream = _wfopen(path.c_str(), L"rb");
+	#else
+		auto* stream = fopen(path.c_str(), "rb");
+	#endif
+		return stream ? FilePtr(new FileLocal(stream, path.u8string(), true)) : FilePtr{};
+	}
+
+	std::vector<uint8_t> FileSystem::ReadLocalBytes(const std::filesystem::path& path, size_t limit)
+	{
+		auto file = OpenLocalFile(path);
+		if (!file)
+			throw std::runtime_error("cannot open " + path.u8string());
+		const auto size = file->Size();
+		if (size > limit || size > static_cast<size_t>((std::numeric_limits<int>::max)()))
+			throw std::runtime_error("file exceeds read limit: " + path.u8string());
+		std::vector<uint8_t> bytes(size);
+		if (!file->Read(bytes.data(), static_cast<int>(size)))
+			throw std::runtime_error("short read: " + path.u8string());
+		return bytes;
+	}
+
+	FileReplacement::FileReplacement(const std::filesystem::path& destination)
+		: destination_(std::filesystem::absolute(destination))
+	{
+		const auto directory = destination_.parent_path();
+		std::filesystem::create_directories(directory);
+	#if defined(_WIN32)
+		wchar_t file[MAX_PATH]{};
+		if (!GetTempFileNameW(directory.c_str(), L"ga", 0, file))
+			throw std::runtime_error("cannot create temporary file for " + destination_.u8string());
+		temporary_ = file;
+	#else
+		auto pattern = (directory / ".ga-XXXXXX").string();
+		const auto fd = mkstemp(pattern.data());
+		if (fd < 0)
+			throw std::runtime_error("cannot create temporary file for " + destination_.u8string());
+		close(fd);
+		temporary_ = pattern;
+	#endif
+	}
+
+	FileReplacement::~FileReplacement()
+	{
+		if (!temporary_.empty())
+		{
+			std::error_code error;
+			std::filesystem::remove(temporary_, error);
+		}
+	}
+
+	void FileReplacement::Commit()
+	{
+	#if defined(_WIN32)
+		if (!MoveFileExW(temporary_.c_str(), destination_.c_str(), MOVEFILE_REPLACE_EXISTING))
+			throw std::runtime_error("cannot replace " + destination_.u8string() +
+				" (Win32 error " + std::to_string(GetLastError()) + ")");
+	#else
+		std::filesystem::rename(temporary_, destination_);
+	#endif
+		temporary_.clear();
 	}
 
 	char* StringBuffer::Ptr()

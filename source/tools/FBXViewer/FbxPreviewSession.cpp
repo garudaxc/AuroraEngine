@@ -1,4 +1,5 @@
 #include "FbxPreviewSession.h"
+#include "DX11/ShaderProgramDX11.h"
 
 #include "ufbx.h"
 
@@ -85,7 +86,7 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
     auto* indexData = geometry.AddStream(GeometryVertex::USAGE_INDEX, GeometryVertex::TYPE_UINT);
     std::memcpy(indexData, indices.data(), indices.size() * sizeof(indices[0]));
 
-    std::unique_ptr<Aurora::CGPUGeometryBuffer> result(Aurora::GRenderDevice->CreateGeometryBuffer(&geometry, &factory));
+    std::unique_ptr<Aurora::CGPUGeometryBuffer> result(Aurora::CreateShaderGeometryDX11(&geometry, &factory));
     if (!result)
         error = "DX11 mesh upload failed";
     return result;

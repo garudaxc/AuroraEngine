@@ -1,5 +1,6 @@
 #pragma once
 #include "Core/stdheader.h"
+#include <filesystem>
 
 namespace Aurora
 {
@@ -69,6 +70,8 @@ namespace Aurora
 	{
 	public:
 		static String CombinePath(const String& InBasePath, const String& SubPath);
+		static FilePtr OpenLocalFile(const std::filesystem::path& path);
+		static std::vector<uint8_t> ReadLocalBytes(const std::filesystem::path& path, size_t limit);
 		
 		virtual void	SetRootPath(const string& path, bool addPak) = 0;
 		virtual bool	AddPakFile(const string& pathname) = 0;
@@ -77,6 +80,21 @@ namespace Aurora
 		virtual bool	FileExist(const string& pathname) = 0;
 	};
 
+	class FileReplacement
+	{
+	public:
+		explicit FileReplacement(const std::filesystem::path& destination);
+		~FileReplacement();
+		FileReplacement(const FileReplacement&) = delete;
+		FileReplacement& operator=(const FileReplacement&) = delete;
+
+		const std::filesystem::path& TemporaryPath() const { return temporary_; }
+		void Commit();
+
+	private:
+		std::filesystem::path destination_;
+		std::filesystem::path temporary_;
+	};
 
 	extern FileSystem* GFileSys;
 
