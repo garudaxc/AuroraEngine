@@ -41,6 +41,8 @@ constexpr RasterizerDesc WireRasterizer{true, CullMode::Back, FillMode::WireFram
 // The DX11 renderer stores the slope bias in thousandths.
 constexpr RasterizerDesc WireOverlayRasterizer{true, CullMode::Back, FillMode::WireFrame, -16, -1000};
 constexpr SamplerDesc BaseColorSampler{};
+constexpr const char* MaterialPresetNames[] = {"Unlit", "Lit", "PBR"};
+constexpr const char* MaterialPresetShaders[] = {"preview-unlit", "preview-lit", "forward-pbr"};
 
 using ShaderScope = ShaderScopeDX11;
 
@@ -68,7 +70,11 @@ struct PreviewProgram
     ShaderProgramDX11::Parameters material;
     ShaderProgramDX11::Parameters object;
     Vector4f defaultColor{0.32f, 0.32f, 0.32f, 1.0f};
+    float defaultMetallic = 0.0f;
+    float defaultRoughness = 0.5f;
     ShaderProgramDX11::Parameter projection, direction, intensity, lightColor, baseColor, pattern, texture;
+    ShaderProgramDX11::Parameter cameraPosition, metallic, roughness, pbrMaps, pbrChannels;
+    ShaderProgramDX11::Parameter normalMap, metallicMap, roughnessMap;
 
     bool Create(const std::shared_ptr<const ShaderAssetDX11>& asset, const char* pass,
         const CVertexFactory& factory, std::string& error)
@@ -92,24 +98,41 @@ struct PreviewProgram
         direction = program.Find(ShaderScope::View, "LightDirection");
         intensity = program.Find(ShaderScope::View, "LightIntensity");
         lightColor = program.Find(ShaderScope::View, "LightColor");
+        cameraPosition = program.Find(ShaderScope::View, "CameraPosition");
         baseColor = program.Find(ShaderScope::Material, "BaseColor");
         pattern = program.Find(ShaderScope::Material, "DisplayPattern");
         texture = program.FindResource(ShaderValueType::Texture2D, "BaseTexture");
+        metallic = program.Find(ShaderScope::Material, "Metallic");
+        roughness = program.Find(ShaderScope::Material, "Roughness");
+        pbrMaps = program.Find(ShaderScope::Material, "PbrMaps");
+        pbrChannels = program.Find(ShaderScope::Material, "PbrChannels");
+        normalMap = program.FindResource(ShaderValueType::Texture2D, "NormalMap");
+        metallicMap = program.FindResource(ShaderValueType::Texture2D, "MetallicMap");
+        roughnessMap = program.FindResource(ShaderValueType::Texture2D, "RoughnessMap");
         if (const auto sampler = program.FindResource(ShaderValueType::Sampler, "BaseSampler"))
             material.SetSampler(sampler, &BaseColorSampler);
 
         const auto color = asset->materialDefaults.find("BaseColor");
         if (color != asset->materialDefaults.end() && color->second.size() == 4)
             defaultColor.Set(color->second.data());
+        const auto loadFactor = [&](const char* name, float fallback) {
+            const auto value = asset->materialDefaults.find(name);
+            return value != asset->materialDefaults.end() && value->second.size() == 1 ? value->second[0] : fallback;
+        };
+        defaultMetallic = loadFactor("Metallic", defaultMetallic);
+        defaultRoughness = loadFactor("Roughness", defaultRoughness);
         const PreviewShaders defaults;
         if (!Assign(view, projection, Matrix4f::IDENTITY) ||
             !Assign(view, direction, Vector3f(defaults.lightDirection.data())) ||
             !Assign(view, intensity, defaults.lightIntensity) ||
             !Assign(view, lightColor, Vector3f(defaults.lightColor.data())) ||
+            !Assign(view, cameraPosition, Vector3f::ZERO) ||
             !Assign(object, program.Find(ShaderScope::Draw, "World"), Matrix4f::IDENTITY) ||
             !Assign(object, program.Find(ShaderScope::Draw, "NormalTransform"), Matrix4f::IDENTITY) ||
             !Assign(material, baseColor, defaultColor) ||
-            !Assign(material, pattern, 0.0f))
+            !Assign(material, pattern, 0.0f) || !Assign(material, metallic, defaultMetallic) ||
+            !Assign(material, roughness, defaultRoughness) || !Assign(material, pbrMaps, Vector4f::ZERO) ||
+            !Assign(material, pbrChannels, Vector3f::ZERO))
         {
             error = asset->id + ": incompatible parameter type for FBXViewer";
             return false;
@@ -117,12 +140,34 @@ struct PreviewProgram
         return true;
     }
 
-    void SetView(const Matrix4f& matrix, const PreviewShaders& settings)
+    void SetView(const Matrix4f& matrix, const PreviewShaders& settings, const Vector3f& eye = Vector3f::ZERO)
     {
         view.Set(projection, matrix);
         view.Set(direction, Vector3f(settings.lightDirection.data()));
         view.Set(intensity, settings.lightIntensity);
         view.Set(lightColor, Vector3f(settings.lightColor.data()));
+        view.Set(cameraPosition, eye);
+    }
+
+    void SetPbrMaps(const PreviewModel& model, const DrawRange& range, const Material* source, Texture* baseImage)
+    {
+        if (!pbrMaps)
+            return;
+        auto* normalImage = source ? model.DataTexture(source->normalMap, range.normalUv) : nullptr;
+        auto* metallicImage = source ? model.DataTexture(source->metallic.texture, range.metallicUv) : nullptr;
+        auto* roughnessImage = source ? model.DataTexture(source->roughness.texture, range.roughnessUv) : nullptr;
+        material.SetTexture(normalMap, normalImage);
+        material.SetTexture(metallicMap, metallicImage);
+        material.SetTexture(roughnessMap, roughnessImage);
+        material.Set(pbrMaps, Vector4f(baseImage ? 1.0f : 0.0f, normalImage ? 1.0f : 0.0f,
+            metallicImage ? 1.0f : 0.0f, roughnessImage ? 1.0f : 0.0f));
+        material.Set(pbrChannels, source ? Vector3f(static_cast<float>(source->metallic.texture.channel),
+            static_cast<float>(source->roughness.texture.channel), source->roughness.invertTexture ? 1.0f : 0.0f)
+            : Vector3f::ZERO);
+        material.Set(metallic, source ? source->metallic.factor.value_or(metallicImage ? 1.0f : defaultMetallic)
+            : defaultMetallic);
+        material.Set(roughness, source ? source->roughness.factor.value_or(roughnessImage ? 1.0f : defaultRoughness)
+            : defaultRoughness);
     }
 
     void SetSurface(const Vector4f& color, float displayPattern, Texture* image)
@@ -339,9 +384,15 @@ public:
         }
         if (interactive_ || style_.surface == SurfaceMode::Material || style_.surface == SurfaceMode::Checker)
         {
-            currentMaterial_ = LoadProgram(settings_.materialShader.empty() ? "preview-lit" : settings_.materialShader,
+            currentMaterial_ = LoadProgram(settings_.materialShader.empty() ? MaterialPresetShaders[materialPreset_] : settings_.materialShader,
                 "Forward", mesh);
             if (!currentMaterial_)
+                return false;
+        }
+        if (interactive_ || style_.surface == SurfaceMode::Checker)
+        {
+            checkerMaterial_ = LoadProgram("preview-lit", "Forward", mesh);
+            if (!checkerMaterial_)
                 return false;
         }
 
@@ -395,7 +446,7 @@ public:
             } drop{reinterpret_cast<HDROP>(wParam)};
             if (DragQueryFileW(drop.handle, 0xffffffff, nullptr, 0) != 1)
             {
-                error_ = "Drop one FBX file at a time.";
+                error_ = "Drop one file at a time.";
                 return true;
             }
             const auto length = DragQueryFileW(drop.handle, 0, nullptr, 0);
@@ -407,7 +458,26 @@ public:
                 return true;
             }
             file.resize(copied);
-            pendingPath_ = std::move(file);
+            std::filesystem::path path(std::move(file));
+            const auto extension = LowerExtension(path);
+            if (extension == ".fbx")
+            {
+                pendingPath_ = std::move(path);
+                return true;
+            }
+            POINT point{};
+            const bool inClient = DragQueryPoint(drop.handle, &point) != FALSE;
+            const auto target = std::find_if(textureTargets_.begin(), textureTargets_.end(), [&](const auto& item)
+            {
+                return inClient && point.x >= item.min.x && point.x < item.max.x &&
+                    point.y >= item.min.y && point.y < item.max.y;
+            });
+            if (target != textureTargets_.end())
+                pendingTexture_ = TextureDrop{target->node, target->slot, target->map, std::move(path)};
+            else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga")
+                error_ = "Drop the texture onto a target under Material slots.";
+            else
+                pendingPath_ = std::move(path);
             return true;
         }
         case WM_LBUTTONDOWN:
@@ -435,6 +505,7 @@ public:
 
         if (!pendingPath_.empty())
         {
+            pendingTexture_.reset();
             const auto path = std::exchange(pendingPath_, {});
             if (!session_.OpenModel(path, error_))
                 error_ = path.filename().u8string() + ": " + error_;
@@ -448,8 +519,19 @@ public:
                 uvChoices_.clear();
                 fitUv_ = true;
                 checkerError_.clear();
+                textureError_.clear();
                 ClearDirections();
             }
+        }
+        if (pendingTexture_)
+        {
+            const auto drop = std::exchange(pendingTexture_, std::nullopt);
+            textureErrorNode_ = drop->node;
+            textureErrorSlot_ = drop->slot;
+            if (session_.SetMaterialTexture(drop->node, drop->slot, drop->map, drop->path, textureError_))
+                error_.clear();
+            else
+                textureError_ = drop->path.filename().u8string() + ": " + textureError_;
         }
     }
 
@@ -493,7 +575,7 @@ public:
             fov, aspect, (std::max)(0.005f, distance - 1.2f), distance + 1.2f);
         auto view = camera_.GetViewMatrix();
         const auto viewProjection = view * projection;
-        DrawModel(*model, viewProjection);
+        DrawModel(*model, viewProjection, eye);
         if (interactive_)
         {
             DrawDirections(*model, viewProjection);
@@ -551,6 +633,23 @@ public:
     }
 
 private:
+    struct TextureDrop
+    {
+        std::size_t node;
+        std::size_t slot;
+        MaterialMap map;
+        std::filesystem::path path;
+    };
+
+    struct TextureTarget
+    {
+        std::size_t node;
+        std::size_t slot;
+        MaterialMap map;
+        ImVec2 min;
+        ImVec2 max;
+    };
+
     void SetWireframe(WireframeMode mode)
     {
         if (mode != WireframeMode::Only)
@@ -591,7 +690,7 @@ private:
             0, static_cast<uint>(first), static_cast<int32>(count), &session_.VertexFactory()));
     }
 
-    void DrawModel(const PreviewModel& model, const Matrix4f& viewProjection)
+    void DrawModel(const PreviewModel& model, const Matrix4f& viewProjection, const Vector3f& eye)
     {
         if (style_.wireframe == WireframeMode::Only)
         {
@@ -602,7 +701,7 @@ private:
         }
 
         GRenderDevice->SetRasterizerState(SolidRasterizer);
-        DrawSurface(model, viewProjection);
+        DrawSurface(model, viewProjection, eye);
         if (style_.wireframe == WireframeMode::Overlay)
         {
             GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
@@ -611,7 +710,7 @@ private:
         }
     }
 
-    void DrawSurface(const PreviewModel& model, const Matrix4f& viewProjection)
+    void DrawSurface(const PreviewModel& model, const Matrix4f& viewProjection, const Vector3f& eye)
     {
         if (style_.surface == SurfaceMode::Solid || style_.surface == SurfaceMode::VertexColor)
         {
@@ -621,29 +720,32 @@ private:
             return;
         }
 
-        auto& shader = *currentMaterial_;
-        shader.SetView(viewProjection, settings_);
+        const bool checker = style_.surface == SurfaceMode::Checker;
+        auto& shader = *(checker && (interactive_ || currentMaterial_->pbrMaps) ? checkerMaterial_ : currentMaterial_);
+        shader.SetView(viewProjection, settings_, eye);
         for (const auto& range : model.scene.ranges)
         {
             Texture* texture = nullptr;
             float pattern = 0.0f;
             auto color = shader.defaultColor;
-            if (style_.surface == SurfaceMode::Checker)
+            const auto* material = checker ? nullptr : model.MaterialFor(range);
+            if (checker)
             {
                 const auto* set = model.CheckerUv(range.node);
                 if (set && set->validCount == set->corners.size())
                     pattern = 2.0f;
             }
-            else if (const auto* material = model.MaterialFor(range))
+            else if (material)
             {
                 std::copy(material->color.begin(), material->color.end(), color.Ptr());
                 if (range.materialUv && material->texture.image)
                 {
                     texture = model.textures[*material->texture.image].get();
-                    pattern = 1.0f;
+                    pattern = texture ? 1.0f : 0.0f;
                 }
             }
             shader.SetSurface(color, pattern, texture);
+            shader.SetPbrMaps(model, range, material, texture);
             DrawTriangles(shader, model, range.firstIndex, range.indexCount);
         }
     }
@@ -777,6 +879,7 @@ private:
 
     void DrawInspector(int width, uint height)
     {
+        textureTargets_.clear();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(static_cast<float>(width), static_cast<float>(height)));
         constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -802,13 +905,13 @@ private:
             {
                 if (style_.surface == SurfaceMode::Material && settings_.materialShader.empty())
                 {
-                    bool unlit = unlit_;
-                    if (ImGui::Checkbox("Unlit", &unlit))
+                    int preset = materialPreset_;
+                    if (ImGui::Combo("Material preset", &preset, MaterialPresetNames, IM_ARRAYSIZE(MaterialPresetNames)))
                     {
-                        if (auto* shader = LoadProgram(unlit ? "preview-unlit" : "preview-lit", "Forward", session_.VertexFactory()))
+                        if (auto* shader = LoadProgram(MaterialPresetShaders[preset], "Forward", session_.VertexFactory()))
                         {
                             currentMaterial_ = shader;
-                            unlit_ = unlit;
+                            materialPreset_ = preset;
                         }
                     }
                 }
@@ -951,6 +1054,32 @@ private:
         }
     }
 
+    void DrawTextureTarget(std::size_t node, std::size_t slot, MaterialMap map, const char* label,
+                           const TextureReference& texture)
+    {
+        ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()));
+        if (ImGui::IsItemVisible())
+        {
+            auto* draw = ImGui::GetWindowDrawList();
+            const auto min = ImGui::GetItemRectMin();
+            const auto max = ImGui::GetItemRectMax();
+            const auto clipMin = draw->GetClipRectMin();
+            const auto clipMax = draw->GetClipRectMax();
+            textureTargets_.push_back({node, slot, map,
+                {(std::max)(min.x, clipMin.x), (std::max)(min.y, clipMin.y)},
+                {(std::min)(max.x, clipMax.x), (std::min)(max.y, clipMax.y)}});
+            const auto& style = ImGui::GetStyle();
+            draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), style.FrameRounding);
+            draw->AddRect(min, max, ImGui::GetColorU32(ImGuiCol_Border), style.FrameRounding);
+            draw->AddText(ImVec2(min.x + style.FramePadding.x, min.y + style.FramePadding.y),
+                ImGui::GetColorU32(ImGuiCol_Text), label);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("PNG, JPEG or TGA");
+        }
+        if (map != MaterialMap::BaseColor && !texture.original.empty())
+            ImGui::TextWrapped("%s (%s)", texture.original.c_str(), texture.status);
+    }
+
     void DrawNodeMaterials(const PreviewModel& model, std::size_t index)
     {
         const auto& node = model.scene.nodes[index];
@@ -958,6 +1087,7 @@ private:
             return;
         ImGui::Separator();
         ImGui::Text("Material slots (%zu)", node.materialSlots.size());
+        ImGui::PushID(static_cast<int>(node.id));
         for (std::size_t slot = 0; slot < node.materialSlots.size(); ++slot)
         {
             if (!node.materialSlots[slot])
@@ -968,6 +1098,18 @@ private:
             {
                 ImGui::Text("Base color %.3f  %.3f  %.3f", material.color[0], material.color[1], material.color[2]);
                 const auto& texture = material.texture;
+                DrawTextureTarget(index, slot, MaterialMap::BaseColor, "Drop base-color map", texture);
+                DrawTextureTarget(index, slot, MaterialMap::Normal, "Drop normal map", material.normalMap);
+                DrawTextureTarget(index, slot, MaterialMap::Metallic, "Drop metallic map", material.metallic.texture);
+                DrawTextureTarget(index, slot, MaterialMap::Roughness, "Drop roughness map", material.roughness.texture);
+                if (!currentMaterial_->pbrMaps)
+                    ImGui::TextWrapped("Normal, metallic and roughness maps use PBR.");
+                if (!textureError_.empty() && textureErrorNode_ == index && textureErrorSlot_ == slot)
+                {
+                    ImGui::PushTextWrapPos();
+                    ImGui::TextColored(ImVec4(1.0f, 0.51f, 0.42f, 1.0f), "%s", textureError_.c_str());
+                    ImGui::PopTextWrapPos();
+                }
                 if (std::string_view(texture.status) == "none")
                     ImGui::TextUnformatted("No base-color texture.");
                 else
@@ -1004,6 +1146,7 @@ private:
             }
             ImGui::PopID();
         }
+        ImGui::PopID();
     }
 
     void DrawUvView(int sidebar, uint width, uint height)
@@ -1132,6 +1275,11 @@ private:
     std::string error_;
     std::string checkerError_;
     std::string directionError_;
+    std::string textureError_;
+    std::size_t textureErrorNode_ = 0;
+    std::size_t textureErrorSlot_ = 0;
+    std::vector<TextureTarget> textureTargets_;
+    std::optional<TextureDrop> pendingTexture_;
     HWND window_ = nullptr;
     POINT previousMouse_{};
     PreviewSession session_;
@@ -1142,10 +1290,11 @@ private:
     PreviewProgram* vertexColor_ = nullptr;
     PreviewProgram* wireOverlay_ = nullptr;
     PreviewProgram* currentMaterial_ = nullptr;
+    PreviewProgram* checkerMaterial_ = nullptr;
     PreviewProgram* directions_ = nullptr;
     PreviewShaders settings_;
     bool shaderDrawFailed_ = false;
-    bool unlit_ = false;
+    int materialPreset_ = 1;
     CVertexFactory directionFactory_;
     std::unique_ptr<CGPUGeometryBuffer> directionGeometry_;
     std::optional<std::tuple<std::size_t, std::optional<std::size_t>>> directionSelection_;

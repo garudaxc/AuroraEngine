@@ -56,6 +56,14 @@ struct TextureReference
     std::filesystem::path resolved;
     std::optional<std::size_t> image;
     const char* status = "none";
+    unsigned channel = 0;
+};
+
+struct ScalarMap
+{
+    std::optional<float> factor;
+    TextureReference texture;
+    bool invertTexture = false;
 };
 
 struct Material
@@ -63,6 +71,9 @@ struct Material
     std::string name;
     std::array<float, 3> color;
     TextureReference texture;
+    TextureReference normalMap;
+    ScalarMap metallic;
+    ScalarMap roughness;
 };
 
 struct SceneNode
@@ -83,6 +94,12 @@ struct SceneNode
     std::vector<std::optional<std::size_t>> materialSlots;
 };
 
+struct TextureUv
+{
+    std::optional<std::size_t> index;
+    const char* issue = nullptr;
+};
+
 struct DrawRange
 {
     std::size_t node;
@@ -91,6 +108,7 @@ struct DrawRange
     std::optional<std::size_t> materialSlot;
     std::optional<std::size_t> materialUv;
     const char* uvIssue = nullptr;
+    TextureUv normalUv, metallicUv, roughnessUv;
 };
 
 struct Scene
@@ -113,6 +131,9 @@ struct Scene
 };
 
 std::array<double, 3> BoundsSize(const std::array<double, 3>& min, const std::array<double, 3>& max);
+std::string LowerExtension(const std::filesystem::path& path);
+const char* DecodeImage(const std::filesystem::path& path, TextureImage& image);
+void ResolveMaterialUv(const SceneNode& node, const Material& material, DrawRange& range);
 std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& error);
 
 } // namespace FbxViewer

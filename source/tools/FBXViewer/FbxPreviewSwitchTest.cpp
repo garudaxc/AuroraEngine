@@ -293,13 +293,115 @@ bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::p
     return true;
 }
 
+bool CheckPbrTextures(const std::filesystem::path& modelPath, const std::filesystem::path& cube)
+{
+    using namespace Aurora;
+    FbxViewer::PreviewSession session;
+    std::string error;
+    if (!session.OpenModel(modelPath, error))
+    {
+        std::cerr << "error: PBR resource test could not open the model: " << error << '\n';
+        return false;
+    }
+    const auto& model = *session.Model();
+    const auto& range = model.scene.ranges.front();
+    const auto* material = model.MaterialFor(range);
+    const auto image = material ? material->texture.image : std::nullopt;
+    const auto* color = image ? model.textures[*image].get() : nullptr;
+    const auto* linear = material ? model.DataTexture(material->metallic.texture, range.metallicUv) : nullptr;
+    if (!color || !linear || color == linear || image != material->metallic.texture.image ||
+        color->GetDesc().nFormat != Surface::FMT_R8G8B8A8_SRGB || linear->GetDesc().nFormat != Surface::FMT_R8G8B8A8 ||
+        !model.DataTexture(material->normalMap, range.normalUv) || !model.DataTexture(material->roughness.texture, range.roughnessUv))
+    {
+        std::cerr << "error: PBR color and data textures did not use separate GPU formats\n";
+        return false;
+    }
+    if (!session.OpenModel(cube, error) || !session.Model()->textures.empty() || !session.Model()->dataTextures.empty())
+    {
+        std::cerr << "error: PBR textures survived a model switch: " << error << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesystem::path& cube,
+                      const std::filesystem::path& tga, const std::filesystem::path& truncated)
+{
+    using namespace FbxViewer;
+    using Aurora::Surface;
+    PreviewSession session;
+    std::string error;
+    if (!session.OpenModel(modelPath, error))
+        return false;
+    const auto& model = *session.Model();
+    const auto original = model.scene.nodes[0].materialSlots[0];
+    const auto& ranges = model.scene.ranges;
+    if (!original || model.scene.nodes[1].materialSlots[1] != original || !ranges[0].materialUv)
+        return false;
+
+    // Both instances share an FBX material. Only the target slot should change.
+    session.selectedNode = model.scene.nodes[0].id;
+    session.orbit.zoom = 2.0f;
+    const auto* initialGeometry = model.geometry.get();
+    const auto originalCount = model.textures.size();
+    if (!session.SetMaterialTexture(0, 0, MaterialMap::BaseColor, tga, error) ||
+        model.scene.nodes[0].materialSlots[0] == original || model.scene.nodes[1].materialSlots[1] != original ||
+        model.geometry.get() != initialGeometry || session.selectedNode != model.scene.nodes[0].id || session.orbit.zoom != 2.0f)
+        return false;
+    const auto* base = model.textures.back().get();
+    if (!base || base->GetDesc().nFormat != Surface::FMT_R8G8B8A8_SRGB || base->GetDesc().nWidth != 16 ||
+        base->GetDesc().nHeight != 16 || model.MaterialFor(ranges[0])->texture.resolved != tga)
+        return false;
+    for (const auto map : {MaterialMap::Normal, MaterialMap::Metallic, MaterialMap::Roughness})
+    {
+        const auto* previousGeometry = model.geometry.get();
+        if (!session.SetMaterialTexture(0, 0, map, tga, error) ||
+            model.geometry.get() == previousGeometry ||
+            !model.dataTextures.back() || model.dataTextures.back()->GetDesc().nFormat != Surface::FMT_R8G8B8A8)
+            return false;
+    }
+    const auto* edited = model.MaterialFor(ranges[0]);
+    if (model.textures.size() != originalCount + 4 ||
+        ranges[0].normalUv.index != 0 || ranges[0].metallicUv.index != 0 || ranges[0].roughnessUv.index != 0 ||
+        !model.DataTexture(edited->normalMap, ranges[0].normalUv) ||
+        !model.DataTexture(edited->metallic.texture, ranges[0].metallicUv) ||
+        !model.DataTexture(edited->roughness.texture, ranges[0].roughnessUv))
+        return false;
+
+    const auto* beforeFailure = model.geometry.get();
+    if (session.SetMaterialTexture(0, 0, MaterialMap::BaseColor, truncated, error) ||
+        error.find("decode_failed") == std::string::npos || model.geometry.get() != beforeFailure ||
+        model.textures[originalCount].get() != base ||
+        !session.SetMaterialTexture(0, 0, MaterialMap::BaseColor, tga, error) ||
+        model.textures.size() != originalCount + 4)
+        return false;
+
+    if (!session.OpenModel(cube, error) || !session.Model()->textures.empty() || !session.Model()->dataTextures.empty())
+        return false;
+    std::cout << "FBXViewerSwitchTest: TGA texture overrides, slot isolation and failed-drop rollback passed\n";
+    return true;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t* argv[])
 {
-    if (argc < 4 || argc > 6)
+    if (argc == 6 && std::wstring_view(argv[1]) == L"--texture-drop")
     {
-        std::cerr << "Usage: FBXViewerSwitchTest <cube.fbx> <transforms.fbx> <invalid.fbx> [textured.fbx [shader-pack]]\n";
+        TestApp app;
+        Aurora::WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            if (CheckTextureDrop(argv[2], argv[3], argv[4], argv[5]))
+                return true;
+            std::cerr << "error: material-slot texture drop test failed\n";
+            return false;
+        };
+        return Aurora::RunWindowsApplication("", options);
+    }
+    if (argc < 4 || argc > 7)
+    {
+        std::cerr << "Usage: FBXViewerSwitchTest <cube.fbx> <transforms.fbx> <invalid.fbx> [textured.fbx [shader-pack [pbr.fbx]]]\n";
         return 2;
     }
     if (!CheckLocalFile(argv[1]))
@@ -309,7 +411,7 @@ int wmain(int argc, wchar_t* argv[])
     }
 
     std::shared_ptr<const Aurora::ShaderAssetDX11> asset;
-    if (argc == 6)
+    if (argc >= 6)
     {
         Aurora::ShaderAssetsDX11 shaders;
         std::string error;
@@ -327,7 +429,8 @@ int wmain(int argc, wchar_t* argv[])
     {
         using namespace Aurora;
         if (!CheckSwitching(argv[1], argv[2], argv[3], argc >= 5 ? argv[4] : L"") ||
-            !CheckDeviceResources() || !CheckAssetMaterials(asset))
+            !CheckDeviceResources() || !CheckAssetMaterials(asset) ||
+            (argc == 7 && !CheckPbrTextures(argv[6], argv[1])))
             return false;
         GRenderDevice->Shutdown();
         if (!IRenderDevice::CreateDevice(RendererType::DirectX11, CPlatform::MainScreen))
@@ -335,11 +438,14 @@ int wmain(int argc, wchar_t* argv[])
             std::cerr << "error: DX11 device recreation failed\n";
             return false;
         }
-        if (!CheckDeviceResources() || !CheckAssetMaterials(asset))
+        if (!CheckDeviceResources() || !CheckAssetMaterials(asset) ||
+            (argc == 7 && !CheckPbrTextures(argv[6], argv[1])))
             return false;
         std::cout << "FBXViewerSwitchTest: texture and state readback passed before and after DX11 device recreation\n";
         if (asset)
             std::cout << "FBXViewerSwitchTest: asset material readback passed before and after DX11 device recreation\n";
+        if (argc == 7)
+            std::cout << "FBXViewerSwitchTest: shared-image color spaces and PBR resource switching passed\n";
         return true;
     };
     return Aurora::RunWindowsApplication("", options);

@@ -45,7 +45,9 @@ $model = '.\tests\assets\fbx\material-uv.fbx'
 
 选择网格节点后，可通过 `UV set` 切换命名 UV 集。棋盘按所选节点的 UV 集绘制，其他节点用各自的第一套。勾选 `UV Space` 查看所选节点的二维三角网格、U/V 轴和 0–1 方框，方框外的 UV 也会显示。拖动鼠标左键平移，滚轮缩放，`Fit UV` 或视口内的 `F` 重新取景。
 
-材质模式显示不透明基础色和外部 PNG、JPEG 贴图。先从 FBX 文件所在目录解析引用中的相对路径，找不到再从同一目录按文件名查找。原始绝对路径只用于提取文件名。找到的贴图无法读取或解码时，受影响的面使用材质基础色。贴图按其指定的 UV 集采样，未指定时用第一套。指定的 UV 集缺失、重名或角点数据无效时也回退到基础色。材质槽详情提供路径和回退原因。
+材质模式显示不透明基础色和外部 PNG、JPEG、TGA 贴图。先从 FBX 文件所在目录解析引用中的相对路径，找不到再从同一目录按文件名查找。原始绝对路径只用于提取文件名。找到的贴图无法读取或解码时，受影响的面使用材质基础色。贴图按其指定的 UV 集采样，未指定时用第一套。指定的 UV 集缺失、重名或角点数据无效时也回退到基础色。材质槽详情提供路径和回退原因。
+
+选中网格节点，在 `Material slots` 展开材质槽，把单张图片从资源管理器拖入对应的基础色、法线、金属度或粗糙度区域。TGA 支持未压缩和 RLE 压缩的 24/32 位真彩色与 8 位灰度图。拖放沿用槽位已有的 UV 集设置，未指定时使用第一套。图像加载后立即更新当前槽位的预览，重新打开模型时从 FBX 重新读取材质。法线、金属度和粗糙度贴图在 `PBR` 预设中生效。
 
 `--inspect` 无需创建窗口或 DX11 设备。它以右手 Z-up、米制坐标输出包围盒，并报告整模型和节点统计、命名 UV 集及其范围、顶点色与切线覆盖、每段三角面的材质槽和贴图诊断。`source_vertex_count` 是 FBX 控制点数。`vertex_count` 是按位置和法线去重后的预览顶点数。
 `--render` 使用同一绘制路径，由 DX11 读回 1280×720 PNG 后退出。省略 `--mode` 时使用灰模，棋盘模式按各网格的第一套 UV 绘制。两个命令都支持带空格和中文的路径。
@@ -61,9 +63,14 @@ $model = '.\tests\assets\fbx\material-uv.fbx'
 $shaderRoot = '.\dev\data\shader\dx11'
 & $viewer --render $model --output .\build\unlit.png --shader-root $shaderRoot --shader preview-unlit
 & $viewer --render $model --output .\build\lit.png --shader-root $shaderRoot --shader preview-lit --light-direction '0.5,-0.7,1'
+& $viewer --render $model --output .\build\pbr.png --shader-root $shaderRoot --shader forward-pbr
 ```
 
-新增 Forward Shader 可参考 `preview-unlit.shader`。给清单分配唯一的小写 ID，填写 VS、PS、入口和材质默认值。网格 VS 使用 `POSITION`、`NORMAL`、`TEXCOORD0/1` 和 `COLOR0`。共享顶点输出结构可以保持 VS 与 PS 的签名一致。引擎提供 `ViewParams` 中的相机和灯光，以及 `DrawParams` 中的变换。`MaterialParams` 中的值可在清单中声明默认值。材质预览提供 `BaseColor`、`DisplayPattern`、`BaseTexture` 和 `BaseSampler`。通过 `--shader <ID>` 选择资产。交互预览可以在 `Material` 模式勾选 `Unlit`，也可展开 `Directional light` 调节方向、颜色和强度。
+新增 Forward Shader 可参考 `preview-unlit.shader`。给清单分配唯一的小写 ID，填写 VS、PS、入口和材质默认值。共享顶点输出结构可以保持 VS 与 PS 的签名一致。引擎提供 `ViewParams` 中的相机和灯光，以及 `DrawParams` 中的变换。`MaterialParams` 中的值可在清单中声明默认值。通过 `--shader <ID>` 选择资产。交互预览在 `Material preset` 中为整个模型切换 `Unlit`、`Lit` 和 `PBR`，默认为 `Lit`。展开 `Directional light` 可调节光照方向、颜色和强度。
+
+`PBR` 采用方向光和简单环境底光。Viewer 从每个 FBX 材质槽读取基础色、RGB 法线贴图、金属度和粗糙度及其外部 PNG、JPEG、TGA 贴图。各贴图分别使用自己的 UV。基础色贴图以 sRGB 采样，其余贴图使用线性值。独立的金属度和粗糙度灰度图取 R 通道。FBX 的 glTF 材质将两项连到同一张图时，分别读取 B 和 G。贴图缺失时使用材质的标量或 Shader 默认值。
+
+法线贴图的绿色轴对应所选 FBX UV 的 +V。Viewer 优先使用匹配的导入切线，缺少切线时调用引擎补算。无法建立有效切线空间的三角形使用几何法线。`--inspect` 输出 PBR 材质值、贴图状态和各绘制范围的 UV 解析结果。
 
 `FBXViewerPublish` 将 DXBC 和反射生成的绑定布局写进 `fbxviewer.shaderpack`。分发时把它放在 `FBXViewer.exe` 旁。可用 `--shader-pack <路径>` 显式指定发布包。
 
@@ -73,7 +80,7 @@ $release = '.\build\fbxviewer\Release'
 .\tools\verify_fbx.ps1 -Viewer "$release\FBXViewer.exe" -ShaderPack "$release\fbxviewer.shaderpack" -ShaderPackTool "$release\ShaderPackDX11.exe" -SwitchTest "$release\FBXViewerSwitchTest.exe"
 ```
 
-发布验证会比较源码与包的截图，检查方向光响应、Unlit 像素一致性、只新增资产的 Shader，以及发布失败时旧包仍可用。
+发布验证会比较源码与包的截图，并检查方向光响应、PBR 因子与贴图、镜像 UV、法线回退、只新增资产的 Shader，以及发布失败时旧包仍可用。
 
 ## Android 构建
 

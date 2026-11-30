@@ -1,0 +1,31 @@
+float3 NormalizeOrZero(float3 v)
+{
+    return v * rsqrt(max(dot(v, v), 1e-12));
+}
+
+float3 EvaluatePbr(float3 baseColor, float metallic, float roughness, float3 normal,
+    float3 view, float3 light, float3 radiance)
+{
+    const float pi = 3.14159265;
+    float3 f0 = lerp(0.04, baseColor, metallic);
+    float3 ambient = 0.16 * baseColor * (1.0 - metallic) + 0.025 * f0;
+    float nl = saturate(dot(normal, light));
+    float nv = saturate(dot(normal, view));
+    if (nl <= 0.0 || nv <= 0.0)
+        return ambient;
+
+    float3 halfVector = NormalizeOrZero(light + view);
+    float nh = saturate(dot(normal, halfVector));
+    float vh = saturate(dot(view, halfVector));
+    float alpha = max(0.045, roughness);
+    alpha *= alpha;
+    float alphaSq = alpha * alpha;
+    float d = 1.0 - nh * nh + nh * nh * alphaSq;
+    float distribution = alphaSq / (pi * d * d);
+    float geometryV = nl * sqrt(nv * nv * (1.0 - alphaSq) + alphaSq);
+    float geometryL = nv * sqrt(nl * nl * (1.0 - alphaSq) + alphaSq);
+    float visibility = 0.5 / max(geometryV + geometryL, 1e-6);
+    float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+    float3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * baseColor / pi;
+    return ambient + (diffuse + distribution * visibility * fresnel) * radiance * nl;
+}

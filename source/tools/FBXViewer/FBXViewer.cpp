@@ -163,6 +163,28 @@ json OptionalValue(const std::optional<T>& value) {
     return value ? json(*value) : json(nullptr);
 }
 
+json InspectTexture(const FbxViewer::TextureReference& texture) {
+    auto paths = json::array();
+    for (const auto& path : texture.attempted)
+        paths.push_back(path.u8string());
+    return {
+        {"original", texture.original},
+        {"uv_set", texture.uvSet},
+        {"attempted_paths", std::move(paths)},
+        {"resolved_path", texture.resolved.empty() ? json(nullptr) : json(texture.resolved.u8string())},
+        {"status", texture.status},
+        {"channel", texture.channel},
+    };
+}
+
+json InspectMapUv(const FbxViewer::TextureUv& uv, const FbxViewer::TextureReference* texture) {
+    return {
+        {"uv_set", OptionalValue(uv.index)},
+        {"uv_issue", uv.issue ? json(uv.issue) : json(nullptr)},
+        {"uses_texture", uv.index && texture && texture->image},
+    };
+}
+
 bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path& input,
                      const std::filesystem::path& output) {
     json nodes = json::array();
@@ -198,27 +220,24 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
     }
     json materials = json::array();
     for (const auto& material : scene.materials) {
-        const auto& texture = material.texture;
-        json paths = json::array();
-        for (const auto& path : texture.attempted)
-            paths.push_back(path.u8string());
         materials.push_back({
             {"name", material.name},
             {"base_color", material.color},
-            {"base_color_texture", {
-                {"original", texture.original},
-                {"uv_set", texture.uvSet},
-                {"attempted_paths", std::move(paths)},
-                {"resolved_path", texture.resolved.empty() ? json(nullptr) : json(texture.resolved.u8string())},
-                {"status", texture.status},
-            }},
+            {"base_color_texture", InspectTexture(material.texture)},
+            {"normal_map", InspectTexture(material.normalMap)},
+            {"metallic", OptionalValue(material.metallic.factor)},
+            {"metallic_map", InspectTexture(material.metallic.texture)},
+            {"roughness", OptionalValue(material.roughness.factor)},
+            {"roughness_map", InspectTexture(material.roughness.texture)},
+            {"roughness_map_is_glossiness", material.roughness.invertTexture},
         });
     }
     json ranges = json::array();
     for (const auto& range : scene.ranges) {
         const auto& node = scene.nodes[range.node];
         const auto material = range.materialSlot ? node.materialSlots[*range.materialSlot] : std::nullopt;
-        const bool usesTexture = range.materialUv && material && scene.materials[*material].texture.image;
+        const auto* data = material ? &scene.materials[*material] : nullptr;
+        const bool usesTexture = range.materialUv && data && data->texture.image;
         ranges.push_back({
             {"node_id", node.id},
             {"first_triangle", range.firstIndex / 3},
@@ -227,6 +246,9 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
             {"material_uv_set", OptionalValue(range.materialUv)},
             {"uv_issue", range.uvIssue ? json(range.uvIssue) : json(nullptr)},
             {"uses_base_color_texture", usesTexture},
+            {"normal_map", InspectMapUv(range.normalUv, data ? &data->normalMap : nullptr)},
+            {"metallic_map", InspectMapUv(range.metallicUv, data ? &data->metallic.texture : nullptr)},
+            {"roughness_map", InspectMapUv(range.roughnessUv, data ? &data->roughness.texture : nullptr)},
         });
     }
     const json document = {

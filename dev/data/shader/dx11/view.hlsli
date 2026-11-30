@@ -4,4 +4,5 @@ cbuffer ViewParams : register(b0)
     float3 LightDirection;
     float LightIntensity;
     float3 LightColor;
+    float3 CameraPosition;
 };

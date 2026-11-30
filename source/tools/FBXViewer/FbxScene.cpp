@@ -1,11 +1,14 @@
 #include "FbxScene.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "Resource/FileSystem.h"
 #include "ufbx.h"
 #include "stb/stb_image.h"
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -30,42 +33,107 @@ std::string String(ufbx_string value)
     return {value.data, value.length};
 }
 
+bool HasTgaPixels(const std::vector<unsigned char>& bytes, std::size_t pixelCount)
+{
+    const auto stride = bytes[16] / 8;
+    std::size_t offset = 18 + bytes[0];
+    if (offset > bytes.size())
+        return false;
+    if (bytes[2] < 8)
+        return pixelCount * stride <= bytes.size() - offset;
+
+    // The bundled decoder assumes a complete TGA pixel stream, including RLE packets.
+    while (pixelCount)
+    {
+        if (offset == bytes.size())
+            return false;
+        const auto packet = bytes[offset++];
+        const std::size_t count = (packet & 127) + 1;
+        const auto payload = (packet & 128 ? 1 : count) * stride;
+        if (count > pixelCount || payload > bytes.size() - offset)
+            return false;
+        offset += payload;
+        pixelCount -= count;
+    }
+    return true;
+}
+
+} // namespace
+
+std::string LowerExtension(const std::filesystem::path& path)
+{
+    auto extension = path.extension().u8string();
+    for (char& c : extension)
+    {
+        if (c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';
+    }
+    return extension;
+}
+
 const char* DecodeImage(const std::filesystem::path& path, TextureImage& image)
 {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto file = Aurora::FileSystem::OpenLocalFile(path);
     if (!file)
         return "unreadable";
-    const auto size = static_cast<std::streamoff>(file.tellg());
-    if (size < 0)
-        return "unreadable";
-    if (size > std::numeric_limits<int>::max())
+    const auto size = file->Size();
+    if (size > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
         return "too_large";
-
-    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
-    if (!file.seekg(0) || !file.read(reinterpret_cast<char*>(bytes.data()), size))
+    if (!size)
+        return "unsupported_format";
+    const auto byteCount = static_cast<int>(size);
+    std::vector<unsigned char> bytes(size);
+    if (!file->Read(bytes.data(), byteCount))
         return "unreadable";
 
     constexpr unsigned char png[] = {137, 'P', 'N', 'G', 13, 10, 26, 10};
     const bool isPng = bytes.size() >= sizeof(png) && std::equal(std::begin(png), std::end(png), bytes.begin());
     const bool isJpeg = bytes.size() >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8;
-    if (!isPng && !isJpeg)
+    // TGA has no required file signature.
+    const bool isTga = !isPng && !isJpeg && LowerExtension(path) == ".tga";
+    if (!isPng && !isJpeg && !isTga)
         return "unsupported_format";
+    if (isTga)
+    {
+        if (bytes.size() < 18)
+            return "decode_failed";
+        const auto type = bytes[2];
+        const auto depth = bytes[16];
+        const bool trueColor = (type == 2 || type == 10) && (depth == 24 || depth == 32);
+        const bool grayscale = (type == 3 || type == 11) && depth == 8;
+        if (bytes[1] != 0 || (!trueColor && !grayscale) || (bytes[17] & 0xc0))
+            return "unsupported_format";
+    }
 
     int channels = 0;
-    const auto byteCount = static_cast<int>(size);
     if (!stbi_info_from_memory(bytes.data(), byteCount, &image.width, &image.height, &channels))
         return "decode_failed";
     constexpr int maxTextureDimension = 16384;
     if (image.width > maxTextureDimension || image.height > maxTextureDimension)
         return "too_large";
+    if (isTga && !HasTgaPixels(bytes, std::size_t(image.width) * image.height))
+        return "decode_failed";
     const std::unique_ptr<unsigned char, decltype(&stbi_image_free)> pixels(
         stbi_load_from_memory(bytes.data(), byteCount, &image.width, &image.height, &channels, STBI_rgb_alpha),
         &stbi_image_free);
     if (!pixels)
         return "decode_failed";
     image.rgba.assign(pixels.get(), pixels.get() + std::size_t(image.width) * image.height * 4);
+    // stb handles the vertical origin. Normalize right-to-left TGA rows as well.
+    if (isTga && (bytes[17] & 0x10))
+    {
+        for (int y = 0; y < image.height; ++y)
+        {
+            auto* row = image.rgba.data() + std::size_t(y) * image.width * 4;
+            for (int x = 0; x < image.width / 2; ++x)
+                std::swap_ranges(row + x * 4, row + x * 4 + 4, row + (image.width - 1 - x) * 4);
+        }
+    }
     return "ready";
 }
+
+namespace
+{
 
 using ImageCache = std::map<std::filesystem::path, std::size_t>;
 
@@ -157,6 +225,17 @@ TextureReference LoadTexture(const ufbx_texture& texture, const std::filesystem:
     return result;
 }
 
+ScalarMap LoadScalarMap(const ufbx_material_map& map, const std::filesystem::path& directory,
+    Scene& scene, ImageCache& cache)
+{
+    ScalarMap result;
+    if (map.has_value && std::isfinite(map.value_real))
+        result.factor = static_cast<float>(std::clamp<double>(map.value_real, 0.0, 1.0));
+    if (map.texture && map.texture_enabled && !map.feature_disabled)
+        result.texture = LoadTexture(*map.texture, directory, scene, cache);
+    return result;
+}
+
 Material LoadMaterial(const ufbx_material& material, const std::filesystem::path& directory,
     Scene& scene, ImageCache& cache)
 {
@@ -176,6 +255,25 @@ Material LoadMaterial(const ufbx_material& material, const std::filesystem::path
     }
     if (texture)
         result.texture = LoadTexture(*texture, directory, scene, cache);
+    const auto& normal = material.pbr.normal_map;
+    const auto& legacyNormal = material.fbx.normal_map;
+    const auto* normalTexture = normal.texture_enabled && !normal.feature_disabled ? normal.texture : nullptr;
+    if (normalTexture == material.fbx.bump.texture && normalTexture != legacyNormal.texture)
+        normalTexture = nullptr;
+    if (!normalTexture && legacyNormal.texture_enabled)
+        normalTexture = legacyNormal.texture;
+    if (normalTexture)
+        result.normalMap = LoadTexture(*normalTexture, directory, scene, cache);
+    result.metallic = LoadScalarMap(material.pbr.metalness, directory, scene, cache);
+    result.roughness = LoadScalarMap(material.pbr.roughness, directory, scene, cache);
+    if (material.shader_type == UFBX_SHADER_GLTF_MATERIAL && result.metallic.texture.image &&
+        result.metallic.texture.image == result.roughness.texture.image)
+    {
+        // The glTF metallic-roughness image stores roughness in G and metalness in B.
+        result.metallic.texture.channel = 2;
+        result.roughness.texture.channel = 1;
+    }
+    result.roughness.invertTexture = material.features.roughness_as_glossiness.enabled;
     return result;
 }
 
@@ -225,19 +323,12 @@ std::optional<VertexColor> ReadColor(const ufbx_vertex_vec4& source, std::size_t
     return color;
 }
 
-void ResolveMaterialUv(Scene& scene, DrawRange& range)
+TextureUv ResolveTextureUv(const SceneNode& node, const DrawRange& range, const TextureReference& texture)
 {
-    const auto& node = scene.nodes[range.node];
-    if (!range.materialSlot || !node.materialSlots[*range.materialSlot])
-        return;
-    const auto& texture = scene.materials[*node.materialSlots[*range.materialSlot]].texture;
     if (std::string_view(texture.status) == "none")
-        return;
+        return {};
     if (node.uvSets.empty())
-    {
-        range.uvIssue = "no_uv_sets";
-        return;
-    }
+        return {{}, "no_uv_sets"};
 
     std::optional<std::size_t> uv;
     if (texture.uvSet.empty())
@@ -250,28 +341,31 @@ void ResolveMaterialUv(Scene& scene, DrawRange& range)
                 continue;
             if (uv)
             {
-                range.uvIssue = "ambiguous_uv_set";
-                return;
+                return {{}, "ambiguous_uv_set"};
             }
             uv = i;
         }
     }
     if (!uv)
-    {
-        range.uvIssue = "missing_uv_set";
-        return;
-    }
+        return {{}, "missing_uv_set"};
     const auto& corners = node.uvSets[*uv].corners;
     const auto first = corners.begin() + (range.firstIndex - node.firstIndex);
     if (std::any_of(first, first + range.indexCount, [](const auto& corner) { return !corner; }))
-    {
-        range.uvIssue = "invalid_uv_corners";
-        return;
-    }
-    range.materialUv = uv;
+        return {{}, "invalid_uv_corners"};
+    return {uv, nullptr};
 }
 
 } // namespace
+
+void ResolveMaterialUv(const SceneNode& node, const Material& material, DrawRange& range)
+{
+    const auto base = ResolveTextureUv(node, range, material.texture);
+    range.materialUv = base.index;
+    range.uvIssue = base.issue;
+    range.normalUv = ResolveTextureUv(node, range, material.normalMap);
+    range.metallicUv = ResolveTextureUv(node, range, material.metallic.texture);
+    range.roughnessUv = ResolveTextureUv(node, range, material.roughness.texture);
+}
 
 void UvSet::Append(std::optional<Uv> uv)
 {
@@ -297,6 +391,7 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
     ufbx_load_opts options{};
     options.file_format = UFBX_FILE_FORMAT_FBX;
     options.generate_missing_normals = true;
+    options.use_blender_pbr_material = true;
     options.ignore_animation = true;
     options.ignore_embedded = true;
     options.retain_dom = true;
@@ -467,7 +562,11 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
     }
     scene.meshCount = meshes.size();
     for (auto& range : scene.ranges)
-        ResolveMaterialUv(scene, range);
+    {
+        const auto& node = scene.nodes[range.node];
+        if (range.materialSlot && node.materialSlots[*range.materialSlot])
+            ResolveMaterialUv(node, scene.materials[*node.materialSlots[*range.materialSlot]], range);
+    }
 
     for (const ufbx_warning& warning : source->metadata.warnings)
         scene.warnings.emplace_back(warning.description.data, warning.description.length);

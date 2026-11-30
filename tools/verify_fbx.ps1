@@ -103,6 +103,41 @@ function New-TestTexture([string]$Path, [Drawing.Imaging.ImageFormat]$Format, [s
     }
 }
 
+function Convert-TestTga([string]$Source, [string]$Path, [switch]$Rle, [switch]$Grayscale) {
+    $bitmap = [Drawing.Bitmap]::new($Source)
+    $writer = [IO.BinaryWriter]::new([IO.File]::Create($Path))
+    try {
+        $header = [byte[]]::new(18)
+        $header[2] = if ($Grayscale) { 3 } else { 2 }
+        if ($Rle) { $header[2] += 8 }
+        $header[12] = $bitmap.Width
+        $header[14] = $bitmap.Height
+        $header[16] = if ($Grayscale) { 8 } elseif ($Rle) { 32 } else { 24 }
+        $header[17] = if ($Grayscale -and $Rle) { 32 } elseif ($Rle) { 40 } else { 16 }
+        $writer.Write($header)
+        for ($row = 0; $row -lt $bitmap.Height; ++$row) {
+            if ($Rle) {
+                $writer.Write([byte](128 + $bitmap.Width - 1))
+                $p = $bitmap.GetPixel(0, $row)
+                if ($Grayscale) { $writer.Write([byte]$p.R) }
+                else { $writer.Write([byte[]]@($p.B, $p.G, $p.R, $p.A)) }
+            }
+            else {
+                # Right-to-left rows and bottom origin exercise both axes.
+                for ($x = $bitmap.Width - 1; $x -ge 0; --$x) {
+                    $p = $bitmap.GetPixel($x, $bitmap.Height - 1 - $row)
+                    if ($Grayscale) { $writer.Write([byte]$p.R) }
+                    else { $writer.Write([byte[]]@($p.B, $p.G, $p.R)) }
+                }
+            }
+        }
+    }
+    finally {
+        $writer.Dispose()
+        $bitmap.Dispose()
+    }
+}
+
 function Get-Sha256([string]$Path) {
     return (Get-FileHash -LiteralPath $Path).Hash
 }
@@ -141,6 +176,39 @@ function Read-TestInspection([string]$Name, [string]$InputPath) {
     $path = Join-Path $runDirectory.FullName "$Name.json"
     Invoke-Viewer $Name 0 @('--inspect', $InputPath, '--output', $path)
     return Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+
+function New-PbrMap([string]$Path, [Drawing.Color]$First, [Drawing.Color]$Second, [int]$Split) {
+    $bitmap = [Drawing.Bitmap]::new(16, 16)
+    try {
+        for ($y = 0; $y -lt 16; ++$y) {
+            for ($x = 0; $x -lt 16; ++$x) {
+                $bitmap.SetPixel($x, $y, $(if ($x -lt $Split) { $First } else { $Second }))
+            }
+        }
+        $bitmap.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
+    }
+    finally { $bitmap.Dispose() }
+}
+
+function Get-PbrImageDifference([string]$First, [string]$Second) {
+    $a = [Drawing.Bitmap]::new($First)
+    $b = [Drawing.Bitmap]::new($Second)
+    try {
+        $max = 0
+        $sum = 0L
+        for ($y = 0; $y -lt $a.Height; $y += 3) {
+            for ($x = 0; $x -lt $a.Width; $x += 3) {
+                $p = $a.GetPixel($x, $y)
+                $q = $b.GetPixel($x, $y)
+                $max = [Math]::Max($max, [Math]::Max([Math]::Abs($p.R - $q.R),
+                    [Math]::Max([Math]::Abs($p.G - $q.G), [Math]::Abs($p.B - $q.B))))
+                $sum += ($p.R - $q.R) + ($p.G - $q.G) + ($p.B - $q.B)
+            }
+        }
+        return @{ Max = $max; Sum = $sum }
+    }
+    finally { $a.Dispose(); $b.Dispose() }
 }
 
 $cubeJson = Join-Path $runDirectory.FullName "$unicodeName cube.json"
@@ -329,6 +397,18 @@ $checkerSolidPng = Join-Path $runDirectory.FullName 'checker-solid.png'
 $jpegPng = Join-Path $runDirectory.FullName 'jpeg.png'
 $fallbackPng = Join-Path $runDirectory.FullName 'fallback.png'
 Invoke-Viewer 'render-material' 0 @('--render', $materialFbx, '--output', $materialPng, '--mode', 'material')
+$tgaName = "$unicodeName paint.TGA"
+$tgaPath = Join-Path $maps $tgaName
+Convert-TestTga $preferred $tgaPath
+$tgaFbx = Write-TestFbx 'material-tga' ($materialTemplate.Replace('paint.png', $tgaName))
+$tgaPng = Join-Path $runDirectory.FullName 'material-tga.png'
+Invoke-Viewer 'render-tga' 0 @('--render', $tgaFbx, '--output', $tgaPng, '--mode', 'material')
+if ((Get-Sha256 $materialPng) -ne (Get-Sha256 $tgaPng)) {
+    throw '24-bit TGA did not render identically to the PNG source.'
+}
+$truncatedTga = Join-Path $maps 'truncated.tga'
+$tgaBytes = [IO.File]::ReadAllBytes($tgaPath)
+[IO.File]::WriteAllBytes($truncatedTga, $tgaBytes[0..20])
 Invoke-Viewer 'render-material-wireframe' 0 @('--render', $materialFbx, '--output', $materialWireframePng, '--mode', 'material-wireframe')
 Invoke-Viewer 'render-checker' 0 @('--render', $materialFbx, '--output', $checkerPng, '--mode', 'checker')
 Invoke-Viewer 'render-checker-solid' 0 @('--render', $materialFbx, '--output', $checkerSolidPng, '--mode', 'solid')
@@ -355,6 +435,170 @@ if ($paint.Red -lt 100 -or $paint.Green -lt 100 -or $paint.Blue -lt 100 -or $pai
 if ((Get-ForegroundCount $checkerPng) -lt 100 -or
     (Get-FileHash -LiteralPath $checkerPng).Hash -eq (Get-FileHash -LiteralPath $checkerSolidPng).Hash) {
     throw 'Checker render did not produce a distinct visible result.'
+}
+
+# 3ds Max glTF class ID and properties recognized by the bundled importer.
+$pbrProperties = @'
+            P: "DiffuseFactor", "Number", "", "A",1
+            P: "3dsMax|ClassIDa", "int", "Integer", "",943849874
+            P: "3dsMax|ClassIDb", "int", "Integer", "",1174294043
+            P: "3dsMax|main|metalness", "Number", "", "A",0.65
+            P: "3dsMax|main|roughness", "Number", "", "A",0.75
+'@
+$pbrTemplate = $materialTemplate.Replace('paint.png', $textureName).Replace('ShadingModel: "lambert"', 'ShadingModel: "unknown"')
+$pbrTemplate = $pbrTemplate.Replace('            P: "DiffuseFactor", "Number", "", "A",1', $pbrProperties)
+$pbrTextures = @'
+    Texture: 121,"Texture::Normal","" {
+        Type: "TextureVideoClip"
+        RelativeFilename: "maps/pbr-normal.png"
+        Properties70: { P: "UVSet", "KString", "", "", "Lightmap" }
+    }
+    Texture: 122,"Texture::Metallic","" {
+        Type: "TextureVideoClip"
+        RelativeFilename: "maps/pbr-metallic.png"
+        Properties70: { P: "UVSet", "KString", "", "", "Lightmap" }
+    }
+    Texture: 123,"Texture::Roughness","" {
+        Type: "TextureVideoClip"
+        RelativeFilename: "maps/pbr-roughness.png"
+        Properties70: { P: "UVSet", "KString", "", "", "Diffuse" }
+    }
+}
+Connections: {
+    C: "OP",121,110,"3dsMax|main|normal"
+    C: "OP",122,110,"3dsMax|main|metalness"
+    C: "OP",123,110,"3dsMax|main|roughness"
+'@
+$pbrTemplate = $pbrTemplate -replace '\}\s*Connections: \{', $pbrTextures
+$pbrFbx = Write-TestFbx 'pbr' $pbrTemplate
+$tilt = [Drawing.Color]::FromArgb(128, 207, 227)
+$flat = [Drawing.Color]::FromArgb(128, 128, 255)
+New-PbrMap (Join-Path $maps 'pbr-normal.png') $tilt $tilt 16
+New-PbrMap (Join-Path $maps 'pbr-flat.png') $flat $flat 16
+New-PbrMap (Join-Path $maps 'pbr-metallic.png') ([Drawing.Color]::FromArgb(40,40,40)) ([Drawing.Color]::White) 12
+New-PbrMap (Join-Path $maps 'pbr-roughness.png') ([Drawing.Color]::FromArgb(86,86,86)) ([Drawing.Color]::White) 4
+$pbrInspection = Read-TestInspection 'inspect-pbr' $pbrFbx
+$pbrMaterial = $pbrInspection.materials[0]
+$pbrRange = $pbrInspection.draw_ranges[0]
+if ([Math]::Abs($pbrMaterial.metallic - 0.65) -gt 0.00001 -or [Math]::Abs($pbrMaterial.roughness - 0.75) -gt 0.00001 -or
+    $pbrRange.material_uv_set -ne 1 -or !$pbrRange.normal_map.uses_texture -or $pbrRange.normal_map.uv_set -ne 0 -or
+    !$pbrRange.metallic_map.uses_texture -or $pbrRange.metallic_map.uv_set -ne 0 -or
+    !$pbrRange.roughness_map.uses_texture -or $pbrRange.roughness_map.uv_set -ne 1 -or
+    $pbrInspection.draw_ranges[1].normal_map.uses_texture) {
+    throw 'PBR material values and UV sets did not resolve independently.'
+}
+
+function Render-PbrCase([string]$Name, [string]$Model, [string[]]$Extra = @(), [string]$Light = '-0.53,0.67,0.52') {
+    $image = Join-Path $runDirectory.FullName "$Name.png"
+    Invoke-Viewer $Name 0 (@('--render', $Model, '--shader', 'forward-pbr', '--output', $image,
+        '--light-direction', $Light) + $Extra)
+    return $image
+}
+
+$pbrAll = Render-PbrCase 'pbr-all' $pbrFbx
+if ((Get-ForegroundCount $pbrAll) -lt 100) { throw 'PBR produced no visible geometry.' }
+Convert-TestTga (Join-Path $maps 'pbr-normal.png') (Join-Path $maps 'pbr-normal.tga') -Rle
+$pbrTgaFbx = Write-TestFbx 'pbr-tga' ($pbrTemplate.Replace('pbr-normal.png', 'pbr-normal.tga'))
+$pbrTga = Render-PbrCase 'pbr-tga' $pbrTgaFbx
+if ((Get-Sha256 $pbrAll) -ne (Get-Sha256 $pbrTga)) {
+    throw '32-bit RLE TGA normal map did not render identically to the PNG source.'
+}
+$authoredTangents = @'
+        LayerElementTangent: 0 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Tangents: *24 { a: 1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0 }
+        }
+        LayerElementBinormal: 0 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Binormals: *24 { a: 0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0 }
+        }
+'@
+$authoredTemplate = $pbrTemplate.Replace('        Layer: 0 {', ($authoredTangents + [Environment]::NewLine + '        Layer: 0 {'))
+$authoredElements = @'
+            LayerElement: { Type: "LayerElementUV" TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementTangent" TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementBinormal" TypedIndex: 0 }
+'@
+$authoredModel = Write-TestFbx 'pbr-authored-tangents' ($authoredTemplate.Replace('            LayerElement: { Type: "LayerElementUV" TypedIndex: 0 }', $authoredElements))
+$authoredInspection = Read-TestInspection 'pbr-authored-inspect' $authoredModel
+$authoredImage = Render-PbrCase 'pbr-authored-tangents' $authoredModel
+if ($authoredInspection.nodes[0].uv_sets[0].valid_tangent_corner_count -ne 12 -or
+    $authoredInspection.nodes[0].uv_sets[0].valid_bitangent_corner_count -ne 12 -or
+    (Get-PbrImageDifference $authoredImage $pbrAll).Max -gt 1) {
+    throw 'Imported and generated tangent frames did not match the reference plane.'
+}
+
+foreach ($map in @('normal', 'metallic', 'roughness')) {
+    $withoutMap = Write-TestFbx "pbr-no-$map" ($pbrTemplate.Replace("pbr-$map.png", "absent-$map.png"))
+    $comparison = Render-PbrCase "pbr-no-$map" $withoutMap
+    if ((Get-PbrImageDifference $pbrAll $comparison).Max -lt 4) {
+        throw "Removing the $map map did not change PBR shading."
+    }
+    if ($map -eq 'normal') { $geometricNormal = $comparison }
+}
+$scalarTemplate = $pbrTemplate.Replace('pbr-metallic.png', 'absent-metallic.png').Replace('pbr-roughness.png', 'absent-roughness.png')
+$scalarModel = Write-TestFbx 'pbr-scalars' $scalarTemplate
+$scalarImage = Render-PbrCase 'pbr-scalars' $scalarModel
+foreach ($property in @('metalness', 'roughness')) {
+    $scalarPattern = '("3dsMax\|main\|' + $property + '", "Number", "", "A",)0\.\d+'
+    $changed = Write-TestFbx "pbr-scalar-$property" ($scalarTemplate -replace $scalarPattern, '${1}0.12')
+    $changedImage = Render-PbrCase "pbr-scalar-$property" $changed
+    if ((Get-PbrImageDifference $changedImage $scalarImage).Max -lt 4) {
+        throw "The scalar $property did not change PBR shading."
+    }
+}
+
+$packed = [Drawing.Color]::FromArgb(255, 86, 40)
+New-PbrMap (Join-Path $maps 'pbr-packed.png') $packed $packed 16
+New-PbrMap (Join-Path $maps 'pbr-linear-g.png') ([Drawing.Color]::FromArgb(86,86,86)) ([Drawing.Color]::FromArgb(86,86,86)) 16
+New-PbrMap (Join-Path $maps 'pbr-linear-b.png') ([Drawing.Color]::FromArgb(40,40,40)) ([Drawing.Color]::FromArgb(40,40,40)) 16
+$packedModel = Write-TestFbx 'pbr-packed-channels' ($pbrTemplate.Replace('pbr-metallic.png', 'pbr-packed.png').Replace('pbr-roughness.png', 'pbr-packed.png'))
+$separateModel = Write-TestFbx 'pbr-separate-channels' ($pbrTemplate.Replace('pbr-metallic.png', 'pbr-linear-b.png').Replace('pbr-roughness.png', 'pbr-linear-g.png'))
+$packedImage = Render-PbrCase 'pbr-packed-channels' $packedModel
+$separateImage = Render-PbrCase 'pbr-separate-channels' $separateModel
+if ((Get-Sha256 $packedImage) -ne (Get-Sha256 $separateImage)) {
+    throw 'Packed metallic B and roughness G did not match separate grayscale maps.'
+}
+Convert-TestTga (Join-Path $maps 'pbr-linear-g.png') (Join-Path $maps 'pbr-gray.tga') -Rle -Grayscale
+$grayTgaModel = Write-TestFbx 'pbr-gray-tga' ($pbrTemplate.Replace('pbr-metallic.png', 'pbr-linear-b.png').Replace('pbr-roughness.png', 'pbr-gray.tga'))
+$grayTgaImage = Render-PbrCase 'pbr-gray-tga' $grayTgaModel
+if ((Get-Sha256 $grayTgaImage) -ne (Get-Sha256 $separateImage)) {
+    throw '8-bit RLE TGA roughness map did not render identically to the PNG source.'
+}
+
+$flatModel = Write-TestFbx 'pbr-flat' ($pbrTemplate.Replace('pbr-normal.png', 'pbr-flat.png'))
+$flatImage = Render-PbrCase 'pbr-flat' $flatModel
+if ((Get-PbrImageDifference $flatImage $geometricNormal).Max -gt 1) {
+    throw 'Flat linear normal map diverged beyond the 8-bit quantization tolerance.'
+}
+$mirroredModel = Write-TestFbx 'pbr-mirrored-uv' ($pbrTemplate.Replace('.70,.65,.80,.65,.80,.74,.70,.74',
+    '.70,.74,.80,.74,.80,.65,.70,.65'))
+$mirroredImage = Render-PbrCase 'pbr-mirrored-uv' $mirroredModel -Light '0,1,0.2'
+$positiveVImage = Render-PbrCase 'pbr-positive-v' $pbrFbx -Light '0,1,0.2'
+if ((Get-PbrImageDifference $positiveVImage $mirroredImage).Sum -lt 100) {
+    throw 'The normal map did not face the expected direction across mirrored UVs.'
+}
+$normalUvProperty = [regex] '("UVSet", "KString", "", "", )"Lightmap"'
+$badUvModel = Write-TestFbx 'pbr-bad-normal-uv' ($normalUvProperty.Replace($pbrTemplate, '$1"MissingSet"', 1))
+$badUvImage = Render-PbrCase 'pbr-bad-normal-uv' $badUvModel
+if ((Get-Sha256 $badUvImage) -ne (Get-Sha256 $geometricNormal)) {
+    throw 'Invalid normal UV did not fall back to the geometric normal.'
+}
+$degenerateTemplate = $pbrTemplate.Replace('.70,.65,.80,.65,.80,.74,.70,.74', '.75,.70,.75,.70,.75,.70,.75,.70')
+$degenerateModel = Write-TestFbx 'pbr-degenerate-uv' $degenerateTemplate
+$degenerateBaseline = Write-TestFbx 'pbr-degenerate-no-map' ($degenerateTemplate.Replace('pbr-normal.png', 'absent-normal.png'))
+$degenerateImage = Render-PbrCase 'pbr-degenerate-uv' $degenerateModel
+$degenerateReference = Render-PbrCase 'pbr-degenerate-no-map' $degenerateBaseline
+if ((Get-Sha256 $degenerateImage) -ne (Get-Sha256 $degenerateReference)) {
+    throw 'A degenerate normal UV triangle did not fall back to the geometric normal.'
+}
+if ($ShaderPack) {
+    $sourcePbr = Render-PbrCase 'pbr-source' $pbrFbx @('--shader-root', $shaderRoot)
+    if ((Get-Sha256 $sourcePbr) -ne (Get-Sha256 $pbrAll)) {
+        throw 'PBR output differs between source and published shaders.'
+    }
 }
 
 foreach ($shader in @('preview-lit', 'preview-unlit')) {
@@ -438,10 +682,13 @@ if ($SwitchTest) {
     $switchExe = (Resolve-Path -LiteralPath $SwitchTest).Path
     $switchArgs = @($unicodeCube, $transforms, $invalidFbx, $instanceFbx)
     if ($ShaderPack) {
-        $switchArgs += $portablePack
+        $sharedModel = Write-TestFbx 'pbr-shared-color-space' ($pbrTemplate.Replace('pbr-metallic.png', $textureName))
+        $switchArgs += @($portablePack, $sharedModel)
     }
     Invoke-Viewer 'switch-model' 0 $switchArgs $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
+    Invoke-Viewer 'texture-drop' 0 @('--texture-drop', $instanceFbx, $unicodeCube, $tgaPath, $truncatedTga) $switchExe
+    Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'texture-drop.stdout.txt')
 }
 
 $solid = Get-ForegroundCount $solidPng
@@ -452,4 +699,6 @@ if ($solid -lt 100 -or $wire -lt 10 -or $wire -ge $solid -or $transformed -lt 10
 }
 Write-Output "FBX smoke passed. PNG samples: solid=$solid wireframe=$wire transforms=$transformed."
 Write-Output 'Shader smoke passed. Lit responds to the light and Unlit stays unchanged.'
+Write-Output 'PBR smoke passed. Each data map, tangent fallback, and independent UV routing were checked.'
+Write-Output 'TGA smoke passed. Uncompressed base-color, RLE normal and RLE grayscale roughness maps matched PNG output.'
 Write-Output "Artifacts: $($runDirectory.FullName)"
