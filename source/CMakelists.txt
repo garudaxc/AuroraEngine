@@ -116,6 +116,9 @@ source_group_by_dir(SHADER_FILES)
 
 add_library(engine STATIC ${srcs} ${H_FILES} ${SHADER_FILES} ${PLATFORM_H_FILES})
 target_compile_features(engine PUBLIC cxx_std_17)
+if(WIN32)
+	target_link_libraries(engine PRIVATE advapi32)
+endif()
 
 ######
 

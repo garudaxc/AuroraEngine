@@ -26,12 +26,13 @@ struct ParsedCommand {
     std::wstring_view input;
     std::wstring_view output;
     PreviewShaders shaders;
+    std::wstring_view pipeName;
 };
 
 void PrintUsage(std::ostream& out) {
     out << "Usage:\n"
         << "  FBXViewer.exe --help | -h\n"
-        << "  FBXViewer.exe [input.fbx] [shader options]\n"
+        << "  FBXViewer.exe [input.fbx] [--ipc-pipe <name>] [shader options]\n"
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
@@ -85,6 +86,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     }
 
     std::wstring_view outputPath;
+    std::wstring_view pipeName;
     std::optional<PreviewStyle> renderStyle;
     PreviewShaders shaders;
     for (int i = optionsStart; i < argc; i += 2) {
@@ -98,6 +100,10 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
                 return {Operation::Invalid, "expected a path after --output"};
             }
             outputPath = value;
+        } else if (option == L"--ipc-pipe") {
+            if (inspect || render || !pipeName.empty() || !IsPath(value))
+                return {Operation::Invalid, "expected one pipe name after --ipc-pipe in interactive preview"};
+            pipeName = value;
         } else if (option == L"--mode") {
             if (!render) {
                 return {Operation::Invalid, "--mode is only available with --render"};
@@ -155,7 +161,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     }
     const PreviewStyle defaultStyle{shaders.materialShader.empty() ? SurfaceMode::Solid : SurfaceMode::Material};
     return {inspect ? Operation::Inspect : (render ? Operation::Render : Operation::Preview), nullptr,
-        renderStyle.value_or(defaultStyle), inputPath, outputPath, std::move(shaders)};
+        renderStyle.value_or(defaultStyle), inputPath, outputPath, std::move(shaders), pipeName};
 }
 
 template <class T>
@@ -294,7 +300,7 @@ int wmain(int argc, wchar_t* argv[]) {
         const std::filesystem::path input(command.input);
         const std::filesystem::path output(command.output);
         if (command.operation == Operation::Preview && input.empty()) {
-            return FbxViewer::RunPreview(input, std::move(command.shaders));
+            return FbxViewer::RunPreview(input, std::move(command.shaders), {}, command.pipeName);
         }
         std::error_code pathError;
         if (!output.empty() && std::filesystem::equivalent(input, output, pathError)) {
@@ -317,7 +323,7 @@ int wmain(int argc, wchar_t* argv[]) {
             return 0;
         }
         if (command.operation == Operation::Preview) {
-            return FbxViewer::RunPreview(input, std::move(command.shaders), std::move(scene));
+            return FbxViewer::RunPreview(input, std::move(command.shaders), std::move(scene), command.pipeName);
         }
         return FbxViewer::RenderPreview(input, std::move(*scene), command.style, std::move(command.shaders), output);
     } catch (const std::exception& error) {

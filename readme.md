@@ -52,8 +52,29 @@ $model = '.\tests\assets\fbx\material-uv.fbx'
 `--inspect` 无需创建窗口或 DX11 设备。它以右手 Z-up、米制坐标输出包围盒，并报告整模型和节点统计、命名 UV 集及其范围、顶点色与切线覆盖、每段三角面的材质槽和贴图诊断。`source_vertex_count` 是 FBX 控制点数。`vertex_count` 是按位置和法线去重后的预览顶点数。
 `--render` 使用同一绘制路径，由 DX11 读回 1280×720 PNG 后退出。省略 `--mode` 时使用灰模，棋盘模式按各网格的第一套 UV 绘制。两个命令都支持带空格和中文的路径。
 
-命令返回 `0` 表示成功，`2` 表示参数错误，`3` 表示导入失败，`4` 表示 DX11 初始化或绘制失败，`5` 表示输出失败。DX11 运行日志写入启动目录的 `GaEngine.log`。
+命令返回 `0` 表示成功，`2` 表示参数错误，`3` 表示导入失败，`4` 表示预览启动或绘制失败，`5` 表示输出失败。运行日志写入启动目录的 `GaEngine.log`。
 验证脚本从独立工作目录启动程序，检查模型数据、贴图回退和各预览模式。传入 `-SwitchTest` 还会验证模型切换以及 DX11 设备重建。结果保存在 `tools/out/fbx`。
+
+### 通过命名管道验证功能
+
+在 Windows 桌面会话里从仓库根目录运行以下命令。脚本启动一个正常窗口，通过专用管道打开 `cube.fbx`，依次验证线框为关闭、叠加、仅线框和关闭，并在结束后关闭本次启动的查看器。验收比对实际模型路径和线框状态。失败时会报告具体步骤并返回非零退出码。
+
+```powershell
+.\tools\fbx_viewer_ipc.ps1
+```
+
+Agent 也可以逐条调用命令。用 `--ipc-pipe` 启用仅供当前 Windows 用户访问的本机管道。运行命令时保持查看器窗口未最小化。
+
+```powershell
+$viewer = '.\build\fbxviewer\Release\FBXViewer.exe'
+$pipe = 'GaEngine.FBXViewer.' + [Guid]::NewGuid().ToString('N')
+Start-Process -FilePath $viewer -ArgumentList '--ipc-pipe', $pipe
+.\tools\fbx_viewer_ipc.ps1 -PipeName $pipe -Command get_state
+.\tools\fbx_viewer_ipc.ps1 -PipeName $pipe -Command open_model -Parameters @{ path = (Resolve-Path '.\tests\assets\fbx\cube.fbx').Path }
+.\tools\fbx_viewer_ipc.ps1 -PipeName $pipe -Command set_wireframe -Parameters @{ mode = 'overlay' }
+```
+
+自定义客户端可连接 `\\.\pipe\<名称>`。每次连接发送一行 UTF-8 JSON，例如 `{"command":"set_wireframe","params":{"mode":"only"}}`。收到一行应答后关闭连接。成功应答的 `result` 包含 `model_path`（空窗口时为 `null`）和 `wireframe`（`off`、`overlay` 或 `only`）。失败应答包含 `error.code` 和 `error.message`。打开模型失败时，当前模型保持可用。
 
 ### DX11 Shader 开发与发布
 

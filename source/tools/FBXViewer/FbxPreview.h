@@ -2,6 +2,8 @@
 
 #include "FbxScene.h"
 
+#include <string_view>
+
 namespace FbxViewer
 {
 
@@ -24,7 +26,8 @@ struct PreviewShaders
     float lightIntensity = 1.0f;
 };
 
-int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene = {});
+int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene = {},
+    std::wstring_view pipeName = {});
 int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
     PreviewShaders shaders, const std::filesystem::path& output);
 

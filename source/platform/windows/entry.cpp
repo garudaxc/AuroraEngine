@@ -1,3 +1,5 @@
+#include "NamedPipe.h"
+
 #include "Core/Application.h"
 #include "Core/Log.h"
 #include "Core/Timer.h"
@@ -127,7 +129,7 @@ static bool CreateCanvas(const WindowsApplicationOptions& options)
     return true;
 }
 
-static int EngineLoop(Engine& engine, Application& app)
+static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPipe)
 {
     Timer& timer = *engine.GetTimer();
     bool pausedForMinimize = false;
@@ -191,6 +193,8 @@ static int EngineLoop(Engine& engine, Application& app)
 
         const float elapsed = timer.GetElapsedTime();
         app.OnUpdate(elapsed);
+        if (namedPipe)
+            namedPipe->DispatchPendingRequest();
         app.OnRender();
         if (!engine.RenderOneFrame(elapsed))
         {
@@ -224,9 +228,18 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
                     app->OnRender();
                     result = options.captureFrame() ? EXIT_SUCCESS : EXIT_FAILURE;
                 }
+                else if (options.namedPipe)
+                {
+                    NamedPipeServer pipe(*options.namedPipe);
+                    const auto error = pipe.Start();
+                    if (error.empty())
+                        result = EngineLoop(*engine, *app, &pipe);
+                    else
+                        GLog->Error("Named pipe startup failed: %s", error.c_str());
+                }
                 else
                 {
-                    result = EngineLoop(*engine, *app);
+                    result = EngineLoop(*engine, *app, nullptr);
                 }
             }
             else

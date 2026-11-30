@@ -9,6 +9,8 @@ namespace Aurora
 
 HWND    GetHWNDFromScreen(CScreen* InScreen);
 
+struct NamedPipeOptions;
+
 struct WindowsApplicationOptions
 {
     const wchar_t* title = L"Aurora";
@@ -16,6 +18,7 @@ struct WindowsApplicationOptions
     int height = 800;
     std::function<bool()> captureFrame;
     std::function<bool(HWND, UINT, WPARAM, LPARAM)> handleMessage;
+    const NamedPipeOptions* namedPipe = nullptr;
 };
 
 // A capture callback runs after drawing the first frame, before presenting it.

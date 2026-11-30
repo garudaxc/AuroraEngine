@@ -1,5 +1,6 @@
 #include "FbxPreview.h"
 #include "FbxPreviewSession.h"
+#include "NamedPipe.h"
 
 #include "Core/Application.h"
 #include "DX11/FrameReadbackDX11.h"
@@ -34,6 +35,7 @@ namespace
 
 using namespace Aurora;
 using Microsoft::WRL::ComPtr;
+using nlohmann::json;
 
 constexpr RasterizerDesc SolidRasterizer{true, CullMode::Back, FillMode::Solid};
 constexpr RasterizerDesc WireRasterizer{true, CullMode::Back, FillMode::WireFrame};
@@ -43,6 +45,7 @@ constexpr RasterizerDesc WireOverlayRasterizer{true, CullMode::Back, FillMode::W
 constexpr SamplerDesc BaseColorSampler{};
 constexpr const char* MaterialPresetNames[] = {"Unlit", "Lit", "PBR"};
 constexpr const char* MaterialPresetShaders[] = {"preview-unlit", "preview-lit", "forward-pbr"};
+constexpr std::string_view WireframeModes[] = {"off", "overlay", "only"};
 
 using ShaderScope = ShaderScopeDX11;
 
@@ -504,25 +507,7 @@ public:
         }
 
         if (!pendingPath_.empty())
-        {
-            pendingTexture_.reset();
-            const auto path = std::exchange(pendingPath_, {});
-            if (!session_.OpenModel(path, error_))
-                error_ = path.filename().u8string() + ": " + error_;
-            else
-            {
-                viewportFocused_ = true;
-                resetTreeScroll_ = true;
-                style_ = {};
-                previousWireframe_ = WireframeMode::Off;
-                uvView_ = false;
-                uvChoices_.clear();
-                fitUv_ = true;
-                checkerError_.clear();
-                textureError_.clear();
-                ClearDirections();
-            }
-        }
+            OpenModel(std::exchange(pendingPath_, {}));
         if (pendingTexture_)
         {
             const auto drop = std::exchange(pendingTexture_, std::nullopt);
@@ -632,6 +617,49 @@ public:
         programs_.clear();
     }
 
+    NamedPipeResponse HandlePipeRequest(std::string_view command, const json& params)
+    {
+        if (command == "open_model")
+        {
+            const auto path = params.find("path");
+            if (path == params.end() || !path->is_string())
+                return NamedPipeError{"invalid_path", "Expected a model path string."};
+
+            const auto& utf8 = path->get_ref<const std::string&>();
+            if (utf8.empty() || utf8.find('\0') != std::string::npos)
+                return NamedPipeError{"invalid_path", "Expected a nonempty model path."};
+
+            std::error_code pathError;
+            const auto absolute = std::filesystem::absolute(std::filesystem::u8path(utf8), pathError);
+            if (pathError)
+                return NamedPipeError{"invalid_path", pathError.message()};
+            if (!OpenModel(absolute))
+                return NamedPipeError{"model_load_failed", error_};
+        }
+        else if (command == "set_wireframe")
+        {
+            const auto mode = params.find("mode");
+            if (mode == params.end() || !mode->is_string())
+                return NamedPipeError{"invalid_mode", "Expected mode off, overlay or only."};
+
+            const auto& requested = mode->get_ref<const std::string&>();
+            const auto found = std::find(std::begin(WireframeModes), std::end(WireframeModes), requested);
+            if (found == std::end(WireframeModes))
+                return NamedPipeError{"invalid_mode", "Expected mode off, overlay or only."};
+            SetWireframe(static_cast<WireframeMode>(found - std::begin(WireframeModes)));
+        }
+        else if (command != "get_state")
+        {
+            return NamedPipeError{"unknown_command", "Expected get_state, open_model or set_wireframe."};
+        }
+
+        const auto* model = session_.Model();
+        return json{
+            {"model_path", model ? json(model->path.u8string()) : json(nullptr)},
+            {"wireframe", WireframeModes[static_cast<std::size_t>(style_.wireframe)]},
+        };
+    }
+
 private:
     struct TextureDrop
     {
@@ -649,6 +677,28 @@ private:
         ImVec2 min;
         ImVec2 max;
     };
+
+    bool OpenModel(const std::filesystem::path& path)
+    {
+        pendingTexture_.reset();
+        if (!session_.OpenModel(path, error_))
+        {
+            error_ = path.filename().u8string() + ": " + error_;
+            return false;
+        }
+
+        viewportFocused_ = true;
+        resetTreeScroll_ = true;
+        style_ = {};
+        previousWireframe_ = WireframeMode::Off;
+        uvView_ = false;
+        uvChoices_.clear();
+        fitUv_ = true;
+        checkerError_.clear();
+        textureError_.clear();
+        ClearDirections();
+        return true;
+    }
 
     void SetWireframe(WireframeMode mode)
     {
@@ -1350,18 +1400,29 @@ HRESULT SavePng(Dx11Frame& image, const std::filesystem::path& output)
 
 } // namespace
 
-int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene)
+int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene,
+    std::wstring_view pipeName)
 {
     PreviewApp app(input, true, {}, std::move(shaders), std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
+    NamedPipeOptions pipe;
+    if (!pipeName.empty())
+    {
+        pipe.name = pipeName;
+        pipe.handleRequest = [&](std::string_view command, const json& params)
+        {
+            return app.HandlePipeRequest(command, params);
+        };
+        options.namedPipe = &pipe;
+    }
     options.handleMessage = [&](HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {
         return app.HandleWindowMessage(window, message, wParam, lParam);
     };
     if (RunWindowsApplication("", options) == 0)
         return 0;
-    std::cerr << "error: DX11 preview failed. See GaEngine.log for backend diagnostics.\n";
+    std::cerr << "error: preview startup or rendering failed. See GaEngine.log for diagnostics.\n";
     return 4;
 }
 
