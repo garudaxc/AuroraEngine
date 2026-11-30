@@ -1,0 +1,88 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Version: 1000
+    Properties70: {
+        P: "UpAxis", "int", "Integer", "",2
+        P: "UpAxisSign", "int", "Integer", "",1
+        P: "FrontAxis", "int", "Integer", "",1
+        P: "FrontAxisSign", "int", "Integer", "",-1
+        P: "CoordAxis", "int", "Integer", "",0
+        P: "CoordAxisSign", "int", "Integer", "",1
+        P: "UnitScaleFactor", "double", "Number", "",1
+    }
+}
+Objects: {
+    Model: 200,"Model::Rig","LimbNode" {
+        Version: 232
+    }
+    Model: 201,"Model::Tip","LimbNode" {
+        Version: 232
+        Properties70: {
+            P: "Lcl Translation", "Lcl Translation", "", "A",0,0,100
+        }
+    }
+    AnimationStack: 400,"AnimStack::Reach","" {
+        Properties70: {
+            P: "LocalStart", "KTime", "Time", "",46186158000
+            P: "LocalStop", "KTime", "Time", "",92372316000
+        }
+    }
+    AnimationLayer: 401,"AnimLayer::BaseLayer","" {
+    }
+    AnimationCurveNode: 402,"AnimCurveNode::T","" {
+        Properties70: {
+            P: "d|X", "Number", "", "A",0
+            P: "d|Y", "Number", "", "A",0
+            P: "d|Z", "Number", "", "A",100
+        }
+    }
+    AnimationCurve: 403,"AnimCurve::X","" {
+        Default: 0
+        KeyVer: 4008
+        KeyTime: *2 { a: 46186158000,92372316000 }
+        KeyValueFloat: *2 { a: 0,100 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+    AnimationStack: 500,"AnimStack::Retract","" {
+        Properties70: {
+            P: "LocalStart", "KTime", "Time", "",46186158000
+            P: "LocalStop", "KTime", "Time", "",92372316000
+        }
+    }
+    AnimationLayer: 501,"AnimLayer::BaseLayer","" {
+    }
+    AnimationCurveNode: 502,"AnimCurveNode::T","" {
+        Properties70: {
+            P: "d|X", "Number", "", "A",0
+            P: "d|Y", "Number", "", "A",0
+            P: "d|Z", "Number", "", "A",100
+        }
+    }
+    AnimationCurve: 503,"AnimCurve::X","" {
+        Default: 0
+        KeyVer: 4008
+        KeyTime: *2 { a: 46186158000,92372316000 }
+        KeyValueFloat: *2 { a: 0,-100 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0,0,0,0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+}
+Connections: {
+    C: "OO",200,0
+    C: "OO",201,200
+    C: "OO",401,400
+    C: "OO",402,401
+    C: "OP",402,201,"Lcl Translation"
+    C: "OP",403,402,"d|X"
+    C: "OO",501,500
+    C: "OO",502,501
+    C: "OP",502,201,"Lcl Translation"
+    C: "OP",503,502,"d|X"
+}

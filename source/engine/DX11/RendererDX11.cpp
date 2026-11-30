@@ -369,7 +369,7 @@ namespace Aurora
 
 		CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory) override;
 		CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* geometry, CVertexFactory* vertexFactory,
-			bool deferInputLayout);
+			bool deferInputLayout, bool dynamicVertices = false);
 		
 		GPUShaderParameterBuffer* CreateShaderParameterBuffer(CShaderParameterBuffer* InBuffer) override;
 
@@ -1476,13 +1476,32 @@ namespace Aurora
 		return CreateGeometryBuffer(geometry, vertexFactory, false);
 	}
 
-	CGPUGeometryBuffer* CreateShaderGeometryDX11(const CGeometry* geometry, CVertexFactory* vertexFactory)
+	CGPUGeometryBuffer* CreateShaderGeometryDX11(const CGeometry* geometry, CVertexFactory* vertexFactory,
+		bool dynamicVertices)
 	{
-		return static_cast<RendererDx11*>(GRenderDevice)->CreateGeometryBuffer(geometry, vertexFactory, true);
+		return static_cast<RendererDx11*>(GRenderDevice)->CreateGeometryBuffer(
+			geometry, vertexFactory, true, dynamicVertices);
+	}
+
+	bool UpdateShaderVerticesDX11(CGPUGeometryBuffer& geometry, const void* vertices, std::size_t byteCount)
+	{
+		const auto* buffer = dynamic_cast<const CGPUGeometryBufferDX11*>(&geometry);
+		if (!buffer || buffer->mDeviceGeneration != DeviceGeneration || buffer->mVertexBufferHandle < 0)
+			return false;
+		const auto handle = buffer->mVertexBufferHandle;
+		const auto& entry = GeometryBufferInfos_[handle];
+		if (!vertices || byteCount != static_cast<std::size_t>(entry.Size) || entry.Usage != D3D11_USAGE_DYNAMIC)
+			return false;
+		ResourceBufferMapper mapper(handle);
+		auto* destination = mapper.Ptr();
+		if (!destination)
+			return false;
+		std::memcpy(destination, vertices, byteCount);
+		return true;
 	}
 
 	CGPUGeometryBuffer* RendererDx11::CreateGeometryBuffer(const CGeometry* geometry, CVertexFactory* vertexFactory,
-		bool deferInputLayout)
+		bool deferInputLayout, bool dynamicVertices)
 	{
 		auto buffer = std::make_unique<CGPUGeometryBufferDX11>();
 		if (!deferInputLayout)
@@ -1494,8 +1513,11 @@ namespace Aurora
 
 		vector<int8> vertices;
 		geometry->PrepareVertexData(vertices, vertexFactory->mVertexLayouts);
-		buffer->mVertexBufferHandle = CreateVertexBufferHandle(vertices.data(), vertices.size());
+		buffer->mVertexBufferHandle = CreateVertexBufferHandle(dynamicVertices ? nullptr : vertices.data(),
+			vertices.size());
 		if (buffer->mVertexBufferHandle < 0)
+			return nullptr;
+		if (dynamicVertices && !UpdateShaderVerticesDX11(*buffer, vertices.data(), vertices.size()))
 			return nullptr;
 
 		vector<int8> indices;

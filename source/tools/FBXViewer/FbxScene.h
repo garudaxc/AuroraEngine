@@ -1,5 +1,7 @@
 #pragma once
 
+#include "FbxAnimation.h"
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -92,6 +94,7 @@ struct SceneNode
     std::vector<std::optional<VertexColor>> vertexColors;
     std::size_t validColorCount = 0;
     std::vector<std::optional<std::size_t>> materialSlots;
+    std::optional<FbxSkinMesh> skin;
 };
 
 struct TextureUv
@@ -128,6 +131,7 @@ struct Scene
     std::vector<Material> materials;
     std::vector<TextureImage> images;
     std::vector<DrawRange> ranges;
+    std::shared_ptr<const FbxAnimationRig> rig;
 };
 
 std::array<double, 3> BoundsSize(const std::array<double, 3>& min, const std::array<double, 3>& max);

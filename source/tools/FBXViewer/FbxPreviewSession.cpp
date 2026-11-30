@@ -1,5 +1,6 @@
 #include "FbxPreviewSession.h"
 #include "DX11/ShaderProgramDX11.h"
+#include "Math/MathFunction.h"
 #include "Scene/TangentSpace.h"
 
 #include "ufbx.h"
@@ -7,24 +8,84 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numeric>
 
 namespace FbxViewer
 {
 namespace
 {
 
-struct RenderVertex
-{
-    Vertex geometry;
-    Uv materialUv;
-    Uv checkerUv;
-    VertexColor color;
-    Uv normalUv, metallicUv, roughnessUv;
-    std::array<float, 4> tangent;
-};
-
-static_assert(sizeof(RenderVertex) == 24 * sizeof(float));
+static_assert(sizeof(PreviewVertex) == 24 * sizeof(float));
 constexpr VertexColor MissingColor{0.5f, 0.5f, 0.5f, 1.0f};
+
+Aurora::Matrix3f LinearPart(const Aurora::Matrix4f& matrix)
+{
+    return {matrix._11, matrix._12, matrix._13, matrix._21, matrix._22, matrix._23,
+        matrix._31, matrix._32, matrix._33};
+}
+
+Aurora::Matrix3f NormalTransform(const Aurora::Matrix3f& linear)
+{
+    const Aurora::Vector3f x(linear.m), y(linear.m + 3), z(linear.m + 6);
+    const auto cofactorX = y.Cross(z);
+    const auto cofactorY = z.Cross(x);
+    const auto cofactorZ = x.Cross(y);
+    // Unit normals only need the cofactor matrix and the determinant's sign.
+    const float sign = x.Dot(cofactorX) < 0.0f ? -1.0f : 1.0f;
+    return {cofactorX.x * sign, cofactorX.y * sign, cofactorX.z * sign,
+        cofactorY.x * sign, cofactorY.y * sign, cofactorY.z * sign,
+        cofactorZ.x * sign, cofactorZ.y * sign, cofactorZ.z * sign};
+}
+
+Aurora::Vector3f TransformDirection(const Aurora::Vector3f& value, const Aurora::Matrix3f& transform)
+{
+    Aurora::Vector3f result;
+    return Aurora::Vector3Transform(result, value, transform);
+}
+
+Direction UnitDirection(Aurora::Vector3f value)
+{
+    const float length = value.Length();
+    if (std::isfinite(length) && length > 0.0f)
+        return {value.x / length, value.y / length, value.z / length};
+    return {};
+}
+
+void DeformVertices(const PreviewModel& model,
+    const std::vector<std::vector<PreviewSkinnedPoint>>& points, std::vector<PreviewVertex>& vertices)
+{
+    for (std::size_t i = 0; i < points.size(); ++i)
+    {
+        if (points[i].empty())
+            continue;
+        const auto& node = model.scene.nodes[i];
+        const auto& skin = *node.skin;
+        for (std::size_t j = 0; j < skin.corners.size(); ++j)
+        {
+            const auto& corner = skin.corners[j];
+            if (skin.weights[corner.point].empty())
+                continue;
+            const auto& transform = points[i][corner.point];
+            auto& vertex = vertices[node.firstIndex + j];
+            const auto position = corner.position * transform.position;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                vertex.geometry.position[axis] = static_cast<float>((static_cast<double>(position.Ptr()[axis]) -
+                    model.scene.vertexOrigin[axis] - model.center[axis]) / model.radius);
+
+            const auto previousNormal = Aurora::Vector3f(vertex.geometry.normal.data());
+            vertex.geometry.normal = UnitDirection(TransformDirection(corner.normal, transform.normal));
+            if (vertex.tangent[3] != 0.0f)
+            {
+                const auto tangent = Aurora::Vector3f(vertex.tangent.data());
+                const auto bitangent = previousNormal.Cross(tangent) * vertex.tangent[3];
+                const auto result = Aurora::MakeTangent(Aurora::Vector3f(vertex.geometry.normal.data()),
+                    TransformDirection(tangent, transform.direction),
+                    TransformDirection(bitangent, transform.direction));
+                vertex.tangent = {result.x, result.y, result.z, result.w};
+            }
+        }
+    }
+}
 
 std::vector<Aurora::Vector4f> BuildTangents(const PreviewModel& model, const SceneNode& node, const UvSet& uv)
 {
@@ -64,16 +125,16 @@ std::vector<Aurora::Vector4f> BuildTangents(const PreviewModel& model, const Sce
 
 std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
     const PreviewModel& model, const std::vector<DrawRange>& ranges,
-    Aurora::CVertexFactory& factory, std::string& error)
+    Aurora::CVertexFactory& factory, std::vector<PreviewVertex>& bindVertices, std::string& error)
 {
     const auto& scene = model.scene;
-    if (scene.indices.empty() || scene.indices.size() > (std::numeric_limits<std::int32_t>::max)() / sizeof(RenderVertex))
+    if (scene.indices.empty() || scene.indices.size() > (std::numeric_limits<std::int32_t>::max)() / sizeof(PreviewVertex))
     {
         error = "model exceeds the supported DX11 buffer size";
         return {};
     }
 
-    std::vector<RenderVertex> vertices;
+    std::vector<PreviewVertex> vertices;
     vertices.reserve(scene.indices.size());
     std::map<std::pair<size_t, size_t>, std::vector<Aurora::Vector4f>> tangents;
     for (const auto& range : ranges)
@@ -95,7 +156,7 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
         }
         for (std::size_t i = range.firstIndex; i < range.firstIndex + range.indexCount; ++i)
         {
-            RenderVertex vertex{scene.vertices[scene.indices[i]], {}, {}, MissingColor, {}, {}, {}, {}};
+            PreviewVertex vertex{scene.vertices[scene.indices[i]], {}, {}, MissingColor, {}, {}, {}, {}};
             vertex.geometry.position = model.DisplayPosition(vertex.geometry);
             const auto corner = i - node.firstIndex;
             if (materialUv)
@@ -116,16 +177,28 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
         }
     }
 
-    ufbx_vertex_stream stream{vertices.data(), vertices.size(), sizeof(RenderVertex)};
+    const bool dynamic = static_cast<bool>(scene.rig);
     std::vector<std::uint32_t> indices(vertices.size());
-    ufbx_error indexError{};
-    const auto vertexCount = ufbx_generate_indices(&stream, 1, indices.data(), indices.size(), nullptr, &indexError);
-    if (!vertexCount)
+    std::size_t vertexCount = vertices.size();
+    if (dynamic)
     {
-        char message[1024]{};
-        ufbx_format_error(message, sizeof(message), &indexError);
-        error = message;
-        return {};
+        // Keep the corner order stable. Identical bind vertices can have different skin weights.
+        std::iota(indices.begin(), indices.end(), 0u);
+        bindVertices = vertices;
+        DeformVertices(model, model.pose.points, vertices);
+    }
+    else
+    {
+        ufbx_vertex_stream stream{vertices.data(), vertices.size(), sizeof(PreviewVertex)};
+        ufbx_error indexError{};
+        vertexCount = ufbx_generate_indices(&stream, 1, indices.data(), indices.size(), nullptr, &indexError);
+        if (!vertexCount)
+        {
+            char message[1024]{};
+            ufbx_format_error(message, sizeof(message), &indexError);
+            error = message;
+            return {};
+        }
     }
 
     using GeometryVertex = Aurora::Vertex;
@@ -155,7 +228,7 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> UploadGeometry(
     auto* indexData = geometry.AddStream(GeometryVertex::USAGE_INDEX, GeometryVertex::TYPE_UINT);
     std::memcpy(indexData, indices.data(), indices.size() * sizeof(indices[0]));
 
-    std::unique_ptr<Aurora::CGPUGeometryBuffer> result(Aurora::CreateShaderGeometryDX11(&geometry, &factory));
+    std::unique_ptr<Aurora::CGPUGeometryBuffer> result(Aurora::CreateShaderGeometryDX11(&geometry, &factory, dynamic));
     if (!result)
         error = "DX11 mesh upload failed";
     return result;
@@ -179,6 +252,26 @@ std::array<float, 3> PreviewModel::DisplayPosition(const Vertex& vertex) const
     for (std::size_t axis = 0; axis < position.size(); ++axis)
         position[axis] = static_cast<float>((vertex.position[axis] - center[axis]) / radius);
     return position;
+}
+
+Vertex PreviewModel::DisplayCorner(std::size_t corner) const
+{
+    if (!pose.vertices.empty())
+        return pose.vertices[corner].geometry;
+    auto vertex = scene.vertices[scene.indices[corner]];
+    vertex.position = DisplayPosition(vertex);
+    return vertex;
+}
+
+Direction PreviewModel::DisplayDirection(std::size_t node, std::size_t corner, const Direction& direction) const
+{
+    if (node >= pose.points.size() || pose.points[node].empty())
+        return direction;
+    const auto& skin = *scene.nodes[node].skin;
+    const auto point = skin.corners[corner].point;
+    if (skin.weights[point].empty())
+        return direction;
+    return UnitDirection(TransformDirection(Aurora::Vector3f(direction.data()), pose.points[node][point].direction));
 }
 
 const UvSet* PreviewModel::CheckerUv(std::size_t node) const
@@ -211,7 +304,7 @@ PreviewSession::PreviewSession()
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 3});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 4});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT4, Aurora::Vertex::USAGE_TANGENT, 0});
-    vertexFactory_.mStride = sizeof(RenderVertex);
+    vertexFactory_.mStride = sizeof(PreviewVertex);
 }
 
 bool PreviewSession::OpenModel(const std::filesystem::path& path, std::string& error)
@@ -242,7 +335,7 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
         error = "model bounds have no usable extent";
         return false;
     }
-    next->geometry = UploadGeometry(*next, next->scene.ranges, vertexFactory_, error);
+    next->geometry = UploadGeometry(*next, next->scene.ranges, vertexFactory_, next->bindVertices, error);
     if (!next->geometry)
         return false;
     next->textures.resize(next->scene.images.size());
@@ -299,6 +392,7 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
     importedMaterialCount_ = next->scene.materials.size();
     importedTextureCount_ = next->textures.size();
     model_ = std::move(next);
+    ResetAnimation();
     selectedNode.reset();
     orbit = {};
     error.clear();
@@ -371,9 +465,10 @@ bool PreviewSession::SetMaterialTexture(std::size_t nodeIndex, std::size_t slot,
         }
 
         std::unique_ptr<Aurora::CGPUGeometryBuffer> geometry;
+        std::vector<PreviewVertex> bindVertices;
         if (changedUv)
         {
-            geometry = UploadGeometry(model, ranges, vertexFactory_, error);
+            geometry = UploadGeometry(model, ranges, vertexFactory_, bindVertices, error);
             if (!geometry)
                 return false;
         }
@@ -400,7 +495,10 @@ bool PreviewSession::SetMaterialTexture(std::size_t nodeIndex, std::size_t slot,
         (srgb ? model.textures : model.dataTextures)[imageIndex] = std::move(uploaded);
         model.scene.ranges = std::move(ranges);
         if (geometry)
+        {
             model.geometry = std::move(geometry);
+            model.bindVertices = std::move(bindVertices);
+        }
         error.clear();
         return true;
     }
@@ -430,9 +528,10 @@ bool PreviewSession::SetCheckerUv(std::optional<std::size_t> node, std::size_t s
     model_->checkerNode = node;
     model_->checkerSet = set;
     std::unique_ptr<Aurora::CGPUGeometryBuffer> geometry;
+    std::vector<PreviewVertex> bindVertices;
     try
     {
-        geometry = UploadGeometry(*model_, model_->scene.ranges, vertexFactory_, error);
+        geometry = UploadGeometry(*model_, model_->scene.ranges, vertexFactory_, bindVertices, error);
     }
     catch (const std::exception& failure)
     {
@@ -445,6 +544,7 @@ bool PreviewSession::SetCheckerUv(std::optional<std::size_t> node, std::size_t s
         return false;
     }
     model_->geometry = std::move(geometry);
+    model_->bindVertices = std::move(bindVertices);
     error.clear();
     return true;
 }
@@ -453,6 +553,193 @@ void PreviewSession::Clear()
 {
     model_.reset();
     selectedNode.reset();
+    ResetAnimation();
+}
+
+void PreviewSession::ResetAnimation()
+{
+    if (scanCancelled_)
+        *scanCancelled_ = true;
+    ++modelVersion_;
+    ++selectionVersion_;
+    scanRequested_ = model_ && model_->scene.rig;
+    bakeRequested_ = false;
+    playing_ = false;
+    catalog_ = {};
+    selectedAnimation_.reset();
+    animationError_.clear();
+    player_ = {};
+    scratchPose_ = {};
+    palette_.clear();
+}
+
+Aurora::Animation::PlaybackMode PreviewSession::PlaybackMode() const
+{
+    return loop_ ? Aurora::Animation::PlaybackMode::Loop : Aurora::Animation::PlaybackMode::Once;
+}
+
+void PreviewSession::SelectAnimation(std::size_t index)
+{
+    if (index >= catalog_.clips.size() || (selectedAnimation_ == index && (AnimationReady() || LoadingAnimation())))
+        return;
+    selectedAnimation_ = index;
+    ++selectionVersion_;
+    bakeRequested_ = true;
+    playing_ = false;
+    animationError_.clear();
+}
+
+bool PreviewSession::ApplyPose(const Aurora::Animation::AnimationPlayer& player)
+{
+    using namespace Aurora;
+    auto& model = *model_;
+    scratchPose_.points.resize(model.scene.nodes.size());
+    for (std::size_t i = 0; i < model.scene.nodes.size(); ++i)
+    {
+        const auto& skin = model.scene.nodes[i].skin;
+        if (!skin)
+            continue;
+        if (!Animation::BuildSkinMatrices(*skin->binding, *model.scene.rig->skeleton,
+            player.JointMatrices(), palette_))
+        {
+            animationError_ = "Animation does not match the current skin binding.";
+            return false;
+        }
+        auto& points = scratchPose_.points[i];
+        points.resize(skin->weights.size());
+        for (std::size_t j = 0; j < points.size(); ++j)
+        {
+            const auto& weights = skin->weights[j];
+            if (weights.empty())
+                continue;
+            auto& point = points[j];
+            point.position = Matrix4f::ZERO;
+            for (const auto& weight : weights)
+                for (std::size_t component = 0; component < 16; ++component)
+                    point.position.m[component] += palette_[weight.slot].m[component] * weight.weight;
+            const auto linear = LinearPart(point.position);
+            point.normal = NormalTransform(linear);
+            MatrixMultiply(point.direction, skin->worldToGeometry, linear);
+        }
+    }
+    scratchPose_.vertices = model.bindVertices;
+    DeformVertices(model, scratchPose_.points, scratchPose_.vertices);
+    if (!UpdateShaderVerticesDX11(*model.geometry, scratchPose_.vertices.data(),
+        scratchPose_.vertices.size() * sizeof(PreviewVertex)))
+    {
+        animationError_ = "Could not update the skinned mesh in DX11.";
+        return false;
+    }
+    std::swap(model.pose, scratchPose_);
+    ++model.poseRevision;
+    return true;
+}
+
+void PreviewSession::PollAnimationJobs()
+{
+    using namespace std::chrono_literals;
+    if (scan_.valid() && scan_.wait_for(0s) == std::future_status::ready)
+    {
+        try
+        {
+            auto result = scan_.get();
+            if (scanModel_ == modelVersion_)
+                catalog_ = std::move(result);
+        }
+        catch (const std::exception& failure)
+        {
+            if (scanModel_ == modelVersion_)
+                catalog_.error = failure.what();
+        }
+    }
+    if (scanRequested_ && !scan_.valid())
+    {
+        scanRequested_ = false;
+        scanModel_ = modelVersion_;
+        try
+        {
+            scanCancelled_ = std::make_shared<std::atomic_bool>(false);
+            scan_ = std::async(std::launch::async,
+                [path = model_->path, rig = model_->scene.rig, cancelled = scanCancelled_] {
+                    return ScanFbxClips(path, *rig, *cancelled);
+                });
+        }
+        catch (const std::exception& failure)
+        {
+            catalog_.error = failure.what();
+        }
+    }
+    if (bake_.valid() && bake_.wait_for(0s) == std::future_status::ready)
+    {
+        try
+        {
+            auto result = bake_.get();
+            if (bakeSelection_ == selectionVersion_)
+            {
+                animationError_ = std::move(result.error);
+                Aurora::Animation::AnimationPlayer next;
+                if (next.Play(std::move(result.clip), PlaybackMode()) && ApplyPose(next))
+                {
+                    player_ = std::move(next);
+                    readySelection_ = selectionVersion_;
+                }
+            }
+        }
+        catch (const std::exception& failure)
+        {
+            if (bakeSelection_ == selectionVersion_)
+                animationError_ = failure.what();
+        }
+    }
+    if (bakeRequested_ && !bake_.valid())
+    {
+        bakeRequested_ = false;
+        bakeSelection_ = selectionVersion_;
+        try
+        {
+            bake_ = std::async(std::launch::async,
+                [info = catalog_.clips[*selectedAnimation_], rig = model_->scene.rig] {
+                    BakedClip result;
+                    result.clip = LoadFbxClip(info, *rig, result.error);
+                    return result;
+                });
+        }
+        catch (const std::exception& failure)
+        {
+            animationError_ = failure.what();
+        }
+    }
+}
+
+void PreviewSession::UpdateAnimation(double seconds)
+{
+    PollAnimationJobs();
+    if (playing_ && seconds > 0.0 && player_.Update(seconds))
+        playing_ = ApplyPose(player_) && !player_.Finished();
+}
+
+void PreviewSession::TogglePlayback()
+{
+    if (!AnimationReady())
+        return;
+    if (player_.Finished())
+        RestartAnimation();
+    else
+        playing_ = !playing_ && player_.Clip()->Duration() > 0.0;
+}
+
+void PreviewSession::RestartAnimation()
+{
+    if (!AnimationReady())
+        return;
+    player_.Play(player_.Clip(), PlaybackMode());
+    playing_ = ApplyPose(player_) && player_.Clip()->Duration() > 0.0;
+}
+
+void PreviewSession::SetAnimationLoop(bool loop)
+{
+    loop_ = loop;
+    player_.SetMode(PlaybackMode());
 }
 
 } // namespace FbxViewer

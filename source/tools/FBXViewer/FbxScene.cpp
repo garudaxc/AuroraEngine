@@ -396,8 +396,7 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
     options.ignore_embedded = true;
     options.retain_dom = true;
     options.index_error_handling = UFBX_INDEX_ERROR_HANDLING_NO_INDEX;
-    options.target_axes = ufbx_axes_right_handed_z_up;
-    options.target_unit_meters = 1.0;
+    SetFbxAnimationSpace(options);
     ufbx_error loadError{};
     // ufbx converts its UTF-8 filename to a wide path on Windows.
     const auto utf8Path = path.u8string();
@@ -410,6 +409,11 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
     }
 
     Scene scene;
+    std::string skinError;
+    const auto rig = ReadFbxModelRig(*source, skinError);
+    if (!skinError.empty())
+        scene.warnings.push_back(skinError);
+    bool skinBindingFailed = false;
     const double inf = std::numeric_limits<double>::infinity();
     scene.boundsMin.fill(inf);
     scene.boundsMax.fill(-inf);
@@ -440,6 +444,16 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
         }
         if (!mesh || mesh->num_triangles == 0)
             continue;
+
+        skinError.clear();
+        record.skin = ReadFbxMeshSkin(*node, rig, skinError);
+        if (record.skin)
+            scene.rig = rig.animation;
+        else if (!skinError.empty())
+        {
+            skinBindingFailed = true;
+            scene.warnings.push_back(record.name + ": " + skinError);
+        }
 
         for (const auto* material : node->materials)
         {
@@ -515,6 +529,17 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
                             vertex.normal[axis] = std::isfinite(normal.v[axis]) ? static_cast<float>(normal.v[axis]) : 0.0f;
                         }
                         scene.vertices.push_back(vertex);
+                        if (record.skin)
+                        {
+                            const auto& localPosition = mesh->vertex_position[corner];
+                            const auto& localNormal = mesh->vertex_normal[corner];
+                            record.skin->corners.push_back({
+                                {static_cast<float>(localPosition.x), static_cast<float>(localPosition.y),
+                                    static_cast<float>(localPosition.z)},
+                                {static_cast<float>(localNormal.x), static_cast<float>(localNormal.y),
+                                    static_cast<float>(localNormal.z)},
+                                mesh->vertex_indices[corner]});
+                        }
                         if (mesh->vertex_color.exists)
                         {
                             const auto color = ReadColor(mesh->vertex_color, corner);
@@ -561,6 +586,12 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
         return std::nullopt;
     }
     scene.meshCount = meshes.size();
+    if (skinBindingFailed)
+    {
+        scene.rig.reset();
+        for (auto& node : scene.nodes)
+            node.skin.reset();
+    }
     for (auto& range : scene.ranges)
     {
         const auto& node = scene.nodes[range.node];

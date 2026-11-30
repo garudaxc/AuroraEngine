@@ -5,6 +5,7 @@
 #include "Core/stdheader.h"
 #include "Render/Renderer.h"
 
+#include <future>
 #include <memory>
 #include <unordered_map>
 
@@ -20,6 +21,29 @@ struct PreviewOrbit
 
 enum class MaterialMap { BaseColor, Normal, Metallic, Roughness };
 
+struct PreviewVertex
+{
+    Vertex geometry;
+    Uv materialUv;
+    Uv checkerUv;
+    VertexColor color;
+    Uv normalUv, metallicUv, roughnessUv;
+    std::array<float, 4> tangent;
+};
+
+struct PreviewSkinnedPoint
+{
+    Aurora::Matrix4f position;
+    Aurora::Matrix3f normal;
+    Aurora::Matrix3f direction;
+};
+
+struct PreviewPose
+{
+    std::vector<std::vector<PreviewSkinnedPoint>> points;
+    std::vector<PreviewVertex> vertices;
+};
+
 struct PreviewModel
 {
     std::filesystem::path path;
@@ -34,8 +58,13 @@ struct PreviewModel
     std::vector<std::size_t> roots;
     std::array<double, 3> center{};
     double radius = 0.0;
+    std::vector<PreviewVertex> bindVertices;
+    PreviewPose pose;
+    std::uint64_t poseRevision = 0;
 
     std::array<float, 3> DisplayPosition(const Vertex& vertex) const;
+    Vertex DisplayCorner(std::size_t corner) const;
+    Direction DisplayDirection(std::size_t node, std::size_t corner, const Direction& direction) const;
     const UvSet* CheckerUv(std::size_t node) const;
     const Material* MaterialFor(const DrawRange& range) const;
     Aurora::Texture* DataTexture(const TextureReference& reference, const TextureUv& uv) const;
@@ -51,6 +80,21 @@ public:
                             const std::filesystem::path& path, std::string& error);
     bool SetCheckerUv(std::optional<std::size_t> node, std::size_t set, std::string& error);
     void Clear();
+    void UpdateAnimation(double seconds);
+    void SelectAnimation(std::size_t index);
+    void TogglePlayback();
+    void RestartAnimation();
+    void SetAnimationLoop(bool loop);
+    const FbxClipCatalog& Animations() const { return catalog_; }
+    std::optional<std::size_t> SelectedAnimation() const { return selectedAnimation_; }
+    const std::string& AnimationError() const { return animationError_; }
+    bool ScanningAnimations() const { return scanRequested_ || (scan_.valid() && scanModel_ == modelVersion_); }
+    bool LoadingAnimation() const { return bakeRequested_ || (bake_.valid() && bakeSelection_ == selectionVersion_); }
+    bool AnimationReady() const { return readySelection_ == selectionVersion_ && player_.Clip(); }
+    bool AnimationPlaying() const { return playing_; }
+    bool AnimationLoop() const { return loop_; }
+    double AnimationTime() const { return AnimationReady() ? player_.Time() : 0.0; }
+    double AnimationDuration() const { return AnimationReady() ? player_.Clip()->Duration() : 0.0; }
 
     const PreviewModel* Model() const { return model_.get(); }
     Aurora::CVertexFactory& VertexFactory() { return vertexFactory_; }
@@ -59,10 +103,38 @@ public:
     std::optional<std::uint32_t> selectedNode;
 
 private:
+    struct BakedClip
+    {
+        std::shared_ptr<const Aurora::Animation::AnimationClip> clip;
+        std::string error;
+    };
+    void ResetAnimation();
+    void PollAnimationJobs();
+    bool ApplyPose(const Aurora::Animation::AnimationPlayer& player);
+    Aurora::Animation::PlaybackMode PlaybackMode() const;
+
     Aurora::CVertexFactory vertexFactory_;
     std::unique_ptr<PreviewModel> model_;
     std::size_t importedMaterialCount_ = 0;
     std::size_t importedTextureCount_ = 0;
+    FbxClipCatalog catalog_;
+    std::optional<std::size_t> selectedAnimation_;
+    std::string animationError_;
+    Aurora::Animation::AnimationPlayer player_;
+    PreviewPose scratchPose_;
+    std::vector<Aurora::Matrix4f> palette_;
+    std::uint64_t modelVersion_ = 0;
+    std::uint64_t selectionVersion_ = 0;
+    std::uint64_t readySelection_ = 0;
+    std::uint64_t scanModel_ = 0;
+    std::uint64_t bakeSelection_ = 0;
+    bool scanRequested_ = false;
+    bool bakeRequested_ = false;
+    bool playing_ = false;
+    bool loop_ = false;
+    std::shared_ptr<std::atomic_bool> scanCancelled_;
+    std::future<FbxClipCatalog> scan_;
+    std::future<BakedClip> bake_;
 };
 
 } // namespace FbxViewer

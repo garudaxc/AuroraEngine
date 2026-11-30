@@ -11,6 +11,7 @@
 #include "Scene/Input.h"
 #include "DX11/ShaderProgramDX11.h"
 #include "ImGuizmo.h"
+#include "imgui/imgui_internal.h"
 
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -494,7 +495,7 @@ public:
         return false;
     }
 
-    void OnUpdate(float) override
+    void OnUpdate(float seconds) override
     {
         if (std::exchange(openDialog_, false))
         {
@@ -518,6 +519,7 @@ public:
             else
                 textureError_ = drop->path.filename().u8string() + ": " + textureError_;
         }
+        session_.UpdateAnimation(seconds);
     }
 
     void OnRender() override
@@ -525,17 +527,26 @@ public:
         uint width = 0, height = 0;
         GRenderDevice->GetFrameBufferSize(width, height);
         const int sidebar = interactive_ ? SidebarWidth() : 0;
+        uint viewHeight = height;
         if (interactive_)
         {
             GuiNewFrame();
             DrawInspector(sidebar, height);
+            if (animationTab_ && width > static_cast<uint>(sidebar) && height > 0)
+            {
+                const auto toolbarHeight = static_cast<uint>(std::ceil(2.0f * ImGui::GetFrameHeightWithSpacing() +
+                    2.0f * ImGui::GetStyle().WindowPadding.y));
+                viewHeight -= (std::min)(viewHeight, toolbarHeight);
+                DrawPlaybackControls(sidebar, width, viewHeight, height - viewHeight);
+            }
             if (uvView_ && width > static_cast<uint>(sidebar) && height > 0)
                 DrawUvView(sidebar, width, height);
         }
+        viewportHeight_ = viewHeight;
         GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
                             Color(0.07f, 0.09f, 0.12f, 1.0f));
         const auto* model = session_.Model();
-        if (uvView_ || !model || width <= static_cast<uint>(sidebar) || height == 0)
+        if (uvView_ || !model || width <= static_cast<uint>(sidebar) || viewHeight == 0)
             return;
 
         if (style_.surface == SurfaceMode::Checker && style_.wireframe != WireframeMode::Only)
@@ -546,8 +557,8 @@ public:
                 style_.surface = SurfaceMode::Solid;
         }
 
-        GRenderDevice->SetViewport(sidebar, 0, width - sidebar, height);
-        const float aspect = static_cast<float>(width - sidebar) / height;
+        GRenderDevice->SetViewport(sidebar, 0, width - sidebar, viewHeight);
+        const float aspect = static_cast<float>(width - sidebar) / viewHeight;
         const auto& orbit = session_.orbit;
         const float fov = camera_.GetFov();
         const float halfFov = (std::min)(fov * 0.5f, std::atan(std::tan(fov * 0.5f) * aspect));
@@ -564,7 +575,7 @@ public:
         if (interactive_)
         {
             DrawDirections(*model, viewProjection);
-            DrawReferenceAxes(sidebar, width, height, view);
+            DrawReferenceAxes(sidebar, width, viewHeight, view);
         }
     }
 
@@ -574,7 +585,9 @@ public:
             return;
 
         auto& orbit = session_.orbit;
-        if (event.Type == MouseEvent::LButtonDown && event.xPos >= SidebarWidth())
+        const bool overViewport = event.xPos >= SidebarWidth() && event.yPos >= 0 &&
+            static_cast<uint>(event.yPos) < viewportHeight_;
+        if (event.Type == MouseEvent::LButtonDown && overViewport)
         {
             orbiting_ = true;
             previousMouse_ = {event.xPos, event.yPos};
@@ -587,7 +600,7 @@ public:
             orbit.elevation = std::clamp(orbit.elevation + (event.yPos - previousMouse_.y) * 0.008f, -1.5f, 1.5f);
             previousMouse_ = {event.xPos, event.yPos};
         }
-        else if (event.Type == MouseEvent::MouseWheel && event.xPos >= SidebarWidth())
+        else if (event.Type == MouseEvent::MouseWheel && overViewport)
             orbit.zoom = std::clamp(orbit.zoom * std::exp(-0.14f * event.zDelta / WHEEL_DELTA), 0.2f, 20.0f);
     }
 
@@ -821,8 +834,9 @@ private:
         directionError_.clear();
     }
 
-    void UploadDirections(const PreviewModel& model, const SceneNode& node, const UvSet* set)
+    void UploadDirections(const PreviewModel& model, std::size_t nodeIndex, const UvSet* set)
     {
+        const auto& node = model.scene.nodes[nodeIndex];
         constexpr VertexColor normalColor{0.33f, 0.65f, 1.0f, 1.0f};
         constexpr VertexColor tangentColor{1.0f, 0.28f, 0.28f, 1.0f};
         constexpr VertexColor bitangentColor{0.31f, 0.95f, 0.40f, 1.0f};
@@ -850,13 +864,13 @@ private:
         };
         for (std::size_t corner = 0; corner < cornerCount; ++corner)
         {
-            const auto& vertex = model.scene.vertices[model.scene.indices[node.firstIndex + corner]];
-            const auto start = model.DisplayPosition(vertex);
+            const auto vertex = model.DisplayCorner(node.firstIndex + corner);
+            const auto& start = vertex.position;
             append(start, vertex.normal, normalColor);
             if (set && !set->tangents.corners.empty())
-                append(start, set->tangents.corners[corner], tangentColor);
+                append(start, model.DisplayDirection(nodeIndex, corner, set->tangents.corners[corner]), tangentColor);
             if (set && !set->bitangents.corners.empty())
-                append(start, set->bitangents.corners[corner], bitangentColor);
+                append(start, model.DisplayDirection(nodeIndex, corner, set->bitangents.corners[corner]), bitangentColor);
         }
         if (vertices.empty())
             return;
@@ -897,14 +911,14 @@ private:
         const auto& node = model.scene.nodes[*index];
         const auto uv = showTangentSpace_ && !node.uvSets.empty()
             ? std::optional<std::size_t>(ChosenUv(node)) : std::nullopt;
-        const auto selection = std::make_tuple(*index, uv);
+        const auto selection = std::make_tuple(*index, uv, model.poseRevision);
         if (directionSelection_ != selection)
         {
             ClearDirections();
             directionSelection_ = selection;
             try
             {
-                UploadDirections(model, node, uv ? &node.uvSets[*uv] : nullptr);
+                UploadDirections(model, *index, uv ? &node.uvSets[*uv] : nullptr);
             }
             catch (const std::exception& error)
             {
@@ -938,11 +952,14 @@ private:
         {
             if (ImGui::Button("Open FBX..."))
                 openDialog_ = true;
-            ImGui::SameLine();
-            if (ImGui::Checkbox("UV Space", &uvView_))
+            if (!animationTab_)
             {
-                orbiting_ = false;
-                fitUv_ = true;
+                ImGui::SameLine();
+                if (ImGui::Checkbox("UV Space", &uvView_))
+                {
+                    orbiting_ = false;
+                    fitUv_ = true;
+                }
             }
             const char* surfaces[] = {"Material", "Solid", "UV Checker", "Vertex Color"};
             int surface = static_cast<int>(style_.surface);
@@ -994,10 +1011,119 @@ private:
             if (!uvView_ && (showNormals_ || showTangentSpace_) && !directionError_.empty())
                 ImGui::TextWrapped("%s", directionError_.c_str());
             const auto* model = session_.Model();
-            if (model)
-                DrawModelInspector(*model);
-            else
-                ImGui::TextWrapped("Open an FBX file or drop it onto this window.");
+            animationTab_ = false;
+            if (ImGui::BeginTabBar("FBX inspector pages"))
+            {
+                if (ImGui::BeginTabItem("Model"))
+                {
+                    if (model)
+                        DrawModelInspector(*model);
+                    else
+                        ImGui::TextWrapped("Open an FBX file or drop it onto this window.");
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Animations"))
+                {
+                    animationTab_ = true;
+                    uvView_ = false;
+                    DrawAnimationInspector(model);
+                    ImGui::EndTabItem();
+                }
+                ImGui::EndTabBar();
+            }
+        }
+        ImGui::End();
+    }
+
+    void DrawAnimationInspector(const PreviewModel* model)
+    {
+        if (!model)
+        {
+            ImGui::TextWrapped("Open an FBX model to find animations beside it.");
+            return;
+        }
+        if (!model->scene.rig)
+        {
+            ImGui::TextWrapped("This model has no supported skin binding.");
+            for (const auto& warning : model->scene.warnings)
+                ImGui::TextWrapped("%s", warning.c_str());
+            return;
+        }
+        const auto& catalog = session_.Animations();
+        if (!catalog.error.empty())
+            ImGui::TextWrapped("%s", catalog.error.c_str());
+        if (session_.ScanningAnimations())
+            ImGui::TextUnformatted("Scanning the model directory...");
+        else if (catalog.clips.empty())
+            ImGui::TextWrapped("No compatible FBX animation clips found.");
+        if (catalog.clips.empty())
+            return;
+
+        const float listHeight = (std::max)(65.0f, ImGui::GetContentRegionAvail().y * 0.52f);
+        if (ImGui::BeginChild("Animation list", ImVec2(0, listHeight), true))
+        {
+            for (std::size_t i = 0; i < catalog.clips.size(); ++i)
+            {
+                const auto& clip = catalog.clips[i];
+                const auto label = (clip.name.empty() ? "(unnamed)" : clip.name) + " - " +
+                    clip.file.filename().u8string();
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(label.c_str(), session_.SelectedAnimation() == i))
+                    session_.SelectAnimation(i);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s (stack %zu)", clip.file.u8string().c_str(), clip.stack + 1);
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+        if (const auto selected = session_.SelectedAnimation())
+        {
+            const auto& clip = catalog.clips[*selected];
+            ImGui::Separator();
+            ImGui::TextWrapped("%s", clip.name.empty() ? "(unnamed)" : clip.name.c_str());
+            ImGui::TextWrapped("Source: %s", clip.file.filename().u8string().c_str());
+            ImGui::Text("Stack: %zu", clip.stack + 1);
+            const auto duration = session_.AnimationReady() ? session_.AnimationDuration() : clip.duration;
+            ImGui::Text("Duration: %.3f s", duration);
+            ImGui::Text("Time: %.3f s", session_.AnimationTime());
+            if (session_.LoadingAnimation())
+                ImGui::TextUnformatted("Loading animation...");
+            if (!session_.AnimationError().empty())
+                ImGui::TextWrapped("%s", session_.AnimationError().c_str());
+        }
+    }
+
+    void DrawPlaybackControls(int sidebar, uint width, uint top, uint height)
+    {
+        ImGui::SetNextWindowPos(ImVec2(static_cast<float>(sidebar), static_cast<float>(top)));
+        ImGui::SetNextWindowSize(ImVec2(static_cast<float>(width - sidebar), static_cast<float>(height)));
+        constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+        if (ImGui::Begin("Animation playback", nullptr, flags))
+        {
+            const bool ready = session_.AnimationReady();
+            ImGui::PushItemFlag(ImGuiItemFlags_Disabled, !ready);
+            if (!ready)
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
+            if (ImGui::Button(session_.AnimationPlaying() ? "Pause" : "Play") && ready)
+                session_.TogglePlayback();
+            ImGui::SameLine();
+            if (ImGui::Button("Play from start") && ready)
+                session_.RestartAnimation();
+            ImGui::SameLine();
+            auto loop = session_.AnimationLoop();
+            if (ImGui::Checkbox("Loop", &loop) && ready)
+                session_.SetAnimationLoop(loop);
+            if (!ready)
+                ImGui::PopStyleVar();
+            ImGui::PopItemFlag();
+
+            const auto time = session_.AnimationTime();
+            const auto duration = session_.AnimationDuration();
+            char progress[96];
+            std::snprintf(progress, sizeof(progress), "%.2f / %.2f s", time, duration);
+            ImGui::ProgressBar(duration > 0.0 ? static_cast<float>(time / duration) : 0.0f,
+                ImVec2(-1.0f, 0.0f), ready ? progress : "Select an animation");
         }
         ImGui::End();
     }
@@ -1312,6 +1438,8 @@ private:
     bool showNormals_ = false;
     bool showTangentSpace_ = false;
     bool uvView_ = false;
+    bool animationTab_ = false;
+    uint viewportHeight_ = 0;
     bool fitUv_ = true;
     std::array<double, 2> uvCenter_{};
     double uvScale_ = 1.0;
@@ -1347,7 +1475,7 @@ private:
     int materialPreset_ = 1;
     CVertexFactory directionFactory_;
     std::unique_ptr<CGPUGeometryBuffer> directionGeometry_;
-    std::optional<std::tuple<std::size_t, std::optional<std::size_t>>> directionSelection_;
+    std::optional<std::tuple<std::size_t, std::optional<std::size_t>, std::uint64_t>> directionSelection_;
     int32 directionCount_ = 0;
 };
 

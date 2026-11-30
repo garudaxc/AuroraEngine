@@ -16,7 +16,7 @@ cmake --build build/dx11 --config Debug --target SampleDX11 --parallel
 
 ## Windows FBXViewer
 
-`FBXViewer` 是独立的 DX11 静态模型预览工具。ufbx 和 ImGuizmo 随仓库提供，可离线构建。在仓库根目录运行：
+`FBXViewer` 是独立的 DX11 模型与骨骼动画预览工具。ufbx 和 ImGuizmo 随仓库提供，可离线构建。在仓库根目录运行：
 
 ```powershell
 cmake -S source -B build/fbxviewer -G "Visual Studio 16 2019" -A x64 -DUSE_DX11=ON '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
@@ -35,6 +35,7 @@ $model = '.\tests\assets\fbx\material-uv.fbx'
 ```
 
 双击 EXE 可进入空窗口，再用「Open FBX…」、`Ctrl+O` 或拖放打开模型。新模型加载成功后会在同一窗口重新取景，打开失败时保留当前模型、相机和节点选择。
+打开带线性蒙皮的模型后，`Animations` 标签页会列出同目录中完整匹配蒙皮骨架的 FBX 动画片段。选中片段可查看来源、时长和时间，再用视口底部的 `Play`、`Play from start` 和 `Loop` 控制播放。仓库中的 `tests/assets/fbx/animation/model.fbx` 可用于预览。
 左侧模型总览和选中网格的详情显示源顶点数、UV 集数和包围盒的 X、Y、Z 尺寸，尺寸以米为单位。模型总览按独立网格汇总顶点和 UV 集，共享网格只计一次。节点详情还显示父节点、网格、三角面数及材质槽。
 
 在右侧 3D 视口拖动鼠标左键可环绕，滚轮缩放，`F` 重新取景。右上角 X/Y/Z 方向标随视角旋转。

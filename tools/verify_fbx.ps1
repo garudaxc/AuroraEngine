@@ -689,6 +689,9 @@ if ($SwitchTest) {
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
     Invoke-Viewer 'texture-drop' 0 @('--texture-drop', $instanceFbx, $unicodeCube, $tgaPath, $truncatedTga) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'texture-drop.stdout.txt')
+    $animationModel = Join-Path $assets 'animation/model.fbx'
+    Invoke-Viewer 'skeletal-animation' 0 @('--animation', $animationModel, $unicodeCube, $shaderRoot) $switchExe
+    Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'skeletal-animation.stdout.txt')
 }
 
 $solid = Get-ForegroundCount $solidPng

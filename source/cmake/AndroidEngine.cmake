@@ -25,6 +25,7 @@ add_library(gaengine_core STATIC
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/Config.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/CGeometry.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Mesh.cpp

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <thread>
 
 namespace
 {
@@ -43,6 +44,171 @@ bool CheckLocalFile(const std::filesystem::path& path)
     {
         return true;
     }
+}
+
+bool CheckSkeletalRuntime()
+{
+    using namespace Aurora;
+    using namespace Aurora::Animation;
+    std::string error;
+    if (Skeleton::Create({{0, "invalid", {}}}, error))
+        return false;
+    LocalTransform root, child;
+    root.scale = {2.0f, 3.0f, 1.0f};
+    root.rotation = Quaternionf(Vector3f{0.0f, 0.0f, 1.0f}, Math<float>::HALF_PI);
+    child.translation = {1.0f, 0.0f, 0.0f};
+    const std::vector<Joint> joints{{-1, "root", root}, {0, "child", child}};
+    const auto skeleton = Skeleton::Create(joints, error);
+    const auto other = Skeleton::Create(joints, error);
+    std::vector<JointTrack> tracks(2);
+    tracks[0].translations = {{0.0, {1, 0, 0}}, {2.0, {5, 0, 0}}};
+    tracks[0].rotations = {{0.0, root.rotation}, {2.0, -root.rotation}};
+    const auto clip = AnimationClip::Create(skeleton, 2.0, tracks, error);
+    tracks[0].translations[1].seconds = 0.0;
+    if (!clip || AnimationClip::Create(skeleton, 2.0, tracks, error))
+        return false;
+    tracks[0].translations.clear();
+    tracks[0].rotations = {{0.0, {0, 0, 0, 0}}};
+    if (AnimationClip::Create(skeleton, 2.0, tracks, error))
+        return false;
+    const auto still = AnimationClip::Create(skeleton, 0.0, std::vector<JointTrack>(2), error);
+    const auto binding = SkinBinding::Create(skeleton,
+        {{1, Matrix4f::IDENTITY}, {0, Matrix4f::IDENTITY}}, error);
+    if (!binding || SkinBinding::Create(skeleton, {{2, Matrix4f::IDENTITY}}, error))
+        return false;
+    AnimationPlayer once, loop;
+    std::vector<Matrix4f> palette;
+    if (!once.Play(clip, PlaybackMode::Once) || !loop.Play(clip, PlaybackMode::Loop) ||
+        !once.Update(1.0) || once.Update(-1.0) || !loop.Update(10.5) ||
+        once.Time() != 1.0 || loop.Time() != 0.5 ||
+        BuildSkinMatrices(*binding, *other, once.JointMatrices(), palette) ||
+        !BuildSkinMatrices(*binding, *skeleton, once.JointMatrices(), palette))
+        return false;
+    if (std::abs(palette[0]._41 - 3.0f) > 1e-5f || std::abs(palette[0]._42 - 2.0f) > 1e-5f ||
+        std::abs(palette[1]._42) > 1e-5f || !once.Update(20.0) || once.Time() != 2.0 ||
+        !once.Finished() || !loop.Update(1.5) || loop.Time() != 0.0)
+        return false;
+    return once.Play(still, PlaybackMode::Once) && once.Finished() &&
+        loop.Play(still, PlaybackMode::Loop) && loop.Update(1.0e30) && loop.Time() == 0.0;
+}
+
+bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesystem::path& staticModel,
+    const std::filesystem::path& shaderRoot)
+{
+    using namespace Aurora;
+    using namespace std::chrono_literals;
+    FbxViewer::PreviewSession session;
+    std::string error;
+    if (!session.OpenModel(rig, error) || !session.Model()->scene.rig)
+    {
+        std::cerr << "error: could not open the skinned model: " << error << '\n';
+        return false;
+    }
+    const auto wait = [&](auto pending)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (pending() && std::chrono::steady_clock::now() < deadline)
+        {
+            session.UpdateAnimation(0);
+            std::this_thread::sleep_for(1ms);
+        }
+        return !pending();
+    };
+    if (!wait([&] { return session.ScanningAnimations(); }) || session.Animations().clips.size() != 2 ||
+        session.Animations().clips.front().name != "Reach")
+    {
+        std::cerr << "error: directory scan did not find the two compatible stacks: "
+            << session.Animations().error << '\n';
+        return false;
+    }
+    const auto& model = *session.Model();
+    const auto& range = model.scene.ranges.front();
+    const auto lastCorner = range.firstIndex + range.indexCount - 1;
+    const auto start = model.DisplayCorner(lastCorner).position;
+    auto* geometry = model.geometry.get();
+    session.SelectAnimation(0);
+    if (!wait([&] { return session.LoadingAnimation(); }) || !session.AnimationReady())
+    {
+        std::cerr << "error: animation selection failed: " << session.AnimationError() << '\n';
+        return false;
+    }
+    if (std::abs(session.AnimationDuration() - 1.0) > 1e-6 ||
+        std::abs(model.DisplayCorner(lastCorner).position[0] - start[0]) > 1e-5f)
+    {
+        std::cerr << "error: nonzero start time or geometry offset is incorrect: duration "
+            << session.AnimationDuration() << ", start " << start[0] << ", posed "
+            << model.DisplayCorner(lastCorner).position[0] << '\n';
+        return false;
+    }
+
+    ShaderAssetsDX11 shaders;
+    ShaderProgramDX11 program;
+    if (!shaders.OpenSources(shaderRoot, error) ||
+        !program.Create(shaders.Load("preview-unlit", error), error) || !program.Prepare(session.VertexFactory()))
+    {
+        std::cerr << "error: animation test shader failed: " << error << '\n';
+        return false;
+    }
+    using Scope = ShaderScopeDX11;
+    auto view = program.MakeParameters(Scope::View);
+    auto object = program.MakeParameters(Scope::Draw);
+    auto material = program.MakeParameters(Scope::Material);
+    Matrix4f projection = Matrix4f::ZERO;
+    projection._11 = projection._32 = 0.60f;
+    projection._43 = 0.5f;
+    projection._44 = 1.0f;
+    auto& device = *GRenderDevice;
+    uint width = 0, height = 0;
+    device.GetFrameBufferSize(width, height);
+    device.SetViewport(0, 0, width, height);
+    if (!device.SetRasterizerState({false, CullMode::None, FillMode::Solid}) ||
+        !view.Set(program.Find(Scope::View, "ViewProjection"), projection) ||
+        !object.Set(program.Find(Scope::Draw, "World"), Matrix4f::IDENTITY) ||
+        !object.Set(program.Find(Scope::Draw, "NormalTransform"), Matrix4f::IDENTITY) ||
+        !material.Set(program.Find(Scope::Material, "BaseColor"), Vector4f{1, 0, 0, 1}))
+        return false;
+    const RenderOperator draw(geometry, RenderOperator::PT_TRIANGLELIST, 0, 0,
+        static_cast<int32>(range.indexCount), &session.VertexFactory());
+    const auto readFrame = [&](Dx11Frame& frame)
+    {
+        device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
+        return program.Draw(draw, view, material, object) && ReadDx11Frame(frame);
+    };
+    Dx11Frame first, later;
+    if (!readFrame(first))
+        return false;
+    session.TogglePlayback();
+    session.UpdateAnimation(0.5);
+    const auto halfway = model.DisplayCorner(lastCorner).position;
+    if (model.geometry.get() != geometry || std::abs(halfway[0] - start[0] - 0.5 / model.radius) > 1e-5 ||
+        !readFrame(later) || first.rgba == later.rgba)
+    {
+        std::cerr << "error: animation did not deform the persistent DX11 mesh as expected\n";
+        return false;
+    }
+    session.TogglePlayback();
+    session.UpdateAnimation(0.5);
+    if (session.AnimationTime() != 0.5 || session.AnimationPlaying() ||
+        session.OpenModel(rig.parent_path() / "missing.fbx", error) || session.AnimationTime() != 0.5)
+        return false;
+    session.RestartAnimation();
+    session.UpdateAnimation(2.0);
+    if (session.AnimationTime() != 1.0 || session.AnimationPlaying())
+        return false;
+    session.SetAnimationLoop(true);
+    session.RestartAnimation();
+    session.UpdateAnimation(3.25);
+    if (session.AnimationTime() != 0.25 || !session.AnimationPlaying())
+        return false;
+    session.SelectAnimation(1);
+    session.UpdateAnimation(0);
+    if (!session.OpenModel(staticModel, error))
+        return false;
+    session.UpdateAnimation(0);
+    if (!session.Animations().clips.empty() || session.AnimationReady() || session.SelectedAnimation())
+        return false;
+    return session.OpenModel(rig, error) && wait([&] { return session.ScanningAnimations(); }) &&
+        session.Animations().clips.size() == 2 && !session.AnimationReady() && !session.SelectedAnimation();
 }
 
 bool CheckDeviceResources()
@@ -386,6 +552,27 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
 
 int wmain(int argc, wchar_t* argv[])
 {
+    if (argc == 5 && std::wstring_view(argv[1]) == L"--animation")
+    {
+        if (!CheckSkeletalRuntime())
+        {
+            std::cerr << "error: skeletal runtime validation failed\n";
+            return 1;
+        }
+        TestApp app;
+        Aurora::WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            if (!CheckAnimationPreview(argv[2], argv[3], argv[4]))
+            {
+                std::cerr << "error: animation preview validation failed\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: skeletal playback, directory matching and DX11 deformation passed\n";
+            return true;
+        };
+        return Aurora::RunWindowsApplication("", options);
+    }
     if (argc == 6 && std::wstring_view(argv[1]) == L"--texture-drop")
     {
         TestApp app;

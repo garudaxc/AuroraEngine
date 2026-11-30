@@ -45,6 +45,7 @@ aux_source_directory(engine/Math srcs)
 aux_source_directory(engine/Render srcs)
 aux_source_directory(engine/Resource srcs)
 aux_source_directory(engine/Scene srcs)
+aux_source_directory(engine/Animation srcs)
 aux_source_directory(engine/Shader srcs)
 aux_source_directory(engine/Shader/ShaderSystem srcs)
 aux_source_directory(engine/Shader/framework srcs)
@@ -139,6 +140,7 @@ if(WIN32 AND USE_DX11)
 	add_library(ufbx STATIC ThirdParty/ufbx/ufbx.c)
 	target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
 	set(fbxViewerModelSources
+		tools/FBXViewer/FbxAnimation.cpp
 		tools/FBXViewer/FbxScene.cpp
 		tools/FBXViewer/FbxPreviewSession.cpp)
 	add_executable(FBXViewer
