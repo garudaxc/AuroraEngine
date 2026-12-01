@@ -2,13 +2,14 @@
 
 ## Windows DX11
 
-在仓库根目录执行以下命令。需要 Visual Studio 2019 的 C++ 桌面开发工具、Windows SDK 和 CMake。
+在仓库根目录执行以下命令。需要 Visual Studio 的 C++ 桌面工具、Windows SDK，以及 PATH 中的 CMake 和 Ninja。脚本会初始化 MSVC x64 环境。
 
 ```powershell
-cmake -S source -B build/dx11 -G "Visual Studio 16 2019" -A x64 -DUSE_DX11=ON
-cmake --build build/dx11 --config Debug --target SampleDX11 --parallel
+.\build_engine.bat
 .\Binaries\SampleDX11.exe
 ```
+
+Windows 的构建中间文件位于 `intermediate/windows/Debug` 和 `intermediate/windows/Release`。clangd 使用 Debug 构建生成的 `compile_commands.json`。
 
 `SampleDX11` 默认显示深色背景上的青色三角形。几何和 HLSL 都随源码提供。
 拖动窗口边缘，随后最小化并恢复，确认三角形仍可见。关闭窗口后，构建和运行期间的 DX11 错误可分别在构建输出和启动目录下的 `GaEngine.log` 中查看。
@@ -19,19 +20,19 @@ cmake --build build/dx11 --config Debug --target SampleDX11 --parallel
 `FBXViewer` 是独立的 DX11 模型与骨骼动画预览工具。ufbx 和 ImGuizmo 随仓库提供，可离线构建。在仓库根目录运行：
 
 ```powershell
-cmake -S source -B build/fbxviewer -G "Visual Studio 16 2019" -A x64 -DUSE_DX11=ON '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
-cmake --build build/fbxviewer --config Release --target FBXViewer FBXViewerSwitchTest --parallel
-$viewer = '.\build\fbxviewer\Release\FBXViewer.exe'
+.\build_fbxviewer.bat
+$viewer = '.\Binaries\FBXViewer\Release\FBXViewer.exe'
 $model = '.\tests\assets\fbx\material-uv.fbx'
+New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
 & $viewer $model
-& $viewer --inspect $model --output .\build\model.json
-& $viewer --render $model --output .\build\solid.png
-& $viewer --render $model --output .\build\wireframe.png --mode wireframe
-& $viewer --render $model --output .\build\material.png --mode material
-& $viewer --render $model --output .\build\material-wireframe.png --mode material-wireframe
-& $viewer --render $model --output .\build\checker.png --mode checker
-& $viewer --render .\tests\assets\fbx\vertex-attributes.fbx --output .\build\vertex-color.png --mode vertex-color
-.\tools\verify_fbx.ps1 -SwitchTest .\build\fbxviewer\Release\FBXViewerSwitchTest.exe
+& $viewer --inspect $model --output .\tools\out\fbx\model.json
+& $viewer --render $model --output .\tools\out\fbx\solid.png
+& $viewer --render $model --output .\tools\out\fbx\wireframe.png --mode wireframe
+& $viewer --render $model --output .\tools\out\fbx\material.png --mode material
+& $viewer --render $model --output .\tools\out\fbx\material-wireframe.png --mode material-wireframe
+& $viewer --render $model --output .\tools\out\fbx\checker.png --mode checker
+& $viewer --render .\tests\assets\fbx\vertex-attributes.fbx --output .\tools\out\fbx\vertex-color.png --mode vertex-color
+.\tools\verify_fbx.ps1
 ```
 
 双击 EXE 可进入空窗口，再用「Open FBX…」、`Ctrl+O` 或拖放打开模型。新模型加载成功后会在同一窗口重新取景，打开失败时保留当前模型、相机和节点选择。
@@ -67,7 +68,7 @@ $model = '.\tests\assets\fbx\material-uv.fbx'
 Agent 也可以逐条调用命令。用 `--ipc-pipe` 启用仅供当前 Windows 用户访问的本机管道。运行命令时保持查看器窗口未最小化。
 
 ```powershell
-$viewer = '.\build\fbxviewer\Release\FBXViewer.exe'
+$viewer = '.\Binaries\FBXViewer\Release\FBXViewer.exe'
 $pipe = 'GaEngine.FBXViewer.' + [Guid]::NewGuid().ToString('N')
 Start-Process -FilePath $viewer -ArgumentList '--ipc-pipe', $pipe
 .\tools\fbx_viewer_ipc.ps1 -PipeName $pipe -Command get_state
@@ -83,9 +84,9 @@ Start-Process -FilePath $viewer -ArgumentList '--ipc-pipe', $pipe
 
 ```powershell
 $shaderRoot = '.\dev\data\shader\dx11'
-& $viewer --render $model --output .\build\unlit.png --shader-root $shaderRoot --shader preview-unlit
-& $viewer --render $model --output .\build\lit.png --shader-root $shaderRoot --shader preview-lit --light-direction '0.5,-0.7,1'
-& $viewer --render $model --output .\build\pbr.png --shader-root $shaderRoot --shader forward-pbr
+& $viewer --render $model --output .\tools\out\fbx\unlit.png --shader-root $shaderRoot --shader preview-unlit
+& $viewer --render $model --output .\tools\out\fbx\lit.png --shader-root $shaderRoot --shader preview-lit --light-direction '0.5,-0.7,1'
+& $viewer --render $model --output .\tools\out\fbx\pbr.png --shader-root $shaderRoot --shader forward-pbr
 ```
 
 新增 Forward Shader 可参考 `preview-unlit.shader`。给清单分配唯一的小写 ID，填写 VS、PS、入口和材质默认值。共享顶点输出结构可以保持 VS 与 PS 的签名一致。引擎提供 `ViewParams` 中的相机和灯光，以及 `DrawParams` 中的变换。`MaterialParams` 中的值可在清单中声明默认值。通过 `--shader <ID>` 选择资产。交互预览在 `Material preset` 中为整个模型切换 `Unlit`、`Lit` 和 `PBR`，默认为 `Lit`。展开 `Directional light` 可调节光照方向、颜色和强度。
@@ -94,15 +95,23 @@ $shaderRoot = '.\dev\data\shader\dx11'
 
 法线贴图的绿色轴对应所选 FBX UV 的 +V。Viewer 优先使用匹配的导入切线，缺少切线时调用引擎补算。无法建立有效切线空间的三角形使用几何法线。`--inspect` 输出 PBR 材质值、贴图状态和各绘制范围的 UV 解析结果。
 
-`FBXViewerPublish` 将 DXBC 和反射生成的绑定布局写进 `fbxviewer.shaderpack`。分发时把它放在 `FBXViewer.exe` 旁。可用 `--shader-pack <路径>` 显式指定发布包。
+默认构建使用源码 Shader。发布时运行 `.uild_fbxviewer.bat --publish-shaders`，在 `Binaries/FBXViewer/Publish` 取得 `FBXViewer.exe` 和 `fbxviewer.shaderpack`。分发时将两个文件放在同一目录。可用 `--shader-pack <路径>` 指定其他发布包。
+
+需要运行包含模型切换的完整发布验证时，从仓库根目录运行以下命令。
 
 ```powershell
-cmake --build build/fbxviewer --config Release --target FBXViewerPublish FBXViewerSwitchTest --parallel
-$release = '.\build\fbxviewer\Release'
-.\tools\verify_fbx.ps1 -Viewer "$release\FBXViewer.exe" -ShaderPack "$release\fbxviewer.shaderpack" -ShaderPackTool "$release\ShaderPackDX11.exe" -SwitchTest "$release\FBXViewerSwitchTest.exe"
+.\build_fbxviewer.bat --publish-shaders
+$build = '.\intermediate\windows\Release'
+$publish = '.\Binaries\FBXViewer\Publish'
+.\tools\build_windows.bat Release verify
+.\tools\verify_fbx.ps1 -Viewer "$publish\FBXViewer.exe" -ShaderPack "$publish\fbxviewer.shaderpack" -ShaderPackTool "$build\ShaderPackDX11.exe" -SwitchTest "$build\FBXViewerSwitchTest.exe"
 ```
 
 发布验证会比较源码与包的截图，并检查方向光响应、PBR 因子与贴图、镜像 UV、法线回退、只新增资产的 Shader，以及发布失败时旧包仍可用。
+
+## 清理构建中间文件
+
+构建结束后，可运行仓库根目录的 `.clean.bat` 清理 Windows CMake/Ninja 中间文件、旧工程生成文件，以及 Android 的项目级 Gradle 和 NDK 中间文件。脚本保留 EXE、Shader 发布包、Android `outputs/`、本地配置和验证报告。
 
 ## Android 构建
 

@@ -102,6 +102,9 @@ endif(USE_VULKAN)
 aux_source_directory(engine/OpenGL srcs)
 
 add_definitions(-D_CRT_SECURE_NO_WARNINGS)
+if(MSVC)
+	add_compile_options(/source-charset:utf-8)
+endif()
 
 #########
 
@@ -127,8 +130,6 @@ function(DefineAProject projectName projsrc)
 	
 	add_executable(${ARGV0} WIN32 ${ARGV1})
 	target_link_libraries(${ARGV0} winmm.lib engine)
-	set_target_properties(${ARGV0} PROPERTIES RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
-	set_target_properties(${ARGV0} PROPERTIES PDB_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 	set_target_properties(${ARGV0} PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 endfunction()
 
@@ -167,8 +168,6 @@ endif()
 add_executable(ShaderSystemTest ${CMAKE_CURRENT_SOURCE_DIR}/sample/ShaderSystemTest/ShaderSystemTest.cpp)
 target_link_libraries(ShaderSystemTest winmm.lib engine)
 target_compile_features(ShaderSystemTest PUBLIC cxx_std_17)
-set_target_properties(ShaderSystemTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
-set_target_properties(ShaderSystemTest PROPERTIES PDB_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 
 # CMake VS generator sets LinkLibraryDependencies=false; MSBuild may skip relinking EXEs
 # when only engine.lib changes. Import overrides (see cmake/MSBuildLinkLibraryDependencies.props).

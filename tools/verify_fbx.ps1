@@ -1,5 +1,5 @@
 param(
-    [string]$Viewer = (Join-Path $PSScriptRoot '../build/fbxviewer/Release/FBXViewer.exe'),
+    [string]$Viewer = (Join-Path $PSScriptRoot '../Binaries/FBXViewer/Release/FBXViewer.exe'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/fbx'),
     [string]$SwitchTest,
     [string]$ShaderPack,

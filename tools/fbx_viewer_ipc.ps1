@@ -110,7 +110,7 @@ public static class FbxViewerVerificationWindow
 '@
 }
 
-if (!$Viewer) { $Viewer = Join-Path $PSScriptRoot '../build/fbxviewer/Release/FBXViewer.exe' }
+if (!$Viewer) { $Viewer = Join-Path $PSScriptRoot '../Binaries/FBXViewer/Release/FBXViewer.exe' }
 if (!$Model) { $Model = Join-Path $PSScriptRoot '../tests/assets/fbx/cube.fbx' }
 $viewerPath = (Resolve-Path -LiteralPath $Viewer).ProviderPath
 $modelPath = (Resolve-Path -LiteralPath $Model).ProviderPath

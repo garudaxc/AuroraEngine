@@ -361,7 +361,7 @@ static int  CToolHelpHeapType(PVOID   pvBaseAddr)   {
 
 static void ConstructRgnInfoLine(HANDLE hProcess, PVMQUERY pVMQ, PTSTR szLine, int nMaxLen)    
 {   
-	_stprintf(szLine, TEXT("%p     %s  %16u  "),   
+	_stprintf(szLine, TEXT("%p     %s  %16zu  "),
 		pVMQ->pvRgnBaseAddress,   
 		GetMemStorageText(pVMQ->dwRgnStorage),   
 		pVMQ->RgnSize);   
@@ -414,7 +414,7 @@ static void ConstructRgnInfoLine(HANDLE hProcess, PVMQUERY pVMQ, PTSTR szLine, i
 
 static void ConstructBlkInfoLine(PVMQUERY pVMQ, PTSTR szLine, int nMaxLen)    
 {   
-	_stprintf(szLine, TEXT("   %p  %s  %16u         "),   
+	_stprintf(szLine, TEXT("   %p  %s  %16zu         "),
 		pVMQ->pvBlkBaseAddress,   
 		GetMemStorageText(pVMQ->dwBlkStorage),   
 		pVMQ->BlkSize);   

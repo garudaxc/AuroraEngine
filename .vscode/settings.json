@@ -4,7 +4,7 @@
   "C_Cpp.intelliSenseEngine": "disabled",
   "clangd.arguments": [
     "--background-index",
-    "--compile-commands-dir=${workspaceFolder}/build",
+    "--compile-commands-dir=${workspaceFolder}/intermediate/windows/Debug",
     "--query-driver=**/cl.exe"
   ]
 }
