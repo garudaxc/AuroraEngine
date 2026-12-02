@@ -36,10 +36,18 @@ New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
 ```
 
 双击 EXE 可进入空窗口，再用「Open FBX…」、`Ctrl+O` 或拖放打开模型。新模型加载成功后会在同一窗口重新取景，打开失败时保留当前模型、相机和节点选择。
-打开带线性蒙皮的模型后，`Animations` 标签页会列出同目录中完整匹配蒙皮骨架的 FBX 动画片段。选中片段可查看来源、时长和时间，再用视口底部的 `Play`、`Play from start` 和 `Loop` 控制播放。仓库中的 `tests/assets/fbx/animation/model.fbx` 可用于预览。
+打开带线性蒙皮的模型后，`Animations` 标签页会从模型同目录和 `animations/` 的直接子文件中列出完整匹配蒙皮骨架的 FBX 动画片段。选中片段可查看来源、时长和时间，再用视口底部的 `Play`、`Play from start` 和 `Loop` 控制播放。仓库中的 `tests/assets/fbx/animation/model.fbx` 可用于预览。
 左侧模型总览和选中网格的详情显示源顶点数、UV 集数和包围盒的 X、Y、Z 尺寸，尺寸以米为单位。模型总览按独立网格汇总顶点和 UV 集，共享网格只计一次。节点详情还显示父节点、网格、三角面数及材质槽。
 
 在右侧 3D 视口拖动鼠标左键可环绕，滚轮缩放，`F` 重新取景。右上角 X/Y/Z 方向标随视角旋转。
+
+交互窗口的 DX11 backbuffer 与客户区的屏幕物理像素一一对应。Windows 显示缩放用于布置控件和生成对应 DPI 的字体，拖到不同缩放的显示器时会重新生成字体。
+
+Viewer 默认使用 18 px 基准字号和 1.10 的字形覆盖率倍率。字号以 100% Windows 缩放为基准。启动时可以用 `--cvar` 设置 `fbxviewer.FontSize`（12–32）和 `fbxviewer.FontRasterizerMultiply`（0.5–2）。
+
+```powershell
+& $viewer $model --cvar fbxviewer.FontSize=16 --cvar fbxviewer.FontRasterizerMultiply=1.20
+```
 
 `Surface` 可选 `Material`、`Solid`、`UV Checker` 或 `Vertex Color`。`Wireframe` 可选 `Off`、`Overlay` 或 `Only`。默认以 `Material` 绘制表面。选择 `Material` 和 `Overlay` 可在带贴图的模型上叠加线框。按 `Tab` 进入纯线框，再按一次恢复切换前的显示状态。
 
@@ -47,7 +55,7 @@ New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
 
 选择网格节点后，可通过 `UV set` 切换命名 UV 集。棋盘按所选节点的 UV 集绘制，其他节点用各自的第一套。勾选 `UV Space` 查看所选节点的二维三角网格、U/V 轴和 0–1 方框，方框外的 UV 也会显示。拖动鼠标左键平移，滚轮缩放，`Fit UV` 或视口内的 `F` 重新取景。
 
-材质模式显示不透明基础色和外部 PNG、JPEG、TGA 贴图。先从 FBX 文件所在目录解析引用中的相对路径，找不到再从同一目录按文件名查找。原始绝对路径只用于提取文件名。找到的贴图无法读取或解码时，受影响的面使用材质基础色。贴图按其指定的 UV 集采样，未指定时用第一套。指定的 UV 集缺失、重名或角点数据无效时也回退到基础色。材质槽详情提供路径和回退原因。
+材质模式显示不透明基础色和外部 PNG、JPEG、TGA 贴图。先从 FBX 文件所在目录解析引用中的相对路径，找不到再依次从同目录、`textures/` 和 `materials/` 按文件名查找。原始绝对路径只用于提取文件名。找到的贴图无法读取或解码时，受影响的面使用材质基础色。贴图按其指定的 UV 集采样，未指定时用第一套。指定的 UV 集缺失、重名或角点数据无效时也回退到基础色。材质槽详情提供路径和回退原因。
 
 选中网格节点，在 `Material slots` 展开材质槽，把单张图片从资源管理器拖入对应的基础色、法线、金属度或粗糙度区域。TGA 支持未压缩和 RLE 压缩的 24/32 位真彩色与 8 位灰度图。拖放沿用槽位已有的 UV 集设置，未指定时使用第一套。图像加载后立即更新当前槽位的预览，重新打开模型时从 FBX 重新读取材质。法线、金属度和粗糙度贴图在 `PBR` 预设中生效。
 
@@ -89,11 +97,11 @@ $shaderRoot = '.\dev\data\shader\dx11'
 & $viewer --render $model --output .\tools\out\fbx\pbr.png --shader-root $shaderRoot --shader forward-pbr
 ```
 
-新增 Forward Shader 可参考 `preview-unlit.shader`。给清单分配唯一的小写 ID，填写 VS、PS、入口和材质默认值。共享顶点输出结构可以保持 VS 与 PS 的签名一致。引擎提供 `ViewParams` 中的相机和灯光，以及 `DrawParams` 中的变换。`MaterialParams` 中的值可在清单中声明默认值。通过 `--shader <ID>` 选择资产。交互预览在 `Material preset` 中为整个模型切换 `Unlit`、`Lit` 和 `PBR`，默认为 `Lit`。展开 `Directional light` 可调节光照方向、颜色和强度。
+新增 Forward Shader 可参考 `preview-unlit.shader`。给清单分配唯一的小写 ID，填写 VS、PS、入口和材质默认值。共享顶点输出结构可以保持 VS 与 PS 的签名一致。引擎提供 `ViewParams` 中的相机和灯光，以及 `DrawParams` 中的变换。`MaterialParams` 中的值可在清单中声明默认值。通过 `--shader <ID>` 选择资产。交互预览和材质截图默认使用 `PBR`。交互窗口的 `Material preset` 可切换 `Unlit`、`Lit` 和 `PBR`。展开 `Directional light` 可调节光照方向、颜色和强度。
 
 `PBR` 采用方向光和简单环境底光。Viewer 从每个 FBX 材质槽读取基础色、RGB 法线贴图、金属度和粗糙度及其外部 PNG、JPEG、TGA 贴图。各贴图分别使用自己的 UV。基础色贴图以 sRGB 采样，其余贴图使用线性值。独立的金属度和粗糙度灰度图取 R 通道。FBX 的 glTF 材质将两项连到同一张图时，分别读取 B 和 G。贴图缺失时使用材质的标量或 Shader 默认值。
 
-法线贴图的绿色轴对应所选 FBX UV 的 +V。Viewer 优先使用匹配的导入切线，缺少切线时调用引擎补算。无法建立有效切线空间的三角形使用几何法线。`--inspect` 输出 PBR 材质值、贴图状态和各绘制范围的 UV 解析结果。
+法线贴图的绿色轴对应所选 FBX UV 的 +V。Viewer 优先使用匹配的导入切线，缺少切线时调用引擎补算。无法建立有效切线空间的三角形使用几何法线。用 `Normal maps` 开关可在同一视角对比法线贴图效果。材质槽会显示法线贴图的 UV 或查找、绑定失败的原因。`--inspect` 输出 PBR 材质值、贴图状态和各绘制范围的 UV 解析结果。
 
 默认构建使用源码 Shader。发布时运行 `.uild_fbxviewer.bat --publish-shaders`，在 `Binaries/FBXViewer/Publish` 取得 `FBXViewer.exe` 和 `fbxviewer.shaderpack`。分发时将两个文件放在同一目录。可用 `--shader-pack <路径>` 指定其他发布包。
 

@@ -281,18 +281,30 @@ FbxClipCatalog ScanFbxClips(const std::filesystem::path& model, const FbxAnimati
         return result;
     }
     std::vector<std::filesystem::path> files;
-    for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end;
-         it.increment(error))
+    for (const auto& root : {directory, directory / "animations"})
     {
         if (cancelled)
             return {};
-        std::error_code status;
-        if (LowerExtension(it->path()) == ".fbx" && it->is_regular_file(status))
-            files.push_back(it->path());
+        const auto first = files.size();
+        std::filesystem::directory_iterator it(root, error), end;
+        if (root != directory && error == std::errc::no_such_file_or_directory)
+            continue;
+        for (; !error && it != end; it.increment(error))
+        {
+            if (cancelled)
+                return {};
+            std::error_code status;
+            if (LowerExtension(it->path()) == ".fbx" && it->is_regular_file(status))
+                files.push_back(it->path());
+        }
+        std::sort(files.begin() + first, files.end());
+        if (error)
+        {
+            if (!result.error.empty())
+                result.error += '\n';
+            result.error += "Could not scan " + root.u8string() + ": " + error.message();
+        }
     }
-    if (error)
-        result.error = "Could not scan the whole model directory: " + error.message();
-    std::sort(files.begin(), files.end());
     for (const auto& file : files)
     {
         if (cancelled)

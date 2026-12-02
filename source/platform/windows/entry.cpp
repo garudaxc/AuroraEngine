@@ -35,6 +35,44 @@ HWND GetHWNDFromScreen(CScreen* screen)
     return static_cast<CScreenWindows*>(screen)->MainHWnd;
 }
 
+UINT GetWindowDpi(HWND window)
+{
+    static const auto getDpi = reinterpret_cast<decltype(&GetDpiForWindow)>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    const UINT dpi = getDpi ? getDpi(window) : 0;
+    return dpi ? dpi : USER_DEFAULT_SCREEN_DPI;
+}
+
+class ScopedWindowDpi
+{
+    using SetContext = decltype(&SetThreadDpiAwarenessContext);
+
+public:
+    explicit ScopedWindowDpi(bool enabled)
+    {
+        if (!enabled)
+            return;
+        setContext_ = reinterpret_cast<SetContext>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
+        if (setContext_)
+        {
+            previous_ = setContext_(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            if (!previous_)
+                previous_ = setContext_(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+        }
+    }
+
+    ~ScopedWindowDpi()
+    {
+        if (previous_)
+            setContext_(previous_);
+    }
+
+private:
+    SetContext setContext_ = nullptr;
+    DPI_AWARENESS_CONTEXT previous_ = nullptr;
+};
+
 void WindowsInputWndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 
 static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -57,6 +95,17 @@ static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM
             GMainScreen.ResizePending = true;
         }
         return 0;
+
+    case WM_DPICHANGED:
+        if (GMainScreen.Options && GMainScreen.Options->perMonitorDpi)
+        {
+            const auto& rect = *reinterpret_cast<const RECT*>(lParam);
+            SetWindowPos(window, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+            GMainScreen.ResizePending = true;
+            return 0;
+        }
+        break;
     }
 
     if (GMainScreen.Options && GMainScreen.Options->handleMessage
@@ -103,13 +152,14 @@ static bool CreateCanvas(const WindowsApplicationOptions& options)
     }
 
     constexpr DWORD style = WS_OVERLAPPEDWINDOW;
+    constexpr DWORD extendedStyle = WS_EX_APPWINDOW;
     RECT frame{0, 0, options.width, options.height};
     if (!AdjustWindowRect(&frame, style, FALSE))
     {
         return false;
     }
 
-    GMainScreen.MainHWnd = CreateWindowExW(WS_EX_APPWINDOW, windowClass, options.title, style,
+    GMainScreen.MainHWnd = CreateWindowExW(extendedStyle, windowClass, options.title, style,
         CW_USEDEFAULT, CW_USEDEFAULT, frame.right - frame.left, frame.bottom - frame.top,
         nullptr, nullptr, instance, nullptr);
     if (!GMainScreen.MainHWnd)
@@ -117,15 +167,24 @@ static bool CreateCanvas(const WindowsApplicationOptions& options)
         return false;
     }
 
-    RECT client{};
-    GetClientRect(GMainScreen.MainHWnd, &client);
-    GMainScreen.mScreenSize = RectSize(client.right - client.left, client.bottom - client.top);
-    GMainScreen.ResizePending = false;
+    if (options.perMonitorDpi)
+    {
+        static const auto adjustForDpi = reinterpret_cast<decltype(&AdjustWindowRectExForDpi)>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi"));
+        RECT dpiFrame{0, 0, options.width, options.height};
+        if (adjustForDpi && adjustForDpi(&dpiFrame, style, FALSE, extendedStyle, GetWindowDpi(GMainScreen.MainHWnd)))
+            SetWindowPos(GMainScreen.MainHWnd, nullptr, 0, 0, dpiFrame.right - dpiFrame.left, dpiFrame.bottom - dpiFrame.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     if (!options.captureFrame)
     {
         ShowWindow(GMainScreen.MainHWnd, SW_SHOW);
         UpdateWindow(GMainScreen.MainHWnd);
     }
+    RECT client{};
+    GetClientRect(GMainScreen.MainHWnd, &client);
+    GMainScreen.mScreenSize = RectSize(client.right - client.left, client.bottom - client.top);
+    GMainScreen.ResizePending = false;
     return true;
 }
 
@@ -205,13 +264,15 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
 
 int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptions& options)
 {
+    const ScopedWindowDpi dpi(options.perMonitorDpi);
+    GMainScreen.Options = &options;
     if (!CreateCanvas(options))
     {
+        GMainScreen.Options = nullptr;
         OutputDebugStringA("GaEngine: failed to create the main Win32 window.\n");
         return EXIT_FAILURE;
     }
 
-    GMainScreen.Options = &options;
     std::unique_ptr<Engine> engine(Engine::Create());
     engine->mCommandLine = commandLine;
 

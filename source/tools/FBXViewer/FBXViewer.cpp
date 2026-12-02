@@ -1,8 +1,10 @@
 #include "FbxPreview.h"
 #include "FbxScene.h"
 
+#include "Core/CmdSystem.h"
 #include "tinygltf/json.hpp"
 
+#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <cmath>
@@ -33,6 +35,7 @@ void PrintUsage(std::ostream& out) {
     out << "Usage:\n"
         << "  FBXViewer.exe --help | -h\n"
         << "  FBXViewer.exe [input.fbx] [--ipc-pipe <name>] [shader options]\n"
+        << "      [--cvar fbxviewer.FontSize=<12-32>] [--cvar fbxviewer.FontRasterizerMultiply=<0.5-2>]\n"
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
@@ -56,6 +59,26 @@ bool ParseVector(std::wstring_view value, std::array<float, 3>& result) {
         return false;
     input >> std::ws;
     return input.eof();
+}
+
+const char* ApplyCVarOverride(std::wstring_view argument) {
+    const auto utf8 = std::filesystem::path(argument).u8string();
+    const std::string_view assignment = utf8;
+    const auto separator = assignment.find('=');
+    if (separator == std::string_view::npos || separator == 0)
+        return "expected name=value after --cvar";
+
+    auto* variable = Aurora::GCommandSystem->FindFloatCVar(assignment.substr(0, separator));
+    if (!variable)
+        return "unknown CVar name";
+
+    const auto value = assignment.substr(separator + 1);
+    float number = 0.0f;
+    const auto end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !variable->Set(number))
+        return "expected a finite CVar value in its supported range";
+    return nullptr;
 }
 
 ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
@@ -104,6 +127,11 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (inspect || render || !pipeName.empty() || !IsPath(value))
                 return {Operation::Invalid, "expected one pipe name after --ipc-pipe in interactive preview"};
             pipeName = value;
+        } else if (option == L"--cvar") {
+            if (inspect || render)
+                return {Operation::Invalid, "--cvar is only available in interactive preview"};
+            if (const auto* error = ApplyCVarOverride(value))
+                return {Operation::Invalid, error};
         } else if (option == L"--mode") {
             if (!render) {
                 return {Operation::Invalid, "--mode is only available with --render"};
@@ -285,18 +313,19 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
 }  // namespace
 
 int wmain(int argc, wchar_t* argv[]) {
-    ParsedCommand command = ParseCommandLine(argc, argv);
-    if (command.operation == Operation::Help) {
-        PrintUsage(std::cout);
-        return 0;
-    }
-    if (command.operation == Operation::Invalid) {
-        std::cerr << "error: " << command.diagnostic << '\n';
-        PrintUsage(std::cerr);
-        return 2;
-    }
-
     try {
+        FbxViewer::RegisterPreviewCVars();
+        ParsedCommand command = ParseCommandLine(argc, argv);
+        if (command.operation == Operation::Help) {
+            PrintUsage(std::cout);
+            return 0;
+        }
+        if (command.operation == Operation::Invalid) {
+            std::cerr << "error: " << command.diagnostic << '\n';
+            PrintUsage(std::cerr);
+            return 2;
+        }
+
         const std::filesystem::path input(command.input);
         const std::filesystem::path output(command.output);
         if (command.operation == Operation::Preview && input.empty()) {

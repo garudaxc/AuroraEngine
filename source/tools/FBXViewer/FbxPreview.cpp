@@ -3,6 +3,7 @@
 #include "NamedPipe.h"
 
 #include "Core/Application.h"
+#include "Core/CmdSystem.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/GuiDX11.h"
 #include "Render/Gui.h"
@@ -26,6 +27,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <tuple>
 
@@ -153,11 +155,15 @@ struct PreviewProgram
         view.Set(cameraPosition, eye);
     }
 
-    void SetPbrMaps(const PreviewModel& model, const DrawRange& range, const Material* source, Texture* baseImage)
+    bool SupportsNormalMaps() const { return pbrMaps && normalMap; }
+
+    void SetPbrMaps(const PreviewModel& model, const DrawRange& range, const Material* source, Texture* baseImage,
+        bool normalMapsEnabled)
     {
         if (!pbrMaps)
             return;
-        auto* normalImage = source ? model.DataTexture(source->normalMap, range.normalUv) : nullptr;
+        auto* normalImage = source && normalMapsEnabled && SupportsNormalMaps() ?
+            model.DataTexture(source->normalMap, range.normalUv) : nullptr;
         auto* metallicImage = source ? model.DataTexture(source->metallic.texture, range.metallicUv) : nullptr;
         auto* roughnessImage = source ? model.DataTexture(source->roughness.texture, range.roughnessUv) : nullptr;
         material.SetTexture(normalMap, normalImage);
@@ -232,28 +238,49 @@ HRESULT PickFbxFile(HWND window, std::filesystem::path& path)
     return hr;
 }
 
-void LoadInspectorFont()
+const FloatCVar& InspectorFontSize()
+{
+    static auto& variable = GCommandSystem->RegisterFloatCVar("fbxviewer.FontSize", 18.0f, 12.0f, 32.0f);
+    return variable;
+}
+
+const FloatCVar& InspectorFontCoverage()
+{
+    static auto& variable = GCommandSystem->RegisterFloatCVar("fbxviewer.FontRasterizerMultiply", 1.10f, 0.5f, 2.0f);
+    return variable;
+}
+
+void LoadInspectorFont(float pixelSize, float coverage)
 {
     auto& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
+    io.FontDefault = nullptr;
+    io.Fonts->Clear();
+    ImFontConfig config;
+    config.SizePixels = pixelSize;
+    config.RasterizerMultiply = coverage;
     const auto count = GetWindowsDirectoryW(nullptr, 0);
-    if (!count)
-        return;
-    std::wstring windows(count, L'\0');
-    const auto written = GetWindowsDirectoryW(windows.data(), count);
-    if (written == 0 || written >= count)
-        return;
-    windows.resize(written);
-    const auto fonts = std::filesystem::path(windows) / L"Fonts";
-    for (const auto* name : {L"msyh.ttc", L"simsun.ttc"})
+    if (count)
     {
-        const auto path = fonts / name;
-        std::error_code error;
-        if (std::filesystem::is_regular_file(path, error) &&
-            io.Fonts->AddFontFromFileTTF(path.u8string().c_str(), 16.0f, nullptr,
-                io.Fonts->GetGlyphRangesChineseSimplifiedCommon()))
-            return;
+        std::wstring windows(count, L'\0');
+        const auto written = GetWindowsDirectoryW(windows.data(), count);
+        if (written && written < count)
+        {
+            windows.resize(written);
+            const auto fonts = std::filesystem::path(windows) / L"Fonts";
+            for (const auto* name : {L"msyh.ttc", L"simsun.ttc"})
+            {
+                const auto path = fonts / name;
+                std::error_code error;
+                if (std::filesystem::is_regular_file(path, error) &&
+                    io.Fonts->AddFontFromFileTTF(path.u8string().c_str(), pixelSize, &config,
+                        io.Fonts->GetGlyphRangesChineseSimplifiedCommon()))
+                    return;
+            }
+        }
     }
+    config.OversampleH = config.OversampleV = 1;
+    config.PixelSnapH = true;
+    io.Fonts->AddFontDefault(&config);
 }
 
 const char* NodeName(const SceneNode& node)
@@ -275,12 +302,12 @@ void DrawDirectionAvailability(const char* label, const CornerDirections& direct
         ImGui::TextWrapped("%s: missing on %zu of %zu corners", label, cornerCount - directions.validCount, cornerCount);
 }
 
-void DrawReferenceAxes(int sidebar, uint width, uint height, Matrix4f view)
+void DrawReferenceAxes(int sidebar, uint width, uint height, Matrix4f view, float dpiScale)
 {
-    constexpr float margin = 12.0f;
-    const float size = (std::min)({92.0f, width - static_cast<float>(sidebar) - 2 * margin,
+    const float margin = 12.0f * dpiScale;
+    const float size = (std::min)({92.0f * dpiScale, width - static_cast<float>(sidebar) - 2 * margin,
                                   height - 2 * margin});
-    if (size < 36.0f)
+    if (size < 36.0f * dpiScale)
         return;
 
     const ImVec2 topLeft(width - size - margin, margin);
@@ -295,21 +322,21 @@ void DrawReferenceAxes(int sidebar, uint width, uint height, Matrix4f view)
     const Vector3f axes[] = {{0.86f, 0.0f, 0.0f}, {0.0f, 0.86f, 0.0f}, {0.0f, 0.0f, 0.86f}};
     ImVec2 ends[3];
     auto* draw = ImGui::GetForegroundDrawList();
-    draw->AddRectFilled(topLeft, ImVec2(topLeft.x + size, topLeft.y + size), IM_COL32(14, 19, 25, 224), 5.0f);
+    draw->AddRectFilled(topLeft, ImVec2(topLeft.x + size, topLeft.y + size), IM_COL32(14, 19, 25, 224), 5.0f * dpiScale);
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
         const auto tip = axes[axis] * view;
         const float scale = size * 0.5f * projection._11 / -tip.z;
         ends[axis] = ImVec2(center.x + tip.x * scale, center.y - tip.y * scale);
-        draw->AddLine(center, ends[axis], colors[axis], 2.0f);
+        draw->AddLine(center, ends[axis], colors[axis], 2.0f * dpiScale);
     }
     ImGuizmo::SetDrawlist(draw);
     ImGuizmo::SetRect(topLeft.x, topLeft.y, size, size);
     ImGuizmo::DrawCubes(view.Ptr(), projection.Ptr(), cube.Ptr(), 1);
     for (std::size_t axis = 0; axis < 3; ++axis)
     {
-        draw->AddCircleFilled(ends[axis], 2.6f, colors[axis]);
-        draw->AddText(ImVec2(ends[axis].x + 4.0f, ends[axis].y - 8.0f), colors[axis], labels[axis]);
+        draw->AddCircleFilled(ends[axis], 2.6f * dpiScale, colors[axis]);
+        draw->AddText(ImVec2(ends[axis].x + 4.0f * dpiScale, ends[axis].y - 8.0f * dpiScale), colors[axis], labels[axis]);
     }
 }
 
@@ -416,7 +443,7 @@ public:
         window_ = GetHWNDFromScreen(CPlatform::MainScreen);
         if (!EnableDx11Gui(CPlatform::MainScreen))
             return false;
-        LoadInspectorFont();
+        ImGui::GetIO().IniFilename = nullptr;
         directionFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_POSITION, 0});
         directionFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT4, Aurora::Vertex::USAGE_COLOR, 0});
         directionFactory_.mStride = sizeof(DirectionVertex);
@@ -530,6 +557,7 @@ public:
         uint viewHeight = height;
         if (interactive_)
         {
+            UpdateDisplayScale();
             GuiNewFrame();
             DrawInspector(sidebar, height);
             if (animationTab_ && width > static_cast<uint>(sidebar) && height > 0)
@@ -575,7 +603,7 @@ public:
         if (interactive_)
         {
             DrawDirections(*model, viewProjection);
-            DrawReferenceAxes(sidebar, width, viewHeight, view);
+            DrawReferenceAxes(sidebar, width, viewHeight, view, DpiScale());
         }
     }
 
@@ -808,7 +836,7 @@ private:
                 }
             }
             shader.SetSurface(color, pattern, texture);
-            shader.SetPbrMaps(model, range, material, texture);
+            shader.SetPbrMaps(model, range, material, texture, normalMapsEnabled_);
             DrawTriangles(shader, model, range.firstIndex, range.indexCount);
         }
     }
@@ -934,11 +962,34 @@ private:
             0, 0, directionCount_, &directionFactory_));
     }
 
+    float DpiScale() const { return static_cast<float>(dpi_) / USER_DEFAULT_SCREEN_DPI; }
+
+    void UpdateDisplayScale()
+    {
+        const UINT dpi = GetWindowDpi(window_);
+        const float pixels = std::round(InspectorFontSize().Get() * dpi / USER_DEFAULT_SCREEN_DPI);
+        const float coverage = InspectorFontCoverage().Get();
+        if (dpi == dpi_ && pixels == fontPixels_ && coverage == fontCoverage_)
+            return;
+        if (dpi != dpi_)
+        {
+            dpi_ = dpi;
+            auto& style = ImGui::GetStyle();
+            style = ImGuiStyle{};
+            style.ScaleAllSizes(DpiScale());
+        }
+        InvalidateDx11GuiDeviceObjects();
+        LoadInspectorFont(pixels, coverage);
+        fontPixels_ = pixels;
+        fontCoverage_ = coverage;
+    }
+
     int SidebarWidth() const
     {
         RECT client{};
         GetClientRect(window_, &client);
-        return (std::min)(320L, (client.right - client.left) * 2 / 5);
+        const long preferredWidth = MulDiv(320, GetWindowDpi(window_), USER_DEFAULT_SCREEN_DPI);
+        return (std::min)(preferredWidth, (client.right - client.left) * 2 / 5);
     }
 
     void DrawInspector(int width, uint height)
@@ -982,6 +1033,8 @@ private:
                         }
                     }
                 }
+                if (style_.surface == SurfaceMode::Material && currentMaterial_->SupportsNormalMaps())
+                    ImGui::Checkbox("Normal maps", &normalMapsEnabled_);
                 if (ImGui::CollapsingHeader("Directional light"))
                 {
                     ImGui::DragFloat3("Direction", settings_.lightDirection.data(), 0.02f, -1.0f, 1.0f);
@@ -1039,7 +1092,7 @@ private:
     {
         if (!model)
         {
-            ImGui::TextWrapped("Open an FBX model to find animations beside it.");
+            ImGui::TextWrapped("Open an FBX model to find compatible clips beside it and in animations/.");
             return;
         }
         if (!model->scene.rig)
@@ -1053,13 +1106,13 @@ private:
         if (!catalog.error.empty())
             ImGui::TextWrapped("%s", catalog.error.c_str());
         if (session_.ScanningAnimations())
-            ImGui::TextUnformatted("Scanning the model directory...");
+            ImGui::TextUnformatted("Scanning for FBX animations...");
         else if (catalog.clips.empty())
             ImGui::TextWrapped("No compatible FBX animation clips found.");
         if (catalog.clips.empty())
             return;
 
-        const float listHeight = (std::max)(65.0f, ImGui::GetContentRegionAvail().y * 0.52f);
+        const float listHeight = (std::max)(65.0f * DpiScale(), ImGui::GetContentRegionAvail().y * 0.52f);
         if (ImGui::BeginChild("Animation list", ImVec2(0, listHeight), true))
         {
             for (std::size_t i = 0; i < catalog.clips.size(); ++i)
@@ -1148,7 +1201,7 @@ private:
                 session_.selectedNode.reset();
         }
         ImGui::PushID(&model);
-        const float treeHeight = (std::max)(50.0f, ImGui::GetContentRegionAvail().y * 0.4f);
+        const float treeHeight = (std::max)(50.0f * DpiScale(), ImGui::GetContentRegionAvail().y * 0.4f);
         if (ImGui::BeginChild("nodes", ImVec2(0, treeHeight), true))
         {
             if (std::exchange(resetTreeScroll_, false))
@@ -1272,10 +1325,54 @@ private:
             ImGui::PushID(static_cast<int>(slot));
             if (ImGui::TreeNode("slot", "%zu  %s", slot, material.name.empty() ? "(unnamed)" : material.name.c_str()))
             {
-                ImGui::Text("Base color %.3f  %.3f  %.3f", material.color[0], material.color[1], material.color[2]);
                 const auto& texture = material.texture;
+                const auto& normalMap = material.normalMap;
+                std::set<std::string_view> baseUvIssues, normalUvIssues;
+                std::optional<std::size_t> normalUv;
+                bool baseFallback = false;
+                bool assigned = false;
+                const auto& ranges = model.scene.ranges;
+                const auto first = std::lower_bound(ranges.begin(), ranges.end(), index,
+                    [](const DrawRange& range, std::size_t node) { return range.node < node; });
+                for (auto range = first; range != ranges.end() && range->node == index; ++range)
+                {
+                    if (range->materialSlot != slot)
+                        continue;
+                    assigned = true;
+                    baseFallback |= !range->materialUv || !texture.image;
+                    if (range->uvIssue)
+                        baseUvIssues.emplace(range->uvIssue);
+                    if (range->normalUv.issue)
+                        normalUvIssues.emplace(range->normalUv.issue);
+                    if (model.DataTexture(normalMap, range->normalUv))
+                        normalUv = range->normalUv.index;
+                }
+                ImGui::Text("Base color %.3f  %.3f  %.3f", material.color[0], material.color[1], material.color[2]);
                 DrawTextureTarget(index, slot, MaterialMap::BaseColor, "Drop base-color map", texture);
-                DrawTextureTarget(index, slot, MaterialMap::Normal, "Drop normal map", material.normalMap);
+                DrawTextureTarget(index, slot, MaterialMap::Normal, "Drop normal map", normalMap);
+                if (std::string_view(normalMap.status) != "none")
+                {
+                    if (!normalMap.image && normalMap.original.empty())
+                        ImGui::TextWrapped("Normal map unavailable (%s).", normalMap.status);
+                    else if (normalMap.image)
+                    {
+                        if (uvView_ || style_.surface != SurfaceMode::Material)
+                            ImGui::TextWrapped("Open the 3D material view to preview the normal map.");
+                        else if (style_.wireframe == WireframeMode::Only)
+                            ImGui::TextWrapped("Set Wireframe to Off or Overlay to preview the normal map.");
+                        else if (!currentMaterial_->SupportsNormalMaps())
+                            ImGui::TextWrapped("Use a PBR shader to preview the normal map.");
+                        else if (!normalMapsEnabled_)
+                            ImGui::TextWrapped("Normal maps are turned off.");
+                        else if (normalUv)
+                        {
+                            const auto& name = node.uvSets[*normalUv].name;
+                            ImGui::TextWrapped("Normal map UV %zu (%s).", *normalUv + 1, name.empty() ? "unnamed" : name.c_str());
+                        }
+                        for (const auto issue : normalUvIssues)
+                            ImGui::TextWrapped("Normal map UV issue (%s).", issue.data());
+                    }
+                }
                 DrawTextureTarget(index, slot, MaterialMap::Metallic, "Drop metallic map", material.metallic.texture);
                 DrawTextureTarget(index, slot, MaterialMap::Roughness, "Drop roughness map", material.roughness.texture);
                 if (!currentMaterial_->pbrMaps)
@@ -1296,28 +1393,13 @@ private:
                         ImGui::TextWrapped("Found: %s", texture.resolved.u8string().c_str());
                     for (const auto& path : texture.attempted)
                         ImGui::TextWrapped("Tried: %s", path.u8string().c_str());
-                    std::vector<std::string_view> issues;
-                    bool fallback = false;
-                    bool assigned = false;
-                    const auto& ranges = model.scene.ranges;
-                    const auto first = std::lower_bound(ranges.begin(), ranges.end(), index,
-                        [](const DrawRange& range, std::size_t node) { return range.node < node; });
-                    for (auto range = first; range != ranges.end() && range->node == index; ++range)
-                    {
-                        if (range->materialSlot != slot)
-                            continue;
-                        assigned = true;
-                        fallback |= !range->materialUv || !texture.image;
-                        if (range->uvIssue && std::find(issues.begin(), issues.end(), range->uvIssue) == issues.end())
-                            issues.emplace_back(range->uvIssue);
-                    }
-                    for (const auto issue : issues)
+                    for (const auto issue : baseUvIssues)
                         ImGui::TextWrapped("UV issue: %s", issue.data());
-                    if (!assigned)
-                        ImGui::TextUnformatted("No triangles use this slot.");
-                    else if (fallback)
+                    if (assigned && baseFallback)
                         ImGui::TextWrapped("Affected faces use the base color.");
                 }
+                if (!assigned)
+                    ImGui::TextUnformatted("No triangles use this slot.");
                 ImGui::TreePop();
             }
             ImGui::PopID();
@@ -1363,7 +1445,8 @@ private:
     void DrawUvCanvas(const UvSet& set)
     {
         const auto size = ImGui::GetContentRegionAvail();
-        if (size.x < 8 || size.y < 8)
+        const float dpiScale = DpiScale();
+        if (size.x < 8.0f * dpiScale || size.y < 8.0f * dpiScale)
             return;
         const auto origin = ImGui::GetCursorScreenPos();
         const ImVec2 end(origin.x + size.x, origin.y + size.y);
@@ -1404,13 +1487,14 @@ private:
         draw->PushClipRect(origin, end, true);
         const auto zero = point({0.0f, 0.0f});
         const auto one = point({1.0f, 1.0f});
-        draw->AddLine(ImVec2(origin.x, zero.y), ImVec2(end.x, zero.y), IM_COL32(163, 94, 94, 255));
-        draw->AddLine(ImVec2(zero.x, origin.y), ImVec2(zero.x, end.y), IM_COL32(87, 149, 110, 255));
-        draw->AddRect(ImVec2(zero.x, one.y), ImVec2(one.x, zero.y), IM_COL32(148, 153, 165, 255));
-        draw->AddText(ImVec2(zero.x + 5, zero.y + 2), IM_COL32(193, 198, 210, 255), "(0, 0)");
-        draw->AddText(ImVec2(one.x + 5, one.y + 2), IM_COL32(193, 198, 210, 255), "(1, 1)");
-        draw->AddText(ImVec2(end.x - 19, zero.y + 2), IM_COL32(213, 141, 141, 255), "U");
-        draw->AddText(ImVec2(zero.x + 5, origin.y + 2), IM_COL32(135, 199, 150, 255), "V");
+        draw->AddLine(ImVec2(origin.x, zero.y), ImVec2(end.x, zero.y), IM_COL32(163, 94, 94, 255), dpiScale);
+        draw->AddLine(ImVec2(zero.x, origin.y), ImVec2(zero.x, end.y), IM_COL32(87, 149, 110, 255), dpiScale);
+        draw->AddRect(ImVec2(zero.x, one.y), ImVec2(one.x, zero.y), IM_COL32(148, 153, 165, 255), 0.0f, 0, dpiScale);
+        const ImVec2 labelOffset(5.0f * dpiScale, 2.0f * dpiScale);
+        draw->AddText(ImVec2(zero.x + labelOffset.x, zero.y + labelOffset.y), IM_COL32(193, 198, 210, 255), "(0, 0)");
+        draw->AddText(ImVec2(one.x + labelOffset.x, one.y + labelOffset.y), IM_COL32(193, 198, 210, 255), "(1, 1)");
+        draw->AddText(ImVec2(end.x - 19.0f * dpiScale, zero.y + labelOffset.y), IM_COL32(213, 141, 141, 255), "U");
+        draw->AddText(ImVec2(zero.x + labelOffset.x, origin.y + labelOffset.y), IM_COL32(135, 199, 150, 255), "V");
 
         for (std::size_t i = 0; i + 2 < set.corners.size(); i += 3)
         {
@@ -1423,9 +1507,9 @@ private:
                 (std::max)({a.y, b.y, c.y}) < origin.y || (std::min)({a.y, b.y, c.y}) > end.y)
                 continue;
             constexpr auto color = IM_COL32(94, 211, 249, 230);
-            draw->AddLine(a, b, color, 1.5f);
-            draw->AddLine(b, c, color, 1.5f);
-            draw->AddLine(c, a, color, 1.5f);
+            draw->AddLine(a, b, color, 1.5f * dpiScale);
+            draw->AddLine(b, c, color, 1.5f * dpiScale);
+            draw->AddLine(c, a, color, 1.5f * dpiScale);
         }
         draw->PopClipRect();
     }
@@ -1435,6 +1519,7 @@ private:
     const bool interactive_;
     PreviewStyle style_;
     WireframeMode previousWireframe_ = WireframeMode::Off;
+    bool normalMapsEnabled_ = true;
     bool showNormals_ = false;
     bool showTangentSpace_ = false;
     bool uvView_ = false;
@@ -1459,6 +1544,9 @@ private:
     std::vector<TextureTarget> textureTargets_;
     std::optional<TextureDrop> pendingTexture_;
     HWND window_ = nullptr;
+    UINT dpi_ = 0;
+    float fontPixels_ = 0.0f;
+    float fontCoverage_ = 0.0f;
     POINT previousMouse_{};
     PreviewSession session_;
     Camera camera_;
@@ -1472,7 +1560,7 @@ private:
     PreviewProgram* directions_ = nullptr;
     PreviewShaders settings_;
     bool shaderDrawFailed_ = false;
-    int materialPreset_ = 1;
+    int materialPreset_ = 2;
     CVertexFactory directionFactory_;
     std::unique_ptr<CGPUGeometryBuffer> directionGeometry_;
     std::optional<std::tuple<std::size_t, std::optional<std::size_t>, std::uint64_t>> directionSelection_;
@@ -1528,12 +1616,19 @@ HRESULT SavePng(Dx11Frame& image, const std::filesystem::path& output)
 
 } // namespace
 
+void RegisterPreviewCVars()
+{
+    InspectorFontSize();
+    InspectorFontCoverage();
+}
+
 int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene,
     std::wstring_view pipeName)
 {
     PreviewApp app(input, true, {}, std::move(shaders), std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
+    options.perMonitorDpi = true;
     NamedPipeOptions pipe;
     if (!pipeName.empty())
     {

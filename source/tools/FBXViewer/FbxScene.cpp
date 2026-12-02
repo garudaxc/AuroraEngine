@@ -182,11 +182,21 @@ TextureReference LoadTexture(const ufbx_texture& texture, const std::filesystem:
     std::replace(referenceName.begin(), referenceName.end(), '\\', '/');
     const auto reference = std::filesystem::u8path(referenceName);
     std::vector<std::filesystem::path> candidates;
+    const auto addCandidate = [&](const std::filesystem::path& path)
+    {
+        const auto normalized = path.lexically_normal();
+        if (std::find(candidates.begin(), candidates.end(), normalized) == candidates.end())
+            candidates.push_back(normalized);
+    };
     if (!reference.has_root_path())
-        candidates.push_back((directory / reference).lexically_normal());
-    const auto fallback = (directory / reference.filename()).lexically_normal();
-    if (!reference.filename().empty() && (candidates.empty() || candidates.front() != fallback))
-        candidates.push_back(fallback);
+        addCandidate(directory / reference);
+    const auto filenameOnly = reference.filename();
+    if (!filenameOnly.empty())
+    {
+        addCandidate(directory / filenameOnly);
+        addCandidate(directory / "textures" / filenameOnly);
+        addCandidate(directory / "materials" / filenameOnly);
+    }
 
     result.status = "missing";
     for (const auto& candidate : candidates)

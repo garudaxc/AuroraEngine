@@ -221,6 +221,10 @@ Set-Content -LiteralPath $invalidFbx -Value 'This is not an FBX scene.' -Encodin
 
 Invoke-Viewer 'help' 0 @('--help')
 Invoke-Viewer 'invalid-arguments' 2 @('--render', $cube, '--mode', 'wireframe')
+Invoke-Viewer 'cvar-unknown' 2 @('--cvar', 'fbxviewer.Unknown=18')
+Invoke-Viewer 'cvar-nonfinite' 2 @('--cvar', 'fbxviewer.FontRasterizerMultiply=nan')
+Invoke-Viewer 'cvar-out-of-range' 2 @('--cvar', 'fbxviewer.FontSize=40')
+Invoke-Viewer 'cvar-render-mode' 2 @('--render', $cube, '--cvar', 'fbxviewer.FontSize=16')
 Invoke-Viewer 'inspect-cube' 0 @('--inspect', $unicodeCube, '--output', $cubeJson)
 Invoke-Viewer 'inspect-transforms' 0 @('--inspect', $transforms, '--output', $transformsJson)
 Assert-Inspection (Get-Content -LiteralPath $cubeJson -Raw | ConvertFrom-Json) 1 12 @(-1, -1, -1) @(1, 1, 1)
@@ -270,6 +274,26 @@ $fallback = (Read-TestInspection 'inspect-sibling' $siblingFbx).materials[0].bas
 if ($fallback.status -ne 'ready' -or $fallback.resolved_path -ne $sibling -or $fallback.attempted_paths.Count -ne 2) {
     throw 'Missing relative texture did not fall back to the model directory.'
 }
+
+$texturesDirectory = (New-Item -ItemType Directory -Path (Join-Path $materialDirectory 'textures')).FullName
+$materialsDirectory = (New-Item -ItemType Directory -Path (Join-Path $materialDirectory 'materials')).FullName
+$subdirName = "subdir $textureName"
+$preferredSubdir = Join-Path $texturesDirectory $subdirName
+$lastSubdir = Join-Path $materialsDirectory $subdirName
+New-TestTexture $preferredSubdir ([Drawing.Imaging.ImageFormat]::Png) -Pattern
+New-TestTexture $lastSubdir ([Drawing.Imaging.ImageFormat]::Png)
+$subdirFbx = Write-TestFbx 'subdir' ($materialTemplate.Replace('maps/paint.png', "absent/$subdirName"))
+$subdirTexture = (Read-TestInspection 'inspect-textures-subdir' $subdirFbx).materials[0].base_color_texture
+if ($subdirTexture.status -ne 'ready' -or $subdirTexture.resolved_path -ne $preferredSubdir -or
+    $subdirTexture.attempted_paths.Count -ne 3) {
+    throw 'The textures directory did not take priority over the materials directory.'
+}
+Remove-Item -LiteralPath $preferredSubdir
+$subdirTexture = (Read-TestInspection 'inspect-materials-subdir' $subdirFbx).materials[0].base_color_texture
+if ($subdirTexture.status -ne 'ready' -or $subdirTexture.resolved_path -ne $lastSubdir -or
+    $subdirTexture.attempted_paths.Count -ne 4 -or $subdirTexture.attempted_paths[2] -ne $preferredSubdir) {
+    throw 'A texture in the materials directory was not found after the other candidates.'
+}
 $badName = 'broken.png'
 $bad = Join-Path $maps $badName
 [IO.File]::WriteAllBytes($bad, [byte[]]@(137, 80, 78, 71, 13, 10, 26, 10))
@@ -295,8 +319,10 @@ New-TestTexture $absolute ([Drawing.Imaging.ImageFormat]::Png)
 $absoluteFbx = Write-TestFbx 'absolute' ($materialTemplate.Replace('maps/paint.png', $absolute.Replace('\', '/')))
 $absoluteInspection = Read-TestInspection 'inspect-absolute' $absoluteFbx
 $absoluteTexture = $absoluteInspection.materials[0].base_color_texture
-if ($absoluteTexture.status -ne 'missing' -or $absoluteTexture.attempted_paths.Count -ne 1 -or
-    $absoluteTexture.attempted_paths[0] -ne (Join-Path $materialDirectory $absoluteName)) {
+$absoluteCandidates = @($materialDirectory, $texturesDirectory, $materialsDirectory) |
+    ForEach-Object { Join-Path $_ $absoluteName }
+if ($absoluteTexture.status -ne 'missing' -or
+    ($absoluteTexture.attempted_paths -join '|') -ne ($absoluteCandidates -join '|')) {
     throw 'Only the basename of an original absolute path should participate in lookup.'
 }
 $documentUrlFbx = Write-TestFbx 'document-url' ($materialTemplate.Replace('        RelativeFilename: "maps/paint.png"', '').
@@ -312,8 +338,8 @@ SceneInfo: "SceneInfo::GlobalInfo", "UserData" {
 Objects: {
 "@))
 $documentUrl = (Read-TestInspection 'inspect-document-url' $documentUrlFbx).materials[0].base_color_texture
-if ($documentUrl.status -ne 'missing' -or $documentUrl.attempted_paths.Count -ne 1 -or
-    $documentUrl.attempted_paths[0] -ne (Join-Path $materialDirectory $absoluteName)) {
+if ($documentUrl.status -ne 'missing' -or
+    ($documentUrl.attempted_paths -join '|') -ne ($absoluteCandidates -join '|')) {
     throw 'DocumentUrl must not reintroduce the original absolute texture location.'
 }
 $textureTemplate = $materialTemplate.Replace('paint.png', $textureName)
@@ -497,6 +523,12 @@ function Render-PbrCase([string]$Name, [string]$Model, [string[]]$Extra = @(), [
 
 $pbrAll = Render-PbrCase 'pbr-all' $pbrFbx
 if ((Get-ForegroundCount $pbrAll) -lt 100) { throw 'PBR produced no visible geometry.' }
+$defaultPbr = Join-Path $runDirectory.FullName 'pbr-default-material.png'
+Invoke-Viewer 'pbr-default-material' 0 @('--render', $pbrFbx, '--mode', 'material', '--output', $defaultPbr,
+    '--light-direction', '-0.53,0.67,0.52')
+if ((Get-Sha256 $defaultPbr) -ne (Get-Sha256 $pbrAll)) {
+    throw 'The default material render did not use forward-pbr.'
+}
 Convert-TestTga (Join-Path $maps 'pbr-normal.png') (Join-Path $maps 'pbr-normal.tga') -Rle
 $pbrTgaFbx = Write-TestFbx 'pbr-tga' ($pbrTemplate.Replace('pbr-normal.png', 'pbr-normal.tga'))
 $pbrTga = Render-PbrCase 'pbr-tga' $pbrTgaFbx
@@ -692,6 +724,15 @@ if ($SwitchTest) {
     $animationModel = Join-Path $assets 'animation/model.fbx'
     Invoke-Viewer 'skeletal-animation' 0 @('--animation', $animationModel, $unicodeCube, $shaderRoot) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'skeletal-animation.stdout.txt')
+    $subdirRig = New-Item -ItemType Directory -Path (Join-Path $runDirectory.FullName 'animation subdir')
+    $animations = New-Item -ItemType Directory -Path (Join-Path $subdirRig.FullName 'animations')
+    $nested = New-Item -ItemType Directory -Path (Join-Path $animations.FullName 'nested')
+    $subdirModel = Join-Path $subdirRig.FullName 'model.fbx'
+    Copy-Item -LiteralPath $animationModel -Destination $subdirModel
+    Copy-Item -LiteralPath (Join-Path $assets 'animation/wrong-parent.fbx') -Destination $subdirRig.FullName
+    Copy-Item -LiteralPath (Join-Path $assets 'animation/motions.fbx') -Destination $animations.FullName
+    Copy-Item -LiteralPath (Join-Path $assets 'animation/motions.fbx') -Destination $nested.FullName
+    Invoke-Viewer 'skeletal-animation-subdir' 0 @('--animation', $subdirModel, $unicodeCube, $shaderRoot) $switchExe
 }
 
 $solid = Get-ForegroundCount $solidPng

@@ -1,6 +1,10 @@
 #include "Core/stdheader.h"
 #include "Core/CmdSystem.h"
 
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
 namespace Aurora
 {
 
@@ -54,6 +58,28 @@ namespace Aurora
 	{
 	}
 
+
+	bool FloatCVar::Set(float value)
+	{
+		if (!std::isfinite(value) || value < min_ || value > max_)
+			return false;
+		value_ = value;
+		return true;
+	}
+
+	FloatCVar& CommandSystem::RegisterFloatCVar(std::string name, float value, float min, float max)
+	{
+		if (name.empty() || !std::isfinite(min) || !std::isfinite(max) ||
+			!std::isfinite(value) || value < min || value > max)
+			throw std::invalid_argument("Invalid float CVar definition: " + name);
+		return floatCVars_.try_emplace(std::move(name), FloatCVar(value, min, max)).first->second;
+	}
+
+	FloatCVar* CommandSystem::FindFloatCVar(std::string_view name)
+	{
+		const auto found = floatCVars_.find(name);
+		return found == floatCVars_.end() ? nullptr : &found->second;
+	}
 
 	class CommandSystemLocal : public CommandSystem
 	{

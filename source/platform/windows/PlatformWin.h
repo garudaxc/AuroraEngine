@@ -8,6 +8,7 @@ namespace Aurora
 {
 
 HWND    GetHWNDFromScreen(CScreen* InScreen);
+UINT    GetWindowDpi(HWND window);
 
 struct NamedPipeOptions;
 
@@ -19,6 +20,7 @@ struct WindowsApplicationOptions
     std::function<bool()> captureFrame;
     std::function<bool(HWND, UINT, WPARAM, LPARAM)> handleMessage;
     const NamedPipeOptions* namedPipe = nullptr;
+    bool perMonitorDpi = false;
 };
 
 // A capture callback runs after drawing the first frame, before presenting it.
