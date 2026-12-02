@@ -829,6 +829,24 @@ if ($SwitchTest) {
     Copy-Item -LiteralPath (Join-Path $assets 'animation/motions.fbx') -Destination $animations.FullName
     Copy-Item -LiteralPath (Join-Path $assets 'animation/motions.fbx') -Destination $nested.FullName
     Invoke-Viewer 'skeletal-animation-subdir' 0 @('--animation', $subdirModel, $unicodeCube, $shaderRoot) $switchExe
+
+    $blendSkin = @'
+SkinningType: "Blend"
+        Indexes: *4 { a: 0,1,2,3 }
+        BlendWeights: *4 { a: 0,0,0,0 }
+'@
+    $blendModel = (Get-Content -LiteralPath $animationModel -Raw).Replace('SkinningType: "Linear"', $blendSkin)
+    $zeroBlendPath = Join-Path $subdirRig.FullName 'model-blend-zero.fbx'
+    [IO.File]::WriteAllText($zeroBlendPath, $blendModel)
+    Invoke-Viewer 'skeletal-animation-blend-zero' 0 @('--animation', $zeroBlendPath, $unicodeCube, $shaderRoot) $switchExe
+
+    $nonzeroBlend = $blendModel.Replace('BlendWeights: *4 { a: 0,0,0,0 }', 'BlendWeights: *4 { a: 0,0,0,0.5 }')
+    $nonzeroBlendPath = Write-TestFbx 'model-blend-nonzero' $nonzeroBlend
+    $nonzeroBlend = Read-TestInspection 'skeletal-animation-blend-nonzero' $nonzeroBlendPath
+    if ($nonzeroBlend.status -ne 'ready' -or $nonzeroBlend.triangle_count -ne 2 -or
+        -not ($nonzeroBlend.warnings -like '*Blend with zero dual-quaternion weights*')) {
+        throw 'A nonzero Blend skin must remain viewable as a static model with a skinning diagnostic.'
+    }
 }
 
 $solid = Get-ForegroundCount $solidPng

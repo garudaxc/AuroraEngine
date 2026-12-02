@@ -61,8 +61,15 @@ bool ClusterHasWeights(const ufbx_skin_cluster& cluster)
 
 bool SupportsSkin(const ufbx_mesh& mesh)
 {
-    return mesh.skin_deformers.count == 1 &&
-        mesh.skin_deformers[0]->skinning_method == UFBX_SKINNING_METHOD_LINEAR;
+    if (mesh.skin_deformers.count != 1)
+        return false;
+
+    const auto& skin = *mesh.skin_deformers[0];
+    return skin.skinning_method == UFBX_SKINNING_METHOD_LINEAR ||
+        (skin.skinning_method == UFBX_SKINNING_METHOD_BLENDED_DQ_LINEAR &&
+            skin.vertices.count == mesh.num_vertices &&
+            std::all_of(skin.vertices.begin(), skin.vertices.end(),
+                [](const ufbx_skin_vertex& vertex) { return vertex.dq_weight == 0.0; }));
 }
 
 FbxScenePtr ReadAnimationScene(const std::filesystem::path& path, std::string& error)
@@ -167,7 +174,8 @@ FbxModelRig ReadFbxModelRig(const ufbx_scene& scene, std::string& error)
             continue;
         if (!SupportsSkin(*node->mesh))
         {
-            error = "Animation preview supports one linear skin deformer per mesh.";
+            error = "Animation preview requires one skin deformer per mesh using Linear or Blend "
+                "with zero dual-quaternion weights.";
             return {};
         }
         for (const auto* cluster : node->mesh->skin_deformers[0]->clusters)
