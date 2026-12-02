@@ -1,10 +1,12 @@
+#include "directional-shadow.hlsli"
+
 float3 NormalizeOrZero(float3 v)
 {
     return v * rsqrt(max(dot(v, v), 1e-12));
 }
 
 float3 EvaluatePbr(float3 baseColor, float metallic, float roughness, float3 normal,
-    float3 view, float3 light, float3 radiance)
+    float3 view, float3 light, float3 radiance, float3 worldPosition)
 {
     const float pi = 3.14159265;
     float3 f0 = lerp(0.04, baseColor, metallic);
@@ -27,5 +29,6 @@ float3 EvaluatePbr(float3 baseColor, float metallic, float roughness, float3 nor
     float visibility = 0.5 / max(geometryV + geometryL, 1e-6);
     float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
     float3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * baseColor / pi;
-    return ambient + (diffuse + distribution * visibility * fresnel) * radiance * nl;
+    return ambient + (diffuse + distribution * visibility * fresnel) * radiance * nl *
+        DirectionalShadowVisibility(worldPosition);
 }

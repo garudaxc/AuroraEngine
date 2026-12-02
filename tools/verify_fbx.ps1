@@ -656,6 +656,98 @@ foreach ($shader in @('preview-lit', 'preview-unlit')) {
     }
 }
 
+$shadowFbx = Write-TestFbx 'directional-shadow' @'
+; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Version: 1000
+    Properties70: {
+        P: "UpAxis", "int", "Integer", "",2
+        P: "UpAxisSign", "int", "Integer", "",1
+        P: "FrontAxis", "int", "Integer", "",1
+        P: "FrontAxisSign", "int", "Integer", "",-1
+        P: "CoordAxis", "int", "Integer", "",0
+        P: "CoordAxisSign", "int", "Integer", "",1
+        P: "UnitScaleFactor", "double", "Number", "",100
+    }
+}
+Objects: {
+    Geometry: 100,"Geometry::ReceiverAndCaster","Mesh" {
+        Vertices: *24 { a: -2,-2,0,2,-2,0,2,2,0,-2,2,0,-0.4,-0.4,1,0.4,-0.4,1,0.4,0.4,1,-0.4,0.4,1 }
+        PolygonVertexIndex: *12 { a: 0,1,-3,0,2,-4,4,5,-7,4,6,-8 }
+    }
+    Model: 101,"Model::ReceiverAndCaster","Mesh" { Version: 232 }
+}
+Connections: {
+    C: "OO",100,101
+    C: "OO",101,0
+}
+'@
+
+function Assert-ShadowImages([string]$Off, [string]$On, [string]$Ambient, [string]$Shader) {
+    $lit = [Drawing.Bitmap]::new($Off)
+    $shadowed = [Drawing.Bitmap]::new($On)
+    $ambientOnly = [Drawing.Bitmap]::new($Ambient)
+    try {
+        $fullLight = $fullShadow = $filtered = 0
+        for ($y = 0; $y -lt $lit.Height; $y += 2) {
+            for ($x = 0; $x -lt $lit.Width; $x += 2) {
+                $maximum = [int]$lit.GetPixel($x, $y).R
+                $minimum = [int]$ambientOnly.GetPixel($x, $y).R
+                if ($maximum - $minimum -lt 12) { continue }
+                $actual = [int]$shadowed.GetPixel($x, $y).R
+                if ($actual -lt ($minimum - 1) -or $actual -gt ($maximum + 1)) {
+                    throw "$Shader shadow changed ambient light or increased direct light at $x,$y."
+                }
+                if ($actual -le ($minimum + 1)) { ++$fullShadow }
+                elseif ($actual -ge ($maximum - 1)) { ++$fullLight }
+                else { ++$filtered }
+            }
+        }
+        if ($fullLight -lt 1000 -or $fullShadow -lt 100 -or $filtered -lt 4 -or $filtered -gt ($fullShadow / 2)) {
+            throw "$Shader unexpected shadow coverage. Lit=$fullLight shadowed=$fullShadow filtered=$filtered."
+        }
+        Write-Output "$Shader shadow samples. Lit=$fullLight shadowed=$fullShadow filtered=$filtered."
+    }
+    finally {
+        $ambientOnly.Dispose()
+        $shadowed.Dispose()
+        $lit.Dispose()
+    }
+}
+
+foreach ($shader in @('preview-lit', 'forward-pbr', 'preview-unlit')) {
+    $shadowArgs = @('--render', $shadowFbx, '--mode', 'material', '--shader', $shader, '--light-direction', '-0.65,0.55,1')
+    $shadowOff = Join-Path $runDirectory.FullName "$shader-shadow-off.png"
+    $shadowOn = Join-Path $runDirectory.FullName "$shader-shadow-on.png"
+    Invoke-Viewer "$shader-shadow-off" 0 ($shadowArgs + @('--output', $shadowOff, '--shadows', 'off'))
+    Invoke-Viewer "$shader-shadow-on" 0 ($shadowArgs + @('--output', $shadowOn, '--shadows', 'on'))
+    if ($shader -eq 'preview-unlit') {
+        if ((Get-Sha256 $shadowOff) -ne (Get-Sha256 $shadowOn)) { throw 'Unlit changed with shadows on.' }
+        continue
+    }
+    $shadowDefault = Join-Path $runDirectory.FullName "$shader-shadow-default.png"
+    Invoke-Viewer "$shader-shadow-default" 0 ($shadowArgs + @('--output', $shadowDefault))
+    if ((Get-Sha256 $shadowDefault) -ne (Get-Sha256 $shadowOff)) { throw "$shader applied shadows to default CLI screenshots." }
+
+    $shadowAmbient = Join-Path $runDirectory.FullName "$shader-shadow-ambient.png"
+    Invoke-Viewer "$shader-shadow-ambient" 0 ($shadowArgs + @('--output', $shadowAmbient, '--light-intensity', '0'))
+    Assert-ShadowImages $shadowOff $shadowOn $shadowAmbient $shader
+    if ($ShaderPack) {
+        $shadowSource = Join-Path $runDirectory.FullName "$shader-shadow-source.png"
+        Invoke-Viewer "$shader-shadow-source" 0 ($shadowArgs + @('--output', $shadowSource, '--shadows', 'on',
+            '--shader-root', $shaderRoot))
+        if ((Get-Sha256 $shadowSource) -ne (Get-Sha256 $shadowOn)) { throw "$shader shadow differs between source and pack." }
+    }
+}
+$shadowOverlay = Join-Path $runDirectory.FullName 'shadow-wire-overlay.png'
+Invoke-Viewer 'shadow-wire-overlay' 0 @('--render', $shadowFbx, '--output', $shadowOverlay, '--mode', 'material-wireframe',
+    '--shader', 'preview-lit', '--light-direction', '-0.65,0.55,1', '--shadows', 'on')
+if ((Get-PreviewColors $shadowOverlay).Overlay -lt 10) { throw 'The wire overlay disappeared with shadows on.' }
+
 $missingPack = Join-Path $runDirectory.FullName 'missing.shaderpack'
 $failedRender = Join-Path $runDirectory.FullName 'failed-shader-render.png'
 Invoke-Viewer 'missing-shader-pack' 4 @('--render', $cube, '--output', $failedRender, '--shader-pack', $missingPack)
@@ -712,6 +804,8 @@ if ($ShaderPackTool) {
 
 if ($SwitchTest) {
     $switchExe = (Resolve-Path -LiteralPath $SwitchTest).Path
+    Invoke-Viewer 'viewport-controls' 0 @('--viewport') $switchExe
+    Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'viewport-controls.stdout.txt')
     $switchArgs = @($unicodeCube, $transforms, $invalidFbx, $instanceFbx)
     if ($ShaderPack) {
         $sharedModel = Write-TestFbx 'pbr-shared-color-space' ($pbrTemplate.Replace('pbr-metallic.png', $textureName))
@@ -719,6 +813,8 @@ if ($SwitchTest) {
     }
     Invoke-Viewer 'switch-model' 0 $switchArgs $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
+    Invoke-Viewer 'shadow-resources' 0 @('--shadows', $unicodeCube, $shaderRoot) $switchExe
+    Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'shadow-resources.stdout.txt')
     Invoke-Viewer 'texture-drop' 0 @('--texture-drop', $instanceFbx, $unicodeCube, $tgaPath, $truncatedTga) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'texture-drop.stdout.txt')
     $animationModel = Join-Path $assets 'animation/model.fbx'
@@ -744,5 +840,6 @@ if ($solid -lt 100 -or $wire -lt 10 -or $wire -ge $solid -or $transformed -lt 10
 Write-Output "FBX smoke passed. PNG samples: solid=$solid wireframe=$wire transforms=$transformed."
 Write-Output 'Shader smoke passed. Lit responds to the light and Unlit stays unchanged.'
 Write-Output 'PBR smoke passed. Each data map, tangent fallback, and independent UV routing were checked.'
+Write-Output 'Shadow smoke passed. Lit and PBR retained ambient lighting with filtered shadows, and the unlit image was unchanged.'
 Write-Output 'TGA smoke passed. Uncompressed base-color, RLE normal and RLE grayscale roughness maps matched PNG output.'
 Write-Output "Artifacts: $($runDirectory.FullName)"

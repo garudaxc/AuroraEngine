@@ -39,7 +39,9 @@ New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
 打开带线性蒙皮的模型后，`Animations` 标签页会从模型同目录和 `animations/` 的直接子文件中列出完整匹配蒙皮骨架的 FBX 动画片段。选中片段可查看来源、时长和时间，再用视口底部的 `Play`、`Play from start` 和 `Loop` 控制播放。仓库中的 `tests/assets/fbx/animation/model.fbx` 可用于预览。
 左侧模型总览和选中网格的详情显示源顶点数、UV 集数和包围盒的 X、Y、Z 尺寸，尺寸以米为单位。模型总览按独立网格汇总顶点和 UV 集，共享网格只计一次。节点详情还显示父节点、网格、三角面数及材质槽。
 
-在右侧 3D 视口拖动鼠标左键可环绕，滚轮缩放，`F` 重新取景。右上角 X/Y/Z 方向标随视角旋转。
+在右侧 3D 视口用左键拖动旋转模型，右键拖动环绕取景中心，`Ctrl` + 左键拖动旋转方向光，中键拖动平移相机，滚轮缩放。`Home` 在当前朝向重新居中取景。
+
+`F`、`B`、`T`、`D`、`L`、`R` 分别切换前、后、顶、底、左、右视图。轴向视图使用当前缩放和透视投影，同时把模型旋转复位到导入朝向。右上角显示世界坐标轴和只读光向标。箭头表示光线传播方向，点表示朝向观察者，叉表示远离观察者。
 
 交互窗口的 DX11 backbuffer 与客户区的屏幕物理像素一一对应。Windows 显示缩放用于布置控件和生成对应 DPI 的字体，拖到不同缩放的显示器时会重新生成字体。
 
@@ -104,6 +106,10 @@ $shaderRoot = '.\dev\data\shader\dx11'
 法线贴图的绿色轴对应所选 FBX UV 的 +V。Viewer 优先使用匹配的导入切线，缺少切线时调用引擎补算。无法建立有效切线空间的三角形使用几何法线。用 `Normal maps` 开关可在同一视角对比法线贴图效果。材质槽会显示法线贴图的 UV 或查找、绑定失败的原因。`--inspect` 输出 PBR 材质值、贴图状态和各绘制范围的 UV 解析结果。
 
 默认构建使用源码 Shader。发布时运行 `.uild_fbxviewer.bat --publish-shaders`，在 `Binaries/FBXViewer/Publish` 取得 `FBXViewer.exe` 和 `fbxviewer.shaderpack`。分发时将两个文件放在同一目录。可用 `--shader-pack <路径>` 指定其他发布包。
+
+交互窗口的 Lit 和 PBR 默认开启方向光阴影，可在 `Directional light` 下关闭 `Shadows`。命令行截图默认关闭，使用 `--mode material --shadows on` 可开启。两个入口都接受 `--shadows on|off`。单张 1024×1024 阴影图覆盖当前模型，随模型旋转和动画姿态更新。旧 Shader 包仍可用于材质预览，阴影需要包含 `directional-shadow-caster` 和接收 Shader 的包。
+
+引擎调用方将场景世界包围盒、方向光朝向和不透明几何交给 `DirectionalShadowPassDX11`，再把返回的本帧结果交给 `DirectionalShadowReceiverDX11`。按深度、前向材质、叠加层的顺序显式执行。结果中的纹理由 Pass 持有，应在下一次执行或重置前消费。渲染功能可声明自己的 `ViewParams_*` 常量缓冲，继续使用现有的视图参数反射和上传接口。
 
 需要运行包含模型切换的完整发布验证时，从仓库根目录运行以下命令。
 

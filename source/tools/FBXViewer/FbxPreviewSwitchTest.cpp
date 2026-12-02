@@ -1,6 +1,8 @@
 #include "FbxPreviewSession.h"
+#include "FbxPreview.h"
 
 #include "Core/Application.h"
+#include "DX11/DirectionalShadowDX11.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/ShaderProgramDX11.h"
 #include "PlatformWin.h"
@@ -9,8 +11,16 @@
 
 #include <cmath>
 #include <cstring>
+#include <d3d11.h>
 #include <iostream>
 #include <thread>
+#include <wrl/client.h>
+
+namespace Aurora
+{
+extern ID3D11Device* D3D11Device;
+extern ID3D11DeviceContext* ImmediateContext;
+}
 
 namespace
 {
@@ -21,6 +31,264 @@ public:
     TestApp() : Application("FBXViewerSwitchTest") {}
     bool OnInitApp() override { return true; }
 };
+
+bool CheckViewportControls()
+{
+    using namespace Aurora;
+    using namespace FbxViewer;
+    const auto equal = [](const Vector3f& a, const Vector3f& b) { return (a - b).LengthSQ() < 1e-8f; };
+    PreviewShaders settings;
+    if (!settings.ShadowsEnabled(true) || settings.ShadowsEnabled(false))
+        return false;
+    settings.shadows = false;
+    if (settings.ShadowsEnabled(true))
+        return false;
+    settings.shadows = true;
+    if (!settings.ShadowsEnabled(false))
+        return false;
+
+    PreviewSession session;
+    auto& orbit = session.orbit;
+    const auto drag = [&](PreviewDrag mode, float x, float y)
+    {
+        ApplyPreviewDrag(mode, x, y, 1.0f, Mathf::PI / 3.0f, 1000, 600,
+            orbit, session.modelRotation, settings.lightDirection);
+    };
+    session.AlignView(PreviewAxis::Front);
+    const auto initialLight = settings.lightDirection;
+    drag(PreviewDrag::Model, 32, 0);
+    auto world = PreviewModelMatrix(session.modelRotation);
+    if ((-Vector3f::UNIT_Y * world).x <= 0 || settings.lightDirection != initialLight ||
+        orbit.axis != PreviewAxis::Front || !equal(orbit.target, Vector3f::ZERO))
+        return false;
+
+    drag(PreviewDrag::Light, 12, 27);
+    const auto afterLight = settings.lightDirection;
+    if (afterLight == initialLight || orbit.axis != PreviewAxis::Front ||
+        !equal(-Vector3f::UNIT_Y * PreviewModelMatrix(session.modelRotation), -Vector3f::UNIT_Y * world))
+        return false;
+
+    drag(PreviewDrag::Pan, 50, 25);
+    if (orbit.target.x >= 0 || orbit.target.z <= 0 || orbit.target.y != 0 ||
+        !equal(orbit.Eye(2.0f) - orbit.target, -Vector3f::UNIT_Y * 2) ||
+        !equal(-Vector3f::UNIT_Y * PreviewModelMatrix(session.modelRotation), -Vector3f::UNIT_Y * world))
+        return false;
+    const auto panned = orbit.target;
+    drag(PreviewDrag::Camera, 28, -40);
+    if (orbit.axis || equal(orbit.Axes().back, -Vector3f::UNIT_Y) || !equal(panned, orbit.target) ||
+        settings.lightDirection != afterLight ||
+        !equal(-Vector3f::UNIT_Y * PreviewModelMatrix(session.modelRotation), -Vector3f::UNIT_Y * world))
+        return false;
+    orbit.ZoomBy(1);
+    const auto zoom = orbit.zoom;
+    if (zoom >= 1.0f || !equal(orbit.target, panned))
+        return false;
+
+    const std::pair<PreviewAxis, Vector3f> axes[] = {
+        {PreviewAxis::Front, -Vector3f::UNIT_Y}, {PreviewAxis::Back, Vector3f::UNIT_Y},
+        {PreviewAxis::Top, Vector3f::UNIT_Z}, {PreviewAxis::Bottom, -Vector3f::UNIT_Z},
+        {PreviewAxis::Left, -Vector3f::UNIT_X}, {PreviewAxis::Right, Vector3f::UNIT_X}
+    };
+    for (const auto& [axis, back] : axes)
+    {
+        session.AlignView(axis);
+        const auto basis = orbit.Axes();
+        if (orbit.zoom != zoom || !equal(orbit.target, Vector3f::ZERO) || !equal(orbit.Eye(1), back) ||
+            !equal(Vector3f::UNIT_X * PreviewModelMatrix(session.modelRotation), Vector3f::UNIT_X) ||
+            !equal(Vector3f::Cross(basis.up, basis.back), basis.right) || settings.lightDirection != afterLight)
+            return false;
+        if (axis == PreviewAxis::Top || axis == PreviewAxis::Bottom)
+        {
+            const float sign = axis == PreviewAxis::Top ? 1.0f : -1.0f;
+            if (!equal(basis.up, Vector3f::UNIT_Y * sign))
+                return false;
+            drag(PreviewDrag::Camera, 20, -sign * 25);
+            if (orbit.axis || equal(orbit.Axes().back, back) ||
+                std::abs(Vector3f::Dot(orbit.Axes().back, orbit.Axes().up)) > 1e-4f)
+                return false;
+        }
+    }
+    drag(PreviewDrag::Pan, -20, 40);
+    orbit.Fit();
+    if (!equal(orbit.target, Vector3f::ZERO) || orbit.zoom != 1.0f || orbit.axis != PreviewAxis::Right)
+        return false;
+
+    const auto rotated = TransformPreviewBounds({{1, -1, -2}, {4, 2, 3}}, Matrix4f::RotateZ(Mathf::HALF_PI));
+    if (!equal(rotated.vMin, {-2, 1, -2}) || !equal(rotated.vMax, {1, 4, 3}))
+        return false;
+    const auto clip = PreviewClipPlanes({{-1, -1, -10}, {1, 1, -0.4f}}, Matrix4f::IDENTITY, 2.2f);
+    return clip.x > 0 && clip.x < 0.4f && clip.y > 10.0f;
+}
+
+bool CheckShadowProjection()
+{
+    using namespace Aurora;
+    const AABB box({-7, 2, -14}, {-3, 9, -6});
+    const AABB flat({-2, 1, 3}, {2, 3, 3});
+    constexpr auto size = DirectionalShadowPassDX11::MapSize;
+    Matrix4f projection;
+    for (const auto& bounds : {box, flat})
+    {
+        for (const auto& light : {Vector3f::UNIT_Z, -Vector3f::UNIT_Z, Vector3f::UNIT_Y, Vector3f(1, 2, 3)})
+        {
+            if (!FitDirectionalShadow(bounds, light, size, projection))
+                return false;
+            std::vector<Vector3f> corners;
+            bounds.GetVertexPos(corners);
+            for (const auto& corner : corners)
+            {
+                const auto clip = corner * projection;
+                if (std::abs(clip.x) > 0.997f || std::abs(clip.y) > 0.997f || clip.z <= 0 || clip.z >= 1)
+                    return false;
+            }
+        }
+    }
+    const auto center = (box.vMin + box.vMax) * 0.5f;
+    if (!FitDirectionalShadow(box, Vector3f::UNIT_Z, size, projection) ||
+        ((center + Vector3f::UNIT_Z) * projection).z >= ((center - Vector3f::UNIT_Z) * projection).z)
+        return false;
+    const float infinity = std::numeric_limits<float>::infinity();
+    return !FitDirectionalShadow({}, Vector3f::UNIT_Z, size, projection) &&
+        !FitDirectionalShadow(box, Vector3f::ZERO, size, projection) &&
+        !FitDirectionalShadow(box, {0, 0, infinity}, size, projection) &&
+        !FitDirectionalShadow(box, Vector3f::UNIT_Z, 4, projection);
+}
+
+bool ReadShadowMask(const Aurora::Texture& texture, std::vector<uint8_t>& mask)
+{
+    using namespace Aurora;
+    using Microsoft::WRL::ComPtr;
+    auto* sampled = static_cast<ID3D11ShaderResourceView*>(texture.HALHandle);
+    ComPtr<ID3D11Resource> resource;
+    sampled->GetResource(resource.GetAddressOf());
+    const auto& shape = texture.GetDesc();
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = shape.nWidth;
+    desc.Height = shape.nHeight;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(D3D11Device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())))
+        return false;
+    ImmediateContext->CopyResource(staging.Get(), resource.Get());
+    mask.resize(size_t(desc.Width) * desc.Height);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ImmediateContext->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return false;
+    for (UINT y = 0; y < desc.Height; ++y)
+    {
+        const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch);
+        for (UINT x = 0; x < desc.Width; ++x)
+            mask[size_t(y) * desc.Width + x] = row[x] < 1.0f;
+    }
+    ImmediateContext->Unmap(staging.Get(), 0);
+    return std::find(mask.begin(), mask.end(), 1) != mask.end();
+}
+
+struct ShadowTestOutputState
+{
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> color;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depthState;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer;
+    UINT stencil = 0;
+    D3D11_VIEWPORT viewport{};
+
+    ShadowTestOutputState()
+    {
+        auto* context = Aurora::ImmediateContext;
+        context->OMGetRenderTargets(1, color.GetAddressOf(), depth.GetAddressOf());
+        context->OMGetDepthStencilState(depthState.GetAddressOf(), &stencil);
+        context->RSGetState(rasterizer.GetAddressOf());
+        UINT count = 1;
+        context->RSGetViewports(&count, &viewport);
+    }
+
+    bool operator==(const ShadowTestOutputState& other) const
+    {
+        return color.Get() == other.color.Get() && depth.Get() == other.depth.Get() &&
+            depthState.Get() == other.depthState.Get() && stencil == other.stencil &&
+            rasterizer.Get() == other.rasterizer.Get() && std::memcmp(&viewport, &other.viewport, sizeof(viewport)) == 0;
+    }
+};
+
+bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
+    const std::shared_ptr<const Aurora::ShaderAssetDX11>& shader,
+    const std::shared_ptr<const Aurora::ShaderAssetDX11>& receiverShader, const std::filesystem::path& modelPath)
+{
+    using namespace Aurora;
+    FbxViewer::PreviewSession session;
+    std::string error;
+    if (!session.OpenModel(modelPath, error))
+        return false;
+    const auto& model = *session.Model();
+    ShadowCasterDraw draw{RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
+        0, 0, static_cast<int32>(model.scene.indices.size()), &session.VertexFactory())};
+    auto& device = *GRenderDevice;
+    uint width = 0, height = 0;
+    device.GetFrameBufferSize(width, height);
+    if (width < 128 || height < 128 || !device.SetRasterizerState({true, CullMode::Front, FillMode::WireFrame}))
+        return false;
+    ImmediateContext->OMSetDepthStencilState(nullptr, 3);
+    device.SetViewport(13, 17, width - 26, height - 34);
+    const auto render = [&]()
+    {
+        const auto before = ShadowTestOutputState{};
+        auto frame = pass.Render(shader, model.displayBounds, {0.5f, -0.7f, 1.0f}, &draw, 1, error);
+        if (!(before == ShadowTestOutputState{}))
+            return DirectionalShadowFrameDX11{};
+        return frame;
+    };
+    ShaderProgramDX11 receiver;
+    if (!receiver.Create(receiverShader, error))
+        return false;
+    using Scope = ShaderScopeDX11;
+    auto view = receiver.MakeParameters(Scope::View);
+    auto material = receiver.MakeParameters(Scope::Material);
+    auto object = receiver.MakeParameters(Scope::Draw);
+    DirectionalShadowReceiverDX11 binding;
+    binding.Find(receiver);
+    if (!binding || !view.Set(receiver.Find(Scope::View, "LightDirection"), Vector3f(0.5f, -0.7f, 1.0f)) ||
+        !view.Set(receiver.Find(Scope::View, "LightColor"), Vector3f(1, 1, 1)) ||
+        !view.Set(receiver.Find(Scope::View, "LightIntensity"), 1.0f) ||
+        !object.Set(receiver.Find(Scope::Draw, "World"), Matrix4f::IDENTITY) ||
+        !object.Set(receiver.Find(Scope::Draw, "NormalTransform"), Matrix4f::IDENTITY))
+        return false;
+    const auto capture = [&](const Vector3f& camera, DirectionalShadowFrameDX11& shadow, Dx11Frame& image)
+    {
+        auto cameraView = Matrix4f::LookAtRH(camera);
+        const auto cameraProjection = Matrix4f::PerspectiveFovRH(0.8f, float(width - 26) / (height - 34), 0.1f, 10.0f);
+        if (!view.Set(receiver.Find(Scope::View, "ViewProjection"), cameraView * cameraProjection))
+            return false;
+        shadow = render();
+        if (!shadow || !binding.Apply(view, material, shadow))
+            return false;
+        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color::BLACK);
+        return receiver.Draw(draw.draw, view, material, object) && ReadDx11Frame(image);
+    };
+    DirectionalShadowFrameDX11 first, orbited;
+    Dx11Frame firstView, secondView;
+    std::vector<uint8_t> mask, sameMask, movedMask;
+    if (!capture({2, -2, 2}, first, firstView) || !ReadShadowMask(*first.depth, mask) ||
+        !capture({-2, -2, 2}, orbited, secondView) || firstView.rgba == secondView.rgba ||
+        !ReadShadowMask(*orbited.depth, sameMask) || sameMask != mask ||
+        std::memcmp(first.worldToClip.Ptr(), orbited.worldToClip.Ptr(), sizeof(first.worldToClip.m)) != 0 ||
+        !device.ResizeFrameBuffer(width - 32, height - 32))
+        return false;
+    const auto resized = render();
+    const bool reused = resized && resized.depth == first.depth &&
+        std::memcmp(resized.worldToClip.Ptr(), first.worldToClip.Ptr(), sizeof(first.worldToClip.m)) == 0 &&
+        ReadShadowMask(*resized.depth, sameMask) && sameMask == mask;
+    draw.world = Matrix4f::Translate({0.15f, 0, 0});
+    const auto moved = render();
+    return device.ResizeFrameBuffer(width, height) && reused && moved &&
+        ReadShadowMask(*moved.depth, movedMask) && movedMask != mask &&
+        !pass.Render(shader, model.displayBounds, Vector3f::ZERO, &draw, 1, error) && error.empty() &&
+        !pass.Render(shader, model.displayBounds, Vector3f::UNIT_Z, nullptr, 0, error) && error.empty() &&
+        !pass.Render({}, model.displayBounds, Vector3f::UNIT_Z, &draw, 1, error) && !error.empty();
+}
 
 bool CheckLocalFile(const std::filesystem::path& path)
 {
@@ -169,21 +437,48 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         return false;
     const RenderOperator draw(geometry, RenderOperator::PT_TRIANGLELIST, 0, 0,
         static_cast<int32>(range.indexCount), &session.VertexFactory());
+    const auto casterShader = shaders.Load(DirectionalShadowPassDX11::CasterShaderId, error);
+    DirectionalShadowPassDX11 shadowPass;
+    const AABB shadowEnvelope({-2, -2, -2}, {2, 2, 2});
+    const auto readShadow = [&](std::vector<uint8_t>& mask)
+    {
+        const ShadowCasterDraw caster{draw, FbxViewer::PreviewModelMatrix(session.modelRotation)};
+        const auto shadow = shadowPass.Render(casterShader, FbxViewer::TransformPreviewBounds(shadowEnvelope, caster.world),
+            Vector3f::UNIT_Y, &caster, 1, error);
+        return shadow && ReadShadowMask(*shadow.depth, mask);
+    };
     const auto readFrame = [&](Dx11Frame& frame)
     {
         device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
-        return program.Draw(draw, view, material, object) && ReadDx11Frame(frame);
+        const auto world = FbxViewer::PreviewModelMatrix(session.modelRotation);
+        return object.Set(program.Find(Scope::Draw, "World"), world) &&
+            object.Set(program.Find(Scope::Draw, "NormalTransform"), world) &&
+            program.Draw(draw, view, material, object) && ReadDx11Frame(frame);
     };
     Dx11Frame first, later;
-    if (!readFrame(first))
+    std::vector<uint8_t> firstShadow, laterShadow;
+    const float firstMaxX = model.displayBounds.vMax.x;
+    if (!readFrame(first) || !readShadow(firstShadow))
         return false;
     session.TogglePlayback();
     session.UpdateAnimation(0.5);
     const auto halfway = model.DisplayCorner(lastCorner).position;
     if (model.geometry.get() != geometry || std::abs(halfway[0] - start[0] - 0.5 / model.radius) > 1e-5 ||
-        !readFrame(later) || first.rgba == later.rgba)
+        model.displayBounds.vMax.x <= firstMaxX ||
+        !readFrame(later) || first.rgba == later.rgba ||
+        !readShadow(laterShadow) || firstShadow == laterShadow)
     {
-        std::cerr << "error: animation did not deform the persistent DX11 mesh as expected\n";
+        std::cerr << "error: animation did not update the DX11 geometry, bounds and shadow as expected\n";
+        return false;
+    }
+    FbxViewer::PreviewShaders lighting;
+    FbxViewer::ApplyPreviewDrag(FbxViewer::PreviewDrag::Model, 22, -25, 1.0f,
+        Mathf::PI / 3.0f, float(width), float(height), session.orbit, session.modelRotation, lighting.lightDirection);
+    Dx11Frame rotated;
+    std::vector<uint8_t> rotatedShadow;
+    if (!readFrame(rotated) || rotated.rgba == later.rgba || !readShadow(rotatedShadow) || rotatedShadow == laterShadow)
+    {
+        std::cerr << "error: model rotation did not update the posed geometry and shadow\n";
         return false;
     }
     session.TogglePlayback();
@@ -398,6 +693,7 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
 bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::path& second,
                     const std::filesystem::path& invalid, const std::filesystem::path& textured)
 {
+    using namespace Aurora;
     FbxViewer::PreviewSession session;
     std::string error;
     if (session.Model() || !session.OpenModel(first, error) ||
@@ -407,10 +703,12 @@ bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::p
         return false;
     }
     session.orbit.zoom = 2.5f;
+    session.orbit.target = Vector3f::UNIT_X;
+    session.modelRotation = Quaternionf(Vector3f::UNIT_Z, 0.5f);
     session.selectedNode = session.Model()->scene.nodes.front().id;
     if (!session.OpenModel(second, error) || session.Model()->path != second ||
         session.Model()->scene.meshInstanceCount != 2 || session.selectedNode ||
-        session.orbit.zoom != 1.0f)
+        session.orbit.zoom != 1.0f || session.orbit.target.LengthSQ() != 0 || session.modelRotation.z != 0)
     {
         std::cerr << "error: switching did not publish the second model and reset its view: " << error << '\n';
         return false;
@@ -421,9 +719,13 @@ bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::p
     const auto selection = active->scene.nodes.back().id;
     session.selectedNode = selection;
     session.orbit = {0.3f, 0.8f, 2.0f};
+    session.orbit.target = Vector3f::UNIT_Y;
+    session.modelRotation = Quaternionf(Vector3f::UNIT_Z, 0.7f);
+    const auto rotation = session.modelRotation;
     if (session.OpenModel(invalid, error) || error.empty() || session.Model() != active ||
         session.Model()->geometry.get() != geometry || session.selectedNode != selection ||
-        session.orbit.azimuth != 0.3f || session.orbit.elevation != 0.8f || session.orbit.zoom != 2.0f)
+        session.orbit.azimuth != 0.3f || session.orbit.elevation != 0.8f || session.orbit.zoom != 2.0f ||
+        session.orbit.target.y != 1.0f || session.modelRotation.z != rotation.z)
     {
         std::cerr << "error: a failed open changed the active scene or its view.\n";
         return false;
@@ -552,6 +854,56 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
 
 int wmain(int argc, wchar_t* argv[])
 {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--viewport")
+    {
+        if (!CheckViewportControls())
+        {
+            std::cerr << "error: viewport navigation or shadow defaults failed\n";
+            return 1;
+        }
+        std::cout << "FBXViewerSwitchTest: viewport drags, axis snaps, fit, and shadow defaults passed\n";
+        return 0;
+    }
+    if (argc == 4 && std::wstring_view(argv[1]) == L"--shadows")
+    {
+        using namespace Aurora;
+        if (!CheckShadowProjection())
+        {
+            std::cerr << "error: directional shadow projection did not cover the supplied bounds\n";
+            return 1;
+        }
+        std::string error;
+        ShaderAssetsDX11 assets;
+        const auto shader = assets.OpenSources(argv[3], error) ?
+            assets.Load(DirectionalShadowPassDX11::CasterShaderId, error) : nullptr;
+        const auto receiver = shader ? assets.Load("preview-lit", error) : nullptr;
+        if (!receiver)
+        {
+            std::cerr << "error: " << error << '\n';
+            return 1;
+        }
+        TestApp app;
+        WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            DirectionalShadowPassDX11 pass;
+            if (!CheckShadowFrames(pass, shader, receiver, argv[2]))
+            {
+                std::cerr << "error: shadow submission, output-state restoration, camera orbit or resize reuse failed\n";
+                return false;
+            }
+            GRenderDevice->Shutdown();
+            if (!IRenderDevice::CreateDevice(RendererType::DirectX11, CPlatform::MainScreen) ||
+                !CheckShadowFrames(pass, shader, receiver, argv[2]))
+            {
+                std::cerr << "error: Shadow Pass did not recover after DX11 device recreation\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: shadow bounds, camera orbit, world transform, output state, resize and DX11 device recreation passed\n";
+            return true;
+        };
+        return RunWindowsApplication("", options);
+    }
     if (argc == 5 && std::wstring_view(argv[1]) == L"--animation")
     {
         if (!CheckSkeletalRuntime())
@@ -568,7 +920,7 @@ int wmain(int argc, wchar_t* argv[])
                 std::cerr << "error: animation preview validation failed\n";
                 return false;
             }
-            std::cout << "FBXViewerSwitchTest: skeletal playback, directory matching and DX11 deformation passed\n";
+            std::cout << "FBXViewerSwitchTest: skeletal playback, directory matching, DX11 deformation and animated shadows passed\n";
             return true;
         };
         return Aurora::RunWindowsApplication("", options);

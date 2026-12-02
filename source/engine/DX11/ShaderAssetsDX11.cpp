@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -47,7 +48,7 @@ void ValidateIdentity(const std::string& id, const std::string& pass)
 {
     if (!ValidId(id))
         throw Error("invalid Shader ID '" + id + "'");
-    if (pass != "Forward" && pass != "Overlay")
+    if (pass != "Forward" && pass != "Overlay" && pass != ShadowCasterPassDX11)
         throw Error("unknown pass '" + pass + "'");
 }
 
@@ -62,7 +63,7 @@ fs::path InsideRoot(const fs::path& root, const fs::path& path)
 
 ShaderScopeDX11 BufferScope(std::string_view name)
 {
-    if (name == "ViewParams")
+    if (name == "ViewParams" || name.find("ViewParams_") == 0)
         return ShaderScopeDX11::View;
     if (name == "MaterialParams")
         return ShaderScopeDX11::Material;
@@ -215,7 +216,7 @@ struct Manifest
     std::string pass;
     fs::path path;
     StageSource vertex;
-    StageSource pixel;
+    std::optional<StageSource> pixel;
     std::map<std::string, std::vector<float>> defaults;
 };
 
@@ -229,8 +230,12 @@ Manifest ReadManifest(const fs::path& path)
             return StageSource{path.parent_path() / fs::u8path(item.at("file").get<std::string>()),
                 item.value("entry", std::string("Main"))};
         };
-        Manifest result{source.at("id"), source.at("pass"), path, stage("vertex"), stage("pixel"), {}};
+        Manifest result{source.at("id"), source.at("pass"), path, stage("vertex"), {}, {}};
         ValidateIdentity(result.id, result.pass);
+        if (result.pass != ShadowCasterPassDX11)
+            result.pixel = stage("pixel");
+        else if (source.contains("pixel"))
+            throw Error("ShadowCaster requires only a vertex stage");
         if (source.contains("defaults"))
             result.defaults = source.at("defaults").get<decltype(result.defaults)>();
         return result;
@@ -288,6 +293,9 @@ void ValidateStageLink(const std::vector<SignatureField>& outputs, const std::ve
 void ValidateLayout(const ShaderAssetDX11& asset)
 {
     ValidateIdentity(asset.id, asset.pass);
+    const bool vertexOnly = asset.pass == ShadowCasterPassDX11;
+    if (asset.vertex.bytecode.empty() || (asset.pixel.bytecode.empty() != vertexOnly))
+        throw Error("invalid Shader stages for pass '" + asset.pass + "'");
     std::map<std::pair<ShaderScopeDX11, std::string>, ShaderValueType> fields;
     std::map<std::string, ShaderResourceKindDX11> resources;
     for (const auto* stage : {&asset.vertex, &asset.pixel})
@@ -467,7 +475,8 @@ std::shared_ptr<const ShaderAssetDX11> ShaderAssetsDX11::Load(const std::string&
             asset->pass = meta.at("pass");
             asset->materialDefaults = meta.at("defaults").get<decltype(asset->materialDefaults)>();
             asset->vertex = DecodeStage(meta.at("vertex"), storage_->archive->Read(id + ".vs.cso", MaxEntrySize));
-            asset->pixel = DecodeStage(meta.at("pixel"), storage_->archive->Read(id + ".ps.cso", MaxEntrySize));
+            if (meta.contains("pixel"))
+                asset->pixel = DecodeStage(meta.at("pixel"), storage_->archive->Read(id + ".ps.cso", MaxEntrySize));
         }
         else
         {
@@ -479,8 +488,11 @@ std::shared_ptr<const ShaderAssetDX11> ShaderAssetsDX11::Load(const std::string&
             asset->materialDefaults = manifest.defaults;
             std::vector<SignatureField> outputs, inputs;
             asset->vertex = Compile(storage_->path, manifest.vertex, true, outputs);
-            asset->pixel = Compile(storage_->path, manifest.pixel, false, inputs);
-            ValidateStageLink(outputs, inputs);
+            if (manifest.pixel)
+            {
+                asset->pixel = Compile(storage_->path, *manifest.pixel, false, inputs);
+                ValidateStageLink(outputs, inputs);
+            }
         }
         ValidateLayout(*asset);
         storage_->loaded.emplace(id, asset);
@@ -510,9 +522,14 @@ bool PublishShaderPackDX11(const fs::path& root, const fs::path& output, std::st
             if (!asset)
                 throw Error(error);
             archive.Write(id + ".vs.cso", asset->vertex.bytecode.data(), asset->vertex.bytecode.size());
-            archive.Write(id + ".ps.cso", asset->pixel.bytecode.data(), asset->pixel.bytecode.size());
-            shaders[id] = {{"pass", asset->pass}, {"defaults", asset->materialDefaults},
-                {"vertex", EncodeStage(asset->vertex)}, {"pixel", EncodeStage(asset->pixel)}};
+            auto& metadata = shaders[id];
+            metadata = {{"pass", asset->pass}, {"defaults", asset->materialDefaults},
+                {"vertex", EncodeStage(asset->vertex)}};
+            if (!asset->pixel.bytecode.empty())
+            {
+                archive.Write(id + ".ps.cso", asset->pixel.bytecode.data(), asset->pixel.bytecode.size());
+                metadata["pixel"] = EncodeStage(asset->pixel);
+            }
         }
         const auto index = json{{"version", PackVersion}, {"backend", "dx11"}, {"shaders", std::move(shaders)}}.dump();
         archive.Write(IndexName, index.data(), index.size());

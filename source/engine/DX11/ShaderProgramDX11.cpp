@@ -82,8 +82,10 @@ bool ShaderProgramDX11::Create(std::shared_ptr<const ShaderAssetDX11> asset, std
     next->asset = std::move(asset);
     next->device = D3D11Device;
     next->vertex = CreateShaderStageDX11(true, next->asset->id + ":VS", next->asset->vertex.bytecode);
-    next->pixel = CreateShaderStageDX11(false, next->asset->id + ":PS", next->asset->pixel.bytecode);
-    if (!next->vertex || !next->pixel)
+    const bool needsPixel = next->asset->pass != ShadowCasterPassDX11;
+    if (needsPixel)
+        next->pixel = CreateShaderStageDX11(false, next->asset->id + ":PS", next->asset->pixel.bytecode);
+    if (!next->vertex || (needsPixel && !next->pixel))
     {
         error = next->asset->id + ": cannot create DX11 shader stages";
         return false;

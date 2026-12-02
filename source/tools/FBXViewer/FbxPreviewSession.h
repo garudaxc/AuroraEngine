@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FbxScene.h"
+#include "FbxPreviewView.h"
 
 #include "Core/stdheader.h"
 #include "Render/Renderer.h"
@@ -11,13 +12,6 @@
 
 namespace FbxViewer
 {
-
-struct PreviewOrbit
-{
-    float azimuth = -0.9f;
-    float elevation = 0.55f;
-    float zoom = 1.0f;
-};
 
 enum class MaterialMap { BaseColor, Normal, Metallic, Roughness };
 
@@ -58,6 +52,7 @@ struct PreviewModel
     std::vector<std::size_t> roots;
     std::array<double, 3> center{};
     double radius = 0.0;
+    Aurora::AABB displayBounds;
     std::vector<PreviewVertex> bindVertices;
     PreviewPose pose;
     std::uint64_t poseRevision = 0;
@@ -99,7 +94,9 @@ public:
     const PreviewModel* Model() const { return model_.get(); }
     Aurora::CVertexFactory& VertexFactory() { return vertexFactory_; }
 
+    void AlignView(PreviewAxis axis);
     PreviewOrbit orbit;
+    Aurora::Quaternionf modelRotation = Aurora::Quaternionf::IDENTITY;
     std::optional<std::uint32_t> selectedNode;
 
 private:

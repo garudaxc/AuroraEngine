@@ -5,4 +5,5 @@ struct MeshVertexOutput
     float2 materialUv : TEXCOORD0;
     float2 checkerUv : TEXCOORD1;
     float4 color : COLOR0;
+    float3 worldPosition : TEXCOORD2;
 };

@@ -335,6 +335,12 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
         error = "model bounds have no usable extent";
         return false;
     }
+    for (std::size_t axis = 0; axis < size.size(); ++axis)
+    {
+        const double origin = next->scene.vertexOrigin[axis];
+        next->displayBounds.vMin.Ptr()[axis] = float(((next->scene.boundsMin[axis] - origin) - next->center[axis]) / next->radius);
+        next->displayBounds.vMax.Ptr()[axis] = float(((next->scene.boundsMax[axis] - origin) - next->center[axis]) / next->radius);
+    }
     next->geometry = UploadGeometry(*next, next->scene.ranges, vertexFactory_, next->bindVertices, error);
     if (!next->geometry)
         return false;
@@ -395,6 +401,7 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
     ResetAnimation();
     selectedNode.reset();
     orbit = {};
+    modelRotation = Aurora::Quaternionf::IDENTITY;
     error.clear();
     return true;
 }
@@ -556,6 +563,12 @@ void PreviewSession::Clear()
     ResetAnimation();
 }
 
+void PreviewSession::AlignView(PreviewAxis axis)
+{
+    orbit.Align(axis);
+    modelRotation = Aurora::Quaternionf::IDENTITY;
+}
+
 void PreviewSession::ResetAnimation()
 {
     if (scanCancelled_)
@@ -631,6 +644,9 @@ bool PreviewSession::ApplyPose(const Aurora::Animation::AnimationPlayer& player)
         return false;
     }
     std::swap(model.pose, scratchPose_);
+    model.displayBounds.Reset();
+    for (const auto& vertex : model.pose.vertices)
+        model.displayBounds.Merge(Vector3f(vertex.geometry.position.data()));
     ++model.poseRevision;
     return true;
 }

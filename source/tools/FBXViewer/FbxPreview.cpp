@@ -4,6 +4,8 @@
 
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
+#include "Core/Log.h"
+#include "DX11/DirectionalShadowDX11.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/GuiDX11.h"
 #include "Render/Gui.h"
@@ -69,6 +71,14 @@ std::filesystem::path AdjacentShaderPack()
     }
 }
 
+struct PreviewDrawView
+{
+    Matrix4f world;
+    AABB bounds;
+    Matrix4f viewProjection;
+    Vector3f eye;
+};
+
 struct PreviewProgram
 {
     ShaderProgramDX11 program;
@@ -81,6 +91,8 @@ struct PreviewProgram
     ShaderProgramDX11::Parameter projection, direction, intensity, lightColor, baseColor, pattern, texture;
     ShaderProgramDX11::Parameter cameraPosition, metallic, roughness, pbrMaps, pbrChannels;
     ShaderProgramDX11::Parameter normalMap, metallicMap, roughnessMap;
+    ShaderProgramDX11::Parameter world, normalTransform;
+    DirectionalShadowReceiverDX11 shadow;
 
     bool Create(const std::shared_ptr<const ShaderAssetDX11>& asset, const char* pass,
         const CVertexFactory& factory, std::string& error)
@@ -105,6 +117,8 @@ struct PreviewProgram
         intensity = program.Find(ShaderScope::View, "LightIntensity");
         lightColor = program.Find(ShaderScope::View, "LightColor");
         cameraPosition = program.Find(ShaderScope::View, "CameraPosition");
+        world = program.Find(ShaderScope::Draw, "World");
+        normalTransform = program.Find(ShaderScope::Draw, "NormalTransform");
         baseColor = program.Find(ShaderScope::Material, "BaseColor");
         pattern = program.Find(ShaderScope::Material, "DisplayPattern");
         texture = program.FindResource(ShaderValueType::Texture2D, "BaseTexture");
@@ -128,13 +142,15 @@ struct PreviewProgram
         defaultMetallic = loadFactor("Metallic", defaultMetallic);
         defaultRoughness = loadFactor("Roughness", defaultRoughness);
         const PreviewShaders defaults;
-        if (!Assign(view, projection, Matrix4f::IDENTITY) ||
+        shadow.Find(program);
+        if (!shadow.Apply(view, material, {}) ||
+            !Assign(view, projection, Matrix4f::IDENTITY) ||
             !Assign(view, direction, Vector3f(defaults.lightDirection.data())) ||
             !Assign(view, intensity, defaults.lightIntensity) ||
             !Assign(view, lightColor, Vector3f(defaults.lightColor.data())) ||
             !Assign(view, cameraPosition, Vector3f::ZERO) ||
-            !Assign(object, program.Find(ShaderScope::Draw, "World"), Matrix4f::IDENTITY) ||
-            !Assign(object, program.Find(ShaderScope::Draw, "NormalTransform"), Matrix4f::IDENTITY) ||
+            !Assign(object, world, Matrix4f::IDENTITY) ||
+            !Assign(object, normalTransform, Matrix4f::IDENTITY) ||
             !Assign(material, baseColor, defaultColor) ||
             !Assign(material, pattern, 0.0f) || !Assign(material, metallic, defaultMetallic) ||
             !Assign(material, roughness, defaultRoughness) || !Assign(material, pbrMaps, Vector4f::ZERO) ||
@@ -146,13 +162,15 @@ struct PreviewProgram
         return true;
     }
 
-    void SetView(const Matrix4f& matrix, const PreviewShaders& settings, const Vector3f& eye = Vector3f::ZERO)
+    void SetView(const PreviewDrawView& frame, const PreviewShaders& settings)
     {
-        view.Set(projection, matrix);
+        view.Set(projection, world ? frame.viewProjection : Matrix4f(frame.world) * frame.viewProjection);
         view.Set(direction, Vector3f(settings.lightDirection.data()));
         view.Set(intensity, settings.lightIntensity);
         view.Set(lightColor, Vector3f(settings.lightColor.data()));
-        view.Set(cameraPosition, eye);
+        view.Set(cameraPosition, frame.eye);
+        object.Set(world, frame.world);
+        object.Set(normalTransform, frame.world);
     }
 
     bool SupportsNormalMaps() const { return pbrMaps && normalMap; }
@@ -302,7 +320,60 @@ void DrawDirectionAvailability(const char* label, const CornerDirections& direct
         ImGui::TextWrapped("%s: missing on %zu of %zu corners", label, cornerCount - directions.validCount, cornerCount);
 }
 
-void DrawReferenceAxes(int sidebar, uint width, uint height, Matrix4f view, float dpiScale)
+void DrawLightDirection(ImDrawList& draw, ImVec2 topLeft, float width, float height, float dpiScale,
+    const Matrix4f& view, const Vector3f& direction)
+{
+    const ImVec2 bottomRight(topLeft.x + width, topLeft.y + height);
+    draw.AddRectFilled(topLeft, bottomRight, IM_COL32(14, 19, 25, 224), 5.0f * dpiScale);
+    const bool showLabel = ImGui::CalcTextSize("Light").x + 24.0f * dpiScale < width * 0.74f;
+    if (showLabel)
+        draw.AddText(ImVec2(topLeft.x + 8.0f * dpiScale, topLeft.y + (height - ImGui::GetFontSize()) * 0.5f),
+            IM_COL32(240, 218, 172, 255), "Light");
+
+    constexpr auto color = IM_COL32(255, 200, 108, 255);
+    const ImVec2 center(topLeft.x + width * (showLabel ? 0.74f : 0.5f), topLeft.y + height * 0.5f);
+    const float lineWidth = 1.7f * dpiScale;
+    const double length = std::hypot(double(direction.x), double(direction.y), double(direction.z));
+    if (length == 0 || !std::isfinite(length))
+    {
+        draw.AddCircle(center, 6.0f * dpiScale, color, 0, lineWidth);
+        return;
+    }
+
+    // Lighting stores the vector toward the light. The arrow shows the light rays.
+    Vector3f cameraRay;
+    Vector3Rotate(cameraRay, Vector3f(float(-direction.x / length), float(-direction.y / length),
+        float(-direction.z / length)), view);
+    const float screenLength = std::hypot(cameraRay.x, cameraRay.y);
+    if (screenLength < 0.12f)
+    {
+        draw.AddCircle(center, 6.0f * dpiScale, color, 0, lineWidth);
+        if (cameraRay.z > 0)
+            draw.AddCircleFilled(center, 2.0f * dpiScale, color);
+        else
+        {
+            const float d = 2.5f * dpiScale;
+            draw.AddLine({center.x - d, center.y - d}, {center.x + d, center.y + d}, color, lineWidth);
+            draw.AddLine({center.x + d, center.y - d}, {center.x - d, center.y + d}, color, lineWidth);
+        }
+        return;
+    }
+
+    const float x = cameraRay.x / screenLength;
+    const float y = -cameraRay.y / screenLength;
+    const float radius = 12.0f * dpiScale;
+    const ImVec2 tip(center.x + x * radius, center.y + y * radius);
+    const ImVec2 tail(center.x - x * radius, center.y - y * radius);
+    const float headLength = 6.0f * dpiScale;
+    const float headWidth = 4.0f * dpiScale;
+    const ImVec2 base(tip.x - x * headLength, tip.y - y * headLength);
+    draw.AddLine(tail, base, color, lineWidth);
+    draw.AddTriangleFilled(tip, {base.x - y * headWidth, base.y + x * headWidth},
+        {base.x + y * headWidth, base.y - x * headWidth}, color);
+}
+
+void DrawReferenceAxes(int sidebar, uint width, uint height, Matrix4f view, float dpiScale,
+    const Vector3f& lightDirection)
 {
     const float margin = 12.0f * dpiScale;
     const float size = (std::min)({92.0f * dpiScale, width - static_cast<float>(sidebar) - 2 * margin,
@@ -338,6 +409,11 @@ void DrawReferenceAxes(int sidebar, uint width, uint height, Matrix4f view, floa
         draw->AddCircleFilled(ends[axis], 2.6f * dpiScale, colors[axis]);
         draw->AddText(ImVec2(ends[axis].x + 4.0f * dpiScale, ends[axis].y - 8.0f * dpiScale), colors[axis], labels[axis]);
     }
+
+    const float lightTop = topLeft.y + size + 6.0f * dpiScale;
+    const float lightHeight = 36.0f * dpiScale;
+    if (lightTop + lightHeight <= height - margin)
+        DrawLightDirection(*draw, {topLeft.x, lightTop}, size, lightHeight, dpiScale, view, lightDirection);
 }
 
 struct DirectionVertex
@@ -371,13 +447,14 @@ void DrawNode(const PreviewModel& model, std::size_t index, std::optional<std::u
     ImGui::PopID();
 }
 
-class PreviewApp : public Application, public MouseEventListener, public KeyEventListener
+class PreviewApp : public Application, public KeyEventListener
 {
 public:
     PreviewApp(std::filesystem::path input, bool interactive, PreviewStyle style, PreviewShaders shaders,
         std::optional<Scene> initialScene)
         : Application("FBXViewer"), pendingPath_(std::move(input)), initialScene_(std::move(initialScene)),
-          interactive_(interactive), style_(style), settings_(std::move(shaders))
+          interactive_(interactive), style_(style), settings_(std::move(shaders)),
+          shadowsEnabled_(settings_.ShadowsEnabled(interactive_))
     {
     }
 
@@ -451,12 +528,11 @@ public:
         if (!directions_)
             return false;
         DragAcceptFiles(window_, TRUE);
-        GEventDisPatcher->AddMouseEventListener(this);
         GEventDisPatcher->AddKeyEventListener(this);
         return true;
     }
 
-    bool HandleWindowMessage(HWND, UINT message, WPARAM wParam, LPARAM lParam)
+    bool HandleWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {
         switch (message)
         {
@@ -511,15 +587,13 @@ public:
                 pendingPath_ = std::move(path);
             return true;
         }
-        case WM_LBUTTONDOWN:
-            viewportFocused_ = GET_X_LPARAM(lParam) >= SidebarWidth();
-            break;
         case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
         case WM_KILLFOCUS:
-            orbiting_ = false;
+            EndDrag();
             break;
         }
-        return false;
+        return HandleViewportInput(window, message, wParam, lParam);
     }
 
     void OnUpdate(float seconds) override
@@ -570,12 +644,15 @@ public:
             if (uvView_ && width > static_cast<uint>(sidebar) && height > 0)
                 DrawUvView(sidebar, width, height);
         }
-        viewportHeight_ = viewHeight;
+        viewport_ = {sidebar, 0, static_cast<LONG>(width), static_cast<LONG>(viewHeight)};
         GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
                             Color(0.07f, 0.09f, 0.12f, 1.0f));
         const auto* model = session_.Model();
-        if (uvView_ || !model || width <= static_cast<uint>(sidebar) || viewHeight == 0)
+        if (uvView_ || !model || IsRectEmpty(&viewport_))
+        {
+            EndDrag();
             return;
+        }
 
         if (style_.surface == SurfaceMode::Checker && style_.wireframe != WireframeMode::Only)
         {
@@ -589,71 +666,130 @@ public:
         const float aspect = static_cast<float>(width - sidebar) / viewHeight;
         const auto& orbit = session_.orbit;
         const float fov = camera_.GetFov();
-        const float halfFov = (std::min)(fov * 0.5f, std::atan(std::tan(fov * 0.5f) * aspect));
-        const float distance = 1.1f * orbit.zoom / std::sin(halfFov);
-        const Vector3f eye(distance * std::cos(orbit.elevation) * std::cos(orbit.azimuth),
-                           distance * std::cos(orbit.elevation) * std::sin(orbit.azimuth),
-                           distance * std::sin(orbit.elevation));
-        camera_.SetLookAt(eye, Vector3f::ZERO);
-        const auto projection = Matrix4f::PerspectiveFovRH(
-            fov, aspect, (std::max)(0.005f, distance - 1.2f), distance + 1.2f);
-        auto view = camera_.GetViewMatrix();
-        const auto viewProjection = view * projection;
-        DrawModel(*model, viewProjection, eye);
+        const float distance = orbit.Distance(fov, aspect);
+        const auto eye = orbit.Eye(distance);
+        const bool useOrbitUp = orbit.axis || std::abs(orbit.elevation) > Mathf::HALF_PI - 0.01f;
+        const auto up = useOrbitUp ? orbit.Axes().up : Vector3f::UNIT_Z;
+        camera_.SetLookAt(eye, orbit.target, up);
+        auto view = orbit.axis ? Matrix4f::LookAtRH(eye, orbit.target, up) : camera_.GetViewMatrix();
+        const auto world = PreviewModelMatrix(session_.modelRotation);
+        const auto bounds = TransformPreviewBounds(model->displayBounds, world);
+        const auto clip = PreviewClipPlanes(bounds, view, distance);
+        const auto projection = Matrix4f::PerspectiveFovRH(fov, aspect, clip.x, clip.y);
+        const PreviewDrawView frame{world, bounds, view * projection, eye};
+        DrawModel(*model, frame);
         if (interactive_)
         {
-            DrawDirections(*model, viewProjection);
-            DrawReferenceAxes(sidebar, width, viewHeight, view, DpiScale());
+            DrawDirections(*model, frame);
+            DrawReferenceAxes(sidebar, width, viewHeight, view, DpiScale(),
+                Vector3f(settings_.lightDirection.data()));
         }
     }
 
-    void OnMouseEvent(const MouseEvent& event) override
+    bool HandleViewportInput(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {
-        if (uvView_ || !session_.Model())
-            return;
-
-        auto& orbit = session_.orbit;
-        const bool overViewport = event.xPos >= SidebarWidth() && event.yPos >= 0 &&
-            static_cast<uint>(event.yPos) < viewportHeight_;
-        if (event.Type == MouseEvent::LButtonDown && overViewport)
+        POINT position{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        switch (message)
         {
-            orbiting_ = true;
-            previousMouse_ = {event.xPos, event.yPos};
-        }
-        else if (event.Type == MouseEvent::LButtonUp)
-            orbiting_ = false;
-        else if (event.Type == MouseEvent::MouseMove && orbiting_ && (event.Param & MouseEvent::PM_LButton))
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_MBUTTONDOWN:
         {
-            orbit.azimuth -= (event.xPos - previousMouse_.x) * 0.008f;
-            orbit.elevation = std::clamp(orbit.elevation + (event.yPos - previousMouse_.y) * 0.008f, -1.5f, 1.5f);
-            previousMouse_ = {event.xPos, event.yPos};
+            if (drag_)
+                return true;
+            viewportFocused_ = PtInRect(&viewport_, position) != FALSE;
+            if (!viewportFocused_ || !CanStartViewportInput())
+                return false;
+            const auto mode = message == WM_RBUTTONDOWN ? PreviewDrag::Camera :
+                message == WM_MBUTTONDOWN ? PreviewDrag::Pan :
+                wParam & MK_CONTROL ? PreviewDrag::Light : PreviewDrag::Model;
+            const WPARAM button = message == WM_RBUTTONDOWN ? MK_RBUTTON :
+                message == WM_MBUTTONDOWN ? MK_MBUTTON : MK_LBUTTON;
+            SetCapture(window);
+            if (GetCapture() != window)
+                return false;
+            drag_ = ViewportDrag{mode, button, position};
+            return true;
         }
-        else if (event.Type == MouseEvent::MouseWheel && overViewport)
-            orbit.zoom = std::clamp(orbit.zoom * std::exp(-0.14f * event.zDelta / WHEEL_DELTA), 0.2f, 20.0f);
+        case WM_MOUSEMOVE:
+            if (!drag_)
+                return false;
+            if (!(wParam & drag_->button))
+            {
+                EndDrag();
+                return true;
+            }
+            ApplyPreviewDrag(drag_->mode, float(position.x - drag_->last.x), float(position.y - drag_->last.y),
+                dpi_ ? DpiScale() : 1.0f, camera_.GetFov(), float(viewport_.right - viewport_.left),
+                float(viewport_.bottom - viewport_.top), session_.orbit, session_.modelRotation, settings_.lightDirection);
+            drag_->last = position;
+            return true;
+        case WM_LBUTTONUP:
+        case WM_RBUTTONUP:
+        case WM_MBUTTONUP:
+            if (!drag_)
+                return false;
+            if ((message == WM_LBUTTONUP && drag_->button == MK_LBUTTON) ||
+                (message == WM_RBUTTONUP && drag_->button == MK_RBUTTON) ||
+                (message == WM_MBUTTONUP && drag_->button == MK_MBUTTON))
+                EndDrag();
+            return true;
+        case WM_MOUSEWHEEL:
+            if (drag_)
+                return true;
+            if (!CanStartViewportInput() || !ScreenToClient(window, &position) || !PtInRect(&viewport_, position))
+                return false;
+            session_.orbit.ZoomBy(float(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA);
+            return true;
+        }
+        return false;
     }
 
     void OnKeyEvent(const KeyEvent& event) override
     {
         if (event.Type != KeyEvent::KeyUp || !viewportFocused_ || !session_.Model())
             return;
-        if (event.Code == KeyEvent::KEYCODE_TAB && !uvView_)
-            SetWireframe(style_.wireframe == WireframeMode::Only ? previousWireframe_ : WireframeMode::Only);
-        else if (event.Code == KeyEvent::KEYCODE_F)
+        if (uvView_)
         {
-            if (uvView_)
+            if (event.Code == KeyEvent::KEYCODE_F)
                 fitUv_ = true;
-            else
-                session_.orbit.zoom = 1.0f;
+            return;
+        }
+        if ((GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU)) & 0x8000)
+            return;
+        if (event.Code == KeyEvent::KEYCODE_TAB)
+        {
+            SetWireframe(style_.wireframe == WireframeMode::Only ? previousWireframe_ : WireframeMode::Only);
+            return;
+        }
+        constexpr std::pair<unsigned, PreviewAxis> axes[] = {
+            {'F', PreviewAxis::Front}, {'B', PreviewAxis::Back}, {'T', PreviewAxis::Top},
+            {'D', PreviewAxis::Bottom}, {'L', PreviewAxis::Left}, {'R', PreviewAxis::Right}
+        };
+        for (const auto& [key, axis] : axes)
+        {
+            if (event.Code == key)
+            {
+                EndDrag();
+                session_.AlignView(axis);
+                return;
+            }
+        }
+        if (event.Code == KeyEvent::KEYCODE_HOME)
+        {
+            EndDrag();
+            session_.orbit.Fit();
         }
     }
 
     void OnShutdownApp() override
     {
+        EndDrag();
         if (window_)
             DragAcceptFiles(window_, FALSE);
-        GEventDisPatcher->RemoveMouseEventListener(this);
         GEventDisPatcher->RemoveKeyEventListener(this);
         ClearDirections();
+        shadowPass_.Reset();
         session_.Clear();
         programs_.clear();
     }
@@ -728,6 +864,7 @@ private:
             return false;
         }
 
+        EndDrag();
         viewportFocused_ = true;
         resetTreeScroll_ = true;
         style_ = {};
@@ -739,6 +876,21 @@ private:
         textureError_.clear();
         ClearDirections();
         return true;
+    }
+
+    bool CanStartViewportInput() const
+    {
+        const auto* gui = ImGui::GetCurrentContext();
+        return !uvView_ && session_.Model() && gui && !ImGui::IsAnyItemActive() && gui->OpenPopupStack.empty();
+    }
+
+    void EndDrag()
+    {
+        if (!drag_)
+            return;
+        drag_.reset();
+        if (GetCapture() == window_)
+            ReleaseCapture();
     }
 
     void SetWireframe(WireframeMode mode)
@@ -777,43 +929,75 @@ private:
 
     void DrawTriangles(PreviewProgram& shader, const PreviewModel& model, std::size_t first, std::size_t count)
     {
-        DrawWith(shader, RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
-            0, static_cast<uint>(first), static_cast<int32>(count), &session_.VertexFactory()));
+        DrawWith(shader, ModelTriangles(model, first, count));
     }
 
-    void DrawModel(const PreviewModel& model, const Matrix4f& viewProjection, const Vector3f& eye)
+    RenderOperator ModelTriangles(const PreviewModel& model, std::size_t first, std::size_t count)
+    {
+        return RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
+            0, static_cast<uint>(first), static_cast<int32>(count), &session_.VertexFactory());
+    }
+
+    DirectionalShadowFrameDX11 RenderShadows(const PreviewModel& model, const PreviewDrawView& view)
+    {
+        if (!shadowAssetLoadAttempted_)
+        {
+            shadowAssetLoadAttempted_ = true;
+            shadowCaster_ = assets_.Load(DirectionalShadowPassDX11::CasterShaderId, shadowAssetLoadError_);
+        }
+
+        DirectionalShadowFrameDX11 frame;
+        std::string error;
+        if (shadowCaster_)
+        {
+            const ShadowCasterDraw caster{ModelTriangles(model, 0, model.scene.indices.size()), view.world};
+            frame = shadowPass_.Render(shadowCaster_, view.bounds,
+                Vector3f(settings_.lightDirection.data()), &caster, 1, error);
+        }
+        else
+            error = shadowAssetLoadError_;
+
+        if (!error.empty() && error != shadowError_)
+            GLog->Warning("Shadows unavailable: %s", error.c_str());
+        shadowError_ = std::move(error);
+        return frame;
+    }
+
+    void DrawModel(const PreviewModel& model, const PreviewDrawView& view)
     {
         if (style_.wireframe == WireframeMode::Only)
         {
             GRenderDevice->SetRasterizerState(WireRasterizer);
-            solid_->SetView(viewProjection, settings_);
+            solid_->SetView(view, settings_);
             DrawTriangles(*solid_, model, 0, model.scene.indices.size());
             return;
         }
 
         GRenderDevice->SetRasterizerState(SolidRasterizer);
-        DrawSurface(model, viewProjection, eye);
+        DrawSurface(model, view);
         if (style_.wireframe == WireframeMode::Overlay)
         {
             GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
-            wireOverlay_->SetView(viewProjection, settings_);
+            wireOverlay_->SetView(view, settings_);
             DrawTriangles(*wireOverlay_, model, 0, model.scene.indices.size());
         }
     }
 
-    void DrawSurface(const PreviewModel& model, const Matrix4f& viewProjection, const Vector3f& eye)
+    void DrawSurface(const PreviewModel& model, const PreviewDrawView& view)
     {
         if (style_.surface == SurfaceMode::Solid || style_.surface == SurfaceMode::VertexColor)
         {
             auto& shader = *(style_.surface == SurfaceMode::VertexColor ? vertexColor_ : solid_);
-            shader.SetView(viewProjection, settings_);
+            shader.SetView(view, settings_);
             DrawTriangles(shader, model, 0, model.scene.indices.size());
             return;
         }
 
         const bool checker = style_.surface == SurfaceMode::Checker;
         auto& shader = *(checker && (interactive_ || currentMaterial_->pbrMaps) ? checkerMaterial_ : currentMaterial_);
-        shader.SetView(viewProjection, settings_, eye);
+        const auto shadow = shadowsEnabled_ && shader.shadow ? RenderShadows(model, view) : DirectionalShadowFrameDX11{};
+        shader.SetView(view, settings_);
+        shader.shadow.Apply(shader.view, shader.material, shadow);
         for (const auto& range : model.scene.ranges)
         {
             Texture* texture = nullptr;
@@ -926,7 +1110,7 @@ private:
             directionError_ = "Could not upload the direction lines to DX11.";
     }
 
-    void DrawDirections(const PreviewModel& model, const Matrix4f& viewProjection)
+    void DrawDirections(const PreviewModel& model, const PreviewDrawView& view)
     {
         const auto index = SelectedNodeIndex(model);
         if ((!showNormals_ && !showTangentSpace_) || !index || !model.scene.nodes[*index].triangleCount)
@@ -957,7 +1141,7 @@ private:
             return;
 
         GRenderDevice->SetRasterizerState(SolidRasterizer);
-        directions_->SetView(viewProjection, settings_);
+        directions_->SetView(view, settings_);
         DrawWith(*directions_, RenderOperator(directionGeometry_.get(), RenderOperator::PT_LINELIST,
             0, 0, directionCount_, &directionFactory_));
     }
@@ -1008,7 +1192,7 @@ private:
                 ImGui::SameLine();
                 if (ImGui::Checkbox("UV Space", &uvView_))
                 {
-                    orbiting_ = false;
+                    EndDrag();
                     fitUv_ = true;
                 }
             }
@@ -1040,6 +1224,9 @@ private:
                     ImGui::DragFloat3("Direction", settings_.lightDirection.data(), 0.02f, -1.0f, 1.0f);
                     ImGui::ColorEdit3("Light color", settings_.lightColor.data());
                     ImGui::DragFloat("Intensity", &settings_.lightIntensity, 0.02f, 0.0f, 8.0f);
+                    ImGui::Checkbox("Shadows", &shadowsEnabled_);
+                    if (shadowsEnabled_ && !shadowError_.empty())
+                        ImGui::TextWrapped("Shadows unavailable. See GaEngine.log.");
                 }
             }
             const char* wireframes[] = {"Off", "Overlay", "Only"};
@@ -1514,6 +1701,13 @@ private:
         draw->PopClipRect();
     }
 
+    struct ViewportDrag
+    {
+        PreviewDrag mode;
+        WPARAM button;
+        POINT last;
+    };
+
     std::filesystem::path pendingPath_;
     std::optional<Scene> initialScene_;
     const bool interactive_;
@@ -1524,7 +1718,7 @@ private:
     bool showTangentSpace_ = false;
     bool uvView_ = false;
     bool animationTab_ = false;
-    uint viewportHeight_ = 0;
+    RECT viewport_{};
     bool fitUv_ = true;
     std::array<double, 2> uvCenter_{};
     double uvScale_ = 1.0;
@@ -1532,7 +1726,7 @@ private:
     ImVec2 uvCanvasSize_{};
     std::unordered_map<std::uint32_t, std::size_t> uvChoices_;
     bool openDialog_ = false;
-    bool orbiting_ = false;
+    std::optional<ViewportDrag> drag_;
     bool viewportFocused_ = true;
     bool resetTreeScroll_ = false;
     std::string error_;
@@ -1547,10 +1741,14 @@ private:
     UINT dpi_ = 0;
     float fontPixels_ = 0.0f;
     float fontCoverage_ = 0.0f;
-    POINT previousMouse_{};
     PreviewSession session_;
     Camera camera_;
     ShaderAssetsDX11 assets_;
+    DirectionalShadowPassDX11 shadowPass_;
+    std::shared_ptr<const ShaderAssetDX11> shadowCaster_;
+    bool shadowAssetLoadAttempted_ = false;
+    std::string shadowAssetLoadError_;
+    std::string shadowError_;
     std::unordered_map<std::string, std::unique_ptr<PreviewProgram>> programs_;
     PreviewProgram* solid_ = nullptr;
     PreviewProgram* vertexColor_ = nullptr;
@@ -1559,6 +1757,7 @@ private:
     PreviewProgram* checkerMaterial_ = nullptr;
     PreviewProgram* directions_ = nullptr;
     PreviewShaders settings_;
+    bool shadowsEnabled_;
     bool shaderDrawFailed_ = false;
     int materialPreset_ = 2;
     CVertexFactory directionFactory_;

@@ -13,6 +13,8 @@
 namespace Aurora
 {
 
+inline constexpr char ShadowCasterPassDX11[] = "ShadowCaster";
+
 enum class ShaderScopeDX11 { View, Material, Draw };
 enum class ShaderResourceKindDX11 { Texture, Sampler };
 

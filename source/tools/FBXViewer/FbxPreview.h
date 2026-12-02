@@ -2,6 +2,7 @@
 
 #include "FbxScene.h"
 
+#include <optional>
 #include <string_view>
 
 namespace FbxViewer
@@ -24,6 +25,9 @@ struct PreviewShaders
     std::array<float, 3> lightDirection{0.5f, -0.7f, 1.0f};
     std::array<float, 3> lightColor{1.0f, 1.0f, 1.0f};
     float lightIntensity = 1.0f;
+    std::optional<bool> shadows;
+
+    bool ShadowsEnabled(bool interactive) const { return shadows.value_or(interactive); }
 };
 
 void RegisterPreviewCVars();

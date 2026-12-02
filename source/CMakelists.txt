@@ -143,6 +143,7 @@ if(WIN32 AND USE_DX11)
 	set(fbxViewerModelSources
 		tools/FBXViewer/FbxAnimation.cpp
 		tools/FBXViewer/FbxScene.cpp
+		tools/FBXViewer/FbxPreviewView.cpp
 		tools/FBXViewer/FbxPreviewSession.cpp)
 	add_executable(FBXViewer
 		tools/FBXViewer/FBXViewer.cpp

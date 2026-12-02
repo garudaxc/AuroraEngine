@@ -11,7 +11,9 @@ MeshVertexOutput Main(float4 position : POSITION, float3 normal : NORMAL,
                   float2 materialUv : TEXCOORD0, float2 checkerUv : TEXCOORD1, float4 color : COLOR0)
 {
     MeshVertexOutput output;
-    output.position = mul(mul(position, World), ViewProjection);
+    float4 world = mul(position, World);
+    output.position = mul(world, ViewProjection);
+    output.worldPosition = world.xyz;
     output.normal = mul(normal, (float3x3)NormalTransform);
     output.materialUv = materialUv;
     output.checkerUv = checkerUv;

@@ -59,6 +59,6 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     }
     float3 linearColor = EvaluatePbr(base, saturate(metallic), saturate(roughness), normal,
         NormalizeOrZero(CameraPosition - input.worldPosition), NormalizeOrZero(LightDirection),
-        LightColor * LightIntensity);
+        LightColor * LightIntensity, input.worldPosition);
     return EncodeDisplay(linearColor);
 }

@@ -1070,7 +1070,11 @@ namespace Aurora
 
 	void RendererDx11::BindPixelShader(GPUShaderObject* shaderHandle)
 	{
-		assert(shaderHandle != nullptr);
+		if (!shaderHandle)
+		{
+			ImmediateContext->PSSetShader(nullptr, nullptr, 0);
+			return;
+		}
 		auto shader = AsDX11Type(shaderHandle);
 		assert(shader->PixelShader != nullptr);
 

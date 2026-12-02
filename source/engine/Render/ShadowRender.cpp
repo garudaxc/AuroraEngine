@@ -1,145 +1,62 @@
 #include "Core/stdheader.h"
 #include "Render/ShadowRender.h"
-#include "Resource/Material.h"
-#include "Render/Renderer.h"
-#include "Resource/MaterialInstance.h"
-#include "Shader/Shader.h"
+
+#include <cmath>
 
 namespace Aurora
 {
-
-	//void CalcDirectionalLightShadowMatrix(DirectionalLight* pShadowCastLight, Matrix4f& matCast, Matrix4f& matReceive)
-	//{
-	//	Quaternionf qRot = pShadowCastLight->GetParentNode()->GetWorldRotation();
-
-	//	// right hand coord
-	//	Vector3f z, x, y;
-	//	Vector3f vEye = pShadowCastLight->GetParentNode()->GetWorldTranslation();
-
-	//	Vector3Rotate(x, Vector3f::UNIT_X, qRot);
-	//	Vector3Rotate(y, Vector3f::UNIT_Y, qRot);
-	//	Vector3Rotate(z, Vector3f::UNIT_Z, qRot);
-
-	//	Matrix4f matView;
-	//	matView.Set(x.x, y.x, z.x, 0.0f,
-	//		x.y, y.y, z.y, 0.0f,
-	//		x.z, y.z, z.z, 0.0f,
-	//		-DotProduct(x, vEye), -DotProduct(y, vEye), -DotProduct(z, vEye), 1.0f);
-
-	//	Matrix4f matProj;
-	//	MatrixOrthoRH(matProj, 100.f, 100.f, 0.01f, 500.f);
-	//	//MatrixPerspectiveFovRH(matProj, m_fOutterCone, 1.0f, 1.0f, 500.0f);
-
-	//	MatrixMultiply(matCast, matView, matProj);
-
-	//	static Matrix4f matScale(0.5f,	0.0f,	0.0f,	0.0f,
-	//							0.0f,	-0.5f,	0.0f,	0.0f,
-	//							0.0f,	0.0f,	1.0f,	0.0f,
-	//							0.5f,	0.5f,	0.0f,	1.0f);
-
-	//	MatrixMultiply(matReceive, matCast, matScale);
-	//}
-
-
-	ShadowRendering::ShadowRendering()
-	{
-	}
-
-	ShadowRendering::~ShadowRendering()
-	{
-
-	}
-
-	void ShadowRendering::Init()
-	{
-		//m_pRTShadowMap = Global::GetResourceManager()->GetRenderTarget("ShadowMapRT");
-		//m_pRTDummy = Global::GetResourceManager()->GetRenderTarget("ShadowMapColorRT");
-		//m_pShadowMaterial = Global::GetResourceManager()->CreateMaterialInst("MtlShadowCast");
-		//m_pMatShadowCastParam = m_pShadowMaterial->CreateShaderConstParam("matShadowViewProj");
-	}
-
-	void ShadowRendering::Render(RenderingContext* pContex)
-	{
-		//HALSetRenderTarget(0, m_pRTDummy.Get());
-		//HALSetDepthStencil(m_pRTShadowMap.Get());
-		//HALClear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
-
-		//m_pShadowMaterial->GetMaterialTemplate()->BeginPass(0);
-
-		///**/StateValuePair renderState;
-		//float bias = 0.001f;
-		//uint ubias = *((uint*)&bias);
-		//renderState.AddStateValue(D3DRS_DEPTHBIAS, ubias);
-		//HALSetRenderState(renderState);
-
-
-
-		//DirectionalLight* pShadowCastLight = nullptr;
-
-		//LightObject* pLight = (LightObject*)pContex->BeginAttachable(RenderingContext::AT_SHADOWCASTER);
-		//while (pLight)
-		//{
-		//	LightObject::Type type = pLight->GetLightType();
-		//	if (type == LightObject::LT_DIRECTIONAL)
-		//	{
-		//		pShadowCastLight = (DirectionalLight*)pLight;
-		//		break;
-		//	}
-
-		//	pLight = (LightObject*)pContex->NextAttachable();
-		//}
-
-		//if (pShadowCastLight != nullptr)
-		//{
-		//	Matrix4f matCast, matReceive;
-		//	CalcDirectionalLightShadowMatrix(pShadowCastLight, matCast, matReceive);
-
-		//	*m_pMatShadowCastParam = matCast;//pLight->GetViewProjMatrix();
-		//	pShadowCastLight->SetShadowReceiveMatrix(matReceive);
-
-		//	Renderable* pObj = (Renderable*)pContex->BeginAttachable(RenderingContext::AT_ORDINARY);
-		//	while (pObj)
-		//	{
-		//		m_pShadowMaterial->UpdateShaderConst((ShaderConstProvider*)pObj->GetParentNode());
-		//		RenderOperator op = pObj->GetRenderOperator();
-		//		op.pMaterial = m_pShadowMaterial->GetMaterialTemplate();
-		//		op.pMtlInst = m_pShadowMaterial.get();
-
-		//		HALExecuteOperator(op);
-
-		//		pObj = (Renderable*)pContex->NextAttachable();
-		//	}
-		//}
-
-
-
-
-		/*vector<LightObject*>::iterator it = m_pContex->GetShadowCaster().begin();
-		vector<LightObject*>::iterator itEnd = m_pContex->GetShadowCaster().end();
-
-		Attachable* pLight = m_pContex
-
-		for (; it != itEnd; ++it)
-		{
-		LightObject* pLight = (*it);
-		*m_pLightViewProjParam = pLight->GetViewProjMatrix();
-
-		set<Renderable*, MaterialCmp>::iterator it = m_pContex->GetMeshes().begin();
-		set<Renderable*, MaterialCmp>::iterator itEnd = m_pContex->GetMeshes().end();
-
-		for (; it != itEnd; ++it)
-		{
-		m_pShadowMaterial->UpdateShaderConst((ShaderConstProvider*)(*it)->GetParentNode());
-		RenderOperator op = (*it)->GetRenderOperator();
-		op.pMaterial = m_pShadowMaterial->GetMaterialTemplate();
-		op.pMtlInst = m_pShadowMaterial.get();
-
-		HALExecuteOperator(op);
-		}
-
-		}
-
-
-		HALRestoreFrameBuffer();*/
-	}
+namespace
+{
+bool IsFinite(const Vector3f& v)
+{
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
+} // namespace
+
+bool FitDirectionalShadow(const AABB& sceneBounds, const Vector3f& directionToLight,
+    unsigned mapSize, Matrix4f& worldToClip)
+{
+    constexpr float minimumExtent = 0.001f;
+    constexpr unsigned borderTexels = 2;
+    const auto& min = sceneBounds.vMin;
+    const auto& max = sceneBounds.vMax;
+    if (mapSize <= 2 * borderTexels || !IsFinite(min) || !IsFinite(max) ||
+        min.x > max.x || min.y > max.y || min.z > max.z || !IsFinite(directionToLight))
+        return false;
+
+    const double length = std::hypot(double(directionToLight.x), double(directionToLight.y),
+        double(directionToLight.z));
+    if (length == 0)
+        return false;
+
+    const Vector3f light(float(directionToLight.x / length), float(directionToLight.y / length),
+        float(directionToLight.z / length));
+    const auto& up = std::abs(light.z) < 0.99f ? Vector3f::UNIT_Z : Vector3f::UNIT_Y;
+    const auto localView = Matrix4f::LookAtRH(light, Vector3f::ZERO, up);
+    const auto center = min * 0.5f + max * 0.5f;
+    std::vector<Vector3f> corners;
+    sceneBounds.GetVertexPos(corners);
+    AABB fitted;
+    for (const auto& corner : corners)
+        fitted.Merge((corner - center) * localView);
+
+    const auto extent = fitted.vMax - fitted.vMin;
+    const auto middle = fitted.vMin * 0.5f + fitted.vMax * 0.5f;
+    const float xyScale = float(mapSize) / float(mapSize - 2 * borderTexels);
+    const float halfX = 0.5f * (std::max)(extent.x, minimumExtent) * xyScale;
+    const float halfY = 0.5f * (std::max)(extent.y, minimumExtent) * xyScale;
+    const float depthPad = (std::max)(minimumExtent, extent.z * 0.01f);
+    auto view = Matrix4f::Translate(-center) * localView;
+    view *= Matrix4f::Translate(Vector3f(0, 0, -fitted.vMax.z - 2 * depthPad));
+    const auto projection = Matrix4f::OrthoOffCenterRH(middle.x - halfX, middle.x + halfX,
+        middle.y - halfY, middle.y + halfY, depthPad, extent.z + 3 * depthPad);
+    const auto fittedMatrix = view * projection;
+    if (!std::all_of(std::begin(fittedMatrix.m), std::end(fittedMatrix.m),
+        [](float value) { return std::isfinite(value); }))
+        return false;
+
+    worldToClip = fittedMatrix;
+    return true;
+}
+
+} // namespace Aurora

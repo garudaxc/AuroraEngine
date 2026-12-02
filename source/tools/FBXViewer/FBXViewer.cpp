@@ -40,9 +40,11 @@ void PrintUsage(std::ostream& out) {
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
         << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
-        << "      [--light-direction <x,y,z>] [--light-color <r,g,b>] [--light-intensity <value>]\n"
+        << "      [--light-direction <x,y,z>] [--light-color <r,g,b>] [--light-intensity <value>] [--shadows on|off]\n"
         << "\n"
-        << "Preview controls: Ctrl+O or drop to open, drag to orbit, wheel to zoom, F to fit, Tab to toggle wireframe.\n"
+        << "3D view: left drag rotates the model, right drag orbits, Ctrl+left drag rotates the light, middle drag pans.\n"
+        << "Wheel zooms. F/B/T/D/L/R align the view and reset model rotation. Home fits, Tab toggles wireframe.\n"
+        << "Ctrl+O or drop to open. F fits the UV view. Shadows default to on in the window and off for --render.\n"
         << "The default render mode is solid. Screenshots are 1280 x 720 PNG.\n";
 }
 
@@ -164,6 +166,10 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (!IsPath(value) || !shaders.materialShader.empty())
                 return {Operation::Invalid, "expected one Forward Shader ID after --shader"};
             shaders.materialShader = std::filesystem::path(value).u8string();
+        } else if (!inspect && option == L"--shadows") {
+            if (shaders.shadows.has_value() || (value != L"on" && value != L"off"))
+                return {Operation::Invalid, "expected one --shadows on|off option"};
+            shaders.shadows = value == L"on";
         } else if (!inspect && option == L"--light-direction") {
             if (!ParseVector(value, shaders.lightDirection))
                 return {Operation::Invalid, "expected x,y,z after --light-direction"};
