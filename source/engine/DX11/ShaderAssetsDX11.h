@@ -14,9 +14,11 @@ namespace Aurora
 {
 
 inline constexpr char ShadowCasterPassDX11[] = "ShadowCaster";
+inline constexpr char HdrForwardPassDX11[] = "ForwardHDR";
+inline constexpr char FullscreenPassDX11[] = "Fullscreen";
 
 enum class ShaderScopeDX11 { View, Material, Draw };
-enum class ShaderResourceKindDX11 { Texture, Sampler };
+enum class ShaderResourceKindDX11 { Texture, Sampler, TextureCube };
 
 struct ShaderFieldDX11
 {
@@ -64,6 +66,7 @@ public:
     ~ShaderAssetsDX11();
     bool OpenSources(const std::filesystem::path& root, std::string& error);
     bool OpenPack(const std::filesystem::path& path, std::string& error);
+    bool Contains(const std::string& id) const;
     std::shared_ptr<const ShaderAssetDX11> Load(const std::string& id, std::string& error);
 
 private:

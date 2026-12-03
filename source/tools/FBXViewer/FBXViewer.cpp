@@ -41,6 +41,7 @@ void PrintUsage(std::ostream& out) {
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
         << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
         << "      [--light-direction <x,y,z>] [--light-color <r,g,b>] [--light-intensity <value>] [--shadows on|off]\n"
+        << "      [--sky on|off] [--exposure <-8 to 8 EV>]\n"
         << "\n"
         << "3D view: left drag rotates the model, right drag orbits, Ctrl+left drag rotates the light, middle drag pans.\n"
         << "Wheel zooms. F/B/T/D/L/R align the view and reset model rotation. Home fits, Tab toggles wireframe.\n"
@@ -170,6 +171,10 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (shaders.shadows.has_value() || (value != L"on" && value != L"off"))
                 return {Operation::Invalid, "expected one --shadows on|off option"};
             shaders.shadows = value == L"on";
+        } else if (!inspect && option == L"--sky") {
+            if (value != L"on" && value != L"off")
+                return {Operation::Invalid, "expected --sky on|off"};
+            shaders.showSky = value == L"on";
         } else if (!inspect && option == L"--light-direction") {
             if (!ParseVector(value, shaders.lightDirection))
                 return {Operation::Invalid, "expected x,y,z after --light-direction"};
@@ -177,14 +182,22 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (!ParseVector(value, shaders.lightColor) || shaders.lightColor[0] < 0 ||
                 shaders.lightColor[1] < 0 || shaders.lightColor[2] < 0)
                 return {Operation::Invalid, "expected nonnegative r,g,b after --light-color"};
-        } else if (!inspect && option == L"--light-intensity") {
+        } else if (!inspect && (option == L"--light-intensity" || option == L"--exposure")) {
+            const bool exposure = option == L"--exposure";
+            float number;
+            const auto* error = exposure ? "expected a number between -8 and 8 after --exposure" :
+                "expected a nonnegative number after --light-intensity";
             std::wistringstream input{std::wstring(value)};
-            if (!(input >> shaders.lightIntensity) || !std::isfinite(shaders.lightIntensity) ||
-                shaders.lightIntensity < 0)
-                return {Operation::Invalid, "expected a nonnegative number after --light-intensity"};
+            if (!(input >> number) || !std::isfinite(number) ||
+                (exposure ? (number < -8.0f || number > 8.0f) : number < 0.0f))
+                return {Operation::Invalid, error};
             input >> std::ws;
             if (!input.eof())
-                return {Operation::Invalid, "expected a nonnegative number after --light-intensity"};
+                return {Operation::Invalid, error};
+            if (exposure)
+                shaders.exposureEv = number;
+            else
+                shaders.lightIntensity = number;
         } else {
             return {Operation::Invalid, "unexpected command argument"};
         }

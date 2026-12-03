@@ -6,6 +6,7 @@
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/ShaderProgramDX11.h"
 #include "PlatformWin.h"
+#include "Render/DiffuseSphericalHarmonics.h"
 #include "Resource/FileSystem.h"
 #include "Shader/Shader.h"
 
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <d3d11.h>
 #include <iostream>
+#include <limits>
 #include <thread>
 #include <wrl/client.h>
 
@@ -118,6 +120,60 @@ bool CheckViewportControls()
         return false;
     const auto clip = PreviewClipPlanes({{-1, -1, -10}, {1, 1, -0.4f}}, Matrix4f::IDENTITY, 2.2f);
     return clip.x > 0 && clip.x < 0.4f && clip.y > 10.0f;
+}
+
+bool CheckDiffuseShProjection()
+{
+    using namespace Aurora;
+    constexpr unsigned edge = 64;
+    constexpr double pi = 3.14159265358979323846;
+    constexpr float y00 = 0.282094791774f;
+    constexpr float y1 = 0.488602511903f;
+    constexpr float y20 = 0.315391565253f;
+    const Vector3f constant(2.0f, 1.0f, 0.5f);
+    const Vector3f linear(0.2f, -0.3f, 0.125f);
+    constexpr float quadratic = 0.1f;
+    DiffuseShProjection flat, directional;
+    double totalSolidAngle = 0.0;
+    for (unsigned y = 0; y < edge; ++y)
+    {
+        for (unsigned x = 0; x < edge; ++x)
+        {
+            const float u = 2.0f * (x + 0.5f) / edge - 1.0f;
+            const float v = 2.0f * (y + 0.5f) / edge - 1.0f;
+            const double solidAngle = DiffuseShProjection::CubeTexelSolidAngle(x, y, edge);
+            Vector3f directions[] = {{1, u, v}, {-1, u, v}, {u, 1, v}, {u, -1, v}, {u, v, 1}, {u, v, -1}};
+            for (auto& direction : directions)
+            {
+                direction.Normalize();
+                auto light = constant + Vector3f(linear.x * direction.x, linear.y * direction.y, linear.z * direction.z);
+                light.x += quadratic * (3.0f * direction.z * direction.z - 1.0f);
+                flat.AddSample(direction, constant, solidAngle);
+                directional.AddSample(direction, light, solidAngle);
+                totalSolidAngle += solidAngle;
+            }
+        }
+    }
+    if (std::abs(totalSolidAngle - 4.0 * pi) > 1e-8 ||
+        DiffuseShProjection::CubeTexelSolidAngle(0, 0, edge) >=
+            DiffuseShProjection::CubeTexelSolidAngle(edge / 2, edge / 2, edge))
+        return false;
+
+    const auto flatCoefficients = flat.ConvolveLambert();
+    const auto directionalCoefficients = directional.ConvolveLambert();
+    using Coefficients = DiffuseShProjection::Coefficients;
+    const Coefficients expected{
+        constant / y00, {0, linear.y * (2.0f / 3.0f) / y1, 0}, {0, 0, linear.z * (2.0f / 3.0f) / y1},
+        {linear.x * (2.0f / 3.0f) / y1, 0, 0}, Vector3f::ZERO, Vector3f::ZERO,
+        {quadratic * 0.25f / y20, 0, 0}, Vector3f::ZERO, Vector3f::ZERO
+    };
+    const auto matches = [](const Vector3f& a, const Vector3f& b) { return (a - b).Length() < 2e-4f; };
+    if (!matches(flatCoefficients[0] * y00, constant))
+        return false;
+    for (size_t i = 1; i < flatCoefficients.size(); ++i)
+        if (!matches(flatCoefficients[i], Vector3f::ZERO))
+            return false;
+    return std::equal(directionalCoefficients.begin(), directionalCoefficients.end(), expected.begin(), matches);
 }
 
 bool CheckShadowProjection()
@@ -356,6 +412,11 @@ bool CheckSkeletalRuntime()
         std::abs(palette[1]._42) > 1e-5f || !once.Update(20.0) || once.Time() != 2.0 ||
         !once.Finished() || !loop.Update(1.5) || loop.Time() != 0.0)
         return false;
+    if (!once.Seek(0.5) || once.Finished() || once.LocalPose()[0].translation.x != 2.0f ||
+        once.Seek(std::numeric_limits<double>::quiet_NaN()) || once.Time() != 0.5 ||
+        !once.Seek(-1.0) || once.Time() != 0.0 || !once.Seek(3.0) || once.Time() != 2.0 || !once.Finished() ||
+        !loop.Seek(3.0) || loop.Time() != 2.0 || loop.Finished() || !loop.Update(0.25) || loop.Time() != 0.25)
+        return false;
     return once.Play(still, PlaybackMode::Once) && once.Finished() &&
         loop.Play(still, PlaybackMode::Loop) && loop.Update(1.0e30) && loop.Time() == 0.0;
 }
@@ -367,7 +428,7 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     using namespace std::chrono_literals;
     FbxViewer::PreviewSession session;
     std::string error;
-    if (!session.OpenModel(rig, error) || !session.Model()->scene.rig)
+    if (!session.AnimationLoop() || !session.OpenModel(rig, error) || !session.Model()->scene.rig)
     {
         std::cerr << "error: could not open the skinned model: " << error << '\n';
         return false;
@@ -486,6 +547,32 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     if (session.AnimationTime() != 0.5 || session.AnimationPlaying() ||
         session.OpenModel(rig.parent_path() / "missing.fbx", error) || session.AnimationTime() != 0.5)
         return false;
+    session.SeekAnimation(0.25);
+    session.UpdateAnimation(0.5);
+    if (session.AnimationPlaying() || session.AnimationTime() != 0.25 ||
+        std::abs(model.DisplayCorner(lastCorner).position[0] - start[0] - 0.25 / model.radius) > 1e-5)
+        return false;
+    session.SelectAnimation(1);
+    if (!wait([&] { return session.LoadingAnimation(); }) || !session.AnimationReady())
+        return false;
+    session.UpdateAnimation(0.5);
+    if (session.AnimationPlaying() || session.AnimationTime() != 0.0 ||
+        std::abs(model.DisplayCorner(lastCorner).position[0] - start[0]) > 1e-5)
+        return false;
+    session.SelectAnimation(0);
+    session.TogglePlayback();
+    if (!wait([&] { return session.LoadingAnimation(); }) || !session.AnimationReady() ||
+        !session.AnimationPlaying() || session.AnimationTime() != 0.0)
+        return false;
+    session.UpdateAnimation(3.25);
+    if (session.AnimationTime() != 0.25 || !session.AnimationPlaying())
+        return false;
+    session.SelectAnimation(1);
+    session.TogglePlayback();
+    if (!wait([&] { return session.LoadingAnimation(); }) || !session.AnimationReady() ||
+        session.AnimationPlaying() || session.AnimationTime() != 0.0)
+        return false;
+    session.SetAnimationLoop(false);
     session.RestartAnimation();
     session.UpdateAnimation(2.0);
     if (session.AnimationTime() != 1.0 || session.AnimationPlaying())
@@ -494,6 +581,21 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     session.RestartAnimation();
     session.UpdateAnimation(3.25);
     if (session.AnimationTime() != 0.25 || !session.AnimationPlaying())
+        return false;
+    session.SeekAnimation(0.75);
+    session.UpdateAnimation(0.125);
+    if (session.AnimationTime() != 0.875 || !session.AnimationPlaying())
+        return false;
+    session.SelectAnimation(0);
+    session.UpdateAnimation(0);
+    session.SelectAnimation(1);
+    session.SelectAnimation(0);
+    if (!wait([&] { return session.LoadingAnimation(); }) || !session.AnimationReady() ||
+        !session.AnimationPlaying() || session.AnimationTime() != 0.0)
+        return false;
+    session.UpdateAnimation(0.25);
+    if (session.AnimationTime() != 0.25 || !session.AnimationPlaying() ||
+        std::abs(model.DisplayCorner(lastCorner).position[0] - start[0] - 0.25 / model.radius) > 1e-5)
         return false;
     session.SelectAnimation(1);
     session.UpdateAnimation(0);
@@ -854,6 +956,16 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
 
 int wmain(int argc, wchar_t* argv[])
 {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--environment")
+    {
+        if (!CheckDiffuseShProjection())
+        {
+            std::cerr << "error: diffuse SH solid angles, axes, or Lambert normalization failed\n";
+            return 1;
+        }
+        std::cout << "FBXViewerSwitchTest: diffuse SH solid angles and analytic RGB coefficients passed\n";
+        return 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--viewport")
     {
         if (!CheckViewportControls())

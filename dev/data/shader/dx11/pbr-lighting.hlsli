@@ -1,4 +1,5 @@
 #include "directional-shadow.hlsli"
+#include "environment.hlsli"
 
 float3 NormalizeOrZero(float3 v)
 {
@@ -10,9 +11,11 @@ float3 EvaluatePbr(float3 baseColor, float metallic, float roughness, float3 nor
 {
     const float pi = 3.14159265;
     float3 f0 = lerp(0.04, baseColor, metallic);
-    float3 ambient = 0.16 * baseColor * (1.0 - metallic) + 0.025 * f0;
     float nl = saturate(dot(normal, light));
     float nv = saturate(dot(normal, view));
+    float3 environmentFresnel = f0 + (max(1.0 - roughness, f0) - f0) * pow(1.0 - nv, 5.0);
+    float3 ambient = (1.0 - environmentFresnel) * (1.0 - metallic) * baseColor * SampleDiffuseEnvironment(normal) +
+        environmentFresnel * SampleSpecularEnvironment(reflect(-view, normal), roughness);
     if (nl <= 0.0 || nv <= 0.0)
         return ambient;
 

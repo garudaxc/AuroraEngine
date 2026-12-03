@@ -77,6 +77,7 @@ public:
     void Clear();
     void UpdateAnimation(double seconds);
     void SelectAnimation(std::size_t index);
+    void SeekAnimation(double seconds);
     void TogglePlayback();
     void RestartAnimation();
     void SetAnimationLoop(bool loop);
@@ -128,7 +129,7 @@ private:
     bool scanRequested_ = false;
     bool bakeRequested_ = false;
     bool playing_ = false;
-    bool loop_ = false;
+    bool loop_ = true;
     std::shared_ptr<std::atomic_bool> scanCancelled_;
     std::future<FbxClipCatalog> scan_;
     std::future<BakedClip> bake_;

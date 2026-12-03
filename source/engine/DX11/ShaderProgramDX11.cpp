@@ -63,7 +63,8 @@ struct ShaderProgramDX11::DeviceProgram
     std::unique_ptr<GPUShaderObject> vertex, pixel;
     std::array<std::vector<std::string>, 3> names;
     std::array<std::vector<ShaderValueType>, 3> types;
-    std::array<std::vector<std::string>, 2> resourceNames;
+    std::vector<std::string> textureNames, samplerNames;
+    std::vector<Kind> textureKinds;
     std::vector<DeviceBuffer> buffers;
     std::vector<DeviceResource> resources;
 };
@@ -122,11 +123,16 @@ bool ShaderProgramDX11::Create(std::shared_ptr<const ShaderAssetDX11> asset, std
         }
         for (const auto& resource : stage.resources)
         {
-            auto& names = next->resourceNames[static_cast<size_t>(resource.kind)];
+            const bool sampler = resource.kind == Kind::Sampler;
+            auto& names = sampler ? next->samplerNames : next->textureNames;
             const auto found = std::find(names.begin(), names.end(), resource.name);
             const auto param = static_cast<size_t>(found - names.begin());
             if (found == names.end())
+            {
                 names.push_back(resource.name);
+                if (!sampler)
+                    next->textureKinds.push_back(resource.kind);
+            }
             next->resources.push_back({resource.kind, param, ShaderResourceBindingDX11(vertex, resource.kind, resource.slot)});
         }
     }
@@ -154,13 +160,18 @@ ShaderProgramDX11::Parameter ShaderProgramDX11::Find(Scope scope, std::string_vi
 
 ShaderProgramDX11::Parameter ShaderProgramDX11::FindResource(ShaderValueType type, std::string_view name) const
 {
-    if (!program_ || (type != ShaderValueType::Texture2D && type != ShaderValueType::Sampler))
+    if (!program_ || (type != ShaderValueType::Texture2D && type != ShaderValueType::TextureCube &&
+        type != ShaderValueType::Sampler))
         return {};
-    const auto kind = type == ShaderValueType::Texture2D ? Kind::Texture : Kind::Sampler;
-    const auto& names = program_->resourceNames[static_cast<size_t>(kind)];
+    const bool sampler = type == ShaderValueType::Sampler;
+    const auto& names = sampler ? program_->samplerNames : program_->textureNames;
     const auto found = std::find(names.begin(), names.end(), name);
-    return found == names.end() ? Parameter{} :
-        Parameter(program_->asset, Scope::Material, type, static_cast<size_t>(found - names.begin()));
+    if (found == names.end())
+        return {};
+    const auto index = static_cast<size_t>(found - names.begin());
+    if (!sampler && program_->textureKinds[index] != (type == ShaderValueType::TextureCube ? Kind::TextureCube : Kind::Texture))
+        return {};
+    return Parameter(program_->asset, Scope::Material, type, index);
 }
 
 ShaderProgramDX11::Parameters ShaderProgramDX11::MakeParameters(Scope scope) const
@@ -172,8 +183,8 @@ ShaderProgramDX11::Parameters ShaderProgramDX11::MakeParameters(Scope scope) con
         params.constants_.push_back({type, {}});
     if (scope == Scope::Material)
     {
-        params.textures_.resize(program_->resourceNames[static_cast<size_t>(Kind::Texture)].size());
-        params.samplers_.resize(program_->resourceNames[static_cast<size_t>(Kind::Sampler)].size());
+        params.textures_.resize(program_->textureNames.size());
+        params.samplers_.resize(program_->samplerNames.size());
         for (const auto& item : program_->asset->materialDefaults)
         {
             const auto parameter = Find(scope, item.first);
@@ -225,7 +236,9 @@ bool ShaderProgramDX11::Parameters::Set(const Parameter& parameter, const Matrix
 
 bool ShaderProgramDX11::Parameters::SetTexture(const Parameter& parameter, Texture* texture)
 {
-    if (!Matches(parameter, ShaderValueType::Texture2D) || (texture && texture->GetType() != Texture::TP_2D))
+    const bool cube = parameter.type_ == ShaderValueType::TextureCube;
+    if (!Matches(parameter, cube ? ShaderValueType::TextureCube : ShaderValueType::Texture2D) ||
+        (texture && texture->GetType() != (cube ? Texture::TP_CUBE : Texture::TP_2D)))
         return false;
     textures_[parameter.index_] = texture;
     return true;
@@ -294,7 +307,7 @@ bool ShaderProgramDX11::Draw(const RenderOperator& draw, const Parameters& view,
     bool resourcesBound = true;
     for (const auto& resource : program_->resources)
     {
-        if (resource.kind == Kind::Texture)
+        if (resource.kind != Kind::Sampler)
             GRenderDevice->BindTexture(resource.binding, material.textures_[resource.parameter]);
         else
         {
@@ -306,7 +319,7 @@ bool ShaderProgramDX11::Draw(const RenderOperator& draw, const Parameters& view,
     const bool rendered = resourcesBound && ExecuteShaderDrawDX11(draw, program_->asset->vertex.bytecode);
     for (const auto& resource : program_->resources)
     {
-        if (resource.kind == Kind::Texture)
+        if (resource.kind != Kind::Sampler)
             GRenderDevice->BindTexture(resource.binding, nullptr);
         else
             GRenderDevice->SetSampler(resource.binding, nullptr);

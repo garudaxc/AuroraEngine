@@ -1,7 +1,6 @@
-#include "view.hlsli"
+#include "directional.hlsli"
 #include "pbr-vertex.hlsli"
 #include "pbr-lighting.hlsli"
-#include "display.hlsli"
 
 cbuffer MaterialParams : register(b2)
 {
@@ -59,6 +58,6 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     }
     float3 linearColor = EvaluatePbr(base, saturate(metallic), saturate(roughness), normal,
         NormalizeOrZero(CameraPosition - input.worldPosition), NormalizeOrZero(LightDirection),
-        LightColor * LightIntensity, input.worldPosition);
-    return EncodeDisplay(linearColor);
+        DirectionalRadiance(), input.worldPosition);
+    return float4(linearColor, 1.0);
 }

@@ -48,7 +48,8 @@ void ValidateIdentity(const std::string& id, const std::string& pass)
 {
     if (!ValidId(id))
         throw Error("invalid Shader ID '" + id + "'");
-    if (pass != "Forward" && pass != "Overlay" && pass != ShadowCasterPassDX11)
+    if (pass != "Forward" && pass != "Overlay" && pass != ShadowCasterPassDX11 &&
+        pass != HdrForwardPassDX11 && pass != FullscreenPassDX11)
         throw Error("unknown pass '" + pass + "'");
 }
 
@@ -172,6 +173,8 @@ void Reflect(ShaderStageDX11& stage, bool vertex, std::vector<SignatureField>& s
             throw Error("resource arrays are unsupported: " + std::string(binding.Name));
         if (binding.Type == D3D_SIT_TEXTURE && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D)
             stage.resources.push_back({binding.Name, ShaderResourceKindDX11::Texture, binding.BindPoint});
+        else if (binding.Type == D3D_SIT_TEXTURE && binding.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE)
+            stage.resources.push_back({binding.Name, ShaderResourceKindDX11::TextureCube, binding.BindPoint});
         else if (binding.Type == D3D_SIT_SAMPLER)
             stage.resources.push_back({binding.Name, ShaderResourceKindDX11::Sampler, binding.BindPoint});
         else if (binding.Type == D3D_SIT_CBUFFER)
@@ -325,7 +328,8 @@ void ValidateLayout(const ShaderAssetDX11& asset)
         {
             if (resource.name.empty())
                 throw Error("resource name is missing");
-            if (resource.kind == ShaderResourceKindDX11::Texture && resource.slot < textures.size() &&
+            if ((resource.kind == ShaderResourceKindDX11::Texture || resource.kind == ShaderResourceKindDX11::TextureCube) &&
+                resource.slot < textures.size() &&
                 !textures[resource.slot])
                 textures[resource.slot] = true;
             else if (resource.kind == ShaderResourceKindDX11::Sampler && resource.slot < samplers.size() &&
@@ -386,7 +390,8 @@ ShaderStageDX11 DecodeStage(const json& meta, std::vector<uint8_t> bytecode)
         stage.buffers.push_back(std::move(buffer));
     }
     for (const auto& entry : meta.at("resources"))
-        stage.resources.push_back({entry.at(0), ReadIndex<ShaderResourceKindDX11>(entry.at(1), 1),
+        stage.resources.push_back({entry.at(0), ReadIndex<ShaderResourceKindDX11>(entry.at(1),
+            static_cast<uint32_t>(ShaderResourceKindDX11::TextureCube)),
             ReadIndex<uint32_t>(entry.at(2), 127)});
     return stage;
 }
@@ -454,6 +459,11 @@ bool ShaderAssetsDX11::OpenPack(const fs::path& path, std::string& error)
         error = path.u8string() + ": " + e.what();
         return false;
     }
+}
+
+bool ShaderAssetsDX11::Contains(const std::string& id) const
+{
+    return storage_ && (storage_->archive ? storage_->indexed.contains(id) : storage_->manifest.count(id) != 0);
 }
 
 std::shared_ptr<const ShaderAssetDX11> ShaderAssetsDX11::Load(const std::string& id, std::string& error)

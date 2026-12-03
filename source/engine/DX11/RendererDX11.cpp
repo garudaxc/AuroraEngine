@@ -977,7 +977,7 @@ namespace Aurora
 	int ShaderResourceBindingDX11(bool vertex, ShaderResourceKindDX11 kind, uint32_t slot)
 	{
 		return static_cast<Handle>(slot) |
-			(kind == ShaderResourceKindDX11::Texture ? RESOURCE_FLAG_TEXTURE : RESOURCE_FLAG_SAMPLER) |
+			(kind == ShaderResourceKindDX11::Sampler ? RESOURCE_FLAG_SAMPLER : RESOURCE_FLAG_TEXTURE) |
 			(vertex ? SHADER_FLAG_VERTEX : SHADER_FLAG_PIXEL);
 	}
 

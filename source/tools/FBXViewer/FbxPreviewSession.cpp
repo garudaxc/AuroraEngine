@@ -598,7 +598,6 @@ void PreviewSession::SelectAnimation(std::size_t index)
     selectedAnimation_ = index;
     ++selectionVersion_;
     bakeRequested_ = true;
-    playing_ = false;
     animationError_.clear();
 }
 
@@ -698,13 +697,19 @@ void PreviewSession::PollAnimationJobs()
                 {
                     player_ = std::move(next);
                     readySelection_ = selectionVersion_;
+                    playing_ = playing_ && AnimationDuration() > 0.0;
                 }
+                else
+                    playing_ = false;
             }
         }
         catch (const std::exception& failure)
         {
             if (bakeSelection_ == selectionVersion_)
+            {
                 animationError_ = failure.what();
+                playing_ = false;
+            }
         }
     }
     if (bakeRequested_ && !bake_.valid())
@@ -723,6 +728,7 @@ void PreviewSession::PollAnimationJobs()
         catch (const std::exception& failure)
         {
             animationError_ = failure.what();
+            playing_ = false;
         }
     }
 }
@@ -730,15 +736,26 @@ void PreviewSession::PollAnimationJobs()
 void PreviewSession::UpdateAnimation(double seconds)
 {
     PollAnimationJobs();
-    if (playing_ && seconds > 0.0 && player_.Update(seconds))
+    if (playing_ && AnimationReady() && seconds > 0.0 && player_.Update(seconds))
         playing_ = ApplyPose(player_) && !player_.Finished();
+}
+
+void PreviewSession::SeekAnimation(double seconds)
+{
+    if (AnimationReady() && player_.Seek(seconds) && !ApplyPose(player_))
+        playing_ = false;
 }
 
 void PreviewSession::TogglePlayback()
 {
+    if (LoadingAnimation())
+    {
+        playing_ = !playing_;
+        return;
+    }
     if (!AnimationReady())
         return;
-    if (player_.Finished())
+    if (!playing_ && player_.Finished())
         RestartAnimation();
     else
         playing_ = !playing_ && player_.Clip()->Duration() > 0.0;

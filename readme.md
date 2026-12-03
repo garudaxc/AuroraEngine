@@ -101,7 +101,7 @@ $shaderRoot = '.\dev\data\shader\dx11'
 
 新增 Forward Shader 可参考 `preview-unlit.shader`。给清单分配唯一的小写 ID，填写 VS、PS、入口和材质默认值。共享顶点输出结构可以保持 VS 与 PS 的签名一致。引擎提供 `ViewParams` 中的相机和灯光，以及 `DrawParams` 中的变换。`MaterialParams` 中的值可在清单中声明默认值。通过 `--shader <ID>` 选择资产。交互预览和材质截图默认使用 `PBR`。交互窗口的 `Material preset` 可切换 `Unlit`、`Lit` 和 `PBR`。展开 `Directional light` 可调节光照方向、颜色和强度。
 
-`PBR` 采用方向光和简单环境底光。Viewer 从每个 FBX 材质槽读取基础色、RGB 法线贴图、金属度和粗糙度及其外部 PNG、JPEG、TGA 贴图。各贴图分别使用自己的 UV。基础色贴图以 sRGB 采样，其余贴图使用线性值。独立的金属度和粗糙度灰度图取 R 通道。FBX 的 glTF 材质将两项连到同一张图时，分别读取 B 和 G。贴图缺失时使用材质的标量或 Shader 默认值。
+Viewer 从每个 FBX 材质槽读取基础色、RGB 法线贴图、金属度和粗糙度及其外部 PNG、JPEG、TGA 贴图。各贴图分别使用自己的 UV。基础色贴图以 sRGB 采样，其余贴图使用线性值。独立的金属度和粗糙度灰度图取 R 通道。FBX 的 glTF 材质将两项连到同一张图时，分别读取 B 和 G。贴图缺失时使用材质的标量或 Shader 默认值。
 
 法线贴图的绿色轴对应所选 FBX UV 的 +V。Viewer 优先使用匹配的导入切线，缺少切线时调用引擎补算。无法建立有效切线空间的三角形使用几何法线。用 `Normal maps` 开关可在同一视角对比法线贴图效果。材质槽会显示法线贴图的 UV 或查找、绑定失败的原因。`--inspect` 输出 PBR 材质值、贴图状态和各绘制范围的 UV 解析结果。
 
@@ -110,6 +110,20 @@ $shaderRoot = '.\dev\data\shader\dx11'
 交互窗口的 Lit 和 PBR 默认开启方向光阴影，可在 `Directional light` 下关闭 `Shadows`。命令行截图默认关闭，使用 `--mode material --shadows on` 可开启。两个入口都接受 `--shadows on|off`。单张 1024×1024 阴影图覆盖当前模型，随模型旋转和动画姿态更新。旧 Shader 包仍可用于材质预览，阴影需要包含 `directional-shadow-caster` 和接收 Shader 的包。
 
 引擎调用方将场景世界包围盒、方向光朝向和不透明几何交给 `DirectionalShadowPassDX11`，再把返回的本帧结果交给 `DirectionalShadowReceiverDX11`。按深度、前向材质、叠加层的顺序显式执行。结果中的纹理由 Pass 持有，应在下一次执行或重置前消费。渲染功能可声明自己的 `ViewParams_*` 常量缓冲，继续使用现有的视图参数反射和上传接口。
+
+### 程序化天空和 HDR
+
+Viewer 启动时根据暖色主光、冷色补光和轮廓光生成工作室天空。背景采样原始 HDR 立方贴图。灰模、Lit 和 PBR 用同一环境的三波段球谐系数计算漫反射，每个 RGB 通道 9 项。CPU 在生成天空 mip 0 时按纹素立体角投影，并乘 Lambert 波段权重 `1`、`2/3`、`1/4`。Shader 用世界空间法线重建归一化辐照度 `E/π`。PBR 仍根据粗糙度采样预过滤反射。方向光单独提供直接光照和阴影，强度默认是 `2.5`。
+
+仍读取漫反射立方贴图的 HDR Shader 包需要用新版源码重新打包。
+
+天空、灰模、Lit 和 PBR 先写入线性 `RGBA16F`，再由全屏 Pass 按 EV 调整曝光，执行 Reinhard 色调映射和 sRGB 编码。Unlit、顶点色和调试叠加层直接绘制到显示缓冲。自定义材质可把清单的 `pass` 设为 `ForwardHDR`，并输出线性 RGB 和 `1.0` alpha。旧 Shader 包可继续使用原有的 `Forward` 路径。
+
+交互窗口在 `Environment` 中设置 `Exposure` 或关闭 `Studio sky`。关闭背景时，材质仍采样环境光。`Directional light` 的线性 RGB 和强度可填入大于 `1` 的数值。命令行使用 `--exposure <EV>` 和 `--sky on|off`，曝光范围为 `-8` 到 `+8`。
+
+```powershell
+& $viewer --render $model --mode material --exposure -1 --output .\tools\out\fbx\studio.png
+```
 
 需要运行包含模型切换的完整发布验证时，从仓库根目录运行以下命令。
 

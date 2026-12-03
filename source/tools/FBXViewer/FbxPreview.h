@@ -24,7 +24,9 @@ struct PreviewShaders
     std::string materialShader;
     std::array<float, 3> lightDirection{0.5f, -0.7f, 1.0f};
     std::array<float, 3> lightColor{1.0f, 1.0f, 1.0f};
-    float lightIntensity = 1.0f;
+    std::optional<float> lightIntensity;
+    float exposureEv = 0.0f;
+    bool showSky = true;
     std::optional<bool> shadows;
 
     bool ShadowsEnabled(bool interactive) const { return shadows.value_or(interactive); }

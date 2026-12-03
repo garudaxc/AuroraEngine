@@ -8,6 +8,8 @@
 #include "DX11/DirectionalShadowDX11.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/GuiDX11.h"
+#include "DX11/HdrSceneDX11.h"
+#include "DX11/StudioEnvironmentDX11.h"
 #include "Render/Gui.h"
 #include "PlatformWin.h"
 #include "Scene/Camera.h"
@@ -93,11 +95,13 @@ struct PreviewProgram
     ShaderProgramDX11::Parameter normalMap, metallicMap, roughnessMap;
     ShaderProgramDX11::Parameter world, normalTransform;
     DirectionalShadowReceiverDX11 shadow;
+    bool linearHdr = false;
 
     bool Create(const std::shared_ptr<const ShaderAssetDX11>& asset, const char* pass,
-        const CVertexFactory& factory, std::string& error)
+        const CVertexFactory& factory, const StudioEnvironmentDX11& environment, std::string& error)
     {
-        if (asset->pass != pass)
+        linearHdr = asset->pass == HdrForwardPassDX11;
+        if (asset->pass != pass && !(linearHdr && std::string_view(pass) == "Forward"))
         {
             error = asset->id + ": expected " + pass + " pass";
             return false;
@@ -112,6 +116,11 @@ struct PreviewProgram
         view = program.MakeParameters(ShaderScope::View);
         material = program.MakeParameters(ShaderScope::Material);
         object = program.MakeParameters(ShaderScope::Draw);
+        if (!environment.BindLighting(program, view, material, error))
+        {
+            error = asset->id + ": " + error;
+            return false;
+        }
         projection = program.Find(ShaderScope::View, "ViewProjection");
         direction = program.Find(ShaderScope::View, "LightDirection");
         intensity = program.Find(ShaderScope::View, "LightIntensity");
@@ -146,7 +155,7 @@ struct PreviewProgram
         if (!shadow.Apply(view, material, {}) ||
             !Assign(view, projection, Matrix4f::IDENTITY) ||
             !Assign(view, direction, Vector3f(defaults.lightDirection.data())) ||
-            !Assign(view, intensity, defaults.lightIntensity) ||
+            !Assign(view, intensity, 1.0f) ||
             !Assign(view, lightColor, Vector3f(defaults.lightColor.data())) ||
             !Assign(view, cameraPosition, Vector3f::ZERO) ||
             !Assign(object, world, Matrix4f::IDENTITY) ||
@@ -166,7 +175,7 @@ struct PreviewProgram
     {
         view.Set(projection, world ? frame.viewProjection : Matrix4f(frame.world) * frame.viewProjection);
         view.Set(direction, Vector3f(settings.lightDirection.data()));
-        view.Set(intensity, settings.lightIntensity);
+        view.Set(intensity, settings.lightIntensity.value_or(1.0f));
         view.Set(lightColor, Vector3f(settings.lightColor.data()));
         view.Set(cameraPosition, frame.eye);
         object.Set(world, frame.world);
@@ -472,6 +481,17 @@ public:
             std::cerr << "error: " << error_ << '\n';
             return false;
         }
+        // A legacy Shader root or pack may predate both fullscreen passes.
+        if (assets_.Contains(HdrSceneDX11::SkyShaderId) || assets_.Contains(HdrSceneDX11::TonemapShaderId))
+        {
+            if (!environment_.Create(error_) || !hdrScene_.Create(assets_, *environment_.Radiance(), error_))
+            {
+                std::cerr << "error: " << error_ << '\n';
+                return false;
+            }
+            if (!settings_.lightIntensity)
+                settings_.lightIntensity = 2.5f;
+        }
         auto& mesh = session_.VertexFactory();
         solid_ = LoadProgram("preview-solid", "Forward", mesh);
         if (!solid_ || !GRenderDevice->SetRasterizerState(WireRasterizer) ||
@@ -620,7 +640,7 @@ public:
             else
                 textureError_ = drop->path.filename().u8string() + ": " + textureError_;
         }
-        session_.UpdateAnimation(seconds);
+        session_.UpdateAnimation(scrubbingAnimation_ ? 0.0 : seconds);
     }
 
     void OnRender() override
@@ -629,6 +649,7 @@ public:
         GRenderDevice->GetFrameBufferSize(width, height);
         const int sidebar = interactive_ ? SidebarWidth() : 0;
         uint viewHeight = height;
+        scrubbingAnimation_ = false;
         if (interactive_)
         {
             UpdateDisplayScale();
@@ -648,13 +669,13 @@ public:
         GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
                             Color(0.07f, 0.09f, 0.12f, 1.0f));
         const auto* model = session_.Model();
-        if (uvView_ || !model || IsRectEmpty(&viewport_))
+        if (uvView_ || IsRectEmpty(&viewport_))
         {
             EndDrag();
             return;
         }
 
-        if (style_.surface == SurfaceMode::Checker && style_.wireframe != WireframeMode::Only)
+        if (model && style_.surface == SurfaceMode::Checker && style_.wireframe != WireframeMode::Only)
         {
             const auto node = SelectedNodeIndex(*model);
             const auto set = node ? ChosenUv(model->scene.nodes[*node]) : 0;
@@ -673,12 +694,37 @@ public:
         camera_.SetLookAt(eye, orbit.target, up);
         auto view = orbit.axis ? Matrix4f::LookAtRH(eye, orbit.target, up) : camera_.GetViewMatrix();
         const auto world = PreviewModelMatrix(session_.modelRotation);
-        const auto bounds = TransformPreviewBounds(model->displayBounds, world);
-        const auto clip = PreviewClipPlanes(bounds, view, distance);
+        const auto bounds = model ? TransformPreviewBounds(model->displayBounds, world) : AABB{};
+        const auto clip = model ? PreviewClipPlanes(bounds, view, distance) : Vector2f{0.1f, 100.0f};
         const auto projection = Matrix4f::PerspectiveFovRH(fov, aspect, clip.x, clip.y);
         const PreviewDrawView frame{world, bounds, view * projection, eye};
-        DrawModel(*model, frame);
-        if (interactive_)
+        auto* surface = model ? &SurfaceProgram() : nullptr;
+        const bool hdrSurface = surface && surface->linearHdr;
+        const bool showSky = hdrScene_ && settings_.showSky;
+        if (showSky || hdrSurface)
+        {
+            // Reconstruct the world ray using the camera basis and perspective scale.
+            const Matrix4f clipToSky(
+                view._11 / projection._11, view._21 / projection._11, view._31 / projection._11, 0.0f,
+                view._12 / projection._22, view._22 / projection._22, view._32 / projection._22, 0.0f,
+                0.0f, 0.0f, 0.0f, 0.0f,
+                -view._13, -view._23, -view._33, 1.0f);
+            std::function<void()> opaque;
+            if (hdrSurface)
+                opaque = [&] { DrawModel(*model, frame, *surface); };
+            std::string error;
+            if (!hdrScene_.Draw(width, height, showSky ? &clipToSky : nullptr, settings_.exposureEv, opaque, error))
+                ReportDrawFailure(error);
+        }
+        if (surface && !hdrSurface)
+            DrawModel(*model, frame, *surface);
+        if (model && style_.wireframe == WireframeMode::Overlay)
+        {
+            GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
+            wireOverlay_->SetView(frame, settings_);
+            DrawTriangles(*wireOverlay_, *model, 0, model->scene.indices.size());
+        }
+        if (interactive_ && model)
         {
             DrawDirections(*model, frame);
             DrawReferenceAxes(sidebar, width, viewHeight, view, DpiScale(),
@@ -792,6 +838,8 @@ public:
         shadowPass_.Reset();
         session_.Clear();
         programs_.clear();
+        hdrScene_.Reset();
+        environment_.Reset();
     }
 
     NamedPipeResponse HandlePipeRequest(std::string_view command, const json& params)
@@ -907,7 +955,12 @@ private:
             return cached->second.get();
         auto asset = assets_.Load(id, error_);
         auto program = std::make_unique<PreviewProgram>();
-        if (!asset || !program->Create(asset, pass, factory, error_))
+        if (asset && asset->pass == HdrForwardPassDX11 && !hdrScene_)
+        {
+            std::cerr << "error: " << id << " requires the studio-sky and tonemap Shader assets.\n";
+            return nullptr;
+        }
+        if (!asset || !program->Create(asset, pass, factory, environment_, error_))
         {
             std::cerr << "error: " << error_ << '\n';
             return nullptr;
@@ -917,14 +970,20 @@ private:
         return result;
     }
 
-    void DrawWith(PreviewProgram& shader, const RenderOperator& op)
+    void ReportDrawFailure(const std::string& error)
     {
-        if (!shader.program.Draw(op, shader.view, shader.material, shader.object) && !shaderDrawFailed_)
+        if (!shaderDrawFailed_)
         {
             shaderDrawFailed_ = true;
-            error_ = "Could not submit a DX11 Shader draw.";
+            error_ = error;
             std::cerr << "error: " << error_ << '\n';
         }
+    }
+
+    void DrawWith(PreviewProgram& shader, const RenderOperator& op)
+    {
+        if (!shader.program.Draw(op, shader.view, shader.material, shader.object))
+            ReportDrawFailure("Could not submit a DX11 Shader draw.");
     }
 
     void DrawTriangles(PreviewProgram& shader, const PreviewModel& model, std::size_t first, std::size_t count)
@@ -963,38 +1022,30 @@ private:
         return frame;
     }
 
-    void DrawModel(const PreviewModel& model, const PreviewDrawView& view)
+    PreviewProgram& SurfaceProgram() const
     {
         if (style_.wireframe == WireframeMode::Only)
-        {
-            GRenderDevice->SetRasterizerState(WireRasterizer);
-            solid_->SetView(view, settings_);
-            DrawTriangles(*solid_, model, 0, model.scene.indices.size());
-            return;
-        }
-
-        GRenderDevice->SetRasterizerState(SolidRasterizer);
-        DrawSurface(model, view);
-        if (style_.wireframe == WireframeMode::Overlay)
-        {
-            GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
-            wireOverlay_->SetView(view, settings_);
-            DrawTriangles(*wireOverlay_, model, 0, model.scene.indices.size());
-        }
+            return *solid_;
+        if (style_.surface == SurfaceMode::Solid)
+            return *solid_;
+        if (style_.surface == SurfaceMode::VertexColor)
+            return *vertexColor_;
+        const bool checker = style_.surface == SurfaceMode::Checker;
+        return *(checker && (interactive_ || currentMaterial_->pbrMaps) ? checkerMaterial_ : currentMaterial_);
     }
 
-    void DrawSurface(const PreviewModel& model, const PreviewDrawView& view)
+    void DrawModel(const PreviewModel& model, const PreviewDrawView& view, PreviewProgram& shader)
     {
-        if (style_.surface == SurfaceMode::Solid || style_.surface == SurfaceMode::VertexColor)
+        const bool wireOnly = style_.wireframe == WireframeMode::Only;
+        GRenderDevice->SetRasterizerState(wireOnly ? WireRasterizer : SolidRasterizer);
+        if (wireOnly || style_.surface == SurfaceMode::Solid || style_.surface == SurfaceMode::VertexColor)
         {
-            auto& shader = *(style_.surface == SurfaceMode::VertexColor ? vertexColor_ : solid_);
             shader.SetView(view, settings_);
             DrawTriangles(shader, model, 0, model.scene.indices.size());
             return;
         }
 
         const bool checker = style_.surface == SurfaceMode::Checker;
-        auto& shader = *(checker && (interactive_ || currentMaterial_->pbrMaps) ? checkerMaterial_ : currentMaterial_);
         const auto shadow = shadowsEnabled_ && shader.shadow ? RenderShadows(model, view) : DirectionalShadowFrameDX11{};
         shader.SetView(view, settings_);
         shader.shadow.Apply(shader.view, shader.material, shadow);
@@ -1219,11 +1270,21 @@ private:
                 }
                 if (style_.surface == SurfaceMode::Material && currentMaterial_->SupportsNormalMaps())
                     ImGui::Checkbox("Normal maps", &normalMapsEnabled_);
+                if (hdrScene_ && ImGui::CollapsingHeader("Environment"))
+                {
+                    ImGui::Checkbox("Studio sky", &settings_.showSky);
+                    ImGui::SliderFloat("Exposure", &settings_.exposureEv, -8.0f, 8.0f, "%.1f EV");
+                    settings_.exposureEv = std::clamp(settings_.exposureEv, -8.0f, 8.0f);
+                }
                 if (ImGui::CollapsingHeader("Directional light"))
                 {
                     ImGui::DragFloat3("Direction", settings_.lightDirection.data(), 0.02f, -1.0f, 1.0f);
-                    ImGui::ColorEdit3("Light color", settings_.lightColor.data());
-                    ImGui::DragFloat("Intensity", &settings_.lightIntensity, 0.02f, 0.0f, 8.0f);
+                    ImGui::ColorEdit3("Light color", settings_.lightColor.data(), ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+                    for (auto& channel : settings_.lightColor)
+                        channel = (std::max)(0.0f, channel);
+                    auto intensity = settings_.lightIntensity.value_or(1.0f);
+                    if (ImGui::DragFloat("Intensity", &intensity, 0.02f, 0.0f, 64.0f, "%.2f") && std::isfinite(intensity))
+                        settings_.lightIntensity = (std::max)(0.0f, intensity);
                     ImGui::Checkbox("Shadows", &shadowsEnabled_);
                     if (shadowsEnabled_ && !shadowError_.empty())
                         ImGui::TextWrapped("Shadows unavailable. See GaEngine.log.");
@@ -1307,9 +1368,14 @@ private:
                 const auto& clip = catalog.clips[i];
                 const auto label = (clip.name.empty() ? "(unnamed)" : clip.name) + " - " +
                     clip.file.filename().u8string();
+                const bool selected = session_.SelectedAnimation() == i;
                 ImGui::PushID(static_cast<int>(i));
-                if (ImGui::Selectable(label.c_str(), session_.SelectedAnimation() == i))
+                if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick))
+                {
                     session_.SelectAnimation(i);
+                    if (selected && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                        session_.TogglePlayback();
+                }
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s (stack %zu)", clip.file.u8string().c_str(), clip.stack + 1);
                 ImGui::PopID();
@@ -1358,12 +1424,23 @@ private:
                 ImGui::PopStyleVar();
             ImGui::PopItemFlag();
 
-            const auto time = session_.AnimationTime();
+            auto time = session_.AnimationTime();
             const auto duration = session_.AnimationDuration();
-            char progress[96];
-            std::snprintf(progress, sizeof(progress), "%.2f / %.2f s", time, duration);
-            ImGui::ProgressBar(duration > 0.0 ? static_cast<float>(time / duration) : 0.0f,
-                ImVec2(-1.0f, 0.0f), ready ? progress : "Select an animation");
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            if (ready)
+                ImGui::Text("%.2f / %.2f s", time, duration);
+            else
+                ImGui::TextDisabled("%s", session_.LoadingAnimation() ? "Loading animation..." : "Select an animation");
+
+            constexpr double start = 0.0;
+            const bool seekable = ready && duration > start;
+            ImGui::PushItemFlag(ImGuiItemFlags_Disabled, !seekable);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::SliderScalar("##Animation time", ImGuiDataType_Double, &time, &start, &duration, "") && seekable)
+                session_.SeekAnimation(time);
+            scrubbingAnimation_ = seekable && ImGui::IsItemActive();
+            ImGui::PopItemFlag();
         }
         ImGui::End();
     }
@@ -1718,6 +1795,7 @@ private:
     bool showTangentSpace_ = false;
     bool uvView_ = false;
     bool animationTab_ = false;
+    bool scrubbingAnimation_ = false;
     RECT viewport_{};
     bool fitUv_ = true;
     std::array<double, 2> uvCenter_{};
@@ -1744,6 +1822,8 @@ private:
     PreviewSession session_;
     Camera camera_;
     ShaderAssetsDX11 assets_;
+    StudioEnvironmentDX11 environment_;
+    HdrSceneDX11 hdrScene_;
     DirectionalShadowPassDX11 shadowPass_;
     std::shared_ptr<const ShaderAssetDX11> shadowCaster_;
     bool shadowAssetLoadAttempted_ = false;

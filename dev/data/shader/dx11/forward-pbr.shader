@@ -1,6 +1,6 @@
 {
     "id": "forward-pbr",
-    "pass": "Forward",
+    "pass": "ForwardHDR",
     "vertex": { "file": "pbr.vs.hlsl" },
     "pixel": { "file": "pbr.ps.hlsl" },
     "defaults": {

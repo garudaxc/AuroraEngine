@@ -97,6 +97,7 @@ class AnimationPlayer
 {
 public:
     bool Play(std::shared_ptr<const AnimationClip> clip, PlaybackMode mode);
+    bool Seek(double seconds);
     bool Update(double seconds);
     void SetMode(PlaybackMode mode);
     double Time() const { return time_; }

@@ -20,5 +20,3 @@ float3 SurfaceColor(float2 materialUv, float2 checkerUv)
     }
     return BaseColor.rgb;
 }
-
-#include "display.hlsli"

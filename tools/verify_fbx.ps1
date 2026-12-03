@@ -25,7 +25,12 @@ $unicodeName = ([string][char]0x6A21) + [char]0x578B
 $unicodeCube = Join-Path $runDirectory.FullName "$unicodeName cube.fbx"
 Copy-Item -LiteralPath $cube -Destination $unicodeCube
 
-function Invoke-Viewer([string]$Name, [int]$ExpectedCode, [string[]]$Arguments, [string]$Executable = $exe) {
+function Invoke-Viewer([string]$Name, [int]$ExpectedCode, [string[]]$Arguments, [string]$Executable = $exe,
+    [switch]$UseDefaultSky) {
+    # Foreground and material comparisons use the flat background as a pixel mask.
+    if (!$UseDefaultSky -and $Arguments[0] -eq '--render' -and $Arguments -notcontains '--sky') {
+        $Arguments += @('--sky', 'off')
+    }
     $settings = @{
         FilePath = $Executable
         ArgumentList = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
@@ -401,7 +406,8 @@ if ($attributes.source_vertex_count -ne 6 -or $attributes.uv_set_count -ne 2 -or
 }
 foreach ($node in $attributes.nodes) {
     if ($node.source_vertex_count -ne 6 -or $node.uv_set_count -ne 2 -or
-        ($node.bounds_size -join ',') -ne '4,2,0' -or $node.valid_color_corner_count -ne 12 -or
+        $node.bounds_size.Count -ne 3 -or $node.bounds_size[0] -ne 4 -or
+        $node.bounds_size[1] -ne 2 -or $node.bounds_size[2] -ne 0 -or $node.valid_color_corner_count -ne 12 -or
         ($node.uv_sets.valid_tangent_corner_count -join ',') -ne '12,12' -or
         ($node.uv_sets.valid_bitangent_corner_count -join ',') -ne '12,0') {
         throw "Unexpected vertex attributes for node $($node.name)."
@@ -748,6 +754,57 @@ Invoke-Viewer 'shadow-wire-overlay' 0 @('--render', $shadowFbx, '--output', $sha
     '--shader', 'preview-lit', '--light-direction', '-0.65,0.55,1', '--shadows', 'on')
 if ((Get-PreviewColors $shadowOverlay).Overlay -lt 10) { throw 'The wire overlay disappeared with shadows on.' }
 
+$ambientArgs = @('--render', $cube, '--mode', 'material', '--light-intensity', '0')
+$studioSky = Join-Path $runDirectory.FullName 'studio-sky.png'
+$studioFlat = Join-Path $runDirectory.FullName 'studio-ambient.png'
+$studioExposed = Join-Path $runDirectory.FullName 'studio-exposure.png'
+Invoke-Viewer 'studio-sky' 0 ($ambientArgs + @('--output', $studioSky)) -UseDefaultSky
+Invoke-Viewer 'studio-ambient' 0 ($ambientArgs + @('--output', $studioFlat))
+Invoke-Viewer 'studio-exposure' 0 ($ambientArgs + @('--output', $studioExposed, '--sky', 'on', '--exposure', '1'))
+$skyImage = [Drawing.Bitmap]::new($studioSky)
+$flatImage = [Drawing.Bitmap]::new($studioFlat)
+$exposedImage = [Drawing.Bitmap]::new($studioExposed)
+try {
+    $skyColor = $skyImage.GetPixel(0, 0)
+    $ambientColor = $flatImage.GetPixel(640, 360)
+    if ($skyColor.ToArgb() -eq $skyImage.GetPixel(1279, 719).ToArgb() -or
+        $flatImage.GetPixel(0, 0).ToArgb() -ne $flatImage.GetPixel(1279, 719).ToArgb() -or
+        $ambientColor.R -le 35 -or $ambientColor.ToArgb() -ne $skyImage.GetPixel(640, 360).ToArgb()) {
+        throw 'The procedural sky or environment-only lighting did not render as expected.'
+    }
+    if ($exposedImage.GetPixel(0, 0).R -le $skyColor.R -or
+        $exposedImage.GetPixel(640, 360).R -le $ambientColor.R) {
+        throw 'Exposure did not affect both the HDR sky and geometry.'
+    }
+}
+finally { $exposedImage.Dispose(); $flatImage.Dispose(); $skyImage.Dispose() }
+
+$metalTemplate = $pbrTemplate.Replace('pbr-metallic.png', 'absent-metallic.png').Replace('pbr-roughness.png', 'absent-roughness.png')
+$metalTemplate = $metalTemplate.Replace('"3dsMax|main|metalness", "Number", "", "A",0.65',
+    '"3dsMax|main|metalness", "Number", "", "A",1')
+$polishedMetal = Write-TestFbx 'studio-polished-metal' ($metalTemplate.Replace(
+    '"3dsMax|main|roughness", "Number", "", "A",0.75', '"3dsMax|main|roughness", "Number", "", "A",0.05'))
+$roughMetal = Write-TestFbx 'studio-rough-metal' $metalTemplate
+$polishedReflection = Render-PbrCase 'studio-polished-metal' $polishedMetal @('--light-intensity', '0')
+$roughReflection = Render-PbrCase 'studio-rough-metal' $roughMetal @('--light-intensity', '0')
+if ((Get-PbrImageDifference $polishedReflection $roughReflection).Max -lt 4) {
+    throw 'Metal roughness did not change the studio sky reflection with the directional light disabled.'
+}
+
+$hdrArgs = @('--render', $cube, '--shader', 'preview-lit', '--light-direction', '0,0,1', '--exposure', '-3')
+$hdrLow = Join-Path $runDirectory.FullName 'hdr-light-12.png'
+$hdrHigh = Join-Path $runDirectory.FullName 'hdr-light-24.png'
+Invoke-Viewer 'hdr-light-12' 0 ($hdrArgs + @('--output', $hdrLow, '--light-intensity', '12'))
+Invoke-Viewer 'hdr-light-24' 0 ($hdrArgs + @('--output', $hdrHigh, '--light-intensity', '24'))
+if ((Get-PbrImageDifference $hdrHigh $hdrLow).Max -lt 10) {
+    throw 'HDR light intensities collapsed to the same display value before exposure.'
+}
+if ($ShaderPack) {
+    $studioSource = Join-Path $runDirectory.FullName 'studio-sky-source.png'
+    Invoke-Viewer 'studio-sky-source' 0 ($ambientArgs + @('--output', $studioSource, '--sky', 'on', '--shader-root', $shaderRoot))
+    if ((Get-Sha256 $studioSource) -ne (Get-Sha256 $studioSky)) { throw 'HDR sky differs between source and pack.' }
+}
+
 $missingPack = Join-Path $runDirectory.FullName 'missing.shaderpack'
 $failedRender = Join-Path $runDirectory.FullName 'failed-shader-render.png'
 Invoke-Viewer 'missing-shader-pack' 4 @('--render', $cube, '--output', $failedRender, '--shader-pack', $missingPack)
@@ -813,6 +870,8 @@ if ($SwitchTest) {
     }
     Invoke-Viewer 'switch-model' 0 $switchArgs $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
+    Invoke-Viewer 'environment-sh' 0 @('--environment') $switchExe
+    Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'environment-sh.stdout.txt')
     Invoke-Viewer 'shadow-resources' 0 @('--shadows', $unicodeCube, $shaderRoot) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'shadow-resources.stdout.txt')
     Invoke-Viewer 'texture-drop' 0 @('--texture-drop', $instanceFbx, $unicodeCube, $tgaPath, $truncatedTga) $switchExe
@@ -859,5 +918,6 @@ Write-Output "FBX smoke passed. PNG samples: solid=$solid wireframe=$wire transf
 Write-Output 'Shader smoke passed. Lit responds to the light and Unlit stays unchanged.'
 Write-Output 'PBR smoke passed. Each data map, tangent fallback, and independent UV routing were checked.'
 Write-Output 'Shadow smoke passed. Lit and PBR retained ambient lighting with filtered shadows, and the unlit image was unchanged.'
+Write-Output 'HDR smoke passed. Studio sky, environment-only lighting and reflections, HDR light intensity and exposure were checked.'
 Write-Output 'TGA smoke passed. Uncompressed base-color, RLE normal and RLE grayscale roughness maps matched PNG output.'
 Write-Output "Artifacts: $($runDirectory.FullName)"

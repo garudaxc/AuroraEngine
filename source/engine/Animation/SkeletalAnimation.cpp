@@ -214,6 +214,16 @@ void AnimationPlayer::SetMode(PlaybackMode mode)
     finished_ = clip_ && mode == PlaybackMode::Once && time_ >= clip_->Duration();
 }
 
+bool AnimationPlayer::Seek(double seconds)
+{
+    if (!clip_ || !std::isfinite(seconds))
+        return false;
+    time_ = std::clamp(seconds, 0.0, clip_->Duration());
+    SetMode(mode_);
+    Evaluate();
+    return true;
+}
+
 bool AnimationPlayer::Update(double seconds)
 {
     if (!clip_ || !std::isfinite(seconds) || seconds < 0.0)
