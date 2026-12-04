@@ -127,7 +127,8 @@ source_group_by_dir(SHADER_FILES)
 # set_target_properties(engine PROPERTIES PDB_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 # set_target_properties(engine PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 
-add_library(engine STATIC ${srcs} ${H_FILES} ${SHADER_FILES} ${PLATFORM_H_FILES})
+add_library(engine STATIC ${srcs} ${H_FILES} ${SHADER_FILES} ${PLATFORM_H_FILES}
+	ThirdParty/ImGuizmo/ImGuizmo.cpp)
 target_compile_features(engine PUBLIC cxx_std_17)
 if(WIN32)
 	target_link_libraries(engine PRIVATE advapi32)
@@ -157,10 +158,8 @@ if(WIN32 AND USE_DX11)
 	add_executable(FBXViewer
 		tools/FBXViewer/FBXViewer.cpp
 		${fbxViewerModelSources}
-		tools/FBXViewer/FbxPreview.cpp
-		ThirdParty/ImGuizmo/ImGuizmo.cpp)
+		tools/FBXViewer/FbxPreview.cpp)
 	target_compile_features(FBXViewer PRIVATE cxx_std_17)
-	target_include_directories(FBXViewer PRIVATE ThirdParty/ImGuizmo)
 	set(fbxShaderRoot "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11")
 	target_compile_definitions(FBXViewer PRIVATE "GA_FBX_SHADER_ROOT=L\"${fbxShaderRoot}\"")
 	target_link_libraries(FBXViewer PRIVATE engine ufbx winmm ole32 shell32 windowscodecs)

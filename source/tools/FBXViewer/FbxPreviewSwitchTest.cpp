@@ -557,6 +557,24 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         return false;
     }
     const auto& model = *session.Model();
+    const auto socket = std::find_if(model.skeleton.begin(), model.skeleton.end(), [&](const auto& bone) {
+        return model.scene.nodes[bone.node].name == "Socket";
+    });
+    if (model.skeleton.size() != 3 || socket == model.skeleton.end() || !socket->parent ||
+        model.scene.nodes[*socket->parent].name != "Tip" || model.scene.nodes[socket->node].animationJoint >= 0)
+    {
+        std::cerr << "error: skeleton did not include the unweighted socket under the correct bone\n";
+        return false;
+    }
+    const auto& socketTransform = model.displayedBoneTransforms[socket->node];
+    const auto& tipTransform = model.displayedBoneTransforms[*socket->parent];
+    const float socketStart = socketTransform._41;
+    const float socketOffset = socketStart - tipTransform._41;
+    if (std::abs(socketOffset - 0.2 / model.radius) > 1e-5)
+    {
+        std::cerr << "error: skeleton did not preserve the socket bind pose\n";
+        return false;
+    }
     const auto& range = model.scene.ranges.front();
     const auto lastCorner = range.firstIndex + range.indexCount - 1;
     const auto start = model.DisplayCorner(lastCorner).position;
@@ -684,6 +702,11 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     session.TogglePlayback();
     session.UpdateAnimation(0.5);
     const auto halfway = model.DisplayCorner(lastCorner).position;
+    if (socketTransform._41 != socketStart)
+    {
+        std::cerr << "error: skeleton advanced before the mesh was skinned\n";
+        return false;
+    }
     if (model.Geometry() != geometry || !model.NeedsSkinning() ||
         std::abs(halfway[0] - start[0] - 0.5 / model.radius) > 1e-5 ||
         model.displayBounds.vMax.x <= firstMaxX ||
@@ -693,6 +716,12 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         skinningDispatches != 2)
     {
         std::cerr << "error: animation did not update the GPU skinned geometry, bounds and shadow as expected\n";
+        return false;
+    }
+    if (std::abs(socketTransform._41 - socketStart - 0.5 / model.radius) > 1e-5 ||
+        std::abs(socketTransform._41 - tipTransform._41 - socketOffset) > 1e-5)
+    {
+        std::cerr << "error: skeleton did not commit the socket pose with the skinned parent\n";
         return false;
     }
     FbxViewer::PreviewShaders lighting;
@@ -715,7 +744,8 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     session.UpdateAnimation(0.5);
     if (session.AnimationPlaying() || session.AnimationTime() != 0.25 ||
         std::abs(model.DisplayCorner(lastCorner).position[0] - start[0] - 0.25 / model.radius) > 1e-5 ||
-        !runSkinning() || !verifyGpuVertices())
+        !runSkinning() || !verifyGpuVertices() ||
+        std::abs(socketTransform._41 - socketStart - 0.25 / model.radius) > 1e-5)
         return false;
     session.SelectAnimation(1);
     if (!wait([&] { return session.LoadingAnimation(); }) || !session.AnimationReady())
@@ -764,10 +794,12 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         return false;
     session.SelectAnimation(1);
     session.UpdateAnimation(0);
+    session.selectedNode = model.scene.nodes[socket->node].id;
     if (!session.OpenModel(staticModel, error))
         return false;
     session.UpdateAnimation(0);
-    if (!session.Animations().clips.empty() || session.AnimationReady() || session.SelectedAnimation())
+    if (!session.Animations().clips.empty() || session.AnimationReady() || session.SelectedAnimation() ||
+        session.selectedNode || !session.Model()->skeleton.empty())
         return false;
     return session.OpenModel(rig, error) && wait([&] { return session.ScanningAnimations(); }) &&
         session.Animations().clips.size() == 2 && !session.AnimationReady() && !session.SelectedAnimation();

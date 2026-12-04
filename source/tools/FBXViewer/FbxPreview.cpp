@@ -11,12 +11,12 @@
 #include "DX11/HdrSceneDX11.h"
 #include "DX11/SkinningPassDX11.h"
 #include "DX11/StudioEnvironmentDX11.h"
+#include "Render/GizmoDraw.h"
 #include "Render/Gui.h"
 #include "PlatformWin.h"
 #include "Scene/Camera.h"
 #include "Scene/Input.h"
 #include "DX11/ShaderProgramDX11.h"
-#include "ImGuizmo.h"
 #include "imgui/imgui_internal.h"
 
 #include <shellapi.h>
@@ -330,100 +330,23 @@ void DrawDirectionAvailability(const char* label, const CornerDirections& direct
         ImGui::TextWrapped("%s: missing on %zu of %zu corners", label, cornerCount - directions.validCount, cornerCount);
 }
 
-void DrawLightDirection(ImDrawList& draw, ImVec2 topLeft, float width, float height, float dpiScale,
-    const Matrix4f& view, const Vector3f& direction)
-{
-    const ImVec2 bottomRight(topLeft.x + width, topLeft.y + height);
-    draw.AddRectFilled(topLeft, bottomRight, IM_COL32(14, 19, 25, 224), 5.0f * dpiScale);
-    const bool showLabel = ImGui::CalcTextSize("Light").x + 24.0f * dpiScale < width * 0.74f;
-    if (showLabel)
-        draw.AddText(ImVec2(topLeft.x + 8.0f * dpiScale, topLeft.y + (height - ImGui::GetFontSize()) * 0.5f),
-            IM_COL32(240, 218, 172, 255), "Light");
-
-    constexpr auto color = IM_COL32(255, 200, 108, 255);
-    const ImVec2 center(topLeft.x + width * (showLabel ? 0.74f : 0.5f), topLeft.y + height * 0.5f);
-    const float lineWidth = 1.7f * dpiScale;
-    const double length = std::hypot(double(direction.x), double(direction.y), double(direction.z));
-    if (length == 0 || !std::isfinite(length))
-    {
-        draw.AddCircle(center, 6.0f * dpiScale, color, 0, lineWidth);
-        return;
-    }
-
-    // Lighting stores the vector toward the light. The arrow shows the light rays.
-    Vector3f cameraRay;
-    Vector3Rotate(cameraRay, Vector3f(float(-direction.x / length), float(-direction.y / length),
-        float(-direction.z / length)), view);
-    const float screenLength = std::hypot(cameraRay.x, cameraRay.y);
-    if (screenLength < 0.12f)
-    {
-        draw.AddCircle(center, 6.0f * dpiScale, color, 0, lineWidth);
-        if (cameraRay.z > 0)
-            draw.AddCircleFilled(center, 2.0f * dpiScale, color);
-        else
-        {
-            const float d = 2.5f * dpiScale;
-            draw.AddLine({center.x - d, center.y - d}, {center.x + d, center.y + d}, color, lineWidth);
-            draw.AddLine({center.x + d, center.y - d}, {center.x - d, center.y + d}, color, lineWidth);
-        }
-        return;
-    }
-
-    const float x = cameraRay.x / screenLength;
-    const float y = -cameraRay.y / screenLength;
-    const float radius = 12.0f * dpiScale;
-    const ImVec2 tip(center.x + x * radius, center.y + y * radius);
-    const ImVec2 tail(center.x - x * radius, center.y - y * radius);
-    const float headLength = 6.0f * dpiScale;
-    const float headWidth = 4.0f * dpiScale;
-    const ImVec2 base(tip.x - x * headLength, tip.y - y * headLength);
-    draw.AddLine(tail, base, color, lineWidth);
-    draw.AddTriangleFilled(tip, {base.x - y * headWidth, base.y + x * headWidth},
-        {base.x + y * headWidth, base.y - x * headWidth}, color);
-}
-
-void DrawReferenceAxes(int sidebar, uint width, uint height, Matrix4f view, float dpiScale,
+void DrawReferenceGizmos(ImDrawList& draw, const GizmoViewport& viewport, const Matrix4f& view,
     const Vector3f& lightDirection)
 {
+    const float dpiScale = viewport.dpiScale;
     const float margin = 12.0f * dpiScale;
-    const float size = (std::min)({92.0f * dpiScale, width - static_cast<float>(sidebar) - 2 * margin,
-                                  height - 2 * margin});
+    const float size = (std::min)({92.0f * dpiScale, viewport.width - 2 * margin,
+        viewport.height - 2 * margin});
     if (size < 36.0f * dpiScale)
         return;
 
-    const ImVec2 topLeft(width - size - margin, margin);
-    const ImVec2 center(topLeft.x + size * 0.5f, topLeft.y + size * 0.5f);
-    view._41 = view._42 = 0.0f;
-    view._43 = -3.0f;
-    const auto projection = Matrix4f::PerspectiveFovRH(0.95f, 1.0f, 0.1f, 8.0f);
-    const auto cube = Matrix4f::Scale(Vector3f(0.28f, 0.28f, 0.28f));
-    constexpr ImU32 colors[] = {IM_COL32(255, 102, 102, 255), IM_COL32(116, 222, 129, 255),
-                               IM_COL32(108, 164, 255, 255)};
-    constexpr const char* labels[] = {"X", "Y", "Z"};
-    const Vector3f axes[] = {{0.86f, 0.0f, 0.0f}, {0.0f, 0.86f, 0.0f}, {0.0f, 0.0f, 0.86f}};
-    ImVec2 ends[3];
-    auto* draw = ImGui::GetForegroundDrawList();
-    draw->AddRectFilled(topLeft, ImVec2(topLeft.x + size, topLeft.y + size), IM_COL32(14, 19, 25, 224), 5.0f * dpiScale);
-    for (std::size_t axis = 0; axis < 3; ++axis)
-    {
-        const auto tip = axes[axis] * view;
-        const float scale = size * 0.5f * projection._11 / -tip.z;
-        ends[axis] = ImVec2(center.x + tip.x * scale, center.y - tip.y * scale);
-        draw->AddLine(center, ends[axis], colors[axis], 2.0f * dpiScale);
-    }
-    ImGuizmo::SetDrawlist(draw);
-    ImGuizmo::SetRect(topLeft.x, topLeft.y, size, size);
-    ImGuizmo::DrawCubes(view.Ptr(), projection.Ptr(), cube.Ptr(), 1);
-    for (std::size_t axis = 0; axis < 3; ++axis)
-    {
-        draw->AddCircleFilled(ends[axis], 2.6f * dpiScale, colors[axis]);
-        draw->AddText(ImVec2(ends[axis].x + 4.0f * dpiScale, ends[axis].y - 8.0f * dpiScale), colors[axis], labels[axis]);
-    }
-
-    const float lightTop = topLeft.y + size + 6.0f * dpiScale;
+    const float x = viewport.x + viewport.width - size - margin;
+    const float top = viewport.y + margin;
+    DrawOrientationGizmo(draw, {x, top, size, size, dpiScale}, view);
+    const float lightTop = top + size + 6.0f * dpiScale;
     const float lightHeight = 36.0f * dpiScale;
-    if (lightTop + lightHeight <= height - margin)
-        DrawLightDirection(*draw, {topLeft.x, lightTop}, size, lightHeight, dpiScale, view, lightDirection);
+    if (lightTop + lightHeight <= viewport.y + viewport.height - margin)
+        DrawLightDirectionGizmo(draw, {x, lightTop, size, lightHeight, dpiScale}, view, lightDirection);
 }
 
 struct DirectionVertex
@@ -692,6 +615,29 @@ public:
         if (model && model->NeedsSkinning())
             ExecuteSkinning(*model);
 
+        const auto world = PreviewModelMatrix(session_.modelRotation);
+        const auto bounds = model ? TransformPreviewBounds(model->displayBounds, world) : AABB{};
+        const bool showSkeleton = interactive_ && showSkeleton_ && model && !model->skeleton.empty();
+        auto clipBounds = bounds;
+        if (showSkeleton)
+        {
+            auto skeletonBounds = model->displayBounds;
+            for (const auto& bone : model->skeleton)
+            {
+                const Vector3f point(model->displayedBoneTransforms[bone.node].m + 12);
+                if (std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z))
+                    skeletonBounds.Merge(point);
+            }
+            clipBounds = TransformPreviewBounds(skeletonBounds, world);
+            if (fitSkeleton_)
+            {
+                const auto min = skeletonBounds.vMin * 0.5f, max = skeletonBounds.vMax * 0.5f;
+                session_.orbit.target = (min + max) * world;
+                session_.orbit.zoom = (std::max)(1.0f, (max - min).Length());
+            }
+        }
+        fitSkeleton_ = false;
+
         GRenderDevice->SetViewport(sidebar, 0, width - sidebar, viewHeight);
         const float aspect = static_cast<float>(width - sidebar) / viewHeight;
         const auto& orbit = session_.orbit;
@@ -702,9 +648,7 @@ public:
         const auto up = useOrbitUp ? orbit.Axes().up : Vector3f::UNIT_Z;
         camera_.SetLookAt(eye, orbit.target, up);
         auto view = orbit.axis ? Matrix4f::LookAtRH(eye, orbit.target, up) : camera_.GetViewMatrix();
-        const auto world = PreviewModelMatrix(session_.modelRotation);
-        const auto bounds = model ? TransformPreviewBounds(model->displayBounds, world) : AABB{};
-        const auto clip = model ? PreviewClipPlanes(bounds, view, distance) : Vector2f{0.1f, 100.0f};
+        const auto clip = model ? PreviewClipPlanes(clipBounds, view, distance) : Vector2f{0.1f, 100.0f};
         const auto projection = Matrix4f::PerspectiveFovRH(fov, aspect, clip.x, clip.y);
         const PreviewDrawView frame{world, bounds, view * projection, eye};
         auto* surface = model ? &SurfaceProgram() : nullptr;
@@ -736,7 +680,12 @@ public:
         if (interactive_ && model)
         {
             DrawDirections(*model, frame);
-            DrawReferenceAxes(sidebar, width, viewHeight, view, DpiScale(),
+            const GizmoViewport viewport{static_cast<float>(sidebar), 0,
+                static_cast<float>(width - sidebar), static_cast<float>(viewHeight), DpiScale()};
+            auto& draw = *ImGui::GetForegroundDrawList();
+            if (showSkeleton)
+                DrawSkeleton(*model, frame, draw, viewport);
+            DrawReferenceGizmos(draw, viewport, view,
                 Vector3f(settings_.lightDirection.data()));
         }
     }
@@ -827,6 +776,7 @@ public:
             {
                 EndDrag();
                 session_.AlignView(axis);
+                fitSkeleton_ = showSkeleton_;
                 return;
             }
         }
@@ -834,6 +784,7 @@ public:
         {
             EndDrag();
             session_.orbit.Fit();
+            fitSkeleton_ = showSkeleton_;
         }
     }
 
@@ -930,6 +881,7 @@ private:
         uvView_ = false;
         uvChoices_.clear();
         fitUv_ = true;
+        fitSkeleton_ = showSkeleton_;
         checkerError_.clear();
         textureError_.clear();
         skinningError_.clear();
@@ -1112,6 +1064,33 @@ private:
         if (session_.selectedNode)
             return model.nodeIndices.at(*session_.selectedNode);
         return {};
+    }
+
+    void DrawSkeleton(const PreviewModel& model, const PreviewDrawView& frame, ImDrawList& draw,
+        const GizmoViewport& viewport) const
+    {
+        GizmoDraw gizmos(draw, viewport, frame.viewProjection);
+        const auto selected = SelectedNodeIndex(model);
+        constexpr auto boneColor = IM_COL32(203, 221, 239, 220);
+        constexpr auto selectedColor = IM_COL32(255, 188, 76, 255);
+        const auto position = [&](std::size_t node) {
+            return Vector3f(model.displayedBoneTransforms[node].m + 12) * frame.world;
+        };
+        for (const auto& bone : model.skeleton)
+            if (bone.parent && bone.parent != selected)
+                gizmos.Bone(position(*bone.parent), position(bone.node), boneColor);
+        if (selected && model.scene.nodes[*selected].isBone)
+            for (const auto& bone : model.skeleton)
+                if (bone.parent == selected)
+                    gizmos.Bone(position(*selected), position(bone.node), selectedColor, 2.2f);
+        for (const auto& bone : model.skeleton)
+            if (bone.node != selected)
+                gizmos.Joint(position(bone.node), boneColor);
+        if (selected && model.scene.nodes[*selected].isBone)
+        {
+            gizmos.Joint(position(*selected), selectedColor, 4.0f);
+            gizmos.LocalAxes(Matrix4f(model.displayedBoneTransforms[*selected]) * frame.world);
+        }
     }
 
     std::size_t ChosenUv(const SceneNode& node) const
@@ -1328,6 +1307,8 @@ private:
                 SetWireframe(static_cast<WireframeMode>(wireframe));
             if (!uvView_ && session_.Model())
             {
+                if (!session_.Model()->skeleton.empty() && ImGui::Checkbox("Skeleton", &showSkeleton_))
+                    fitSkeleton_ = showSkeleton_;
                 ImGui::Checkbox("Vertex normals", &showNormals_);
                 ImGui::Checkbox("Tangent space", &showTangentSpace_);
                 if (showTangentSpace_)
@@ -1825,6 +1806,8 @@ private:
     PreviewStyle style_;
     WireframeMode previousWireframe_ = WireframeMode::Off;
     bool normalMapsEnabled_ = true;
+    bool showSkeleton_ = false;
+    bool fitSkeleton_ = false;
     bool showNormals_ = false;
     bool showTangentSpace_ = false;
     bool uvView_ = false;

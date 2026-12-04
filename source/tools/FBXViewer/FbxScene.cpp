@@ -33,6 +33,14 @@ std::string String(ufbx_string value)
     return {value.data, value.length};
 }
 
+Aurora::Matrix4<double> NodeMatrix(const ufbx_matrix& transform)
+{
+    return {transform.m00, transform.m10, transform.m20, 0.0,
+        transform.m01, transform.m11, transform.m21, 0.0,
+        transform.m02, transform.m12, transform.m22, 0.0,
+        transform.m03, transform.m13, transform.m23, 1.0};
+}
+
 bool HasTgaPixels(const std::vector<unsigned char>& bytes, std::size_t pixelCount)
 {
     const auto stride = bytes[16] / 8;
@@ -423,6 +431,12 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
     const auto rig = ReadFbxModelRig(*source, skinError);
     if (!skinError.empty())
         scene.warnings.push_back(skinError);
+    std::vector<bool> skinBones(source->nodes.count);
+    for (const auto* mesh : source->meshes)
+        for (const auto* skin : mesh->skin_deformers)
+            for (const auto* cluster : skin->clusters)
+                if (cluster->bone_node)
+                    skinBones[cluster->bone_node->typed_id] = true;
     bool skinBindingFailed = false;
     const double inf = std::numeric_limits<double>::infinity();
     scene.boundsMin.fill(inf);
@@ -444,6 +458,10 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
         if (node->parent && !node->parent->is_root)
             record.parent = node->parent->typed_id;
         record.name.assign(node->name.data, node->name.length);
+        record.isBone = node->bone || skinBones[record.id];
+        record.animationJoint = rig.animation ? rig.jointByNode[record.id] : -1;
+        record.nodeToWorld = NodeMatrix(node->node_to_world);
+        record.nodeToParent = NodeMatrix(node->node_to_parent);
         if (mesh)
         {
             record.meshId = mesh->typed_id;

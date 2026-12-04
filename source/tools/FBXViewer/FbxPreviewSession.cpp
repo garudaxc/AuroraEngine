@@ -4,6 +4,7 @@
 
 #include "ufbx.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -343,6 +344,66 @@ std::unique_ptr<Aurora::Texture> UploadTexture(const TextureImage& image, bool s
     return Aurora::GRenderDevice->CreateTexture2D(desc, {image.rgba.data(), image.rgba.size(), desc.nWidth * 4});
 }
 
+void UpdateSkeletonPose(PreviewModel& model, const std::vector<Aurora::Matrix4f>& joints)
+{
+    if (model.skeleton.empty())
+        return;
+    using NodeTransform = Aurora::Matrix4<double>;
+    const auto visit = [&](const auto& self, std::size_t index, const NodeTransform* animatedParent) -> void
+    {
+        const auto& node = model.scene.nodes[index];
+        NodeTransform animated;
+        const auto* current = &node.nodeToWorld;
+        if (!joints.empty() && node.animationJoint >= 0)
+        {
+            const auto& joint = joints[node.animationJoint];
+            std::copy_n(joint.m, 16, animated.m);
+            current = &animated;
+        }
+        else if (animatedParent)
+        {
+            animated = node.nodeToParent;
+            animated *= *animatedParent;
+            current = &animated;
+        }
+        if (node.isBone)
+        {
+            auto& display = model.displayedBoneTransforms[index];
+            for (std::size_t i = 0; i < 16; ++i)
+                display.m[i] = static_cast<float>(current->m[i]);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                display.m[12 + axis] = static_cast<float>((current->m[12 + axis] -
+                    model.scene.vertexOrigin[axis] - model.center[axis]) / model.radius);
+        }
+        for (const auto child : model.children[index])
+            self(self, child, current == &animated ? current : nullptr);
+    };
+    for (const auto root : model.roots)
+        visit(visit, root, nullptr);
+}
+
+void PrepareSkeleton(PreviewModel& model)
+{
+    const auto& nodes = model.scene.nodes;
+    const auto visit = [&](const auto& self, std::size_t node, std::optional<std::size_t> parentBone) -> void
+    {
+        if (nodes[node].isBone)
+        {
+            model.skeleton.push_back({node, parentBone});
+            parentBone = node;
+        }
+        for (const auto child : model.children[node])
+            self(self, child, parentBone);
+    };
+    for (const auto root : model.roots)
+        visit(visit, root, std::nullopt);
+    if (!model.skeleton.empty())
+    {
+        model.displayedBoneTransforms.resize(nodes.size());
+        UpdateSkeletonPose(model, {});
+    }
+}
+
 } // namespace
 
 std::array<float, 3> PreviewModel::DisplayPosition(const Vertex& vertex) const
@@ -525,6 +586,7 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
         else
             next->roots.push_back(i);
     }
+    PrepareSkeleton(*next);
 
     importedMaterialCount_ = next->scene.materials.size();
     importedTextureCount_ = next->textures.size();
@@ -639,6 +701,7 @@ bool PreviewSession::SetMaterialTexture(std::size_t nodeIndex, std::size_t slot,
             model.boneBounds = std::move(uploadedGeometry.boneBounds);
             model.staticDisplayBounds = uploadedGeometry.staticDisplayBounds;
             model.skinnedRevision = 0;
+            UpdateSkeletonPose(model, {});
         }
         error.clear();
         return true;
@@ -689,6 +752,7 @@ bool PreviewSession::SetCheckerUv(std::optional<std::size_t> node, std::size_t s
     model_->boneBounds = std::move(uploadedGeometry.boneBounds);
     model_->staticDisplayBounds = uploadedGeometry.staticDisplayBounds;
     model_->skinnedRevision = 0;
+    UpdateSkeletonPose(*model_, {});
     error.clear();
     return true;
 }
@@ -725,7 +789,10 @@ void PreviewSession::ResetAnimation()
 void PreviewSession::MarkSkinned()
 {
     if (model_)
+    {
+        UpdateSkeletonPose(*model_, model_->pose.joints);
         model_->skinnedRevision = model_->poseRevision;
+    }
 }
 
 Aurora::Animation::PlaybackMode PreviewSession::PlaybackMode() const
@@ -785,8 +852,7 @@ bool PreviewSession::ApplyPose(const Aurora::Animation::AnimationPlayer& player)
         animationError_ = "Skin bone matrix count does not match the uploaded geometry.";
         return false;
     }
-    model.pose.worldBones = std::move(worldBones);
-    model.pose.gpuBones = std::move(gpuBones);
+    model.pose = {std::move(worldBones), std::move(gpuBones), player.JointMatrices()};
     model.displayBounds = model.staticDisplayBounds;
     const float invRadius = static_cast<float>(1.0 / model.radius);
     for (const auto& entry : model.boneBounds)

@@ -95,6 +95,10 @@ struct SceneNode
     std::size_t validColorCount = 0;
     std::vector<std::optional<std::size_t>> materialSlots;
     std::optional<FbxSkinMesh> skin;
+    bool isBone = false;
+    int animationJoint = -1;
+    Aurora::Matrix4<double> nodeToWorld{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    Aurora::Matrix4<double> nodeToParent = nodeToWorld;
 };
 
 struct TextureUv

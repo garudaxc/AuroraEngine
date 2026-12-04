@@ -36,6 +36,13 @@ struct PreviewPose
 {
     std::vector<Aurora::Matrix4f> worldBones;
     std::vector<Aurora::Matrix4f> gpuBones;
+    std::vector<Aurora::Matrix4f> joints;
+};
+
+struct PreviewBone
+{
+    std::size_t node;
+    std::optional<std::size_t> parent; // Nearest bone ancestor, as a scene node index.
 };
 
 struct PreviewModel
@@ -51,6 +58,8 @@ struct PreviewModel
     std::unordered_map<std::uint32_t, std::size_t> nodeIndices;
     std::vector<std::vector<std::size_t>> children;
     std::vector<std::size_t> roots;
+    std::vector<PreviewBone> skeleton;
+    std::vector<Aurora::Matrix4f> displayedBoneTransforms; // Indexed by scene node, populated for bones.
     std::array<double, 3> center{};
     double radius = 0.0;
     Aurora::AABB displayBounds;
