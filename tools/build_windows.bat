@@ -12,7 +12,7 @@ if /i "%GA_CONFIG%"=="Debug" (
     set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries"
     set "GA_OUTPUT_FILES=SampleDX11.exe OpenGLTest.exe ShaderSystemTest.exe"
 ) else if /i "%GA_CONFIG%"=="Release" (
-    set "GA_RUNTIME_OPTION=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
+    set "GA_RUNTIME_OPTION=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
     if /i "%~2"=="verify" (
         set "GA_TARGETS=FBXViewerSwitchTest"
     ) else if /i "%~2"=="publish" (

@@ -11,6 +11,8 @@
 
 Windows 的构建中间文件位于 `intermediate/windows/Debug` 和 `intermediate/windows/Release`。clangd 使用 Debug 构建生成的 `compile_commands.json`。
 
+Windows MSVC Release 使用 `/O1 /GL` 和 `/LTCG` 优化二进制体积，并通过 `/MD` 动态链接 C/C++ 运行库。运行发布产物的机器需安装相应架构的 Microsoft Visual C++ Redistributable。
+
 `SampleDX11` 默认显示深色背景上的青色三角形。几何和 HLSL 都随源码提供。
 拖动窗口边缘，随后最小化并恢复，确认三角形仍可见。关闭窗口后，构建和运行期间的 DX11 错误可分别在构建输出和启动目录下的 `GaEngine.log` 中查看。
 安装 Windows 的 Graphics Tools 可在 Debug 构建中启用 DX11 调试层，存活对象报告会输出到调试器。

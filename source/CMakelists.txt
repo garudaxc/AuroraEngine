@@ -106,6 +106,15 @@ if(MSVC)
 	add_compile_options(/source-charset:utf-8)
 endif()
 
+if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+	# Replace MSVC's default speed optimization in Release builds.
+	foreach(language C CXX)
+		string(REGEX REPLACE "(^|[ \t])[-/]O2([ \t]|$)" "\\1/O1\\2"
+			CMAKE_${language}_FLAGS_RELEASE "${CMAKE_${language}_FLAGS_RELEASE}")
+	endforeach()
+	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
 #########
 
 source_group_by_dir(srcs)
