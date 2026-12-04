@@ -82,8 +82,6 @@ private:
     std::unique_ptr<DeviceProgram> program_;
 };
 
-CGPUGeometryBuffer* CreateShaderGeometryDX11(const CGeometry* geometry, CVertexFactory* factory,
-    bool dynamicVertices = false);
-bool UpdateShaderVerticesDX11(CGPUGeometryBuffer& geometry, const void* vertices, std::size_t byteCount);
+CGPUGeometryBuffer* CreateShaderGeometryDX11(const CGeometry* geometry, CVertexFactory* factory);
 
 } // namespace Aurora

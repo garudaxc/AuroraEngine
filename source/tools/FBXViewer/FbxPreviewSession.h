@@ -5,6 +5,7 @@
 
 #include "Core/stdheader.h"
 #include "Render/Renderer.h"
+#include "Render/SkinningRender.h"
 
 #include <future>
 #include <memory>
@@ -25,24 +26,24 @@ struct PreviewVertex
     std::array<float, 4> tangent;
 };
 
-struct PreviewSkinnedPoint
+struct PreviewBoneBounds
 {
-    Aurora::Matrix4f position;
-    Aurora::Matrix3f normal;
-    Aurora::Matrix3f direction;
+    std::size_t boneIndex = 0;
+    Aurora::AABB local;
 };
 
 struct PreviewPose
 {
-    std::vector<std::vector<PreviewSkinnedPoint>> points;
-    std::vector<PreviewVertex> vertices;
+    std::vector<Aurora::Matrix4f> worldBones;
+    std::vector<Aurora::Matrix4f> gpuBones;
 };
 
 struct PreviewModel
 {
     std::filesystem::path path;
     Scene scene;
-    std::unique_ptr<Aurora::CGPUGeometryBuffer> geometry;
+    std::unique_ptr<Aurora::CGPUGeometryBuffer> staticGeometry;
+    std::unique_ptr<Aurora::SkinnedGeometry> skinnedGeometry;
     std::vector<std::unique_ptr<Aurora::Texture>> textures;
     std::vector<std::unique_ptr<Aurora::Texture>> dataTextures;
     std::optional<std::size_t> checkerNode;
@@ -53,10 +54,22 @@ struct PreviewModel
     std::array<double, 3> center{};
     double radius = 0.0;
     Aurora::AABB displayBounds;
-    std::vector<PreviewVertex> bindVertices;
+    Aurora::AABB staticDisplayBounds;
+    std::vector<std::size_t> nodeBoneOffsets;
+    std::vector<PreviewBoneBounds> boneBounds;
     PreviewPose pose;
     std::uint64_t poseRevision = 0;
+    std::uint64_t skinnedRevision = 0;
 
+    Aurora::CGPUGeometryBuffer* Geometry() const
+    {
+        return skinnedGeometry ? skinnedGeometry->GeometryBuffer() : staticGeometry.get();
+    }
+    bool NeedsSkinning() const
+    {
+        return skinnedGeometry && skinnedGeometry->SkinnedVertexCount() > 0 &&
+            !pose.gpuBones.empty() && skinnedRevision != poseRevision;
+    }
     std::array<float, 3> DisplayPosition(const Vertex& vertex) const;
     Vertex DisplayCorner(std::size_t corner) const;
     Direction DisplayDirection(std::size_t node, std::size_t corner, const Direction& direction) const;
@@ -93,6 +106,8 @@ public:
     double AnimationDuration() const { return AnimationReady() ? player_.Clip()->Duration() : 0.0; }
 
     const PreviewModel* Model() const { return model_.get(); }
+    Aurora::SkinnedGeometry* MutableSkinnedGeometry() { return model_ ? model_->skinnedGeometry.get() : nullptr; }
+    void MarkSkinned();
     Aurora::CVertexFactory& VertexFactory() { return vertexFactory_; }
 
     void AlignView(PreviewAxis axis);
@@ -119,7 +134,6 @@ private:
     std::optional<std::size_t> selectedAnimation_;
     std::string animationError_;
     Aurora::Animation::AnimationPlayer player_;
-    PreviewPose scratchPose_;
     std::vector<Aurora::Matrix4f> palette_;
     std::uint64_t modelVersion_ = 0;
     std::uint64_t selectionVersion_ = 0;

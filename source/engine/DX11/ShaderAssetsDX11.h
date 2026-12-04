@@ -16,9 +16,19 @@ namespace Aurora
 inline constexpr char ShadowCasterPassDX11[] = "ShadowCaster";
 inline constexpr char HdrForwardPassDX11[] = "ForwardHDR";
 inline constexpr char FullscreenPassDX11[] = "Fullscreen";
+inline constexpr char ComputePassDX11[] = "Compute";
 
 enum class ShaderScopeDX11 { View, Material, Draw };
-enum class ShaderResourceKindDX11 { Texture, Sampler, TextureCube };
+enum class ShaderResourceKindDX11
+{
+    Texture,
+    Sampler,
+    TextureCube,
+    StructuredBuffer,
+    ByteAddressBuffer,
+    RWByteAddressBuffer,
+    RWStructuredBuffer,
+};
 
 struct ShaderFieldDX11
 {
@@ -56,6 +66,7 @@ struct ShaderAssetDX11
     std::string pass;
     ShaderStageDX11 vertex;
     ShaderStageDX11 pixel;
+    ShaderStageDX11 compute;
     std::map<std::string, std::vector<float>> materialDefaults;
 };
 

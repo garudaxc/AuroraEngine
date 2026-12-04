@@ -4,6 +4,7 @@
 #include "Core/Types.h"
 #include "Scene/CGeometry.h"
 #include "Resource/Texture.h"
+#include "Render/GPUBuffer.h"
 #include "Render/RenderState.h"
 #include <memory>
 
@@ -203,6 +204,11 @@ namespace Aurora
         virtual bool SetSampler(Handle, const SamplerDesc*) { return false; }
 
         virtual CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory) { return nullptr; }
+        virtual std::unique_ptr<CGPUGeometryBuffer> CreateGeometryBuffer(const CGeometry*, CVertexFactory*,
+            const GeometryBufferDesc&) { return {}; }
+        virtual std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void* initialData = nullptr) { return {}; }
+        virtual bool UpdateBuffer(GPUBuffer&, const void*, size_t) { return false; }
+        virtual bool ReadBuffer(const GPUBuffer&, void*, size_t) { return false; }
 
         virtual GPUShaderParameterBuffer*   CreateShaderParameterBuffer(CShaderParameterBuffer* InBuffer) { return nullptr; }
 

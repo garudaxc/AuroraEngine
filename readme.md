@@ -111,7 +111,7 @@ Viewer 从每个 FBX 材质槽读取基础色、RGB 法线贴图、金属度和�
 
 交互窗口的 Lit 和 PBR 默认开启方向光阴影，可在 `Directional light` 下关闭 `Shadows`。命令行截图默认关闭，使用 `--mode material --shadows on` 可开启。两个入口都接受 `--shadows on|off`。单张 1024×1024 阴影图覆盖当前模型，随模型旋转和动画姿态更新。旧 Shader 包仍可用于材质预览，阴影需要包含 `directional-shadow-caster` 和接收 Shader 的包。
 
-引擎调用方将场景世界包围盒、方向光朝向和不透明几何交给 `DirectionalShadowPassDX11`，再把返回的本帧结果交给 `DirectionalShadowReceiverDX11`。按深度、前向材质、叠加层的顺序显式执行。结果中的纹理由 Pass 持有，应在下一次执行或重置前消费。渲染功能可声明自己的 `ViewParams_*` 常量缓冲，继续使用现有的视图参数反射和上传接口。
+引擎调用方将场景世界包围盒、方向光朝向和不透明几何交给 `DirectionalShadowPassDX11`，再把返回的本帧结果交给 `DirectionalShadowReceiverDX11`。骨骼动画模型通过 `SkinnedGeometry` 与 `SkinningPassDX11`（`Compute` Pass，`skinning-linear` / `skinning.cs.hlsl`）在 GPU Compute Shader 中完成顶点位置、法线和切线蒙皮，并原地写入可绑定为顶点缓冲的 GPU 缓冲；渲染管线按蒙皮、阴影深度、前向材质、叠加层的顺序显式执行，后续阴影、前向和线框叠加 Pass 直接复用同一份蒙皮结果。`fbxviewer.shaderpack` 已升级至 v2 格式以包含 Compute Shader，发布时需使用 `.\build_fbxviewer.bat --publish-shaders` 重新打包。结果中的纹理由 Pass 持有，应在下一次执行或重置前消费。渲染功能可声明自己的 `ViewParams_*` 常量缓冲，继续使用现有的视图参数反射和上传接口。
 
 ### 程序化天空和 HDR
 

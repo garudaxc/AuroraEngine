@@ -29,7 +29,7 @@ using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 
 constexpr char IndexName[] = "index.json";
-constexpr int PackVersion = 1;
+constexpr int PackVersion = 2;
 constexpr uint32_t MaxEntrySize = 16 * 1024 * 1024;
 
 std::runtime_error Error(const std::string& message)
@@ -49,7 +49,7 @@ void ValidateIdentity(const std::string& id, const std::string& pass)
     if (!ValidId(id))
         throw Error("invalid Shader ID '" + id + "'");
     if (pass != "Forward" && pass != "Overlay" && pass != ShadowCasterPassDX11 &&
-        pass != HdrForwardPassDX11 && pass != FullscreenPassDX11)
+        pass != HdrForwardPassDX11 && pass != FullscreenPassDX11 && pass != ComputePassDX11)
         throw Error("unknown pass '" + pass + "'");
 }
 
@@ -62,8 +62,14 @@ fs::path InsideRoot(const fs::path& root, const fs::path& path)
     return resolved;
 }
 
-ShaderScopeDX11 BufferScope(std::string_view name)
+ShaderScopeDX11 BufferScope(std::string_view name, bool compute)
 {
+    if (compute)
+    {
+        if (name == "ComputeParams")
+            return ShaderScopeDX11::Draw;
+        throw Error("unknown compute constant buffer '" + std::string(name) + "'");
+    }
     if (name == "ViewParams" || name.find("ViewParams_") == 0)
         return ShaderScopeDX11::View;
     if (name == "MaterialParams")
@@ -143,7 +149,9 @@ struct SignatureField
     BYTE mask;
 };
 
-void Reflect(ShaderStageDX11& stage, bool vertex, std::vector<SignatureField>& signature)
+enum class StageKind { Vertex, Pixel, Compute };
+
+void Reflect(ShaderStageDX11& stage, StageKind kind, std::vector<SignatureField>& signature)
 {
     ComPtr<ID3D11ShaderReflection> reflection;
     if (FAILED(D3DReflect(stage.bytecode.data(), stage.bytecode.size(), IID_ID3D11ShaderReflection,
@@ -152,19 +160,24 @@ void Reflect(ShaderStageDX11& stage, bool vertex, std::vector<SignatureField>& s
     D3D11_SHADER_DESC desc{};
     if (FAILED(reflection->GetDesc(&desc)))
         throw Error("cannot read Shader reflection");
-    const UINT count = vertex ? desc.OutputParameters : desc.InputParameters;
-    for (UINT i = 0; i < count; ++i)
+    if (kind != StageKind::Compute)
     {
-        D3D11_SIGNATURE_PARAMETER_DESC parameter{};
-        const HRESULT status = vertex ? reflection->GetOutputParameterDesc(i, &parameter) :
-            reflection->GetInputParameterDesc(i, &parameter);
-        if (FAILED(status))
-            throw Error("cannot read Shader signature");
-        // Other pixel-shader system values, such as SV_IsFrontFace, come from rasterization.
-        if (vertex || parameter.SystemValueType == D3D_NAME_UNDEFINED || parameter.SystemValueType == D3D_NAME_POSITION)
-            signature.push_back({parameter.SemanticName, parameter.SemanticIndex, parameter.Register,
-                parameter.ComponentType, parameter.Mask});
+        const bool vertex = kind == StageKind::Vertex;
+        const UINT count = vertex ? desc.OutputParameters : desc.InputParameters;
+        for (UINT i = 0; i < count; ++i)
+        {
+            D3D11_SIGNATURE_PARAMETER_DESC parameter{};
+            const HRESULT status = vertex ? reflection->GetOutputParameterDesc(i, &parameter) :
+                reflection->GetInputParameterDesc(i, &parameter);
+            if (FAILED(status))
+                throw Error("cannot read Shader signature");
+            // Other pixel-shader system values, such as SV_IsFrontFace, come from rasterization.
+            if (vertex || parameter.SystemValueType == D3D_NAME_UNDEFINED || parameter.SystemValueType == D3D_NAME_POSITION)
+                signature.push_back({parameter.SemanticName, parameter.SemanticIndex, parameter.Register,
+                    parameter.ComponentType, parameter.Mask});
+        }
     }
+    const bool compute = kind == StageKind::Compute;
     for (UINT i = 0; i < desc.BoundResources; ++i)
     {
         D3D11_SHADER_INPUT_BIND_DESC binding{};
@@ -177,12 +190,20 @@ void Reflect(ShaderStageDX11& stage, bool vertex, std::vector<SignatureField>& s
             stage.resources.push_back({binding.Name, ShaderResourceKindDX11::TextureCube, binding.BindPoint});
         else if (binding.Type == D3D_SIT_SAMPLER)
             stage.resources.push_back({binding.Name, ShaderResourceKindDX11::Sampler, binding.BindPoint});
+        else if (compute && binding.Type == D3D_SIT_STRUCTURED)
+            stage.resources.push_back({binding.Name, ShaderResourceKindDX11::StructuredBuffer, binding.BindPoint});
+        else if (compute && binding.Type == D3D_SIT_BYTEADDRESS)
+            stage.resources.push_back({binding.Name, ShaderResourceKindDX11::ByteAddressBuffer, binding.BindPoint});
+        else if (compute && binding.Type == D3D_SIT_UAV_RWBYTEADDRESS)
+            stage.resources.push_back({binding.Name, ShaderResourceKindDX11::RWByteAddressBuffer, binding.BindPoint});
+        else if (compute && binding.Type == D3D_SIT_UAV_RWSTRUCTURED)
+            stage.resources.push_back({binding.Name, ShaderResourceKindDX11::RWStructuredBuffer, binding.BindPoint});
         else if (binding.Type == D3D_SIT_CBUFFER)
         {
             auto* buffer = reflection->GetConstantBufferByName(binding.Name);
             D3D11_SHADER_BUFFER_DESC bufferDesc{};
             buffer->GetDesc(&bufferDesc);
-            ShaderBufferDX11 layout{BufferScope(binding.Name), binding.BindPoint, bufferDesc.Size, {}};
+            ShaderBufferDX11 layout{BufferScope(binding.Name, compute), binding.BindPoint, bufferDesc.Size, {}};
             for (UINT j = 0; j < bufferDesc.Variables; ++j)
             {
                 auto* variable = buffer->GetVariableByIndex(j);
@@ -193,9 +214,11 @@ void Reflect(ShaderStageDX11& stage, bool vertex, std::vector<SignatureField>& s
                     continue;
                 variable->GetType()->GetDesc(&type);
                 const bool matrix = type.Class == D3D_SVC_MATRIX_ROWS || type.Class == D3D_SVC_MATRIX_COLUMNS;
+                const bool scalarOrVector = type.Class == D3D_SVC_SCALAR || type.Class == D3D_SVC_VECTOR;
+                if (compute && (type.Type == D3D_SVT_UINT || type.Type == D3D_SVT_INT) && !type.Elements && scalarOrVector)
+                    continue;
                 if (type.Type != D3D_SVT_FLOAT || type.Elements ||
-                    (matrix ? type.Rows != 4 || type.Columns != 4 :
-                        type.Class != D3D_SVC_SCALAR && type.Class != D3D_SVC_VECTOR))
+                    (matrix ? type.Rows != 4 || type.Columns != 4 : !scalarOrVector))
                     throw Error("unsupported parameter type: " + std::string(field.Name));
                 layout.fields.push_back({field.Name, field.StartOffset, ConstantType(type.Rows * type.Columns),
                     type.Class == D3D_SVC_MATRIX_ROWS});
@@ -218,8 +241,9 @@ struct Manifest
     std::string id;
     std::string pass;
     fs::path path;
-    StageSource vertex;
+    std::optional<StageSource> vertex;
     std::optional<StageSource> pixel;
+    std::optional<StageSource> compute;
     std::map<std::string, std::vector<float>> defaults;
 };
 
@@ -233,14 +257,26 @@ Manifest ReadManifest(const fs::path& path)
             return StageSource{path.parent_path() / fs::u8path(item.at("file").get<std::string>()),
                 item.value("entry", std::string("Main"))};
         };
-        Manifest result{source.at("id"), source.at("pass"), path, stage("vertex"), {}, {}};
+        Manifest result{source.at("id"), source.at("pass"), path, {}, {}, {}, {}};
         ValidateIdentity(result.id, result.pass);
-        if (result.pass != ShadowCasterPassDX11)
-            result.pixel = stage("pixel");
-        else if (source.contains("pixel"))
-            throw Error("ShadowCaster requires only a vertex stage");
-        if (source.contains("defaults"))
-            result.defaults = source.at("defaults").get<decltype(result.defaults)>();
+        if (result.pass == ComputePassDX11)
+        {
+            if (source.contains("vertex") || source.contains("pixel") || source.contains("defaults"))
+                throw Error("Compute pass requires only a compute stage");
+            result.compute = stage("compute");
+        }
+        else
+        {
+            if (source.contains("compute"))
+                throw Error("graphics pass cannot declare a compute stage");
+            result.vertex = stage("vertex");
+            if (result.pass != ShadowCasterPassDX11)
+                result.pixel = stage("pixel");
+            else if (source.contains("pixel"))
+                throw Error("ShadowCaster requires only a vertex stage");
+            if (source.contains("defaults"))
+                result.defaults = source.at("defaults").get<decltype(result.defaults)>();
+        }
         return result;
     }
     catch (const std::exception& e)
@@ -249,10 +285,11 @@ Manifest ReadManifest(const fs::path& path)
     }
 }
 
-ShaderStageDX11 Compile(const fs::path& root, const StageSource& source, bool vertex,
+ShaderStageDX11 Compile(const fs::path& root, const StageSource& source, StageKind kind,
     std::vector<SignatureField>& signature)
 {
-    const char* profile = vertex ? "vs_4_0" : "ps_4_0";
+    const char* profile = kind == StageKind::Vertex ? "vs_4_0" :
+        (kind == StageKind::Pixel ? "ps_4_0" : "cs_5_0");
     try
     {
         const auto path = InsideRoot(root, source.path);
@@ -271,7 +308,7 @@ ShaderStageDX11 Compile(const fs::path& root, const StageSource& source, bool ve
         ShaderStageDX11 stage;
         const auto* bytes = static_cast<const uint8_t*>(output->GetBufferPointer());
         stage.bytecode.assign(bytes, bytes + output->GetBufferSize());
-        Reflect(stage, vertex, signature);
+        Reflect(stage, kind, signature);
         return stage;
     }
     catch (const std::exception& e)
@@ -296,15 +333,28 @@ void ValidateStageLink(const std::vector<SignatureField>& outputs, const std::ve
 void ValidateLayout(const ShaderAssetDX11& asset)
 {
     ValidateIdentity(asset.id, asset.pass);
+    const bool computeOnly = asset.pass == ComputePassDX11;
     const bool vertexOnly = asset.pass == ShadowCasterPassDX11;
-    if (asset.vertex.bytecode.empty() || (asset.pixel.bytecode.empty() != vertexOnly))
+    if (computeOnly)
+    {
+        if (asset.compute.bytecode.empty() || !asset.vertex.bytecode.empty() || !asset.pixel.bytecode.empty() ||
+            !asset.materialDefaults.empty())
+            throw Error("invalid Shader stages for Compute pass");
+    }
+    else if (asset.vertex.bytecode.empty() || (asset.pixel.bytecode.empty() != vertexOnly) ||
+        !asset.compute.bytecode.empty())
+    {
         throw Error("invalid Shader stages for pass '" + asset.pass + "'");
+    }
     std::map<std::pair<ShaderScopeDX11, std::string>, ShaderValueType> fields;
     std::map<std::string, ShaderResourceKindDX11> resources;
-    for (const auto* stage : {&asset.vertex, &asset.pixel})
+    const std::array<const ShaderStageDX11*, 3> stages{&asset.vertex, &asset.pixel, &asset.compute};
+    for (const auto* stage : stages)
     {
+        const bool isComputeStage = stage == &asset.compute;
         std::array<bool, 14> buffers{};
-        std::array<bool, 128> textures{};
+        std::array<bool, 128> srvs{};
+        std::array<bool, 8> uavs{};
         std::array<bool, 16> samplers{};
         for (const auto& buffer : stage->buffers)
         {
@@ -328,10 +378,16 @@ void ValidateLayout(const ShaderAssetDX11& asset)
         {
             if (resource.name.empty())
                 throw Error("resource name is missing");
-            if ((resource.kind == ShaderResourceKindDX11::Texture || resource.kind == ShaderResourceKindDX11::TextureCube) &&
-                resource.slot < textures.size() &&
-                !textures[resource.slot])
-                textures[resource.slot] = true;
+            const bool isSrv = resource.kind == ShaderResourceKindDX11::Texture ||
+                resource.kind == ShaderResourceKindDX11::TextureCube ||
+                (isComputeStage && (resource.kind == ShaderResourceKindDX11::StructuredBuffer ||
+                    resource.kind == ShaderResourceKindDX11::ByteAddressBuffer));
+            const bool isUav = isComputeStage && (resource.kind == ShaderResourceKindDX11::RWByteAddressBuffer ||
+                resource.kind == ShaderResourceKindDX11::RWStructuredBuffer);
+            if (isSrv && resource.slot < srvs.size() && !srvs[resource.slot])
+                srvs[resource.slot] = true;
+            else if (isUav && resource.slot < uavs.size() && !uavs[resource.slot])
+                uavs[resource.slot] = true;
             else if (resource.kind == ShaderResourceKindDX11::Sampler && resource.slot < samplers.size() &&
                 !samplers[resource.slot])
                 samplers[resource.slot] = true;
@@ -391,7 +447,7 @@ ShaderStageDX11 DecodeStage(const json& meta, std::vector<uint8_t> bytecode)
     }
     for (const auto& entry : meta.at("resources"))
         stage.resources.push_back({entry.at(0), ReadIndex<ShaderResourceKindDX11>(entry.at(1),
-            static_cast<uint32_t>(ShaderResourceKindDX11::TextureCube)),
+            static_cast<uint32_t>(ShaderResourceKindDX11::RWStructuredBuffer)),
             ReadIndex<uint32_t>(entry.at(2), 127)});
     return stage;
 }
@@ -484,9 +540,16 @@ std::shared_ptr<const ShaderAssetDX11> ShaderAssetsDX11::Load(const std::string&
             const auto& meta = storage_->indexed.at(id);
             asset->pass = meta.at("pass");
             asset->materialDefaults = meta.at("defaults").get<decltype(asset->materialDefaults)>();
-            asset->vertex = DecodeStage(meta.at("vertex"), storage_->archive->Read(id + ".vs.cso", MaxEntrySize));
-            if (meta.contains("pixel"))
-                asset->pixel = DecodeStage(meta.at("pixel"), storage_->archive->Read(id + ".ps.cso", MaxEntrySize));
+            if (asset->pass == ComputePassDX11)
+            {
+                asset->compute = DecodeStage(meta.at("compute"), storage_->archive->Read(id + ".cs.cso", MaxEntrySize));
+            }
+            else
+            {
+                asset->vertex = DecodeStage(meta.at("vertex"), storage_->archive->Read(id + ".vs.cso", MaxEntrySize));
+                if (meta.contains("pixel"))
+                    asset->pixel = DecodeStage(meta.at("pixel"), storage_->archive->Read(id + ".ps.cso", MaxEntrySize));
+            }
         }
         else
         {
@@ -497,11 +560,18 @@ std::shared_ptr<const ShaderAssetDX11> ShaderAssetsDX11::Load(const std::string&
             asset->pass = manifest.pass;
             asset->materialDefaults = manifest.defaults;
             std::vector<SignatureField> outputs, inputs;
-            asset->vertex = Compile(storage_->path, manifest.vertex, true, outputs);
-            if (manifest.pixel)
+            if (manifest.compute)
             {
-                asset->pixel = Compile(storage_->path, *manifest.pixel, false, inputs);
-                ValidateStageLink(outputs, inputs);
+                asset->compute = Compile(storage_->path, *manifest.compute, StageKind::Compute, outputs);
+            }
+            else
+            {
+                asset->vertex = Compile(storage_->path, *manifest.vertex, StageKind::Vertex, outputs);
+                if (manifest.pixel)
+                {
+                    asset->pixel = Compile(storage_->path, *manifest.pixel, StageKind::Pixel, inputs);
+                    ValidateStageLink(outputs, inputs);
+                }
             }
         }
         ValidateLayout(*asset);
@@ -531,14 +601,23 @@ bool PublishShaderPackDX11(const fs::path& root, const fs::path& output, std::st
             const auto asset = sources.Load(id, error);
             if (!asset)
                 throw Error(error);
-            archive.Write(id + ".vs.cso", asset->vertex.bytecode.data(), asset->vertex.bytecode.size());
             auto& metadata = shaders[id];
-            metadata = {{"pass", asset->pass}, {"defaults", asset->materialDefaults},
-                {"vertex", EncodeStage(asset->vertex)}};
-            if (!asset->pixel.bytecode.empty())
+            if (asset->pass == ComputePassDX11)
             {
-                archive.Write(id + ".ps.cso", asset->pixel.bytecode.data(), asset->pixel.bytecode.size());
-                metadata["pixel"] = EncodeStage(asset->pixel);
+                archive.Write(id + ".cs.cso", asset->compute.bytecode.data(), asset->compute.bytecode.size());
+                metadata = {{"pass", asset->pass}, {"defaults", asset->materialDefaults},
+                    {"compute", EncodeStage(asset->compute)}};
+            }
+            else
+            {
+                archive.Write(id + ".vs.cso", asset->vertex.bytecode.data(), asset->vertex.bytecode.size());
+                metadata = {{"pass", asset->pass}, {"defaults", asset->materialDefaults},
+                    {"vertex", EncodeStage(asset->vertex)}};
+                if (!asset->pixel.bytecode.empty())
+                {
+                    archive.Write(id + ".ps.cso", asset->pixel.bytecode.data(), asset->pixel.bytecode.size());
+                    metadata["pixel"] = EncodeStage(asset->pixel);
+                }
             }
         }
         const auto index = json{{"version", PackVersion}, {"backend", "dx11"}, {"shaders", std::move(shaders)}}.dump();

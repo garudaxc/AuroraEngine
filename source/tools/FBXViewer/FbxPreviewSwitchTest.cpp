@@ -5,6 +5,7 @@
 #include "DX11/DirectionalShadowDX11.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/ShaderProgramDX11.h"
+#include "DX11/SkinningPassDX11.h"
 #include "PlatformWin.h"
 #include "Render/DiffuseSphericalHarmonics.h"
 #include "Resource/FileSystem.h"
@@ -280,7 +281,7 @@ bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
     if (!session.OpenModel(modelPath, error))
         return false;
     const auto& model = *session.Model();
-    ShadowCasterDraw draw{RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
+    ShadowCasterDraw draw{RenderOperator(model.Geometry(), RenderOperator::PT_TRIANGLELIST,
         0, 0, static_cast<int32>(model.scene.indices.size()), &session.VertexFactory())};
     auto& device = *GRenderDevice;
     uint width = 0, height = 0;
@@ -421,6 +422,111 @@ bool CheckSkeletalRuntime()
         loop.Play(still, PlaybackMode::Loop) && loop.Update(1.0e30) && loop.Time() == 0.0;
 }
 
+bool CheckComputeSkinningMath(Aurora::SkinningPassDX11& pass,
+    const std::shared_ptr<const Aurora::ShaderAssetDX11>& shader)
+{
+    using namespace Aurora;
+    CVertexFactory factory;
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0});
+    factory.mStride = 10 * sizeof(float);
+
+    struct TestVertex
+    {
+        float pos[3];
+        float normal[3];
+        float tangent[4];
+    };
+    static_assert(sizeof(TestVertex) == 10 * sizeof(float));
+
+    CGeometry geometry(3, 1);
+    const float bindPos[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const float bindNorm[] = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+    const float bindTan[] = {1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1};
+    const uint32 indices[] = {0, 1, 2};
+    std::memcpy(geometry.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), bindPos, sizeof(bindPos));
+    std::memcpy(geometry.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3), bindNorm, sizeof(bindNorm));
+    std::memcpy(geometry.AddStream(Vertex::USAGE_TANGENT, Vertex::TYPE_FLOAT4), bindTan, sizeof(bindTan));
+    std::memcpy(geometry.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), indices, sizeof(indices));
+
+    // Exercise multi-weight blending, non-uniform scale, and mirror/rotation on position, normal, and tangent.
+    std::vector<SkinWeightInput> weights{
+        {0, 0.25f}, {1, 0.75f},
+        {0, 1.0f},
+        {1, 1.0f},
+    };
+    std::vector<SkinVertexInput> inputs(3);
+    inputs[0] = {{0, 0, 0}, 0, {0, 0, 1}, 0, {1, 0, 0}, 2, {0, 1, 0}, 1};
+    inputs[1] = {{1, 0, 0}, 1, {0, 0, 1}, 2, {1, 0, 0}, 1, {0, 1, 0}, 1};
+    inputs[2] = {{0, 1, 0}, 2, {0, 0, 1}, 3, {1, 0, 0}, 1, {0, 1, 0}, 1};
+
+    std::string error;
+    auto skinned = SkinnedGeometry::Create(&geometry, &factory, inputs, weights, 2, error);
+    if (!skinned)
+    {
+        std::cerr << "error: compute skinning math geometry creation failed: " << error << '\n';
+        return false;
+    }
+
+    Matrix4f bone0 = Matrix4f::IDENTITY;
+    bone0._11 = 2.0f;
+    bone0._22 = 1.0f;
+    bone0._33 = 0.5f;
+    bone0._41 = 1.0f;
+    bone0._42 = -2.0f;
+    bone0._43 = 3.0f;
+
+    Matrix4f bone1 = Matrix4f::RotateZ(Mathf::HALF_PI);
+    bone1._12 *= -1.0f; // Mirrored + rotated linear transform to verify cofactor detSign and tangent handedness.
+    bone1._41 = -3.0f;
+    bone1._42 = 4.0f;
+    bone1._43 = 1.0f;
+
+    const std::vector<Matrix4f> bones{bone0, bone1};
+    constexpr float invRadius = 0.5f;
+    if (!pass.Execute(shader, *skinned, bones, invRadius, error))
+    {
+        std::cerr << "error: compute skinning math pass failed: " << error << '\n';
+        return false;
+    }
+
+    std::vector<TestVertex> output(3);
+    if (!GRenderDevice->ReadBuffer(*skinned->GeometryBuffer()->GetVertexBuffer(),
+        output.data(), output.size() * sizeof(TestVertex)))
+    {
+        std::cerr << "error: compute skinning math readback failed\n";
+        return false;
+    }
+
+    // Vertex 1 (weight 1.0 on bone0): pos = (1*2+1, -2, 3)*0.5 = (1.5, -1, 1.5), normal = (0,0,1), tangent = (1,0,0,1).
+    if (std::abs(output[1].pos[0] - 1.5f) > 1e-5f || std::abs(output[1].pos[1] - (-1.0f)) > 1e-5f ||
+        std::abs(output[1].pos[2] - 1.5f) > 1e-5f || std::abs(output[1].normal[2] - 1.0f) > 1e-5f ||
+        std::abs(output[1].tangent[0] - 1.0f) > 1e-5f || std::abs(output[1].tangent[3] - 1.0f) > 1e-5f)
+    {
+        std::cerr << "error: compute skinning math failed for non-uniform scale bone\n";
+        return false;
+    }
+
+    // Vertex 2 (weight 1.0 on bone1, negative determinant): normal stays +Z, tangent points -Y, handedness flips to -1.
+    if (std::abs(output[2].pos[0] - (-2.0f)) > 1e-5f || std::abs(output[2].pos[1] - 2.0f) > 1e-5f ||
+        std::abs(output[2].pos[2] - 0.5f) > 1e-5f || std::abs(output[2].normal[2] - 1.0f) > 1e-5f ||
+        std::abs(output[2].tangent[1] - (-1.0f)) > 1e-5f || std::abs(output[2].tangent[3] - (-1.0f)) > 1e-5f)
+    {
+        std::cerr << "error: compute skinning math failed for mirrored tangent handedness\n";
+        return false;
+    }
+
+    // Vertex 0 (0.25*bone0 + 0.75*bone1): translation = (0.25 - 2.25, -0.5 + 3.0, 0.75 + 0.75)*0.5 = (-1.0, 1.25, 0.75).
+    if (std::abs(output[0].pos[0] - (-1.0f)) > 1e-5f || std::abs(output[0].pos[1] - 1.25f) > 1e-5f ||
+        std::abs(output[0].pos[2] - 0.75f) > 1e-5f || std::abs(output[0].normal[2] - 1.0f) > 1e-5f)
+    {
+        std::cerr << "error: compute skinning math failed for multi-bone weight blending\n";
+        return false;
+    }
+    return true;
+}
+
 bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesystem::path& staticModel,
     const std::filesystem::path& shaderRoot)
 {
@@ -454,7 +560,7 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     const auto& range = model.scene.ranges.front();
     const auto lastCorner = range.firstIndex + range.indexCount - 1;
     const auto start = model.DisplayCorner(lastCorner).position;
-    auto* geometry = model.geometry.get();
+    auto* geometry = model.Geometry();
     session.SelectAnimation(0);
     if (!wait([&] { return session.LoadingAnimation(); }) || !session.AnimationReady())
     {
@@ -471,13 +577,63 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     }
 
     ShaderAssetsDX11 shaders;
+    const bool openedShaders = std::filesystem::is_directory(shaderRoot)
+        ? shaders.OpenSources(shaderRoot, error)
+        : shaders.OpenPack(shaderRoot, error);
     ShaderProgramDX11 program;
-    if (!shaders.OpenSources(shaderRoot, error) ||
+    const auto skinningShader = openedShaders ? shaders.Load(SkinningPassDX11::ShaderId, error) : nullptr;
+    if (!skinningShader ||
         !program.Create(shaders.Load("preview-unlit", error), error) || !program.Prepare(session.VertexFactory()))
     {
         std::cerr << "error: animation test shader failed: " << error << '\n';
         return false;
     }
+    SkinningPassDX11 skinningPass;
+    if (!CheckComputeSkinningMath(skinningPass, skinningShader))
+        return false;
+    unsigned skinningDispatches = 0;
+    const auto runSkinning = [&]()
+    {
+        if (!model.NeedsSkinning())
+            return true;
+        auto* skinned = session.MutableSkinnedGeometry();
+        if (!skinned || !skinningPass.Execute(skinningShader, *skinned, model.pose.gpuBones,
+            static_cast<float>(1.0 / model.radius), error))
+        {
+            std::cerr << "error: compute skinning pass failed: " << error << '\n';
+            return false;
+        }
+        session.MarkSkinned();
+        ++skinningDispatches;
+        return !model.NeedsSkinning();
+    };
+    const auto verifyGpuVertices = [&]()
+    {
+        const auto* vertexBuffer = model.Geometry() ? model.Geometry()->GetVertexBuffer() : nullptr;
+        if (!vertexBuffer)
+            return false;
+        std::vector<FbxViewer::PreviewVertex> gpuVertices(model.scene.indices.size());
+        if (!GRenderDevice->ReadBuffer(*vertexBuffer, gpuVertices.data(),
+            gpuVertices.size() * sizeof(FbxViewer::PreviewVertex)))
+        {
+            std::cerr << "error: GPU skinned vertex buffer readback failed\n";
+            return false;
+        }
+        for (std::size_t corner = 0; corner < gpuVertices.size(); ++corner)
+        {
+            const auto expected = model.DisplayCorner(corner);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                if (std::abs(gpuVertices[corner].geometry.position[axis] - expected.position[axis]) > 1e-5f ||
+                    std::abs(gpuVertices[corner].geometry.normal[axis] - expected.normal[axis]) > 1e-5f)
+                {
+                    std::cerr << "error: GPU skinned vertex " << corner << " diverged from expected pose\n";
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
     using Scope = ShaderScopeDX11;
     auto view = program.MakeParameters(Scope::View);
     auto object = program.MakeParameters(Scope::Draw);
@@ -496,14 +652,17 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         !object.Set(program.Find(Scope::Draw, "NormalTransform"), Matrix4f::IDENTITY) ||
         !material.Set(program.Find(Scope::Material, "BaseColor"), Vector4f{1, 0, 0, 1}))
         return false;
-    const RenderOperator draw(geometry, RenderOperator::PT_TRIANGLELIST, 0, 0,
-        static_cast<int32>(range.indexCount), &session.VertexFactory());
+    const auto makeDraw = [&]()
+    {
+        return RenderOperator(model.Geometry(), RenderOperator::PT_TRIANGLELIST, 0, 0,
+            static_cast<int32>(range.indexCount), &session.VertexFactory());
+    };
     const auto casterShader = shaders.Load(DirectionalShadowPassDX11::CasterShaderId, error);
     DirectionalShadowPassDX11 shadowPass;
     const AABB shadowEnvelope({-2, -2, -2}, {2, 2, 2});
     const auto readShadow = [&](std::vector<uint8_t>& mask)
     {
-        const ShadowCasterDraw caster{draw, FbxViewer::PreviewModelMatrix(session.modelRotation)};
+        const ShadowCasterDraw caster{makeDraw(), FbxViewer::PreviewModelMatrix(session.modelRotation)};
         const auto shadow = shadowPass.Render(casterShader, FbxViewer::TransformPreviewBounds(shadowEnvelope, caster.world),
             Vector3f::UNIT_Y, &caster, 1, error);
         return shadow && ReadShadowMask(*shadow.depth, mask);
@@ -514,22 +673,26 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         const auto world = FbxViewer::PreviewModelMatrix(session.modelRotation);
         return object.Set(program.Find(Scope::Draw, "World"), world) &&
             object.Set(program.Find(Scope::Draw, "NormalTransform"), world) &&
-            program.Draw(draw, view, material, object) && ReadDx11Frame(frame);
+            program.Draw(makeDraw(), view, material, object) && ReadDx11Frame(frame);
     };
     Dx11Frame first, later;
     std::vector<uint8_t> firstShadow, laterShadow;
     const float firstMaxX = model.displayBounds.vMax.x;
-    if (!readFrame(first) || !readShadow(firstShadow))
+    if (!runSkinning() || !verifyGpuVertices() || !readShadow(firstShadow) || !readFrame(first) ||
+        skinningDispatches != 1)
         return false;
     session.TogglePlayback();
     session.UpdateAnimation(0.5);
     const auto halfway = model.DisplayCorner(lastCorner).position;
-    if (model.geometry.get() != geometry || std::abs(halfway[0] - start[0] - 0.5 / model.radius) > 1e-5 ||
+    if (model.Geometry() != geometry || !model.NeedsSkinning() ||
+        std::abs(halfway[0] - start[0] - 0.5 / model.radius) > 1e-5 ||
         model.displayBounds.vMax.x <= firstMaxX ||
+        !runSkinning() || !verifyGpuVertices() ||
+        !readShadow(laterShadow) || firstShadow == laterShadow ||
         !readFrame(later) || first.rgba == later.rgba ||
-        !readShadow(laterShadow) || firstShadow == laterShadow)
+        skinningDispatches != 2)
     {
-        std::cerr << "error: animation did not update the DX11 geometry, bounds and shadow as expected\n";
+        std::cerr << "error: animation did not update the GPU skinned geometry, bounds and shadow as expected\n";
         return false;
     }
     FbxViewer::PreviewShaders lighting;
@@ -537,9 +700,10 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         Mathf::PI / 3.0f, float(width), float(height), session.orbit, session.modelRotation, lighting.lightDirection);
     Dx11Frame rotated;
     std::vector<uint8_t> rotatedShadow;
-    if (!readFrame(rotated) || rotated.rgba == later.rgba || !readShadow(rotatedShadow) || rotatedShadow == laterShadow)
+    if (model.NeedsSkinning() || !readShadow(rotatedShadow) || rotatedShadow == laterShadow ||
+        !readFrame(rotated) || rotated.rgba == later.rgba || skinningDispatches != 2)
     {
-        std::cerr << "error: model rotation did not update the posed geometry and shadow\n";
+        std::cerr << "error: model rotation did not reuse the GPU skinned geometry and shadow\n";
         return false;
     }
     session.TogglePlayback();
@@ -550,7 +714,8 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     session.SeekAnimation(0.25);
     session.UpdateAnimation(0.5);
     if (session.AnimationPlaying() || session.AnimationTime() != 0.25 ||
-        std::abs(model.DisplayCorner(lastCorner).position[0] - start[0] - 0.25 / model.radius) > 1e-5)
+        std::abs(model.DisplayCorner(lastCorner).position[0] - start[0] - 0.25 / model.radius) > 1e-5 ||
+        !runSkinning() || !verifyGpuVertices())
         return false;
     session.SelectAnimation(1);
     if (!wait([&] { return session.LoadingAnimation(); }) || !session.AnimationReady())
@@ -817,7 +982,7 @@ bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::p
     }
 
     const auto* active = session.Model();
-    const auto* geometry = active->geometry.get();
+    const auto* geometry = active->Geometry();
     const auto selection = active->scene.nodes.back().id;
     session.selectedNode = selection;
     session.orbit = {0.3f, 0.8f, 2.0f};
@@ -825,7 +990,7 @@ bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::p
     session.modelRotation = Quaternionf(Vector3f::UNIT_Z, 0.7f);
     const auto rotation = session.modelRotation;
     if (session.OpenModel(invalid, error) || error.empty() || session.Model() != active ||
-        session.Model()->geometry.get() != geometry || session.selectedNode != selection ||
+        session.Model()->Geometry() != geometry || session.selectedNode != selection ||
         session.orbit.azimuth != 0.3f || session.orbit.elevation != 0.8f || session.orbit.zoom != 2.0f ||
         session.orbit.target.y != 1.0f || session.modelRotation.z != rotation.z)
     {
@@ -912,11 +1077,11 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
     // Both instances share an FBX material. Only the target slot should change.
     session.selectedNode = model.scene.nodes[0].id;
     session.orbit.zoom = 2.0f;
-    const auto* initialGeometry = model.geometry.get();
+    const auto* initialGeometry = model.Geometry();
     const auto originalCount = model.textures.size();
     if (!session.SetMaterialTexture(0, 0, MaterialMap::BaseColor, tga, error) ||
         model.scene.nodes[0].materialSlots[0] == original || model.scene.nodes[1].materialSlots[1] != original ||
-        model.geometry.get() != initialGeometry || session.selectedNode != model.scene.nodes[0].id || session.orbit.zoom != 2.0f)
+        model.Geometry() != initialGeometry || session.selectedNode != model.scene.nodes[0].id || session.orbit.zoom != 2.0f)
         return false;
     const auto* base = model.textures.back().get();
     if (!base || base->GetDesc().nFormat != Surface::FMT_R8G8B8A8_SRGB || base->GetDesc().nWidth != 16 ||
@@ -924,9 +1089,9 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
         return false;
     for (const auto map : {MaterialMap::Normal, MaterialMap::Metallic, MaterialMap::Roughness})
     {
-        const auto* previousGeometry = model.geometry.get();
+        const auto* previousGeometry = model.Geometry();
         if (!session.SetMaterialTexture(0, 0, map, tga, error) ||
-            model.geometry.get() == previousGeometry ||
+            model.Geometry() == previousGeometry ||
             !model.dataTextures.back() || model.dataTextures.back()->GetDesc().nFormat != Surface::FMT_R8G8B8A8)
             return false;
     }
@@ -938,9 +1103,9 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
         !model.DataTexture(edited->roughness.texture, ranges[0].roughnessUv))
         return false;
 
-    const auto* beforeFailure = model.geometry.get();
+    const auto* beforeFailure = model.Geometry();
     if (session.SetMaterialTexture(0, 0, MaterialMap::BaseColor, truncated, error) ||
-        error.find("decode_failed") == std::string::npos || model.geometry.get() != beforeFailure ||
+        error.find("decode_failed") == std::string::npos || model.Geometry() != beforeFailure ||
         model.textures[originalCount].get() != base ||
         !session.SetMaterialTexture(0, 0, MaterialMap::BaseColor, tga, error) ||
         model.textures.size() != originalCount + 4)
@@ -1027,12 +1192,20 @@ int wmain(int argc, wchar_t* argv[])
         Aurora::WindowsApplicationOptions options;
         options.captureFrame = [&]()
         {
+            using namespace Aurora;
             if (!CheckAnimationPreview(argv[2], argv[3], argv[4]))
             {
                 std::cerr << "error: animation preview validation failed\n";
                 return false;
             }
-            std::cout << "FBXViewerSwitchTest: skeletal playback, directory matching, DX11 deformation and animated shadows passed\n";
+            GRenderDevice->Shutdown();
+            if (!IRenderDevice::CreateDevice(RendererType::DirectX11, CPlatform::MainScreen) ||
+                !CheckAnimationPreview(argv[2], argv[3], argv[4]))
+            {
+                std::cerr << "error: compute skinning pass did not recover after DX11 device recreation\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: skeletal playback, directory matching, compute skinning, shadow/forward reuse and device recreation passed\n";
             return true;
         };
         return Aurora::RunWindowsApplication("", options);

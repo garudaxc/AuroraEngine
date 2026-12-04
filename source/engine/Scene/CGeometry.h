@@ -46,6 +46,7 @@ namespace Aurora
     class IRenderDevice;
     class CGeometry;
     class File;
+    class GPUBuffer;
 
 
     struct MeshElement
@@ -91,7 +92,8 @@ namespace Aurora
     {
     public:
         virtual ~CGPUGeometryBuffer() = default;
-        
+        virtual GPUBuffer* GetVertexBuffer() { return nullptr; }
+        virtual const GPUBuffer* GetVertexBuffer() const { return nullptr; }
     };
     
     

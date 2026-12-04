@@ -879,6 +879,10 @@ if ($SwitchTest) {
     $animationModel = Join-Path $assets 'animation/model.fbx'
     Invoke-Viewer 'skeletal-animation' 0 @('--animation', $animationModel, $unicodeCube, $shaderRoot) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'skeletal-animation.stdout.txt')
+    if ($ShaderPack) {
+        Invoke-Viewer 'skeletal-animation-pack' 0 @('--animation', $animationModel, $unicodeCube, $portablePack) $switchExe
+        Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'skeletal-animation-pack.stdout.txt')
+    }
     $subdirRig = New-Item -ItemType Directory -Path (Join-Path $runDirectory.FullName 'animation subdir')
     $animations = New-Item -ItemType Directory -Path (Join-Path $subdirRig.FullName 'animations')
     $nested = New-Item -ItemType Directory -Path (Join-Path $animations.FullName 'nested')

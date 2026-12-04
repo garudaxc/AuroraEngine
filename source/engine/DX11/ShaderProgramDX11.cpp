@@ -74,9 +74,9 @@ ShaderProgramDX11::~ShaderProgramDX11() = default;
 
 bool ShaderProgramDX11::Create(std::shared_ptr<const ShaderAssetDX11> asset, std::string& error)
 {
-    if (!asset || !D3D11Device)
+    if (!asset || !D3D11Device || asset->pass == ComputePassDX11)
     {
-        error = "DX11 device or Shader asset is missing";
+        error = "DX11 device or graphics Shader asset is missing";
         return false;
     }
     auto next = std::make_unique<DeviceProgram>();

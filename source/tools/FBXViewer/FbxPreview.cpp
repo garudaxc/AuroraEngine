@@ -9,6 +9,7 @@
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/GuiDX11.h"
 #include "DX11/HdrSceneDX11.h"
+#include "DX11/SkinningPassDX11.h"
 #include "DX11/StudioEnvironmentDX11.h"
 #include "Render/Gui.h"
 #include "PlatformWin.h"
@@ -492,6 +493,12 @@ public:
             if (!settings_.lightIntensity)
                 settings_.lightIntensity = 2.5f;
         }
+        skinningShader_ = assets_.Load(SkinningPassDX11::ShaderId, error_);
+        if (!skinningShader_)
+        {
+            std::cerr << "error: " << error_ << '\n';
+            return false;
+        }
         auto& mesh = session_.VertexFactory();
         solid_ = LoadProgram("preview-solid", "Forward", mesh);
         if (!solid_ || !GRenderDevice->SetRasterizerState(WireRasterizer) ||
@@ -682,6 +689,8 @@ public:
             if (!session_.SetCheckerUv(node, set, checkerError_))
                 style_.surface = SurfaceMode::Solid;
         }
+        if (model && model->NeedsSkinning())
+            ExecuteSkinning(*model);
 
         GRenderDevice->SetViewport(sidebar, 0, width - sidebar, viewHeight);
         const float aspect = static_cast<float>(width - sidebar) / viewHeight;
@@ -835,6 +844,7 @@ public:
             DragAcceptFiles(window_, FALSE);
         GEventDisPatcher->RemoveKeyEventListener(this);
         ClearDirections();
+        skinningPass_.Reset();
         shadowPass_.Reset();
         session_.Clear();
         programs_.clear();
@@ -922,6 +932,7 @@ private:
         fitUv_ = true;
         checkerError_.clear();
         textureError_.clear();
+        skinningError_.clear();
         ClearDirections();
         return true;
     }
@@ -993,8 +1004,28 @@ private:
 
     RenderOperator ModelTriangles(const PreviewModel& model, std::size_t first, std::size_t count)
     {
-        return RenderOperator(model.geometry.get(), RenderOperator::PT_TRIANGLELIST,
+        return RenderOperator(model.Geometry(), RenderOperator::PT_TRIANGLELIST,
             0, static_cast<uint>(first), static_cast<int32>(count), &session_.VertexFactory());
+    }
+
+    void ExecuteSkinning(const PreviewModel& model)
+    {
+        auto* skinned = session_.MutableSkinnedGeometry();
+        if (!skinned)
+            return;
+        std::string error;
+        if (skinningPass_.Execute(skinningShader_, *skinned, model.pose.gpuBones,
+            static_cast<float>(1.0 / model.radius), error))
+        {
+            session_.MarkSkinned();
+            skinningError_.clear();
+            return;
+        }
+        if (!error.empty() && error != skinningError_)
+            GLog->Warning("Skinning pass failed: %s", error.c_str());
+        skinningError_ = std::move(error);
+        if (!interactive_)
+            ReportDrawFailure(skinningError_);
     }
 
     DirectionalShadowFrameDX11 RenderShadows(const PreviewModel& model, const PreviewDrawView& view)
@@ -1154,7 +1185,8 @@ private:
         }
         std::memset(indices + vertices.size() * sizeof(std::uint32_t), 0,
                     (indexTriples * 3 - vertices.size()) * sizeof(std::uint32_t));
-        directionGeometry_.reset(CreateShaderGeometryDX11(&geometry, &directionFactory_));
+        directionGeometry_ = GRenderDevice->CreateGeometryBuffer(&geometry, &directionFactory_,
+            GeometryBufferDesc{true, false});
         if (directionGeometry_)
             directionCount_ = static_cast<int32>(vertices.size());
         else
@@ -1396,6 +1428,8 @@ private:
                 ImGui::TextUnformatted("Loading animation...");
             if (!session_.AnimationError().empty())
                 ImGui::TextWrapped("%s", session_.AnimationError().c_str());
+            if (!skinningError_.empty())
+                ImGui::TextWrapped("%s", skinningError_.c_str());
         }
     }
 
@@ -1824,6 +1858,9 @@ private:
     ShaderAssetsDX11 assets_;
     StudioEnvironmentDX11 environment_;
     HdrSceneDX11 hdrScene_;
+    SkinningPassDX11 skinningPass_;
+    std::shared_ptr<const ShaderAssetDX11> skinningShader_;
+    std::string skinningError_;
     DirectionalShadowPassDX11 shadowPass_;
     std::shared_ptr<const ShaderAssetDX11> shadowCaster_;
     bool shadowAssetLoadAttempted_ = false;
