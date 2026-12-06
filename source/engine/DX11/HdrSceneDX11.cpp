@@ -4,6 +4,7 @@
 #include "Render/Renderer.h"
 #include "Scene/CGeometry.h"
 
+#include <Windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cmath>
@@ -161,10 +162,10 @@ bool HdrSceneDX11::Create(ShaderAssetsDX11& assets, Texture& skyCube, std::strin
         return false;
 
     next->clipToSky = next->sky.program.Find(ShaderScopeDX11::View, "ClipToSky");
-    const auto radiance = next->sky.program.FindResource(ShaderValueType::TextureCube, "EnvironmentRadiance");
-    const auto sampler = next->sky.program.FindResource(ShaderValueType::Sampler, "EnvironmentSampler");
+    const auto radiance = next->sky.program.FindShaderResource(ShaderValueType::TextureCube, "EnvironmentRadiance");
+    const auto sampler = next->sky.program.FindShaderResource(ShaderValueType::Sampler, "EnvironmentSampler");
     next->exposure = next->tonemap.program.Find(ShaderScopeDX11::View, "ExposureEV");
-    next->sceneColor = next->tonemap.program.FindResource(ShaderValueType::Texture2D, "SceneColor");
+    next->sceneColor = next->tonemap.program.FindShaderResource(ShaderValueType::Texture2D, "SceneColor");
     if (!next->sky.view.Set(next->clipToSky, Matrix4f::IDENTITY) ||
         !next->sky.material.SetTexture(radiance, &skyCube) ||
         !next->sky.material.SetSampler(sampler, &StudioEnvironmentDX11::Sampler) ||

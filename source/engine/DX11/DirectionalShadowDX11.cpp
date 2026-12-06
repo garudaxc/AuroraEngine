@@ -109,7 +109,7 @@ void DirectionalShadowReceiverDX11::Find(const ShaderProgramDX11& program)
 {
     enabled_ = program.Find(ShaderScopeDX11::View, "ShadowEnabled");
     worldToClip_ = program.Find(ShaderScopeDX11::View, "ShadowWorldToClip");
-    texture_ = program.FindResource(ShaderValueType::Texture2D, "DirectionalShadowMap");
+    texture_ = program.FindShaderResource(ShaderValueType::Texture2D, "DirectionalShadowMap");
 }
 
 bool DirectionalShadowReceiverDX11::Apply(ShaderProgramDX11::Parameters& view,

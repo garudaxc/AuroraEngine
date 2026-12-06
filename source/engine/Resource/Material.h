@@ -2,103 +2,17 @@
 #include "Core/stdheader.h"
 #include "Resource/ResourceManager.h"
 #include "Resource/MaterialBase.h"
-#include <d3d10.h>
+
+struct ID3D10Buffer;
+struct ID3D10Effect;
+struct ID3D10EffectVariable;
+struct ID3D10EffectScalarVariable;
+struct ID3D10EffectVectorVariable;
+struct ID3D10EffectMatrixVariable;
+struct ID3D10EffectShaderResourceVariable;
+
 namespace Aurora
 {
-
-#if 0
-
-	class Shader;
-	class ShaderConstTable;
-	class MaterialInstance;
-	class MaterialPass;
-	class Material;
-
-
-	Material* LoadMatreial(const string& name);
-
-
-
-class StateValuePair
-{
-public:
-	void	AddStateValue(uint type, uint value)		{	states.push_back(make_pair(type, value));	}
-
-	vector<pair<uint, uint>>		states;
-};
-
-class MaterialPass
-{
-public:
-	MaterialPass(const Shader*& pVertexShader, const Shader*& pPixelShader, 
-		const ShaderConstTable*& pVertexSCT, const ShaderConstTable*& pPixelSCT);
-	~MaterialPass();
-
-	void									BindToRenderer();
-	const ShaderConstTable*&				GetVertexSCT() const	{	return m_pVertexSCT;	}
-	const ShaderConstTable*&				GetPixelSCT() const		{	return m_pPixelSCT;		}
-	void									AddSamplerState(const string& sampler, uint type, uint value);
-	void									AddRenderState(uint type, uint value);
-
-private:
-	Shader*				m_pVertexShader;
-	Shader*				m_pPixelShader;
-
-	ShaderConstTable*		m_pVertexSCT;
-	ShaderConstTable*		m_pPixelSCT;
-
-	map<uint, StateValuePair>	m_SamplerStates;
-	StateValuePair				m_RenderState;
-
-};
-
-
-
-class Material : public Resource
-{
-public:
-	enum MaterialClass
-	{
-		CLASS_ORDINARY,
-		CLASS_TRANSPARENT,
-	};
-	
-
-	Material(MaterialClass mtlClass = CLASS_ORDINARY);
-	~Material();
-
-	void									AddMaterialPass(const MaterialPassPtr& pMaterialPass);
-
-	void									BeginPass(uint nPass);
-	void									EndPass();
-	void									ApplyInstance(MaterialInstance* pInst);
-
-	MaterialClass							GetClass() const			{	return m_nMtlClass;	}
-
-	void									SetPriority(int priority)	{	m_nPriority = priority;	}
-	int										GetPriority() const			{	return m_nPriority;	}
-
-	uint									GetNumPass() const			{	return (uint)m_MaterialPass.size();	}
-
-	MaterialInstance*						CreateMaterialInstance();
-	virtual void*							GetBindID() const				{	return 0;	}
-
-	/*bool									IsTransparent() const;
-	bool									IsUseAlphaTest() const;*/
-
-
-private:
-	vector<MaterialPassPtr>					m_MaterialPass;
-	uint									m_nCurPass;
-
-	MaterialClass							m_nMtlClass;
-	int										m_nPriority;
-
-};
-
-
-#endif
-
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -215,13 +129,13 @@ public:
 protected:
 	void	InitShaderVariables();
 
-	uint		m_nNumTechnique;
-	uint		m_nNumVariable;
+	uint		m_nNumTechnique = 0;
+	uint		m_nNumVariable = 0;
 
-	int m_nConstBuffer;
+	int m_nConstBuffer = 0;
 
 
-	ID3D10Effect*	m_pD3DEffect;
+	ID3D10Effect*	m_pD3DEffect = nullptr;
 
 	vector<ShaderVariable*>		m_Variables;
 
@@ -279,11 +193,11 @@ public:
 private:
 
 	
-	VectorShaderVariable*		m_pVecCameraParam;
+	VectorShaderVariable*		m_pVecCameraParam = nullptr;
 
-	ShaderVariable* m_ShaderVars[SV_NUMBER];
+	ShaderVariable* m_ShaderVars[SV_NUMBER] = {};
 
-	void*		m_PoolHandle;
+	void*		m_PoolHandle = nullptr;
 };
 
 extern ShaderManager GShaderManager;

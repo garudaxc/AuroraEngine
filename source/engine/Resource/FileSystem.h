@@ -15,6 +15,7 @@ namespace Aurora
 		{
 			
 		}
+		virtual ~File() = default;
 		
 		virtual size_t	Size() const = 0;
 		virtual bool	Read(void* data, int size) = 0;
@@ -69,6 +70,7 @@ namespace Aurora
 	class FileSystem
 	{
 	public:
+		virtual ~FileSystem() = default;
 		static String CombinePath(const String& InBasePath, const String& SubPath);
 		static FilePtr OpenLocalFile(const std::filesystem::path& path);
 		static std::vector<uint8_t> ReadLocalBytes(const std::filesystem::path& path, size_t limit);

@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "Core/Timer.h"
+#include <Windows.h>
 
 
 namespace Aurora

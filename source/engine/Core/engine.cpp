@@ -5,7 +5,6 @@
 #include "Core/Timer.h"
 #include "Resource/ResourceManager.h"
 #include "Scene/Input.h"
-#include "Core/Engine.h"
 #include "Resource/Material.h"
 #include "Resource/MaterialInstance.h"
 #include "Resource/MaterialSystem.h"
@@ -14,6 +13,7 @@
 #include "System/dirent.h"
 #include "Scene/Mesh.h"
 #include "Render/Gui.h"
+#include "System/Platform.h"
 #include "System/Util.h"
 #include "Core/Application.h"
 
@@ -36,16 +36,17 @@ namespace Aurora
 
 	Engine* Engine::Create()
 	{
-		GEngine = new Engine();
+		if (GEngine == nullptr)
+		{
+			GEngine = new Engine();
+		}
 		return GEngine;
 	}
 
 
 	Engine::Engine():m_fps(60.f)
 	{
-		m_pTimer = nullptr;
 		m_pRenderer = nullptr;
-		m_pResourceManager = nullptr;
 	}
 
 	Engine::~Engine()
@@ -87,9 +88,9 @@ namespace Aurora
 			return false;
 		}
 
-		m_pTimer = new Timer();
+		m_pTimer = std::make_unique<Timer>();
 
-		m_pResourceManager = new ResourceManager();
+		m_pResourceManager = std::make_unique<ResourceManager>();
 		m_pResourceManager->Init();
 
 		GTextureManager.Initialize();
@@ -117,12 +118,12 @@ namespace Aurora
 			GuiCleanup();
 			GMaterialInstanceManager.Finalize();
 			MaterialSystem::Shutdown();
+			GShaderManager.Finalize();
 			GMaterialTemplateManager.Finalize();
 			GMeshManager.Finalize();
 			GTextureManager.Finalize();
 			m_pResourceManager->CleanUp();
-			delete m_pResourceManager;
-			m_pResourceManager = nullptr;
+			m_pResourceManager.reset();
 		}
 
 		if (m_pRenderer)
@@ -132,8 +133,7 @@ namespace Aurora
 			GRenderDevice = nullptr;
 		}
 
-		delete m_pTimer;
-		m_pTimer = nullptr;
+		m_pTimer.reset();
 		if (mPlatformInitialized)
 		{
 			GLog->Finalize();

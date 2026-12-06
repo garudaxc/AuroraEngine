@@ -1,6 +1,7 @@
 #pragma once
 #include "Core/stdheader.h"
 #include "Render/Renderer.h"
+#include <memory>
 
 namespace Aurora
 {
@@ -43,8 +44,8 @@ namespace Aurora
         Engine();
 
         IRenderDevice* m_pRenderer;
-        Timer* m_pTimer;
-        ResourceManager* m_pResourceManager;
+        std::unique_ptr<Timer> m_pTimer;
+        std::unique_ptr<ResourceManager> m_pResourceManager;
 
         float m_fps;
         float mFrameTime = 0.0f;
@@ -63,12 +64,12 @@ namespace Aurora
 
     inline Timer* Engine::GetTimer()
     {
-        return m_pTimer;
+        return m_pTimer.get();
     }
 
     inline ResourceManager* Engine::GetResourceManager()
     {
-        return m_pResourceManager;
+        return m_pResourceManager.get();
     }
 
     inline float Engine::GetFPS() const

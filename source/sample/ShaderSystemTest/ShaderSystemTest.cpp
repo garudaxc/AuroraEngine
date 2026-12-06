@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/Log.h"
 #include "Scene/TangentSpace.h"
 
 #include "Shader/ShaderSystem/AuroraShaderParser.h"
@@ -92,8 +93,19 @@ static bool TestTangents()
     return indexed[0].x == 1 && indexed[0].w == 1 && indexed[2].x == 1 && indexed[2].w == 1;
 }
 
+static void TestLogSafety()
+{
+    GLog->Info("Pre-initialize log call");
+    GLog->Initialize();
+    const std::string longMessage(1024, 'x');
+    GLog->Info("%s", longMessage.c_str());
+    GLog->Finalize();
+    GLog->Warning("Post-finalize log call");
+}
+
 int main()
 {
+    TestLogSafety();
     TestParseMinimal();
     TestPreprocessorIfDef();
     if (!TestTangents())

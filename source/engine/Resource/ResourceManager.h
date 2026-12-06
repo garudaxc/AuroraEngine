@@ -9,7 +9,7 @@ public:
 	virtual void*			GetBindID()		{	return nullptr;	}
 	virtual ~Resource()	{}
 
-	void*			HALHandle;
+	void*			HALHandle = nullptr;
 
 private:
 

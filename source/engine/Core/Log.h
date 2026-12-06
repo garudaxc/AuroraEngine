@@ -1,9 +1,13 @@
 #pragma once
 
-#include "System/Platform.h"
+#include <cstdarg>
+#include <cstdint>
+#include <mutex>
 
 namespace Aurora
 {
+
+enum class LogSeverity : std::int8_t;
 
 class Log
 {
@@ -20,9 +24,9 @@ public:
     void Info(const char* text, ...);
 
 private:
-    char m_TextBuffer[512];
+    void WriteFormatted(LogSeverity severity, const char* text, va_list args);
 
-    class ILock* m_pLock;
+    std::mutex mutex_;
 };
 
 extern Log* GLog;

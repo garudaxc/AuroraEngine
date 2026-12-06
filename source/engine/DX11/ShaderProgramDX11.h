@@ -72,7 +72,7 @@ public:
     bool Create(std::shared_ptr<const ShaderAssetDX11> asset, std::string& error);
     bool Prepare(const CVertexFactory& factory) const;
     Parameter Find(ShaderScopeDX11 scope, std::string_view name) const;
-    Parameter FindResource(ShaderValueType type, std::string_view name) const;
+    Parameter FindShaderResource(ShaderValueType type, std::string_view name) const;
     Parameters MakeParameters(ShaderScopeDX11 scope) const;
     bool Draw(const RenderOperator& draw, const Parameters& view,
         const Parameters& material, const Parameters& object);

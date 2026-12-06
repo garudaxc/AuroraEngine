@@ -2,6 +2,7 @@
 #include <time.h>
 #include "Core/Application.h"
 #if defined(_WIN32)
+#include <Windows.h>
 #include "Core/Console.h"
 #endif
 #if defined(__ANDROID__)

@@ -12,6 +12,7 @@ namespace Aurora
 	class ILock
 	{
 	public:
+		virtual ~ILock() = default;
 		virtual void Lock() = 0;
 		virtual void Unlock() = 0;
 		virtual void Release() = 0;
@@ -42,7 +43,7 @@ namespace Aurora
 	class ITask
 	{
 	public:
-
+		virtual ~ITask() = default;
 		virtual void Run(void* param) = 0;
 	};
 
@@ -57,6 +58,7 @@ namespace Aurora
 	class IThread
 	{
 	public:
+		virtual ~IThread() = default;
 		virtual EThreadState GetState() const = 0;
 
 		virtual void AddTask(ITask* task, void* param) = 0;

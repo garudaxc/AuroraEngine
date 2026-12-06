@@ -131,15 +131,15 @@ struct PreviewProgram
         normalTransform = program.Find(ShaderScope::Draw, "NormalTransform");
         baseColor = program.Find(ShaderScope::Material, "BaseColor");
         pattern = program.Find(ShaderScope::Material, "DisplayPattern");
-        texture = program.FindResource(ShaderValueType::Texture2D, "BaseTexture");
+        texture = program.FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
         metallic = program.Find(ShaderScope::Material, "Metallic");
         roughness = program.Find(ShaderScope::Material, "Roughness");
         pbrMaps = program.Find(ShaderScope::Material, "PbrMaps");
         pbrChannels = program.Find(ShaderScope::Material, "PbrChannels");
-        normalMap = program.FindResource(ShaderValueType::Texture2D, "NormalMap");
-        metallicMap = program.FindResource(ShaderValueType::Texture2D, "MetallicMap");
-        roughnessMap = program.FindResource(ShaderValueType::Texture2D, "RoughnessMap");
-        if (const auto sampler = program.FindResource(ShaderValueType::Sampler, "BaseSampler"))
+        normalMap = program.FindShaderResource(ShaderValueType::Texture2D, "NormalMap");
+        metallicMap = program.FindShaderResource(ShaderValueType::Texture2D, "MetallicMap");
+        roughnessMap = program.FindShaderResource(ShaderValueType::Texture2D, "RoughnessMap");
+        if (const auto sampler = program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler"))
             material.SetSampler(sampler, &BaseColorSampler);
 
         const auto color = asset->materialDefaults.find("BaseColor");

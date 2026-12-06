@@ -3,6 +3,7 @@
 #include "Render/Renderer.h"
 #include "Resource/MaterialInstance.h"
 #include "Shader/Shader.h"
+#include <d3d10.h>
 //#include "RendererDX10.h"
 //#include <d3d10shader.h>
 //#include <d3dx10.h>
@@ -103,8 +104,11 @@ void ShaderManager::Initialize()
 
 void ShaderManager::Finalize()
 {
-	((ID3D10EffectPool*)m_PoolHandle)->Release();
-	m_PoolHandle = nullptr;
+	if (m_PoolHandle != nullptr)
+	{
+		static_cast<ID3D10EffectPool*>(m_PoolHandle)->Release();
+		m_PoolHandle = nullptr;
+	}
 }
 
 

@@ -60,12 +60,11 @@ file(GLOB_RECURSE H_FILES "engine/*.h" "ThirdParty/TinyXml/*.h" "ThirdParty/zip/
 file(GLOB SHADER_FILES "../dev/data/shader/*.shader")
 
 
-if(CMAKE_HOST_WIN32)
-	message("CMAKE_HOST_WIN32 " ${CMAKE_HOST_WIN32})
+if(WIN32)
+	message("WIN32 " ${WIN32})
 	
     include_directories(platform/windows)
-	file(GLOB PLATFORM_H_FILES "platform/windows/*.h")
-	file(GLOB PLATFORM_H_FILES "engine/OpenGL/*.h")
+	file(GLOB PLATFORM_H_FILES "platform/windows/*.h" "engine/OpenGL/*.h")
 	
 	aux_source_directory(ThirdParty/imgui/win srcs)
 	aux_source_directory(platform/windows srcs)
@@ -73,7 +72,7 @@ if(CMAKE_HOST_WIN32)
 		# # # # include_directories(../code/win)
 		# # # # aux_source_directory(../code/win srcs)
 		# # # # link_directories(../libs/win32)
-endif(CMAKE_HOST_WIN32)
+endif(WIN32)
 
 if(USE_DX11)
 	add_definitions(-DUSE_DX11=1)
@@ -131,6 +130,7 @@ add_library(engine STATIC ${srcs} ${H_FILES} ${SHADER_FILES} ${PLATFORM_H_FILES}
 	ThirdParty/ImGuizmo/ImGuizmo.cpp)
 target_compile_features(engine PUBLIC cxx_std_17)
 if(WIN32)
+	target_compile_definitions(engine PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
 	target_link_libraries(engine PRIVATE advapi32)
 endif()
 
@@ -160,10 +160,12 @@ if(WIN32 AND USE_DX11)
 		${fbxViewerModelSources}
 		tools/FBXViewer/FbxPreview.cpp)
 	target_compile_features(FBXViewer PRIVATE cxx_std_17)
+	target_compile_options(FBXViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 	set(fbxShaderRoot "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11")
 	target_compile_definitions(FBXViewer PRIVATE "GA_FBX_SHADER_ROOT=L\"${fbxShaderRoot}\"")
 	target_link_libraries(FBXViewer PRIVATE engine ufbx winmm ole32 shell32 windowscodecs)
 	add_executable(ShaderPackDX11 tools/ShaderPackDX11.cpp)
+	target_compile_options(ShaderPackDX11 PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 	target_link_libraries(ShaderPackDX11 PRIVATE engine dxguid)
 	add_custom_target(FBXViewerPublish
 		COMMAND ShaderPackDX11 "${fbxShaderRoot}" "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.shaderpack"
@@ -171,6 +173,7 @@ if(WIN32 AND USE_DX11)
 		COMMENT "Publishing FBXViewer DX11 shaders"
 		VERBATIM)
 	add_executable(FBXViewerSwitchTest tools/FBXViewer/FbxPreviewSwitchTest.cpp ${fbxViewerModelSources})
+	target_compile_options(FBXViewerSwitchTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 	target_link_libraries(FBXViewerSwitchTest PRIVATE engine ufbx winmm)
 endif()
 

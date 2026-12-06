@@ -939,8 +939,8 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
     const auto projection = program.Find(Scope::View, "ViewProjection");
     const auto world = program.Find(Scope::Draw, "World");
     const auto color = program.Find(Scope::Material, "BaseColor");
-    const auto texture = program.FindResource(ShaderValueType::Texture2D, "BaseTexture");
-    const auto sampler = program.FindResource(ShaderValueType::Sampler, "BaseSampler");
+    const auto texture = program.FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
+    const auto sampler = program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
     const Vector4f redColor{1, 0, 0, 1};
     const Vector4f blueColor{0, 0, 1, 1};
     if (!view.Set(projection, Matrix4f::IDENTITY) ||

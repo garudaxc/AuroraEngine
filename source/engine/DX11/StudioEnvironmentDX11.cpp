@@ -199,7 +199,7 @@ void StudioEnvironmentDX11::Reset()
 bool StudioEnvironmentDX11::BindLighting(const ShaderProgramDX11& program,
     ShaderProgramDX11::Parameters& view, ShaderProgramDX11::Parameters& material, std::string& error) const
 {
-    if (program.FindResource(ShaderValueType::TextureCube, "EnvironmentDiffuse"))
+    if (program.FindShaderResource(ShaderValueType::TextureCube, "EnvironmentDiffuse"))
     {
         error = "This HDR Shader uses the legacy diffuse cubemap. Rebuild the Shader pack from the current sources.";
         return false;
@@ -214,8 +214,8 @@ bool StudioEnvironmentDX11::BindLighting(const ShaderProgramDX11& program,
             return false;
         }
     }
-    const auto radiance = program.FindResource(ShaderValueType::TextureCube, "EnvironmentRadiance");
-    const auto sampler = program.FindResource(ShaderValueType::Sampler, "EnvironmentSampler");
+    const auto radiance = program.FindShaderResource(ShaderValueType::TextureCube, "EnvironmentRadiance");
+    const auto sampler = program.FindShaderResource(ShaderValueType::Sampler, "EnvironmentSampler");
     if ((radiance && (!radiance_ || !material.SetTexture(radiance, radiance_.get()))) ||
         (sampler && !material.SetSampler(sampler, &Sampler)))
     {

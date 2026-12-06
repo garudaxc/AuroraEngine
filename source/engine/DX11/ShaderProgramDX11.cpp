@@ -1,6 +1,7 @@
 #include "Core/stdheader.h"
 #include "ShaderProgramDX11.h"
 
+#include <Windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstring>
@@ -158,7 +159,7 @@ ShaderProgramDX11::Parameter ShaderProgramDX11::Find(Scope scope, std::string_vi
     return Parameter(program_->asset, scope, program_->types[Index(scope)][index], index);
 }
 
-ShaderProgramDX11::Parameter ShaderProgramDX11::FindResource(ShaderValueType type, std::string_view name) const
+ShaderProgramDX11::Parameter ShaderProgramDX11::FindShaderResource(ShaderValueType type, std::string_view name) const
 {
     if (!program_ || (type != ShaderValueType::Texture2D && type != ShaderValueType::TextureCube &&
         type != ShaderValueType::Sampler))

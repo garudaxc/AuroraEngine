@@ -1,29 +1,22 @@
 #pragma once
 
-#if !defined(__ANDROID__)
+#if defined(_MSC_VER)
 #pragma warning(disable : 4003)
-#include <Windows.h>
-#include <io.h>
 #endif
 
-#include <assert.h>
-#include <memory>
-#include <limits>
-#include <string>
-#include <sstream>
-#include <vector>
-#include <list>
-#include <set>
-#include <map>
-#include <iterator>
 #include <algorithm>
-
-#include "rapidjson/document.h"
-#include "rapidjson/writer.h"
-#include "rapidjson/stringbuffer.h"
-#include "rapidjson/prettywriter.h"
-#include "rapidjson/filereadstream.h"
-#include "rapidjson/filewritestream.h"
+#include <assert.h>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <list>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "Math/AurMath.h"
 #include "Math/Color.h"
@@ -34,17 +27,32 @@
 
 #include "Core/Types.h"
 
-
-using namespace std;
-using namespace rapidjson;
-
 namespace Aurora
 {
+    using std::enable_shared_from_this;
+    using std::ifstream;
+    using std::list;
+    using std::make_pair;
+    using std::make_shared;
+    using std::make_unique;
+    using std::map;
+    using std::max;
+    using std::min;
+    using std::move;
+    using std::ofstream;
+    using std::pair;
+    using std::set;
+    using std::shared_ptr;
+    using std::string;
+    using std::stringstream;
+    using std::unique_ptr;
+    using std::vector;
+    using std::weak_ptr;
+    using std::wstring;
+
     using String = std::string;
     using StringStream = std::stringstream;
 
-    template<class  T>
+    template<class T>
     using Array = std::vector<T>;
-    
-    
 }

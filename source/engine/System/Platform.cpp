@@ -1,6 +1,7 @@
 #include "Core/stdheader.h"
 #include "System/Platform.h"
 #include <Windows.h>
+#include <objbase.h>
 #include <io.h>
 #include <vector>
 #include <bitset>

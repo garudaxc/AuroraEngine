@@ -233,8 +233,6 @@ namespace Aurora
 
     extern IRenderDevice* GRenderDevice;
 
-    #include "Render/RenderStateBlendRaster.h"
-
     class ResourceBufferMapper
     {
     public:
@@ -253,5 +251,6 @@ namespace Aurora
 
 }
 
+#include "Render/RenderStateBlendRaster.h"
 
 #endif

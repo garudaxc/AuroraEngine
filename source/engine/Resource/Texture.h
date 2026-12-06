@@ -38,7 +38,7 @@ struct Surface
 };
 
 
-static const char* SurfaceUsageName[] = 
+inline constexpr const char* SurfaceUsageName[] = 
 {
 	"USAGE_DEFAULT",
 	"USAGE_RENDERTARGET",
@@ -127,7 +127,7 @@ public:
 	uint GetRealHeight() const;
 
 
-	void*		HALHandleRT;
+	void*		HALHandleRT = nullptr;
 };
 
 

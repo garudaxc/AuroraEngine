@@ -1,6 +1,7 @@
 #pragma once
 
-// 仅由 Renderer.h 在 namespace Aurora 内、于 IRenderDevice 与 extern GRenderDevice 之后 include（模板需完整 IRenderDevice）。
+namespace Aurora
+{
 
 	template<
 		bool BlendEnable = false, BlendFactor SrcBlend = BlendFactor::One,
@@ -62,3 +63,5 @@
 				{FrontCounterClockwise, cullMode, fillMode, DepthBias, SlopeScaledDepthBias, AntialiasedLineEnable});
 		}
 	};
+
+} // namespace Aurora

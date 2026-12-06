@@ -2,9 +2,9 @@
 #include "Core/Log.h"
 #include "Core/LogBackend.h"
 #include "Core/LogFormat.h"
-#include "System/Platform.h"
 
 #include <cstdarg>
+#include <string>
 
 namespace Aurora
 {
@@ -12,62 +12,70 @@ namespace Aurora
 static Log gLog;
 Log* GLog = &gLog;
 
-Log::Log(void)
-{
-}
+Log::Log(void) = default;
 
-Log::~Log(void)
-{
-}
+Log::~Log(void) = default;
 
 void Log::Initialize()
 {
-    m_pLock = CreateThreadLock();
+    std::lock_guard<std::mutex> lock(mutex_);
     LogBackendOpen();
 }
 
 void Log::Finalize()
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     LogBackendClose();
+}
 
-    m_pLock->Release();
-    m_pLock = nullptr;
+void Log::WriteFormatted(LogSeverity severity, const char* text, va_list args)
+{
+    if (text == nullptr)
+    {
+        return;
+    }
+
+    char stackBuffer[512];
+    va_list argsCopy;
+    va_copy(argsCopy, args);
+    const int required = LogFormatVsnprintf(stackBuffer, sizeof(stackBuffer), text, args);
+
+    std::string dynamicBuffer;
+    const char* message = stackBuffer;
+    if (required >= static_cast<int>(sizeof(stackBuffer)))
+    {
+        dynamicBuffer.resize(static_cast<size_t>(required) + 1);
+        LogFormatVsnprintf(dynamicBuffer.data(), dynamicBuffer.size(), text, argsCopy);
+        message = dynamicBuffer.c_str();
+    }
+    va_end(argsCopy);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    LogBackendWrite(severity, message);
 }
 
 void Log::Error(const char* text, ...)
 {
-    LockObject lock(m_pLock);
-
     va_list argptr;
     va_start(argptr, text);
-    LogFormatVsnprintf(m_TextBuffer, sizeof(m_TextBuffer), text, argptr);
+    WriteFormatted(LogSeverity::Error, text, argptr);
     va_end(argptr);
-
-    LogBackendWrite(LogSeverity::Error, m_TextBuffer);
 }
 
 void Log::Warning(const char* text, ...)
 {
-    LockObject lock(m_pLock);
-
     va_list argptr;
     va_start(argptr, text);
-    LogFormatVsnprintf(m_TextBuffer, sizeof(m_TextBuffer), text, argptr);
+    WriteFormatted(LogSeverity::Warning, text, argptr);
     va_end(argptr);
-
-    LogBackendWrite(LogSeverity::Warning, m_TextBuffer);
 }
 
 void Log::Info(const char* text, ...)
 {
-    LockObject lock(m_pLock);
-
     va_list argptr;
     va_start(argptr, text);
-    LogFormatVsnprintf(m_TextBuffer, sizeof(m_TextBuffer), text, argptr);
+    WriteFormatted(LogSeverity::Info, text, argptr);
     va_end(argptr);
-
-    LogBackendWrite(LogSeverity::Info, m_TextBuffer);
 }
 
 }  // namespace Aurora
