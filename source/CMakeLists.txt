@@ -4,17 +4,19 @@ set(PROJ_NAME AuroraEngine)
 
 project(${PROJ_NAME})
 
+include(CTest)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/EngineCoreSources.cmake")
+
 message("CMAKE_HOST_WIN32 " ${CMAKE_HOST_WIN32})
 message("project name " ${CMAKE_PROJECT_NAME})
 message("project binary dir " ${PROJECT_BINARY_DIR})
 message("use vulkan " ${USE_VULKAN})
 message("use DX11 " ${USE_DX11})
 
-
 macro(source_group_by_dir source_files)
     if(MSVC)
         set(sgbd_cur_dir ${CMAKE_CURRENT_SOURCE_DIR})
-		
+
         foreach(sgbd_file ${${source_files}})
             string(REGEX REPLACE ${sgbd_cur_dir}/\(.*\) \\1 sgbd_fpath ${sgbd_file})
             string(REGEX REPLACE "\(.*\)/.*" \\1 sgbd_group_name ${sgbd_fpath})
@@ -28,194 +30,293 @@ macro(source_group_by_dir source_files)
     endif(MSVC)
 endmacro(source_group_by_dir)
 
-
-message("project binary dir " ${PROJECT_BINARY_DIR})
-message("CMAKE_CURRENT_SOURCE_DIR " ${CMAKE_CURRENT_SOURCE_DIR})
-
-include_directories(engine)
-include_directories(ThirdParty)
-include_directories(ThirdParty/TinyXml)
-include_directories(ThirdParty/dxTools)
-include_directories(ThirdParty/imgui)
-include_directories(ThirdParty/tinygltf)
-
-aux_source_directory(engine/Core srcs)
-aux_source_directory(engine/System srcs)
-aux_source_directory(engine/Math srcs)
-aux_source_directory(engine/Render srcs)
-aux_source_directory(engine/Resource srcs)
-aux_source_directory(engine/Scene srcs)
-aux_source_directory(engine/Animation srcs)
-aux_source_directory(engine/Shader srcs)
-aux_source_directory(engine/Shader/ShaderSystem srcs)
-aux_source_directory(engine/Shader/framework srcs)
-aux_source_directory(ThirdParty/TinyXml srcs)
-aux_source_directory(ThirdParty/zip srcs)
-aux_source_directory(ThirdParty/stb srcs)
-aux_source_directory(ThirdParty/dxTools srcs)
-aux_source_directory(ThirdParty/imgui srcs)
-
-
-file(GLOB_RECURSE H_FILES "engine/*.h" "ThirdParty/TinyXml/*.h" "ThirdParty/zip/*.h" "ThirdParty/stb/*.h" "ThirdParty/dxTools/*.h" "ThirdParty/imgui/*.h" "ThirdParty/tinygltf/*.h")
-file(GLOB SHADER_FILES "../dev/data/shader/*.shader")
-
-
-if(WIN32)
-	message("WIN32 " ${WIN32})
-	
-    include_directories(platform/windows)
-	file(GLOB PLATFORM_H_FILES "platform/windows/*.h" "engine/OpenGL/*.h")
-	
-	aux_source_directory(ThirdParty/imgui/win srcs)
-	aux_source_directory(platform/windows srcs)
-	
-		# # # # include_directories(../code/win)
-		# # # # aux_source_directory(../code/win srcs)
-		# # # # link_directories(../libs/win32)
-endif(WIN32)
-
-if(USE_DX11)
-	add_definitions(-DUSE_DX11=1)
-	aux_source_directory(ThirdParty/imgui/dx11 srcs)
-	aux_source_directory(engine/DX11 srcs)
-endif(USE_DX11)
-
-
-if(USE_VULKAN)
-	if(NOT DEFINED ENV{VULKAN_SDK})
-		message(FATAL_ERROR "not defined environment variable:VULKAN_SDK") 
-	else()
-		message("found vulkan sdk path " $ENV{VULKAN_SDK})
-	endif()
-	
-	add_definitions(-DVK_USE_PLATFORM_WIN32_KHR -DVULKAN_HPP_NO_EXCEPTIONS)
-
-	include_directories($ENV{VULKAN_SDK}/Include)
-	link_directories($ENV{VULKAN_SDK}/Lib)
-
-	aux_source_directory(ThirdParty/imgui/vulkan srcs)
-	aux_source_directory(engine/vulkan srcs)
-endif(USE_VULKAN)
-
-
-aux_source_directory(engine/OpenGL srcs)
-
-add_definitions(-D_CRT_SECURE_NO_WARNINGS)
-if(MSVC)
-	add_compile_options(/source-charset:utf-8)
-endif()
-
 if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-	# Replace MSVC's default speed optimization in Release builds.
-	foreach(language C CXX)
-		string(REGEX REPLACE "(^|[ \t])[-/]O2([ \t]|$)" "\\1/O1\\2"
-			CMAKE_${language}_FLAGS_RELEASE "${CMAKE_${language}_FLAGS_RELEASE}")
-	endforeach()
-	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    # Replace MSVC's default speed optimization in Release builds.
+    foreach(language C CXX)
+        string(REGEX REPLACE "(^|[ \t])[-/]O2([ \t]|$)" "\\1/O1\\2"
+            CMAKE_${language}_FLAGS_RELEASE "${CMAKE_${language}_FLAGS_RELEASE}")
+    endforeach()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 endif()
 
-#########
-
-source_group_by_dir(srcs)
-source_group_by_dir(H_FILES)
-source_group_by_dir(PLATFORM_H_FILES)
-source_group_by_dir(SHADER_FILES)
-
-# target_link_libraries(engine winmm.lib)
-# set_target_properties(engine PROPERTIES RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
-# set_target_properties(engine PROPERTIES PDB_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
-# set_target_properties(engine PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
-
-add_library(engine STATIC ${srcs} ${H_FILES} ${SHADER_FILES} ${PLATFORM_H_FILES}
-	ThirdParty/ImGuizmo/ImGuizmo.cpp)
-target_compile_features(engine PUBLIC cxx_std_17)
+# Shared build configuration interface
+add_library(ga_build_config INTERFACE)
+target_compile_features(ga_build_config INTERFACE cxx_std_17)
+target_include_directories(ga_build_config INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/TinyXml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/tinygltf
+)
+target_compile_definitions(ga_build_config INTERFACE _CRT_SECURE_NO_WARNINGS)
+if(MSVC)
+    target_compile_options(ga_build_config INTERFACE /source-charset:utf-8)
+endif()
 if(WIN32)
-	target_compile_definitions(engine PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
-	target_link_libraries(engine PRIVATE advapi32)
+    target_include_directories(ga_build_config INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows)
+    target_compile_definitions(ga_build_config INTERFACE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+if(USE_DX11)
+    target_compile_definitions(ga_build_config INTERFACE USE_DX11=1)
+endif()
+if(USE_VULKAN)
+    if(NOT DEFINED ENV{VULKAN_SDK})
+        message(FATAL_ERROR "not defined environment variable:VULKAN_SDK")
+    else()
+        message("found vulkan sdk path " $ENV{VULKAN_SDK})
+    endif()
+    target_compile_definitions(ga_build_config INTERFACE VK_USE_PLATFORM_WIN32_KHR VULKAN_HPP_NO_EXCEPTIONS)
+    target_include_directories(ga_build_config INTERFACE "$ENV{VULKAN_SDK}/Include")
 endif()
 
-######
+# Third-party bundled libraries
+set(GA_THIRDPARTY_SOURCES
+    ${GA_TINYXML_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/adler32.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/compress.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/crc32.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/deflate.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/gzclose.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/gzlib.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/gzread.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/gzwrite.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/infback.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/inffast.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/inflate.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/inftrees.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/ioapi.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/iowin32.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/mztools.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/trees.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/uncompr.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/unzip.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/zip.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/zutil.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/stb/stb_image.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools/BinaryReader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools/DDSTextureLoader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui_draw.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui_widgets.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/ImGuizmo/ImGuizmo.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/glad.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/glad_wgl.c
+)
+if(WIN32)
+    list(APPEND GA_THIRDPARTY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/win/imgui_impl_win32.cpp)
+endif()
+if(USE_DX11)
+    list(APPEND GA_THIRDPARTY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/dx11/imgui_impl_dx11.cpp)
+endif()
+if(USE_VULKAN)
+    list(APPEND GA_THIRDPARTY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/vulkan/imgui_impl_vulkan.cpp)
+endif()
+source_group_by_dir(GA_THIRDPARTY_SOURCES)
+add_library(ga_thirdparty STATIC ${GA_THIRDPARTY_SOURCES})
+target_link_libraries(ga_thirdparty PUBLIC ga_build_config)
+if(MSVC)
+    target_compile_options(ga_thirdparty PRIVATE /W0)
+endif()
 
-function(DefineAProject projectName projsrc)	
-	
-	add_executable(${ARGV0} WIN32 ${ARGV1})
-	target_link_libraries(${ARGV0} winmm.lib engine)
-	set_target_properties(${ARGV0} PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
+# Cross-platform core common library (shared with AndroidEngine.cmake)
+source_group_by_dir(GA_CORE_COMMON_SOURCES)
+add_library(ga_core_common STATIC ${GA_CORE_COMMON_SOURCES})
+target_link_libraries(ga_core_common PUBLIC ga_build_config ga_thirdparty)
+
+# OpenGL backend
+set(GA_OPENGL_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/OpenGLContextWGL.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/OpenGLRenderDevice.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/GuiOpenGLStub.cpp
+)
+source_group_by_dir(GA_OPENGL_SOURCES)
+add_library(ga_opengl STATIC ${GA_OPENGL_SOURCES})
+target_link_libraries(ga_opengl PUBLIC ga_build_config)
+
+# DX11 backend
+if(USE_DX11)
+    set(GA_DX11_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/BufferDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/DepthPassDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/DirectionalShadowDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/FormatDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/GuiDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/HdrSceneDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/RendererDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/RenderStateDx11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/ShaderAssetsDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/ShaderDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/ShaderProgramDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/SkinningPassDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/StudioEnvironmentDX11.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/TextureDX11.cpp
+    )
+    source_group_by_dir(GA_DX11_SOURCES)
+    add_library(ga_dx11 STATIC ${GA_DX11_SOURCES})
+    target_link_libraries(ga_dx11 PUBLIC ga_build_config)
+endif()
+
+# Vulkan backend
+if(USE_VULKAN)
+    set(GA_VULKAN_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/GuiWinVulkan.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/RendererVulkan.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/RenderStateVulkan.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/VulkanUtil.cpp
+    )
+    source_group_by_dir(GA_VULKAN_SOURCES)
+    add_library(ga_vulkan STATIC ${GA_VULKAN_SOURCES})
+    target_link_directories(ga_vulkan PUBLIC "$ENV{VULKAN_SDK}/Lib")
+    target_link_libraries(ga_vulkan PUBLIC ga_build_config)
+endif()
+
+# Umbrella runtime engine static library (preserves downstream link contract)
+set(GA_ENGINE_RUNTIME_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/CmdSystem.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/Console.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/engine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/LogBackendWin.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/Timer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/dirent.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/Platform.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/umconverter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/vmquery.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/DeviceWindow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/HelperDraw.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/HelperRenderer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/OcclusionQuery.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/ShadowRender.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/SimpleRendering.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/SkinningRender.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/FileSystem.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/Material.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialInstance.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialRuntime.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialSystem.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/PakFile.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/ResourceManager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/Texture.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Camera.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Controller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Primitive.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Transform.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Shader/ShaderEffect.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Shader/framework/lexer.cpp
+)
+if(WIN32)
+    list(APPEND GA_ENGINE_RUNTIME_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/entry.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/Input.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/NamedPipe.cpp
+    )
+endif()
+source_group_by_dir(GA_ENGINE_RUNTIME_SOURCES)
+
+add_library(engine STATIC ${GA_ENGINE_RUNTIME_SOURCES})
+target_link_libraries(engine PUBLIC ga_core_common ga_thirdparty ga_opengl)
+if(USE_DX11)
+    target_link_libraries(engine PUBLIC ga_dx11)
+endif()
+if(USE_VULKAN)
+    target_link_libraries(engine PUBLIC ga_vulkan)
+endif()
+if(WIN32)
+    target_link_libraries(engine PRIVATE advapi32)
+endif()
+
+function(DefineAProject projectName projsrc)
+    add_executable(${ARGV0} WIN32 ${ARGV1})
+    target_link_libraries(${ARGV0} winmm.lib engine)
+    set_target_properties(${ARGV0} PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 endfunction()
-
 
 DefineAProject(SampleDX11 sample/prelighting/SampleDX11.cpp)
 DefineAProject(OpenGLTest sample/OpenGLTest/NewOpenGLTest.cpp)
 
 if(WIN32 AND USE_DX11)
-	add_library(ufbx STATIC ThirdParty/ufbx/ufbx.c)
-	target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
-	set(fbxViewerModelSources
-		tools/FBXViewer/FbxAnimation.cpp
-		tools/FBXViewer/FbxScene.cpp
-		tools/FBXViewer/FbxPreviewView.cpp
-		tools/FBXViewer/FbxPreviewSession.cpp)
-	add_executable(FBXViewer
-		tools/FBXViewer/FBXViewer.cpp
-		${fbxViewerModelSources}
-		tools/FBXViewer/FbxPreview.cpp)
-	target_compile_features(FBXViewer PRIVATE cxx_std_17)
-	target_compile_options(FBXViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
-	set(fbxShaderRoot "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11")
-	target_compile_definitions(FBXViewer PRIVATE "GA_FBX_SHADER_ROOT=L\"${fbxShaderRoot}\"")
-	target_link_libraries(FBXViewer PRIVATE engine ufbx winmm ole32 shell32 windowscodecs)
-	add_executable(ShaderPackDX11 tools/ShaderPackDX11.cpp)
-	target_compile_options(ShaderPackDX11 PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
-	target_link_libraries(ShaderPackDX11 PRIVATE engine dxguid)
-	add_custom_target(FBXViewerPublish
-		COMMAND ShaderPackDX11 "${fbxShaderRoot}" "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.shaderpack"
-		DEPENDS FBXViewer ShaderPackDX11
-		COMMENT "Publishing FBXViewer DX11 shaders"
-		VERBATIM)
-	add_executable(FBXViewerSwitchTest tools/FBXViewer/FbxPreviewSwitchTest.cpp ${fbxViewerModelSources})
-	target_compile_options(FBXViewerSwitchTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
-	target_link_libraries(FBXViewerSwitchTest PRIVATE engine ufbx winmm)
+    add_library(ufbx STATIC ThirdParty/ufbx/ufbx.c)
+    target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
+
+    add_library(ga_fbxviewer_core STATIC
+        tools/FBXViewer/FbxAnimation.cpp
+        tools/FBXViewer/FbxScene.cpp
+        tools/FBXViewer/FbxPreviewView.cpp
+        tools/FBXViewer/FbxPreviewSession.cpp
+        tools/FBXViewer/FbxPreviewIpc.cpp
+    )
+    target_include_directories(ga_fbxviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools/FBXViewer)
+    target_compile_options(ga_fbxviewer_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    target_link_libraries(ga_fbxviewer_core PUBLIC engine ufbx)
+
+    add_executable(FBXViewer
+        tools/FBXViewer/FBXViewer.cpp
+        tools/FBXViewer/FbxPreview.cpp
+        tools/FBXViewer/FbxPreviewRenderer.cpp
+        tools/FBXViewer/FbxPreviewUi.cpp
+    )
+    target_compile_features(FBXViewer PRIVATE cxx_std_17)
+    target_compile_options(FBXViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    set(fbxShaderRoot "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11")
+    target_compile_definitions(FBXViewer PRIVATE "GA_FBX_SHADER_ROOT=L\"${fbxShaderRoot}\"")
+    target_link_libraries(FBXViewer PRIVATE ga_fbxviewer_core winmm ole32 shell32 windowscodecs)
+
+    add_executable(ShaderPackDX11 tools/ShaderPackDX11.cpp)
+    target_compile_options(ShaderPackDX11 PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    target_link_libraries(ShaderPackDX11 PRIVATE engine dxguid)
+
+    add_custom_target(FBXViewerPublish
+        COMMAND ShaderPackDX11 "${fbxShaderRoot}" "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.shaderpack"
+        DEPENDS FBXViewer ShaderPackDX11
+        COMMENT "Publishing FBXViewer DX11 shaders"
+        VERBATIM)
+
+    add_executable(FBXViewerSwitchTest tools/FBXViewer/FbxPreviewSwitchTest.cpp)
+    target_compile_options(FBXViewerSwitchTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    target_link_libraries(FBXViewerSwitchTest PRIVATE ga_fbxviewer_core winmm)
 endif()
 
 add_executable(ShaderSystemTest ${CMAKE_CURRENT_SOURCE_DIR}/sample/ShaderSystemTest/ShaderSystemTest.cpp)
 target_link_libraries(ShaderSystemTest winmm.lib engine)
 target_compile_features(ShaderSystemTest PUBLIC cxx_std_17)
 
+add_executable(GaUnitTests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp)
+target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+target_compile_definitions(GaUnitTests PRIVATE
+    "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\"")
+target_link_libraries(GaUnitTests PRIVATE engine)
+if(TARGET ga_fbxviewer_core)
+    target_compile_definitions(GaUnitTests PRIVATE GA_HAS_FBXVIEWER_CORE=1)
+    target_link_libraries(GaUnitTests PRIVATE ga_fbxviewer_core)
+endif()
+
+# CTest registrations
+add_test(NAME ShaderSystemTest COMMAND ShaderSystemTest)
+set_tests_properties(ShaderSystemTest PROPERTIES LABELS "cpu")
+
+add_test(NAME GaUnitTests COMMAND GaUnitTests)
+set_tests_properties(GaUnitTests PROPERTIES LABELS "cpu")
+
+if(TARGET FBXViewerSwitchTest)
+    add_test(NAME FBXViewerSwitchTest
+        COMMAND FBXViewerSwitchTest --viewport
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    set_tests_properties(FBXViewerSwitchTest PROPERTIES LABELS "gpu")
+endif()
+
 # CMake VS generator sets LinkLibraryDependencies=false; MSBuild may skip relinking EXEs
 # when only engine.lib changes. Import overrides (see cmake/MSBuildLinkLibraryDependencies.props).
 if(MSVC)
-	set(_ga_msvc_link_deps_props "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MSBuildLinkLibraryDependencies.props")
-	if(EXISTS "${_ga_msvc_link_deps_props}")
-		set_property(TARGET OpenGLTest SampleDX11 ShaderSystemTest PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
-		if(TARGET FBXViewer)
-			set_property(TARGET FBXViewer FBXViewerSwitchTest ShaderPackDX11 PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
-		endif()
-	endif()
+    set(_ga_msvc_link_deps_props "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MSBuildLinkLibraryDependencies.props")
+    if(EXISTS "${_ga_msvc_link_deps_props}")
+        set_property(TARGET OpenGLTest SampleDX11 ShaderSystemTest GaUnitTests
+            PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+        if(TARGET FBXViewer)
+            set_property(TARGET FBXViewer FBXViewerSwitchTest ShaderPackDX11
+                PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+        endif()
+    endif()
 endif()
-
-# DefineAProject(SampleVulkan sample/vulkan/SampleVulkan.cpp)
-
-
-
-
-
-# set(PROJECT_BINARY_DIR ../Intermediate)
-
-# message("CMAKE_CURRENT_SOURCE_DIR " ${CMAKE_CURRENT_SOURCE_DIR})
-
-# set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-# set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-# set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
-
-# set(LIBRARY_OUTPUT_PATH ../Build/Libs) 
-# set(EXECUTABLE_OUTPUT_PATH ../Binaries)
-
-#set_target_properties(${PROJ_NAME} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
-# set_target_properties(${PROJ_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries/win)
-# set_target_properties(${PROJ_NAME} PROPERTIES PDB_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries/win)
-
-# set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries/win)
-# set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries/win)
-
-
-

@@ -1,0 +1,33 @@
+# Shared cross-platform source lists for Windows CMakeLists.txt and AndroidEngine.cmake.
+
+get_filename_component(GAENGINE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+set(GA_TINYXML_SOURCES
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxml.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxmlparser.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxmlerror.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinystr.cpp
+)
+
+set(GA_CORE_COMMON_SOURCES
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Log.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/LogFormat.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/stdheader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Application.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Config.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Mesh.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/CGeometry.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLexer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderParser.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderPreprocessor.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/OpenGL/OpenGLShaderLibrary.cpp
+)

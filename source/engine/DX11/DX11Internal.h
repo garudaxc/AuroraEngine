@@ -1,0 +1,231 @@
+#pragma once
+
+#include "Core/stdheader.h"
+#include <Windows.h>
+#include <d3d11.h>
+#include <d3d11shader.h>
+#include <D3Dcompiler.h>
+#include <DXGI.h>
+#include <wrl/client.h>
+
+#include "DX11/GPUBufferDX11.h"
+#include "Render/RenderState.h"
+#include "Render/Renderer.h"
+#include "Shader/Shader.h"
+
+namespace Aurora
+{
+
+enum RESOURCE_FLAG : int32
+{
+    RESOURCE_FLAG_SHADER = 0x01000000,
+    RESOURCE_FLAG_BUFFER = 0x02000000,
+    RESOURCE_FLAG_TEXTURE = 0x04000000,
+    RESOURCE_FLAG_SAMPLER = 0x08000000,
+};
+
+enum SHADER_FLAG : int32
+{
+    SHADER_FLAG_VERTEX = 0x00010000,
+    SHADER_FLAG_PIXEL = 0x00020000,
+    SHADER_FLAG_GEOMETRY = 0x00040000,
+};
+
+struct DeviceState11
+{
+    ID3D11RenderTargetView* rts[4];
+    ID3D11DepthStencilView* ds;
+};
+
+struct Dx11TextureBind
+{
+    ID3D11Resource* pTexture;
+    union
+    {
+        ID3D11RenderTargetView* pRTView;
+        ID3D11DepthStencilView* pDSView;
+    };
+};
+
+class GPUShaderObjectDX11 : public GPUShaderObject
+{
+public:
+    struct SReferenceBufferInfo
+    {
+        int32 Slot;
+        class GPUShaderParameterBufferDX11* Buffer = nullptr;
+    };
+
+    ~GPUShaderObjectDX11() override;
+
+    string Name;
+
+    ID3D11VertexShader* VertexShader = nullptr;
+    ID3D11PixelShader* PixelShader = nullptr;
+    ID3D11ShaderReflection* Reflector = nullptr;
+    vector<int32> constBuffers;
+
+    class GPUShaderParameterBufferDX11* ParameterBuffer = nullptr;
+
+    Array<SReferenceBufferInfo> ReferencedBuffers;
+};
+
+class CGPUGeometryBufferDX11 : public CGPUGeometryBuffer
+{
+public:
+    ~CGPUGeometryBufferDX11() override = default;
+
+    GPUBuffer* GetVertexBuffer() override { return mVertexBuffer.get(); }
+    const GPUBuffer* GetVertexBuffer() const override { return mVertexBuffer.get(); }
+
+    std::unique_ptr<GPUBufferDX11> mVertexBuffer;
+    std::unique_ptr<GPUBufferDX11> mIndexBuffer;
+    Microsoft::WRL::ComPtr<ID3D11InputLayout> mLayout;
+};
+
+struct ShaderParameterBindInfo
+{
+    string Name;
+    int32 Offset;
+    int32 Size;
+    void* Source;
+};
+
+struct GPUShaderParameterBufferDX11 : public GPUShaderParameterBuffer
+{
+    ~GPUShaderParameterBufferDX11()
+    {
+        if (D3DBuffer)
+            D3DBuffer->Release();
+    }
+
+    string Name;
+    int32 Slot = 0;
+    int32 Size = 0;
+    ID3D11Buffer* D3DBuffer = nullptr;
+
+    vector<ShaderParameterBindInfo> Bindings;
+
+    String HLSLCode;
+};
+
+enum class RenderStateFlag : uint8
+{
+    BLEND = 0x1,
+    DEPTH_STENCIL = 0x2,
+    RASTERIZER = 0x4,
+};
+
+class RenderStateObjectDx11 : public RenderStateObject
+{
+public:
+    int32 Flag = 0;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> BlendState;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> RasterizerState;
+};
+
+class RendererDx11 : public IRenderDevice
+{
+public:
+    RendererDx11();
+    ~RendererDx11(void) override;
+
+    GPUShaderObject* CreateGPUShaderObject(const ShaderCode& code, BaseShader* InShader) override;
+
+    Texture* CreateTexture(File* file) override;
+    Texture* CreateTexture(Texture::Type type, const Texture::Desc& desc) override;
+    std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc& desc, const Texture::InitialData& data) override;
+    RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) override;
+
+    void Clear(int clearMask, const Color& clearColor = Color::BLUE, float fDepth = 1.0f, uint8 nStencil = 0) override;
+    bool Present() override;
+    bool ResizeFrameBuffer(uint width, uint height) override;
+    void Shutdown() override;
+
+    RenderTarget* GetFrameBuffer() override;
+    RenderTarget* GetDepthStencil() override;
+
+    void SetRenderTarget(uint idx, RenderTarget* pRenderTarget) override;
+    void SetDepthStencil(RenderTarget* pDepthStencil) override;
+    void SetRenderTarget(uint nRTs, RenderTarget** pRenderTargets, RenderTarget* pDepthStencil) override;
+
+    void ExecuteOperator(const RenderOperator& op) override;
+    void GetFrameBufferSize(uint& nWidth, uint& nHeight) override;
+    void SetViewport(int x, int y, uint width, uint height) override;
+    void BindGraphicsProgram(uint32 program) override;
+
+    void BindVertexShader(GPUShaderObject* shaderHandle) override;
+    void BindPixelShader(GPUShaderObject* shaderHandle) override;
+
+    Handle CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings) override;
+    void BindTexture(Handle binding, Texture* texture) override;
+    Handle CreateShaderSamplerBinding(GPUShaderObject* shaderHandle, const char* name) override;
+    bool SetSampler(Handle binding, const SamplerDesc* desc) override;
+
+    ID3D11InputLayout* GetOrCreateVertexLayout(const vector<VertexLayoutItem>& layoutItems,
+        const vector<uint8_t>* bytecode = nullptr);
+    void ExecuteOperator(const RenderOperator& op, ID3D11InputLayout* layout);
+
+    Handle CreateVertexBufferHandle(const void* data, int32 size);
+    Handle CreateIndexBufferHandle(const void* data, int32 size);
+
+    CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory) override;
+    std::unique_ptr<CGPUGeometryBuffer> CreateGeometryBuffer(const CGeometry* geometry, CVertexFactory* vertexFactory,
+        const GeometryBufferDesc& desc) override;
+    std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc& desc, const void* initialData = nullptr) override;
+    bool UpdateBuffer(GPUBuffer& buffer, const void* data, size_t byteSize) override;
+    bool ReadBuffer(const GPUBuffer& buffer, void* destination, size_t byteSize) override;
+
+    GPUShaderParameterBuffer* CreateShaderParameterBuffer(CShaderParameterBuffer* InBuffer) override;
+    void UpdateGPUShaderParameterBuffer(GPUShaderParameterBuffer* InBuffer, const Array<int8>& InData) override;
+
+    RenderStateObject* CreateBlendState(bool BlendEnable, BlendFactor SrcBlend, BlendFactor DestBlend, BlendOp op,
+        uint8 WriteMask, bool AlphaToCoverageEnable) override;
+    void BindBlendState(RenderStateObject* handle, const Color& BlendFactor) override;
+
+    RenderStateObject* CreateRasterizerState(bool FrontCounterClockwise, CullMode cullMode, FillMode fillMode,
+        int DepthBias, int SlopeScaledDepthBias, bool AntialiasedLineEnable) override;
+    void BindRasterizerState(RenderStateObject* handle) override;
+    bool SetRasterizerState(const RasterizerDesc& desc) override;
+
+private:
+    vector<pair<RasterizerDesc, std::unique_ptr<RenderStateObject>>> rasterizerStates_;
+    vector<pair<SamplerDesc, Microsoft::WRL::ComPtr<ID3D11SamplerState>>> samplerStates_;
+};
+
+extern ID3D11Device* D3D11Device;
+extern ID3D11DeviceContext* ImmediateContext;
+extern DeviceState11 GDeviceState;
+extern uint64 DeviceGenerationDX11;
+
+inline CGPUGeometryBufferDX11* AsDX11Type(CGPUGeometryBuffer* InBase)
+{
+    return static_cast<CGPUGeometryBufferDX11*>(InBase);
+}
+
+inline GPUShaderObjectDX11* AsDX11Type(GPUShaderObject* InBase)
+{
+    return static_cast<GPUShaderObjectDX11*>(InBase);
+}
+
+class D3D11Mapping
+{
+public:
+    static D3D11_PRIMITIVE_TOPOLOGY PrimitiveTopology(RenderOperator::EPrimitiveType priType);
+};
+
+Surface::Format FormatD3DToEngine(uint fmt);
+DXGI_FORMAT FormatEngineToD3D(Surface::Format fmt);
+const char* MapDX11SemanticName(Vertex::ElemUsage usage);
+DXGI_FORMAT MapDX11VertexElemType(Vertex::ElemType type);
+D3D11_BLEND MapBlendFactor(BlendFactor factor);
+D3D11_BLEND_OP MapBlendOp(BlendOp op);
+D3D11_CULL_MODE MapCullMode(CullMode mode);
+D3D11_COMPARISON_FUNC MapCmpFunc(CompareFunc fuc);
+D3D11_FILL_MODE MapFillMode(FillMode mode);
+D3D11_STENCIL_OP MapStencilOp(StencilOp op);
+
+void ReleaseDX11GeometryBufferCache();
+void ReleaseDX11VertexLayoutCache();
+
+} // namespace Aurora
