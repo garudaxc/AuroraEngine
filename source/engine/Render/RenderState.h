@@ -105,6 +105,44 @@ namespace Aurora
 		Decr,
 	};
 
+	enum class ShaderStage : uint8
+	{
+		Vertex = 0,
+		Pixel,
+		Compute,
+	};
+
+	struct DepthStencilDesc
+	{
+		bool depthEnable = true;
+		bool depthWrite = true;
+		CompareFunc depthFunc = CompareFunc::Less;
+		bool stencilEnable = false;
+
+		bool operator==(const DepthStencilDesc& other) const
+		{
+			return depthEnable == other.depthEnable && depthWrite == other.depthWrite &&
+				depthFunc == other.depthFunc && stencilEnable == other.stencilEnable;
+		}
+	};
+
+	struct BlendDesc
+	{
+		bool blendEnable = false;
+		BlendFactor srcBlend = BlendFactor::One;
+		BlendFactor destBlend = BlendFactor::Zero;
+		BlendOp blendOp = BlendOp::Add;
+		uint8 writeMask = 0x0F;
+		bool alphaToCoverage = false;
+
+		bool operator==(const BlendDesc& other) const
+		{
+			return blendEnable == other.blendEnable && srcBlend == other.srcBlend &&
+				destBlend == other.destBlend && blendOp == other.blendOp &&
+				writeMask == other.writeMask && alphaToCoverage == other.alphaToCoverage;
+		}
+	};
+
 	class RenderStateBase
 	{
 	public:

@@ -47,7 +47,7 @@ Surface::Format FormatD3DToEngine(uint fmt)
         (Surface::Format)0,					//	= 37,
         (Surface::Format)0,					//	= 38,
         (Surface::Format)0,					//	= 39,
-        (Surface::Format)0,					//	= 40,
+        Surface::FMT_D32F,					//	= 40,
         Surface::FMT_R32F,					//	= 41,
         (Surface::Format)0,					//	= 42,
         (Surface::Format)0,					//	= 43,
@@ -85,6 +85,7 @@ DXGI_FORMAT FormatEngineToD3D(Surface::Format fmt)
         DXGI_FORMAT_UNKNOWN,
         DXGI_FORMAT_UNKNOWN,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        DXGI_FORMAT_D32_FLOAT,
     };
 
     return table[(int)fmt];

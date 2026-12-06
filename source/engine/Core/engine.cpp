@@ -5,8 +5,6 @@
 #include "Core/Timer.h"
 #include "Resource/ResourceManager.h"
 #include "Scene/Input.h"
-#include "Resource/Material.h"
-#include "Resource/MaterialInstance.h"
 #include "Resource/MaterialSystem.h"
 #include "Resource/Texture.h"
 #include "Core/Config.h"
@@ -97,11 +95,6 @@ namespace Aurora
 
 		GMeshManager.Initialize();
 
-		GMaterialTemplateManager.Initialize();
-
-		GMaterialInstanceManager.Initialize();
-
-		GShaderManager.Initialize();
 		MaterialSystem::Initialize();
 
 		m_pTimer->Reset();
@@ -116,10 +109,7 @@ namespace Aurora
 		if (m_pResourceManager)
 		{
 			GuiCleanup();
-			GMaterialInstanceManager.Finalize();
 			MaterialSystem::Shutdown();
-			GShaderManager.Finalize();
-			GMaterialTemplateManager.Finalize();
 			GMeshManager.Finalize();
 			GTextureManager.Finalize();
 			m_pResourceManager->CleanUp();

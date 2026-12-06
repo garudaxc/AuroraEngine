@@ -100,4 +100,77 @@ void RendererDx11::BindBlendState(RenderStateObject* handle, const Color& BlendF
     ImmediateContext->OMSetBlendState(obj->BlendState.Get(), BlendFactor.Ptr(), 0xffffffff);
 }
 
+bool RendererDx11::SetDepthStencilState(const DepthStencilDesc& desc, uint32 stencilRef)
+{
+    if (!D3D11Device || !ImmediateContext)
+        return false;
+
+    const auto cached = std::find_if(depthStencilStates_.begin(), depthStencilStates_.end(),
+        [&](const auto& item) { return item.first == desc; });
+    if (cached != depthStencilStates_.end())
+    {
+        ImmediateContext->OMSetDepthStencilState(cached->second.Get(), stencilRef);
+        return true;
+    }
+
+    D3D11_DEPTH_STENCIL_DESC native{};
+    native.DepthEnable = desc.depthEnable ? TRUE : FALSE;
+    native.DepthWriteMask = desc.depthWrite ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+    native.DepthFunc = MapCmpFunc(desc.depthFunc);
+    native.StencilEnable = desc.stencilEnable ? TRUE : FALSE;
+    native.StencilReadMask = D3D11_DEFAULT_STENCIL_READ_MASK;
+    native.StencilWriteMask = D3D11_DEFAULT_STENCIL_WRITE_MASK;
+    native.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP,
+        D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS};
+    native.BackFace = native.FrontFace;
+
+    ComPtr<ID3D11DepthStencilState> state;
+    if (FAILED(D3D11Device->CreateDepthStencilState(&native, state.GetAddressOf())))
+    {
+        GLog->Error("create d3d11 depth stencil state object failed!");
+        return false;
+    }
+
+    depthStencilStates_.emplace_back(desc, state);
+    ImmediateContext->OMSetDepthStencilState(state.Get(), stencilRef);
+    return true;
+}
+
+bool RendererDx11::SetBlendState(const BlendDesc& desc, const Color& blendFactor)
+{
+    if (!D3D11Device || !ImmediateContext)
+        return false;
+
+    const auto cached = std::find_if(blendStates_.begin(), blendStates_.end(),
+        [&](const auto& item) { return item.first == desc; });
+    if (cached != blendStates_.end())
+    {
+        ImmediateContext->OMSetBlendState(cached->second.Get(), blendFactor.Ptr(), 0xffffffffu);
+        return true;
+    }
+
+    D3D11_BLEND_DESC native{};
+    native.AlphaToCoverageEnable = desc.alphaToCoverage ? TRUE : FALSE;
+    native.IndependentBlendEnable = FALSE;
+    native.RenderTarget[0].BlendEnable = desc.blendEnable ? TRUE : FALSE;
+    native.RenderTarget[0].SrcBlend = MapBlendFactor(desc.srcBlend);
+    native.RenderTarget[0].DestBlend = MapBlendFactor(desc.destBlend);
+    native.RenderTarget[0].BlendOp = MapBlendOp(desc.blendOp);
+    native.RenderTarget[0].SrcBlendAlpha = MapBlendFactor(desc.srcBlend);
+    native.RenderTarget[0].DestBlendAlpha = MapBlendFactor(desc.destBlend);
+    native.RenderTarget[0].BlendOpAlpha = MapBlendOp(desc.blendOp);
+    native.RenderTarget[0].RenderTargetWriteMask = desc.writeMask & D3D11_COLOR_WRITE_ENABLE_ALL;
+
+    ComPtr<ID3D11BlendState> state;
+    if (FAILED(D3D11Device->CreateBlendState(&native, state.GetAddressOf())))
+    {
+        GLog->Error("create d3d11 cached blend state object failed!");
+        return false;
+    }
+
+    blendStates_.emplace_back(desc, state);
+    ImmediateContext->OMSetBlendState(state.Get(), blendFactor.Ptr(), 0xffffffffu);
+    return true;
+}
+
 } // namespace Aurora

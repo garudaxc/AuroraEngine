@@ -1,17 +1,13 @@
 #include "DX11/GuiDX11.h"
+#include "DX11/DX11Internal.h"
 #include "Render/Gui.h"
 #include "Render/Renderer.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
 #include "PlatformWin.h"
 
-#include <d3d11.h>
-
 namespace Aurora
 {
-
-extern ID3D11Device* D3D11Device;
-extern ID3D11DeviceContext* ImmediateContext;
 
 static ImGuiContext* context = nullptr;
 
@@ -25,7 +21,7 @@ bool EnableDx11Gui(CScreen* screen)
         context = nullptr;
         return false;
     }
-    if (!ImGui_ImplDX11_Init(D3D11Device, ImmediateContext))
+    if (!ImGui_ImplDX11_Init(GetDX11Device(), GetDX11ImmediateContext()))
     {
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext(context);

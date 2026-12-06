@@ -143,9 +143,8 @@ void Material::Bind() const
 }
 
 MaterialInstance::MaterialInstance(const shared_ptr<const Material>& parentMaterial)
-    : MaterialInstance(nullptr, vector<ShaderVariableValue*>())
+    : parentMaterial_(parentMaterial)
 {
-    parentMaterial_ = parentMaterial;
 }
 
 bool MaterialInstance::SetFloat(const String& name, float v)

@@ -1,0 +1,39 @@
+#pragma once
+
+#include "Shader/ShaderAsset.h"
+#include "Math/Matrix.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace Aurora
+{
+class Texture;
+
+class HdrScene
+{
+public:
+    static constexpr char SkyShaderId[] = "studio-sky";
+    static constexpr char TonemapShaderId[] = "tonemap";
+
+    HdrScene();
+    ~HdrScene();
+    // Keep the sky texture alive while this pass is in use.
+    bool Create(IShaderAssetLibrary& assets, Texture& sky, std::string& error);
+    void Reset();
+    explicit operator bool() const { return resources_ != nullptr; }
+
+    // Uses the active viewport and a single-sample UNORM output without hardware sRGB encoding.
+    // Width and height cover the full output and depth buffer. The caller clears depth before drawing.
+    // The opaque callback writes linear RGB and alpha 1. Uncovered pixels retain the output color.
+    // Exposure is specified in EV from -8 to +8.
+    bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
+        const std::function<void()>& drawOpaque, std::string& error);
+
+private:
+    struct Resources;
+    std::unique_ptr<Resources> resources_;
+};
+
+} // namespace Aurora

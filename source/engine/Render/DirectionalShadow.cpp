@@ -1,0 +1,137 @@
+#include "Core/stdheader.h"
+#include "Render/DirectionalShadow.h"
+#include "Render/Renderer.h"
+
+#include <algorithm>
+
+namespace Aurora
+{
+namespace
+{
+// A 3x3 point kernel can reach 1.5 texels along each axis from the receiver.
+// The rasterizer descriptor stores the slope bias in thousandths.
+constexpr RasterizerDesc ShadowRasterizer{false, CullMode::None, FillMode::Solid, 2, 3000};
+
+bool CanCast(const ShadowCasterDraw& caster)
+{
+    const auto& draw = caster.draw;
+    return draw.GeometryBuffer && draw.mVertexFactory && draw.IndexCount > 0 &&
+        (draw.PrimType == RenderOperator::PT_TRIANGLELIST || draw.PrimType == RenderOperator::PT_TRIANGLESTRIP);
+}
+} // namespace
+
+struct DirectionalShadowPass::Resources
+{
+    uint64 deviceGeneration = 0;
+    std::shared_ptr<const ShaderAsset> asset;
+    std::unique_ptr<RenderTarget> depth;
+    ShaderProgram program;
+    ShaderProgram::Parameters view, material, object;
+    ShaderProgram::Parameter lightProjection, world;
+};
+
+DirectionalShadowPass::DirectionalShadowPass() = default;
+DirectionalShadowPass::~DirectionalShadowPass() = default;
+
+void DirectionalShadowPass::Reset()
+{
+    resources_.reset();
+}
+
+DirectionalShadowFrame DirectionalShadowPass::Render(
+    const std::shared_ptr<const ShaderAsset>& casterShader, const AABB& sceneBounds,
+    const Vector3f& directionToLight, const ShadowCasterDraw* casters, size_t count, std::string& error)
+{
+    error.clear();
+    DirectionalShadowFrame frame;
+    if (!casters || !count || !FitDirectionalShadow(sceneBounds, directionToLight, MapSize, frame.worldToClip))
+        return {};
+
+    const auto* end = casters + count;
+    const auto* first = std::find_if(casters, end, CanCast);
+    if (first == end)
+        return {};
+
+    const uint64 generation = GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0;
+    if (!GRenderDevice || generation == 0 || !casterShader || casterShader->pass != ShadowCasterPass)
+    {
+        error = "The shadow pass requires a render device and a ShadowCaster Shader.";
+        return {};
+    }
+
+    if (!resources_ || resources_->deviceGeneration != generation || resources_->asset != casterShader)
+    {
+        auto next = std::make_unique<Resources>();
+        next->deviceGeneration = generation;
+        next->asset = casterShader;
+        next->depth = GRenderDevice->CreateDepthTarget(MapSize, MapSize, Surface::FMT_D32F);
+        if (!next->depth)
+        {
+            error = "Could not create the sampled shadow depth target.";
+            return {};
+        }
+        if (!next->program.Create(casterShader, error))
+            return {};
+        next->view = next->program.MakeParameters(ShaderScope::View);
+        next->material = next->program.MakeParameters(ShaderScope::Material);
+        next->object = next->program.MakeParameters(ShaderScope::Draw);
+        next->lightProjection = next->program.Find(ShaderScope::View, "ShadowWorldToClip");
+        next->world = next->program.Find(ShaderScope::Draw, "World");
+        if (!next->view.Set(next->lightProjection, frame.worldToClip) ||
+            !next->object.Set(next->world, Matrix4f::IDENTITY))
+        {
+            error = "Invalid ShadowCaster matrix parameters.";
+            return {};
+        }
+        resources_ = std::move(next);
+    }
+
+    auto& data = *resources_;
+    data.view.Set(data.lightProjection, frame.worldToClip);
+    {
+        RenderPassDesc passDesc{};
+        passDesc.depthTarget = data.depth.get();
+        passDesc.clearDepth = true;
+        passDesc.clearDepthValue = 1.0f;
+        passDesc.viewportWidth = MapSize;
+        passDesc.viewportHeight = MapSize;
+        passDesc.overrideDepthStencil = true;
+        passDesc.depthStencilDesc = DepthStencilDesc{};
+
+        const ScopedRenderPass depthPass(*GRenderDevice, passDesc);
+        if (!depthPass || !GRenderDevice->SetRasterizerState(ShadowRasterizer))
+        {
+            error = "Could not set the shadow depth pass or rasterizer state.";
+            return {};
+        }
+        for (const auto* caster = first; caster != end; ++caster)
+        {
+            if (!CanCast(*caster))
+                continue;
+            data.object.Set(data.world, caster->world);
+            if (!data.program.Draw(caster->draw, data.view, data.material, data.object))
+            {
+                error = "Could not submit a shadow caster draw.";
+                return {};
+            }
+        }
+    }
+    frame.depth = data.depth.get();
+    return frame;
+}
+
+void DirectionalShadowReceiver::Find(const ShaderProgram& program)
+{
+    enabled_ = program.Find(ShaderScope::View, "ShadowEnabled");
+    worldToClip_ = program.Find(ShaderScope::View, "ShadowWorldToClip");
+    texture_ = program.FindShaderResource(ShaderValueType::Texture2D, "DirectionalShadowMap");
+}
+
+bool DirectionalShadowReceiver::Apply(ShaderProgram::Parameters& view,
+    ShaderProgram::Parameters& material, const DirectionalShadowFrame& frame) const
+{
+    return !*this || (view.Set(enabled_, frame ? 1.0f : 0.0f) &&
+        view.Set(worldToClip_, frame.worldToClip) && material.SetTexture(texture_, frame.depth));
+}
+
+} // namespace Aurora

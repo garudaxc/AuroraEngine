@@ -1,30 +1,18 @@
 #include "Core/stdheader.h"
-#include "ShaderProgramDX11.h"
-
-#include <Windows.h>
-#include <d3d11.h>
-#include <wrl/client.h>
-#include <cstring>
-
+#include "Shader/ShaderProgram.h"
+#include "Render/GPUBuffer.h"
 #include "Render/Renderer.h"
-#include "Shader/Shader.h"
+#include "Resource/Texture.h"
+
+#include <algorithm>
+#include <cstring>
 
 namespace Aurora
 {
-extern ID3D11Device* D3D11Device;
-extern ID3D11DeviceContext* ImmediateContext;
-
-std::unique_ptr<GPUShaderObject> CreateShaderStageDX11(
-    bool vertex, const std::string& name, const std::vector<uint8_t>& bytecode);
-int ShaderResourceBindingDX11(bool vertex, ShaderResourceKindDX11 kind, uint32_t slot);
-bool PrepareShaderLayoutDX11(const CVertexFactory& factory, const std::vector<uint8_t>& bytecode);
-bool ExecuteShaderDrawDX11(const RenderOperator& op, const std::vector<uint8_t>& bytecode);
-
 namespace
 {
-using Microsoft::WRL::ComPtr;
-using Scope = ShaderScopeDX11;
-using Kind = ShaderResourceKindDX11;
+using Scope = ShaderScope;
+using Kind = ShaderResourceKind;
 
 struct ConstantBinding
 {
@@ -36,9 +24,9 @@ struct ConstantBinding
 struct DeviceBuffer
 {
     Scope scope;
-    bool vertex;
+    ShaderStage stage;
     uint32_t slot;
-    ComPtr<ID3D11Buffer> buffer;
+    std::unique_ptr<GPUBuffer> gpuBuffer;
     std::vector<uint8_t> bytes;
     bool uploaded = false;
     std::vector<ConstantBinding> bindings;
@@ -48,7 +36,8 @@ struct DeviceResource
 {
     Kind kind;
     size_t parameter;
-    int binding;
+    ShaderStage stage;
+    uint32_t slot;
 };
 
 size_t Index(Scope scope)
@@ -57,10 +46,10 @@ size_t Index(Scope scope)
 }
 } // namespace
 
-struct ShaderProgramDX11::DeviceProgram
+struct ShaderProgram::DeviceProgram
 {
-    std::shared_ptr<const ShaderAssetDX11> asset;
-    ComPtr<ID3D11Device> device;
+    std::shared_ptr<const ShaderAsset> asset;
+    uint64 deviceGeneration = 0;
     std::unique_ptr<GPUShaderObject> vertex, pixel;
     std::array<std::vector<std::string>, 3> names;
     std::array<std::vector<ShaderValueType>, 3> types;
@@ -70,44 +59,51 @@ struct ShaderProgramDX11::DeviceProgram
     std::vector<DeviceResource> resources;
 };
 
-ShaderProgramDX11::ShaderProgramDX11() = default;
-ShaderProgramDX11::~ShaderProgramDX11() = default;
+ShaderProgram::ShaderProgram() = default;
+ShaderProgram::~ShaderProgram() = default;
 
-bool ShaderProgramDX11::Create(std::shared_ptr<const ShaderAssetDX11> asset, std::string& error)
+bool ShaderProgram::Create(std::shared_ptr<const ShaderAsset> asset, std::string& error)
 {
-    if (!asset || !D3D11Device || asset->pass == ComputePassDX11)
+    if (!asset || !GRenderDevice || GRenderDevice->GetDeviceGeneration() == 0 || asset->pass == ComputePass)
     {
-        error = "DX11 device or graphics Shader asset is missing";
+        error = "Render device or graphics Shader asset is missing";
         return false;
     }
+
     auto next = std::make_unique<DeviceProgram>();
     next->asset = std::move(asset);
-    next->device = D3D11Device;
-    next->vertex = CreateShaderStageDX11(true, next->asset->id + ":VS", next->asset->vertex.bytecode);
-    const bool needsPixel = next->asset->pass != ShadowCasterPassDX11;
+    next->deviceGeneration = GRenderDevice->GetDeviceGeneration();
+    next->vertex = GRenderDevice->CreateShaderStage(ShaderStage::Vertex, next->asset->id + ":VS",
+        next->asset->vertex.bytecode.data(), next->asset->vertex.bytecode.size());
+    const bool needsPixel = next->asset->pass != ShadowCasterPass;
     if (needsPixel)
-        next->pixel = CreateShaderStageDX11(false, next->asset->id + ":PS", next->asset->pixel.bytecode);
+    {
+        next->pixel = GRenderDevice->CreateShaderStage(ShaderStage::Pixel, next->asset->id + ":PS",
+            next->asset->pixel.bytecode.data(), next->asset->pixel.bytecode.size());
+    }
     if (!next->vertex || (needsPixel && !next->pixel))
     {
-        error = next->asset->id + ": cannot create DX11 shader stages";
+        error = next->asset->id + ": cannot create GPU shader stages";
         return false;
     }
 
-    for (const bool vertex : {true, false})
+    for (const auto stageType : {ShaderStage::Vertex, ShaderStage::Pixel})
     {
-        const auto& stage = vertex ? next->asset->vertex : next->asset->pixel;
+        const auto& stage = stageType == ShaderStage::Vertex ? next->asset->vertex : next->asset->pixel;
         for (const auto& layout : stage.buffers)
         {
-            DeviceBuffer buffer{layout.scope, vertex, layout.slot, {}, std::vector<uint8_t>(layout.size)};
-            D3D11_BUFFER_DESC desc{};
-            desc.ByteWidth = layout.size;
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-            if (FAILED(next->device->CreateBuffer(&desc, nullptr, buffer.buffer.GetAddressOf())))
+            GPUBufferDesc desc{};
+            desc.byteSize = layout.size;
+            desc.usage = GPUBufferUsage::Default;
+            desc.bindFlags = GPU_BUFFER_BIND_CONSTANT;
+            auto gpuBuffer = GRenderDevice->CreateBuffer(desc);
+            if (!gpuBuffer)
             {
-                error = next->asset->id + ": cannot create DX11 constant buffer";
+                error = next->asset->id + ": cannot create GPU constant buffer";
                 return false;
             }
+            DeviceBuffer buffer{layout.scope, stageType, layout.slot, std::move(gpuBuffer),
+                std::vector<uint8_t>(layout.size)};
             for (const auto& field : layout.fields)
             {
                 auto& names = next->names[Index(layout.scope)];
@@ -134,20 +130,21 @@ bool ShaderProgramDX11::Create(std::shared_ptr<const ShaderAssetDX11> asset, std
                 if (!sampler)
                     next->textureKinds.push_back(resource.kind);
             }
-            next->resources.push_back({resource.kind, param, ShaderResourceBindingDX11(vertex, resource.kind, resource.slot)});
+            next->resources.push_back({resource.kind, param, stageType, resource.slot});
         }
     }
     program_ = std::move(next);
     return true;
 }
 
-bool ShaderProgramDX11::Prepare(const CVertexFactory& factory) const
+bool ShaderProgram::Prepare(const CVertexFactory& factory) const
 {
-    return program_ && program_->device.Get() == D3D11Device &&
-        PrepareShaderLayoutDX11(factory, program_->asset->vertex.bytecode);
+    return program_ && GRenderDevice &&
+        program_->deviceGeneration == GRenderDevice->GetDeviceGeneration() &&
+        GRenderDevice->PrepareShaderLayout(factory, *program_->vertex);
 }
 
-ShaderProgramDX11::Parameter ShaderProgramDX11::Find(Scope scope, std::string_view name) const
+ShaderProgram::Parameter ShaderProgram::Find(Scope scope, std::string_view name) const
 {
     if (!program_)
         return {};
@@ -159,7 +156,7 @@ ShaderProgramDX11::Parameter ShaderProgramDX11::Find(Scope scope, std::string_vi
     return Parameter(program_->asset, scope, program_->types[Index(scope)][index], index);
 }
 
-ShaderProgramDX11::Parameter ShaderProgramDX11::FindShaderResource(ShaderValueType type, std::string_view name) const
+ShaderProgram::Parameter ShaderProgram::FindShaderResource(ShaderValueType type, std::string_view name) const
 {
     if (!program_ || (type != ShaderValueType::Texture2D && type != ShaderValueType::TextureCube &&
         type != ShaderValueType::Sampler))
@@ -175,7 +172,7 @@ ShaderProgramDX11::Parameter ShaderProgramDX11::FindShaderResource(ShaderValueTy
     return Parameter(program_->asset, Scope::Material, type, index);
 }
 
-ShaderProgramDX11::Parameters ShaderProgramDX11::MakeParameters(Scope scope) const
+ShaderProgram::Parameters ShaderProgram::MakeParameters(Scope scope) const
 {
     Parameters params;
     params.asset_ = program_->asset;
@@ -196,13 +193,13 @@ ShaderProgramDX11::Parameters ShaderProgramDX11::MakeParameters(Scope scope) con
     return params;
 }
 
-bool ShaderProgramDX11::Parameters::Matches(const Parameter& parameter, ShaderValueType type) const
+bool ShaderProgram::Parameters::Matches(const Parameter& parameter, ShaderValueType type) const
 {
     return asset_ && parameter.scope_ == scope_ && parameter.type_ == type &&
         !asset_.owner_before(parameter.layout_) && !parameter.layout_.owner_before(asset_);
 }
 
-bool ShaderProgramDX11::Parameters::SetConstant(const Parameter& parameter, ShaderValueType type, const float* values)
+bool ShaderProgram::Parameters::SetConstant(const Parameter& parameter, ShaderValueType type, const float* values)
 {
     if (!Matches(parameter, type))
         return false;
@@ -210,32 +207,32 @@ bool ShaderProgramDX11::Parameters::SetConstant(const Parameter& parameter, Shad
     return true;
 }
 
-bool ShaderProgramDX11::Parameters::Set(const Parameter& parameter, float value)
+bool ShaderProgram::Parameters::Set(const Parameter& parameter, float value)
 {
     return SetConstant(parameter, ShaderValueType::Float, &value);
 }
 
-bool ShaderProgramDX11::Parameters::Set(const Parameter& parameter, const Vector2f& value)
+bool ShaderProgram::Parameters::Set(const Parameter& parameter, const Vector2f& value)
 {
     return SetConstant(parameter, ShaderValueType::Float2, value.Ptr());
 }
 
-bool ShaderProgramDX11::Parameters::Set(const Parameter& parameter, const Vector3f& value)
+bool ShaderProgram::Parameters::Set(const Parameter& parameter, const Vector3f& value)
 {
     return SetConstant(parameter, ShaderValueType::Float3, value.Ptr());
 }
 
-bool ShaderProgramDX11::Parameters::Set(const Parameter& parameter, const Vector4f& value)
+bool ShaderProgram::Parameters::Set(const Parameter& parameter, const Vector4f& value)
 {
     return SetConstant(parameter, ShaderValueType::Float4, value.Ptr());
 }
 
-bool ShaderProgramDX11::Parameters::Set(const Parameter& parameter, const Matrix4f& value)
+bool ShaderProgram::Parameters::Set(const Parameter& parameter, const Matrix4f& value)
 {
     return SetConstant(parameter, ShaderValueType::Matrix4x4, value.Ptr());
 }
 
-bool ShaderProgramDX11::Parameters::SetTexture(const Parameter& parameter, Texture* texture)
+bool ShaderProgram::Parameters::SetTexture(const Parameter& parameter, Texture* texture)
 {
     const bool cube = parameter.type_ == ShaderValueType::TextureCube;
     if (!Matches(parameter, cube ? ShaderValueType::TextureCube : ShaderValueType::Texture2D) ||
@@ -245,7 +242,7 @@ bool ShaderProgramDX11::Parameters::SetTexture(const Parameter& parameter, Textu
     return true;
 }
 
-bool ShaderProgramDX11::Parameters::SetSampler(const Parameter& parameter, const SamplerDesc* sampler)
+bool ShaderProgram::Parameters::SetSampler(const Parameter& parameter, const SamplerDesc* sampler)
 {
     if (!Matches(parameter, ShaderValueType::Sampler))
         return false;
@@ -257,10 +254,10 @@ bool ShaderProgramDX11::Parameters::SetSampler(const Parameter& parameter, const
     return true;
 }
 
-bool ShaderProgramDX11::Draw(const RenderOperator& draw, const Parameters& view,
+bool ShaderProgram::Draw(const RenderOperator& draw, const Parameters& view,
     const Parameters& material, const Parameters& object)
 {
-    if (!program_ || program_->device.Get() != D3D11Device)
+    if (!program_ || !GRenderDevice || program_->deviceGeneration != GRenderDevice->GetDeviceGeneration())
         return false;
     const std::array<const Parameters*, 3> groups{&view, &material, &object};
     for (size_t i = 0; i < groups.size(); ++i)
@@ -296,35 +293,34 @@ bool ShaderProgramDX11::Draw(const RenderOperator& draw, const Parameters& view,
         }
         if (dirty)
         {
-            ImmediateContext->UpdateSubresource(buffer.buffer.Get(), 0, nullptr, buffer.bytes.data(), 0, 0);
+            if (!GRenderDevice->UpdateBuffer(*buffer.gpuBuffer, buffer.bytes.data(), buffer.bytes.size()))
+                return false;
             buffer.uploaded = true;
         }
-        auto* native = buffer.buffer.Get();
-        if (buffer.vertex)
-            ImmediateContext->VSSetConstantBuffers(buffer.slot, 1, &native);
-        else
-            ImmediateContext->PSSetConstantBuffers(buffer.slot, 1, &native);
+        GRenderDevice->BindConstantBuffer(buffer.stage, buffer.slot, buffer.gpuBuffer.get());
     }
+
     bool resourcesBound = true;
     for (const auto& resource : program_->resources)
     {
         if (resource.kind != Kind::Sampler)
-            GRenderDevice->BindTexture(resource.binding, material.textures_[resource.parameter]);
+            GRenderDevice->BindShaderTexture(resource.stage, resource.slot, material.textures_[resource.parameter]);
         else
         {
             const auto& sampler = material.samplers_[resource.parameter];
-            if (!GRenderDevice->SetSampler(resource.binding, sampler ? &*sampler : nullptr))
+            if (!GRenderDevice->SetShaderSampler(resource.stage, resource.slot, sampler ? &*sampler : nullptr))
                 resourcesBound = false;
         }
     }
-    const bool rendered = resourcesBound && ExecuteShaderDrawDX11(draw, program_->asset->vertex.bytecode);
+    const bool rendered = resourcesBound && GRenderDevice->ExecuteShaderDraw(draw, *program_->vertex);
     for (const auto& resource : program_->resources)
     {
         if (resource.kind != Kind::Sampler)
-            GRenderDevice->BindTexture(resource.binding, nullptr);
+            GRenderDevice->BindShaderTexture(resource.stage, resource.slot, nullptr);
         else
-            GRenderDevice->SetSampler(resource.binding, nullptr);
+            GRenderDevice->SetShaderSampler(resource.stage, resource.slot, nullptr);
     }
     return rendered;
 }
+
 } // namespace Aurora

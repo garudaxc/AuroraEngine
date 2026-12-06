@@ -417,12 +417,6 @@ CGPUGeometryBuffer* RendererDx11::CreateGeometryBuffer(const CGeometry* geometry
     return CreateGeometryBuffer(geometry, vertexFactory, GeometryBufferDesc{false, false}).release();
 }
 
-CGPUGeometryBuffer* CreateShaderGeometryDX11(const CGeometry* geometry, CVertexFactory* vertexFactory)
-{
-    return static_cast<RendererDx11*>(GRenderDevice)->CreateGeometryBuffer(
-        geometry, vertexFactory, GeometryBufferDesc{true, false}).release();
-}
-
 std::unique_ptr<CGPUGeometryBuffer> RendererDx11::CreateGeometryBuffer(const CGeometry* geometry,
     CVertexFactory* vertexFactory, const GeometryBufferDesc& desc)
 {

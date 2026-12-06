@@ -22,12 +22,24 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderProgram.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLexer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderParser.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderPreprocessor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/DirectionalShadow.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningRender.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/StudioEnvironment.cpp
     ${GAENGINE_SOURCE_DIR}/engine/OpenGL/OpenGLShaderLibrary.cpp
+)
+
+set(GA_GL_COMMON_SOURCES
+    ${GAENGINE_SOURCE_DIR}/engine/OpenGL/GLRenderDeviceBase.cpp
 )

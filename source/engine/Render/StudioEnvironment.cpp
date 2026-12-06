@@ -1,18 +1,16 @@
 #include "Core/stdheader.h"
-#include "DX11/StudioEnvironmentDX11.h"
+#include "Render/StudioEnvironment.h"
+#include "Render/Renderer.h"
 
-#include <d3d11.h>
-#include <wrl/client.h>
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <vector>
 
 namespace Aurora
 {
-extern ID3D11Device* D3D11Device;
-
 namespace
 {
-using Microsoft::WRL::ComPtr;
-
 constexpr unsigned SkySize = 64;
 constexpr unsigned SkyMipCount = 7;
 constexpr unsigned SampleCount = 128;
@@ -48,7 +46,7 @@ Vector3f SkyRadiance(const Vector3f& d)
 
 Vector3f CubeDirection(unsigned face, float u, float v)
 {
-    // D3D face order +X, -X, +Y, -Y, +Z, -Z. Texture rows run downward.
+    // Cubemap face order +X, -X, +Y, -Y, +Z, -Z. Texture rows run downward.
     const Vector3f directions[] = {{1, -v, -u}, {-1, -v, u}, {u, 1, v},
         {u, -1, -v}, {u, -v, 1}, {-u, -v, -1}};
     return Unit(directions[face]);
@@ -101,13 +99,6 @@ Vector3f FilterSpecularSky(const Vector3f& n, const SampleDirections& samples)
     return sum / weightSum;
 }
 
-class StudioCube final : public Texture
-{
-public:
-    explicit StudioCube(const Desc& desc) : Texture(desc) { type_ = TP_CUBE; }
-    ComPtr<ID3D11ShaderResourceView> view;
-};
-
 std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse)
 {
     std::array<double, SkySize * SkySize> solidAngles;
@@ -116,14 +107,14 @@ std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse)
             solidAngles[y * SkySize + x] = DiffuseShProjection::CubeTexelSolidAngle(x, y, SkySize);
 
     std::vector<std::vector<Vector4f>> pixels(6 * SkyMipCount);
-    std::vector<D3D11_SUBRESOURCE_DATA> initial(pixels.size());
+    std::vector<Texture::InitialData> initial(pixels.size());
     for (unsigned mip = 0; mip < SkyMipCount; ++mip)
     {
         const unsigned edge = SkySize >> mip;
         const auto samples = mip > 0 ? MakeSpecularSamples(static_cast<float>(mip) / (SkyMipCount - 1)) : SampleDirections{};
         for (unsigned face = 0; face < 6; ++face)
         {
-            const unsigned subresource = D3D11CalcSubresource(mip, face, SkyMipCount);
+            const unsigned subresource = mip + face * SkyMipCount;
             auto& texels = pixels[subresource];
             texels.reserve(edge * edge);
             for (unsigned y = 0; y < edge; ++y)
@@ -138,7 +129,8 @@ std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse)
                     texels.emplace_back(rgb.x, rgb.y, rgb.z, 1.0f);
                 }
             }
-            initial[subresource] = {texels.data(), edge * static_cast<UINT>(sizeof(Vector4f)), 0};
+            const uint rowPitch = edge * static_cast<uint>(sizeof(Vector4f));
+            initial[subresource] = {texels.data(), size_t(rowPitch) * edge, rowPitch};
         }
     }
 
@@ -147,43 +139,23 @@ std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse)
     desc.nDepth = 1;
     desc.nMipLevels = SkyMipCount;
     desc.nFormat = Surface::FMT_A32B32G32R32F;
-    auto cube = std::make_unique<StudioCube>(desc);
-
-    D3D11_TEXTURE2D_DESC native{};
-    native.Width = native.Height = SkySize;
-    native.ArraySize = 6;
-    native.MipLevels = SkyMipCount;
-    native.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    native.SampleDesc.Count = 1;
-    native.Usage = D3D11_USAGE_IMMUTABLE;
-    native.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    native.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
-    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-    view.Format = native.Format;
-    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
-    view.TextureCube.MipLevels = SkyMipCount;
-    ComPtr<ID3D11Texture2D> resource;
-    if (FAILED(D3D11Device->CreateTexture2D(&native, initial.data(), resource.GetAddressOf())) ||
-        FAILED(D3D11Device->CreateShaderResourceView(resource.Get(), &view, cube->view.GetAddressOf())))
-        return {};
-    cube->HALHandle = cube->view.Get();
-    return cube;
+    return GRenderDevice->CreateTextureCube(desc, initial.data(), initial.size());
 }
 } // namespace
 
-bool StudioEnvironmentDX11::Create(std::string& error)
+bool StudioEnvironment::Create(std::string& error)
 {
     error.clear();
-    if (!D3D11Device)
+    if (!GRenderDevice || GRenderDevice->GetDeviceGeneration() == 0)
     {
-        error = "DX11 device is missing for the studio environment.";
+        error = "Render device is missing for the studio environment.";
         return false;
     }
     DiffuseShProjection diffuse;
     auto radiance = CreateRadianceCube(diffuse);
     if (!radiance)
     {
-        error = "Could not create the DX11 studio environment cubemap.";
+        error = "Could not create the studio environment cubemap.";
         return false;
     }
     radiance_ = std::move(radiance);
@@ -191,13 +163,13 @@ bool StudioEnvironmentDX11::Create(std::string& error)
     return true;
 }
 
-void StudioEnvironmentDX11::Reset()
+void StudioEnvironment::Reset()
 {
     radiance_.reset();
 }
 
-bool StudioEnvironmentDX11::BindLighting(const ShaderProgramDX11& program,
-    ShaderProgramDX11::Parameters& view, ShaderProgramDX11::Parameters& material, std::string& error) const
+bool StudioEnvironment::BindLighting(const ShaderProgram& program,
+    ShaderProgram::Parameters& view, ShaderProgram::Parameters& material, std::string& error) const
 {
     if (program.FindShaderResource(ShaderValueType::TextureCube, "EnvironmentDiffuse"))
     {
@@ -207,10 +179,10 @@ bool StudioEnvironmentDX11::BindLighting(const ShaderProgramDX11& program,
     for (size_t i = 0; i < diffuseCoefficients_.size(); ++i)
     {
         const auto name = "EnvironmentSH" + std::to_string(i);
-        const auto coefficient = program.Find(ShaderScopeDX11::View, name);
+        const auto coefficient = program.Find(ShaderScope::View, name);
         if (coefficient && (!radiance_ || !view.Set(coefficient, diffuseCoefficients_[i])))
         {
-            error = "Could not bind the DX11 studio environment coefficient " + name + ".";
+            error = "Could not bind the studio environment coefficient " + name + ".";
             return false;
         }
     }
@@ -219,7 +191,7 @@ bool StudioEnvironmentDX11::BindLighting(const ShaderProgramDX11& program,
     if ((radiance && (!radiance_ || !material.SetTexture(radiance, radiance_.get()))) ||
         (sampler && !material.SetSampler(sampler, &Sampler)))
     {
-        error = "Could not bind the DX11 studio environment radiance or sampler.";
+        error = "Could not bind the studio environment radiance or sampler.";
         return false;
     }
     return true;

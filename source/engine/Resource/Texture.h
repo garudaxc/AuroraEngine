@@ -23,6 +23,7 @@ struct Surface
 		FMT_NULL,
 		FMT_INTZ,
 		FMT_R8G8B8A8_SRGB,
+		FMT_D32F,
 	};
 
 	enum Usage

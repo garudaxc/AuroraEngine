@@ -2,8 +2,12 @@
 #include "Math/MathFunction.h"
 #include "Math/Matrix.h"
 #include "Math/Quaternion.h"
+#include "Render/RenderState.h"
+#include "Render/Renderer.h"
+#include "Render/ShadowRender.h"
 #include "Scene/AABB.h"
 #include "Scene/TangentSpace.h"
+#include "Shader/ShaderAsset.h"
 
 #if defined(GA_HAS_FBXVIEWER_CORE)
 #include "FbxPreviewIpc.h"
@@ -221,6 +225,43 @@ void TestFbxSceneAndIpc()
 }
 #endif
 
+void TestRhiDescriptorsAndShadowMath()
+{
+    const DepthStencilDesc dsDefault{};
+    DepthStencilDesc dsNoWrite{};
+    dsNoWrite.depthWrite = false;
+    GA_CHECK(dsDefault == DepthStencilDesc{});
+    GA_CHECK(!(dsDefault == dsNoWrite));
+    GA_CHECK(dsDefault.depthEnable && dsDefault.depthWrite && dsDefault.depthFunc == CompareFunc::Less);
+
+    const BlendDesc blendOpaque{};
+    BlendDesc blendAlpha{};
+    blendAlpha.blendEnable = true;
+    blendAlpha.srcBlend = BlendFactor::SrcAlpha;
+    blendAlpha.destBlend = BlendFactor::InvSrcAlpha;
+    GA_CHECK(blendOpaque == BlendDesc{});
+    GA_CHECK(!(blendOpaque == blendAlpha));
+    GA_CHECK(!blendOpaque.blendEnable && blendOpaque.writeMask == 0x0F);
+
+    RenderOutputStateSnapshot snapA{};
+    snapA.handles[0] = 0x1234;
+    snapA.viewport[2] = 1024.0f;
+    RenderOutputStateSnapshot snapB = snapA;
+    GA_CHECK(snapA == snapB);
+    snapB.handles[5] = 3;
+    GA_CHECK(!(snapA == snapB));
+
+    AABB bounds(Vector3f(-1.0f, -1.0f, -1.0f), Vector3f(1.0f, 1.0f, 1.0f));
+    Matrix4f worldToClip = Matrix4f::IDENTITY;
+    GA_CHECK(FitDirectionalShadow(bounds, Vector3f(0.5f, -0.7f, 1.0f), 1024, worldToClip));
+    GA_CHECK(!FitDirectionalShadow(bounds, Vector3f::ZERO, 1024, worldToClip));
+
+    ShaderAsset asset{};
+    asset.id = "unit-test-shader";
+    asset.pass = ShadowCasterPass;
+    GA_CHECK(asset.pass == std::string("ShadowCaster"));
+}
+
 } // namespace
 
 int main()
@@ -228,6 +269,7 @@ int main()
     TestMathAndAabb();
     TestSkeletalAnimation();
     TestTangentSpace();
+    TestRhiDescriptorsAndShadowMath();
 #if defined(GA_HAS_FBXVIEWER_CORE)
     TestFbxSceneAndIpc();
 #endif

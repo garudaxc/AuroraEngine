@@ -172,9 +172,20 @@ bool CreateDX11Device(CScreen* InScreen)
 
     GLog->Info("D3D11 device created with feature level %u.%u",
         static_cast<unsigned>(featureLevel) >> 12, (static_cast<unsigned>(featureLevel) >> 8) & 0xf);
+    ++DeviceGenerationDX11;
     GRenderDevice = &GRendererDx11;
     GActiveRendererType = RendererType::DirectX11;
     return true;
+}
+
+uint64 RendererDx11::GetDeviceGeneration() const
+{
+    return D3D11Device ? DeviceGenerationDX11 : 0;
+}
+
+bool RendererDx11::SupportsCompute() const
+{
+    return D3D11Device && D3D11Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0;
 }
 
 RendererDx11::RendererDx11() = default;
@@ -360,19 +371,161 @@ void RendererDx11::ExecuteOperator(const RenderOperator& op)
     ExecuteOperator(op, AsDX11Type(op.GeometryBuffer)->mLayout.Get());
 }
 
-bool ExecuteShaderDrawDX11(const RenderOperator& op, const std::vector<uint8_t>& bytecode)
+bool RendererDx11::PrepareShaderLayout(const CVertexFactory& factory, const GPUShaderObject& vertexShader)
 {
-    auto* renderer = static_cast<RendererDx11*>(GRenderDevice);
-    auto* layout = renderer->GetOrCreateVertexLayout(op.mVertexFactory->mVertexLayouts, &bytecode);
+    const auto& dxShader = static_cast<const GPUShaderObjectDX11&>(vertexShader);
+    if (dxShader.Bytecode.empty())
+        return false;
+    return GetOrCreateVertexLayout(factory.mVertexLayouts, &dxShader.Bytecode) != nullptr;
+}
+
+bool RendererDx11::ExecuteShaderDraw(const RenderOperator& op, const GPUShaderObject& vertexShader)
+{
+    if (!op.mVertexFactory)
+        return false;
+    const auto& dxShader = static_cast<const GPUShaderObjectDX11&>(vertexShader);
+    if (dxShader.Bytecode.empty())
+        return false;
+    auto* layout = GetOrCreateVertexLayout(op.mVertexFactory->mVertexLayouts, &dxShader.Bytecode);
     if (!layout)
         return false;
-    renderer->ExecuteOperator(op, layout);
+    ExecuteOperator(op, layout);
     return true;
 }
 
-bool PrepareShaderLayoutDX11(const CVertexFactory& factory, const std::vector<uint8_t>& bytecode)
+bool RendererDx11::BeginRenderPass(const RenderPassDesc& desc)
 {
-    return static_cast<RendererDx11*>(GRenderDevice)->GetOrCreateVertexLayout(factory.mVertexLayouts, &bytecode) != nullptr;
+    if (!D3D11Device || !ImmediateContext)
+        return false;
+
+    SavedRenderPassState saved{};
+    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> rawTargets{};
+    ImmediateContext->OMGetRenderTargets(static_cast<UINT>(rawTargets.size()),
+        rawTargets.data(), saved.depth.GetAddressOf());
+    for (size_t i = 0; i < rawTargets.size(); ++i)
+        saved.targets[i].Attach(rawTargets[i]);
+    ImmediateContext->OMGetDepthStencilState(saved.depthStencil.GetAddressOf(), &saved.stencilRef);
+    ImmediateContext->OMGetBlendState(saved.blend.GetAddressOf(), saved.blendFactor, &saved.sampleMask);
+    ImmediateContext->RSGetState(saved.rasterizer.GetAddressOf());
+    saved.viewportCount = static_cast<UINT>(saved.viewports.size());
+    ImmediateContext->RSGetViewports(&saved.viewportCount, saved.viewports.data());
+
+    ID3D11RenderTargetView* targetRtv = nullptr;
+    if (desc.colorTarget)
+    {
+        auto* bind = static_cast<Dx11TextureBind*>(desc.colorTarget->HALHandleRT);
+        targetRtv = bind ? bind->pRTView : nullptr;
+        if (!targetRtv)
+            return false;
+    }
+    else if (desc.useActiveColor)
+    {
+        targetRtv = saved.targets[0].Get();
+        if (!targetRtv)
+            return false;
+    }
+
+    ID3D11DepthStencilView* targetDsv = nullptr;
+    if (desc.depthTarget)
+    {
+        auto* bind = static_cast<Dx11TextureBind*>(desc.depthTarget->HALHandleRT);
+        targetDsv = bind ? bind->pDSView : nullptr;
+        if (!targetDsv)
+            return false;
+    }
+    else if (desc.useActiveDepth)
+    {
+        targetDsv = saved.depth.Get();
+    }
+
+    renderPassStack_.push_back(std::move(saved));
+
+    ImmediateContext->OMSetRenderTargets(targetRtv ? 1u : 0u, targetRtv ? &targetRtv : nullptr, targetDsv);
+    GDeviceState = {};
+    GDeviceState.rts[0] = targetRtv;
+    GDeviceState.ds = targetDsv;
+
+    if (desc.resetBlendState)
+        ImmediateContext->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+    if (desc.overrideDepthStencil)
+        SetDepthStencilState(desc.depthStencilDesc, desc.stencilRef);
+    if (desc.viewportWidth > 0 && desc.viewportHeight > 0)
+        SetViewport(0, 0, desc.viewportWidth, desc.viewportHeight);
+    if (desc.clearColor && targetRtv)
+        ImmediateContext->ClearRenderTargetView(targetRtv, desc.clearColorValue.Ptr());
+    if (desc.clearDepth && targetDsv)
+        ImmediateContext->ClearDepthStencilView(targetDsv, D3D11_CLEAR_DEPTH, desc.clearDepthValue, desc.clearStencilValue);
+
+    return true;
+}
+
+void RendererDx11::EndRenderPass()
+{
+    if (renderPassStack_.empty() || !ImmediateContext)
+        return;
+
+    SavedRenderPassState saved = std::move(renderPassStack_.back());
+    renderPassStack_.pop_back();
+
+    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets{};
+    UINT count = 0;
+    GDeviceState = {};
+    for (UINT i = 0; i < targets.size(); ++i)
+    {
+        targets[i] = saved.targets[i].Get();
+        if (i < ARRAYSIZE(GDeviceState.rts))
+            GDeviceState.rts[i] = targets[i];
+        if (targets[i])
+            count = i + 1;
+    }
+    GDeviceState.ds = saved.depth.Get();
+
+    ImmediateContext->OMSetRenderTargets(count, count ? targets.data() : nullptr, saved.depth.Get());
+    ImmediateContext->OMSetDepthStencilState(saved.depthStencil.Get(), saved.stencilRef);
+    ImmediateContext->OMSetBlendState(saved.blend.Get(), saved.blendFactor, saved.sampleMask);
+    ImmediateContext->RSSetState(saved.rasterizer.Get());
+    ImmediateContext->RSSetViewports(saved.viewportCount, saved.viewports.data());
+}
+
+RenderOutputStateSnapshot RendererDx11::CaptureOutputState() const
+{
+    RenderOutputStateSnapshot snapshot{};
+    if (!ImmediateContext)
+        return snapshot;
+
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11DepthStencilView> dsv;
+    ComPtr<ID3D11DepthStencilState> dss;
+    ComPtr<ID3D11RasterizerState> rs;
+    ComPtr<ID3D11BlendState> blend;
+    UINT stencil = 0;
+    float factor[4]{};
+    UINT mask = 0;
+    D3D11_VIEWPORT vp{};
+    UINT count = 1;
+
+    ImmediateContext->OMGetRenderTargets(1, rtv.GetAddressOf(), dsv.GetAddressOf());
+    ImmediateContext->OMGetDepthStencilState(dss.GetAddressOf(), &stencil);
+    ImmediateContext->RSGetState(rs.GetAddressOf());
+    ImmediateContext->OMGetBlendState(blend.GetAddressOf(), factor, &mask);
+    ImmediateContext->RSGetViewports(&count, &vp);
+
+    snapshot.handles[0] = reinterpret_cast<uint64>(rtv.Get());
+    snapshot.handles[1] = reinterpret_cast<uint64>(dsv.Get());
+    snapshot.handles[2] = reinterpret_cast<uint64>(dss.Get());
+    snapshot.handles[3] = reinterpret_cast<uint64>(rs.Get());
+    snapshot.handles[4] = reinterpret_cast<uint64>(blend.Get());
+    snapshot.handles[5] = static_cast<uint64>(stencil);
+    if (count > 0)
+    {
+        snapshot.viewport[0] = vp.TopLeftX;
+        snapshot.viewport[1] = vp.TopLeftY;
+        snapshot.viewport[2] = vp.Width;
+        snapshot.viewport[3] = vp.Height;
+        snapshot.viewport[4] = vp.MinDepth;
+        snapshot.viewport[5] = vp.MaxDepth;
+    }
+    return snapshot;
 }
 
 void RendererDx11::ExecuteOperator(const RenderOperator& op, ID3D11InputLayout* layout)
@@ -407,7 +560,10 @@ void RendererDx11::Shutdown()
         return;
 
     ImmediateContext->ClearState();
+    renderPassStack_.clear();
     samplerStates_.clear();
+    blendStates_.clear();
+    depthStencilStates_.clear();
     rasterizerStates_.clear();
     ReleaseFrameBuffer();
     ReleaseDX11VertexLayoutCache();

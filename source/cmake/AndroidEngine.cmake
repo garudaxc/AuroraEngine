@@ -12,6 +12,7 @@ add_library(gaengine_core STATIC
     ${GAENGINE_SOURCE_DIR}/platform/android/OpenGLContextEGL.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/GLESRenderDeviceAndroid.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/AndroidEngineGlobals.cpp
+    ${GA_GL_COMMON_SOURCES}
     ${GA_CORE_COMMON_SOURCES}
     ${GA_TINYXML_SOURCES}
 )

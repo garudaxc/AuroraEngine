@@ -6,7 +6,9 @@
 #include "Resource/Texture.h"
 #include "Render/GPUBuffer.h"
 #include "Render/RenderState.h"
+#include <cstring>
 #include <memory>
+#include <string>
 
 namespace Aurora
 {
@@ -136,6 +138,51 @@ namespace Aurora
         Handle handle = -1;
     };
 
+    struct RenderPassDesc
+    {
+        RenderTarget* colorTarget = nullptr;
+        RenderTarget* depthTarget = nullptr;
+        bool useActiveColor = false;
+        bool useActiveDepth = false;
+        bool clearColor = false;
+        Color clearColorValue = Color::BLACK;
+        bool clearDepth = false;
+        float clearDepthValue = 1.0f;
+        uint8 clearStencilValue = 0;
+        uint viewportWidth = 0;
+        uint viewportHeight = 0;
+        bool resetBlendState = false;
+        bool overrideDepthStencil = false;
+        DepthStencilDesc depthStencilDesc{};
+        uint32 stencilRef = 0;
+    };
+
+    struct ComputeDispatchDesc
+    {
+        GPUShaderObject* shader = nullptr;
+        const GPUBuffer* const* srvBuffers = nullptr;
+        uint32 srvCount = 0;
+        GPUBuffer* const* uavBuffers = nullptr;
+        uint32 uavCount = 0;
+        const GPUBuffer* const* constantBuffers = nullptr;
+        uint32 constantCount = 0;
+        uint32 groupCountX = 0;
+        uint32 groupCountY = 0;
+        uint32 groupCountZ = 0;
+    };
+
+    struct RenderOutputStateSnapshot
+    {
+        uint64 handles[6]{};
+        float viewport[6]{};
+
+        bool operator==(const RenderOutputStateSnapshot& other) const
+        {
+            return std::memcmp(handles, other.handles, sizeof(handles)) == 0 &&
+                std::memcmp(viewport, other.viewport, sizeof(viewport)) == 0;
+        }
+    };
+
     
 
     class IRenderDevice
@@ -163,8 +210,15 @@ namespace Aurora
 
         // Uploads an immutable, single-mip RGBA8 texture. The caller owns the returned texture.
         virtual std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc&, const Texture::InitialData&) { return {}; }
+        // Uploads an immutable cubemap texture (6 * nMipLevels subresources in mip-major face order).
+        virtual std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc&, const Texture::InitialData*, size_t) { return {}; }
 
         virtual RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) = 0;
+        virtual std::unique_ptr<RenderTarget> CreateColorTarget(uint /*width*/, uint /*height*/, Surface::Format /*format*/) { return {}; }
+        virtual std::unique_ptr<RenderTarget> CreateDepthTarget(uint /*width*/, uint /*height*/, Surface::Format /*format*/) { return {}; }
+
+        virtual uint64 GetDeviceGeneration() const { return 0; }
+        virtual bool SupportsCompute() const { return false; }
 
 
         //////////////////////////////////////////////////////////////////////////
@@ -227,6 +281,43 @@ namespace Aurora
         virtual void BindRasterizerState(RenderStateObject* handle)     {}
         // Binds the described state using a device-owned cache.
         virtual bool SetRasterizerState(const RasterizerDesc&) { return false; }
+        virtual bool SetDepthStencilState(const DepthStencilDesc&, uint32 /*stencilRef*/ = 0) { return false; }
+        virtual bool SetBlendState(const BlendDesc&, const Color& /*blendFactor*/ = Color::BLACK) { return false; }
+
+        virtual bool BeginRenderPass(const RenderPassDesc&) { return false; }
+        virtual void EndRenderPass() {}
+
+        virtual std::unique_ptr<GPUShaderObject> CreateShaderStage(ShaderStage, const std::string&, const void*, size_t) { return {}; }
+        virtual void BindConstantBuffer(ShaderStage, uint32 /*slot*/, const GPUBuffer*) {}
+        virtual void BindShaderTexture(ShaderStage, uint32 /*slot*/, Texture*) {}
+        virtual bool SetShaderSampler(ShaderStage, uint32 /*slot*/, const SamplerDesc*) { return false; }
+        virtual bool PrepareShaderLayout(const CVertexFactory&, const GPUShaderObject&) { return false; }
+        virtual bool ExecuteShaderDraw(const RenderOperator&, const GPUShaderObject&) { return false; }
+        virtual bool DispatchCompute(const ComputeDispatchDesc&) { return false; }
+        virtual bool ReadTexture2D(const Texture&, void*, size_t) { return false; }
+        virtual RenderOutputStateSnapshot CaptureOutputState() const { return {}; }
+    };
+
+    class ScopedRenderPass
+    {
+    public:
+        ScopedRenderPass(IRenderDevice& device, const RenderPassDesc& desc)
+            : device_(device), active_(device_.BeginRenderPass(desc))
+        {
+        }
+        ~ScopedRenderPass()
+        {
+            if (active_)
+                device_.EndRenderPass();
+        }
+        ScopedRenderPass(const ScopedRenderPass&) = delete;
+        ScopedRenderPass& operator=(const ScopedRenderPass&) = delete;
+
+        explicit operator bool() const { return active_; }
+
+    private:
+        IRenderDevice& device_;
+        bool active_ = false;
     };
 
     extern RendererType GActiveRendererType;

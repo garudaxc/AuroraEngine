@@ -28,6 +28,58 @@ private:
     ComPtr<ID3D11ShaderResourceView> view_;
 };
 
+class OwnedRenderTargetDx11 final : public RenderTarget
+{
+public:
+    OwnedRenderTargetDx11(const Desc& desc, ComPtr<ID3D11Texture2D> texture,
+        ComPtr<ID3D11ShaderResourceView> srv, ComPtr<ID3D11RenderTargetView> rtv,
+        ComPtr<ID3D11DepthStencilView> dsv)
+        : RenderTarget(desc), texture_(std::move(texture)), srv_(std::move(srv)),
+          rtv_(std::move(rtv)), dsv_(std::move(dsv))
+    {
+        type_ = Texture::TP_2D;
+        HALHandle = srv_.Get();
+        bind_.pTexture = texture_.Get();
+        if (dsv_)
+            bind_.pDSView = dsv_.Get();
+        else
+            bind_.pRTView = rtv_.Get();
+        HALHandleRT = &bind_;
+    }
+
+private:
+    ComPtr<ID3D11Texture2D> texture_;
+    ComPtr<ID3D11ShaderResourceView> srv_;
+    ComPtr<ID3D11RenderTargetView> rtv_;
+    ComPtr<ID3D11DepthStencilView> dsv_;
+    Dx11TextureBind bind_{};
+};
+
+uint BytesPerPixelDX11(DXGI_FORMAT format, Surface::Format engineFormat)
+{
+    switch (format)
+    {
+    case DXGI_FORMAT_R32G32B32A32_FLOAT:
+        return 16;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_UNORM:
+        return 8;
+    case DXGI_FORMAT_R32_TYPELESS:
+    case DXGI_FORMAT_R32_FLOAT:
+    case DXGI_FORMAT_D32_FLOAT:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        return 4;
+    case DXGI_FORMAT_R16_TYPELESS:
+    case DXGI_FORMAT_R16_UNORM:
+    case DXGI_FORMAT_D16_UNORM:
+    case DXGI_FORMAT_R16_FLOAT:
+        return 2;
+    default:
+        return Surface::GetStride(engineFormat);
+    }
+}
+
 } // namespace
 
 std::unique_ptr<Texture> RendererDx11::CreateTexture2D(const Texture::Desc& desc, const Texture::InitialData& data)
@@ -61,6 +113,201 @@ std::unique_ptr<Texture> RendererDx11::CreateTexture2D(const Texture::Desc& desc
         return {};
 
     return std::make_unique<SampledTextureDx11>(desc, Texture::TP_2D, std::move(view));
+}
+
+std::unique_ptr<Texture> RendererDx11::CreateTextureCube(const Texture::Desc& desc,
+    const Texture::InitialData* subresources, size_t subresourceCount)
+{
+    if (!D3D11Device || !subresources || desc.nWidth == 0 || desc.nWidth != desc.nHeight ||
+        desc.nWidth > D3D11_REQ_TEXTURECUBE_DIMENSION || desc.nMipLevels == 0 ||
+        subresourceCount != static_cast<size_t>(6) * desc.nMipLevels)
+        return {};
+
+    const DXGI_FORMAT nativeFormat = FormatEngineToD3D(desc.nFormat);
+    if (nativeFormat == DXGI_FORMAT_UNKNOWN)
+        return {};
+
+    vector<D3D11_SUBRESOURCE_DATA> initial(subresourceCount);
+    for (size_t i = 0; i < subresourceCount; ++i)
+    {
+        if (!subresources[i].pixels || subresources[i].rowPitch == 0)
+            return {};
+        initial[i].pSysMem = subresources[i].pixels;
+        initial[i].SysMemPitch = subresources[i].rowPitch;
+    }
+
+    D3D11_TEXTURE2D_DESC native{};
+    native.Width = desc.nWidth;
+    native.Height = desc.nHeight;
+    native.MipLevels = desc.nMipLevels;
+    native.ArraySize = 6;
+    native.Format = nativeFormat;
+    native.SampleDesc.Count = 1;
+    native.Usage = D3D11_USAGE_IMMUTABLE;
+    native.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    native.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+    viewDesc.Format = nativeFormat;
+    viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+    viewDesc.TextureCube.MipLevels = desc.nMipLevels;
+
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(D3D11Device->CreateTexture2D(&native, initial.data(), texture.GetAddressOf())) ||
+        FAILED(D3D11Device->CreateShaderResourceView(texture.Get(), &viewDesc, view.GetAddressOf())))
+        return {};
+
+    return std::make_unique<SampledTextureDx11>(desc, Texture::TP_CUBE, std::move(view));
+}
+
+std::unique_ptr<RenderTarget> RendererDx11::CreateColorTarget(uint width, uint height, Surface::Format format)
+{
+    if (!D3D11Device || width == 0 || height == 0 ||
+        width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+        return {};
+
+    const DXGI_FORMAT dxgiFormat = FormatEngineToD3D(format);
+    if (dxgiFormat == DXGI_FORMAT_UNKNOWN)
+        return {};
+
+    Texture::Desc desc{};
+    desc.nWidth = width;
+    desc.nHeight = height;
+    desc.nDepth = desc.nMipLevels = 1;
+    desc.nFormat = format;
+    desc.nUsage = Surface::USAGE_RENDERTARGET;
+
+    D3D11_TEXTURE2D_DESC native{};
+    native.Width = width;
+    native.Height = height;
+    native.ArraySize = native.MipLevels = native.SampleDesc.Count = 1;
+    native.Format = dxgiFormat;
+    native.Usage = D3D11_USAGE_DEFAULT;
+    native.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+    ComPtr<ID3D11Texture2D> resource;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    if (FAILED(D3D11Device->CreateTexture2D(&native, nullptr, resource.GetAddressOf())) ||
+        FAILED(D3D11Device->CreateRenderTargetView(resource.Get(), nullptr, rtv.GetAddressOf())) ||
+        FAILED(D3D11Device->CreateShaderResourceView(resource.Get(), nullptr, srv.GetAddressOf())))
+        return {};
+
+    return std::make_unique<OwnedRenderTargetDx11>(desc, std::move(resource), std::move(srv), std::move(rtv), nullptr);
+}
+
+std::unique_ptr<RenderTarget> RendererDx11::CreateDepthTarget(uint width, uint height, Surface::Format format)
+{
+    if (!D3D11Device || width == 0 || height == 0 ||
+        width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+        return {};
+
+    DXGI_FORMAT resourceFormat = DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT dsvFormat = DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT srvFormat = DXGI_FORMAT_UNKNOWN;
+    if (format == Surface::FMT_D32F || format == Surface::FMT_R32_TYPELESS)
+    {
+        resourceFormat = DXGI_FORMAT_R32_TYPELESS;
+        dsvFormat = DXGI_FORMAT_D32_FLOAT;
+        srvFormat = DXGI_FORMAT_R32_FLOAT;
+    }
+    else if (format == Surface::FMT_D16)
+    {
+        resourceFormat = DXGI_FORMAT_R16_TYPELESS;
+        dsvFormat = DXGI_FORMAT_D16_UNORM;
+        srvFormat = DXGI_FORMAT_R16_UNORM;
+    }
+    else
+    {
+        return {};
+    }
+
+    Texture::Desc desc{};
+    desc.nWidth = width;
+    desc.nHeight = height;
+    desc.nDepth = desc.nMipLevels = 1;
+    desc.nFormat = format;
+    desc.nUsage = Surface::USAGE_DEPTHSTENCIL;
+
+    D3D11_TEXTURE2D_DESC native{};
+    native.Width = width;
+    native.Height = height;
+    native.ArraySize = native.MipLevels = native.SampleDesc.Count = 1;
+    native.Format = resourceFormat;
+    native.Usage = D3D11_USAGE_DEFAULT;
+    native.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+    dsvDesc.Format = dsvFormat;
+    dsvDesc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+    srvDesc.Format = srvFormat;
+    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srvDesc.Texture2D.MipLevels = 1;
+
+    ComPtr<ID3D11Texture2D> resource;
+    ComPtr<ID3D11DepthStencilView> dsv;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    if (FAILED(D3D11Device->CreateTexture2D(&native, nullptr, resource.GetAddressOf())) ||
+        FAILED(D3D11Device->CreateDepthStencilView(resource.Get(), &dsvDesc, dsv.GetAddressOf())) ||
+        FAILED(D3D11Device->CreateShaderResourceView(resource.Get(), &srvDesc, srv.GetAddressOf())))
+        return {};
+
+    return std::make_unique<OwnedRenderTargetDx11>(desc, std::move(resource), std::move(srv), nullptr, std::move(dsv));
+}
+
+bool RendererDx11::ReadTexture2D(const Texture& texture, void* destination, size_t byteSize)
+{
+    if (!D3D11Device || !ImmediateContext || !destination || byteSize == 0 || !texture.HALHandle)
+        return false;
+
+    auto* srv = static_cast<ID3D11ShaderResourceView*>(texture.HALHandle);
+    ComPtr<ID3D11Resource> baseResource;
+    srv->GetResource(baseResource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> sourceTexture;
+    if (FAILED(baseResource.As(&sourceTexture)))
+        return false;
+
+    D3D11_TEXTURE2D_DESC native{};
+    sourceTexture->GetDesc(&native);
+    if (native.SampleDesc.Count != 1)
+        return false;
+
+    const uint pixelBytes = BytesPerPixelDX11(native.Format, texture.GetDesc().nFormat);
+    if (pixelBytes == 0)
+        return false;
+
+    const size_t rowBytes = static_cast<size_t>(native.Width) * pixelBytes;
+    const size_t totalBytes = rowBytes * native.Height;
+    if (byteSize < totalBytes)
+        return false;
+
+    D3D11_TEXTURE2D_DESC stagingDesc = native;
+    stagingDesc.MipLevels = 1;
+    stagingDesc.ArraySize = 1;
+    stagingDesc.Usage = D3D11_USAGE_STAGING;
+    stagingDesc.BindFlags = 0;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    stagingDesc.MiscFlags = 0;
+
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(D3D11Device->CreateTexture2D(&stagingDesc, nullptr, staging.GetAddressOf())))
+        return false;
+
+    ImmediateContext->CopyResource(staging.Get(), sourceTexture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ImmediateContext->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return false;
+
+    auto* dst = static_cast<uint8*>(destination);
+    const auto* src = static_cast<const uint8*>(mapped.pData);
+    for (UINT y = 0; y < native.Height; ++y)
+        std::memcpy(dst + size_t(y) * rowBytes, src + size_t(y) * mapped.RowPitch, rowBytes);
+
+    ImmediateContext->Unmap(staging.Get(), 0);
+    return true;
 }
 
 Texture* RendererDx11::CreateTexture(File* file)

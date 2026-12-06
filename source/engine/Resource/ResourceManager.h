@@ -150,7 +150,6 @@ class Material;
 class RenderTarget;
 class MaterialInstance;
 class Renderable;
-class MaterialInstLib;
 
 class ResourceManager
 {

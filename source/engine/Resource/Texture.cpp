@@ -47,6 +47,7 @@ namespace Aurora
 		{0, 1, "FMT_NULL"},
 		{4, 1, "FMT_INTZ"},
 		{4, 4, "FMT_R8G8B8A8_SRGB"},
+		{4, 1, "FMT_D32F"},
 	};
 
 

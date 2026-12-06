@@ -255,6 +255,45 @@ Handle FindShaderBinding(GPUShaderObject* shaderHandle, const char* name,
     return static_cast<Handle>(desc.BindPoint) | resourceFlag | stage;
 }
 
+bool ResolveSamplerState(vector<pair<SamplerDesc, ComPtr<ID3D11SamplerState>>>& cache,
+    const SamplerDesc* desc, ID3D11SamplerState*& outState)
+{
+    outState = nullptr;
+    if (!desc)
+        return true;
+
+    const auto cached = std::find_if(cache.begin(), cache.end(),
+        [&](const auto& item) { return item.first == *desc; });
+    if (cached != cache.end())
+    {
+        outState = cached->second.Get();
+        return true;
+    }
+
+    const auto address = [](TextureAddress mode) {
+        return mode == TextureAddress::Clamp ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
+    };
+    D3D11_SAMPLER_DESC native{};
+    native.Filter = desc->filter == TextureFilter::Point ? D3D11_FILTER_MIN_MAG_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    native.AddressU = address(desc->addressU);
+    native.AddressV = address(desc->addressV);
+    native.AddressW = address(desc->addressW);
+    native.MaxAnisotropy = 1;
+    native.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    native.MaxLOD = D3D11_FLOAT32_MAX;
+
+    ComPtr<ID3D11SamplerState> sampler;
+    const HRESULT hr = D3D11Device->CreateSamplerState(&native, sampler.GetAddressOf());
+    if (FAILED(hr))
+    {
+        GLog->Error("DX11 sampler creation failed: 0x%08lX", hr);
+        return false;
+    }
+    outState = sampler.Get();
+    cache.emplace_back(*desc, std::move(sampler));
+    return true;
+}
+
 } // namespace
 
 GPUShaderObjectDX11::~GPUShaderObjectDX11()
@@ -262,16 +301,53 @@ GPUShaderObjectDX11::~GPUShaderObjectDX11()
     delete ParameterBuffer;
     if (Reflector)
         Reflector->Release();
+    if (ComputeShader)
+        ComputeShader->Release();
     if (PixelShader)
         PixelShader->Release();
     if (VertexShader)
         VertexShader->Release();
 }
 
-std::unique_ptr<GPUShaderObject> CreateShaderStageDX11(
-    bool vertex, const std::string& name, const std::vector<uint8_t>& bytecode)
+std::unique_ptr<GPUShaderObject> RendererDx11::CreateShaderStage(ShaderStage stage,
+    const std::string& name, const void* bytecode, size_t bytecodeSize)
 {
-    return CreateStageFromBytecode(vertex, name, bytecode.data(), bytecode.size());
+    if (!D3D11Device || !bytecode || bytecodeSize == 0)
+        return {};
+
+    auto obj = std::make_unique<GPUShaderObjectDX11>();
+    obj->Name = name;
+    HRESULT result = E_FAIL;
+    switch (stage)
+    {
+    case ShaderStage::Vertex:
+    {
+        result = D3D11Device->CreateVertexShader(bytecode, bytecodeSize, nullptr, &obj->VertexShader);
+        if (SUCCEEDED(result))
+        {
+            const auto* bytes = static_cast<const uint8_t*>(bytecode);
+            obj->Bytecode.assign(bytes, bytes + bytecodeSize);
+        }
+        break;
+    }
+    case ShaderStage::Pixel:
+        result = D3D11Device->CreatePixelShader(bytecode, bytecodeSize, nullptr, &obj->PixelShader);
+        break;
+    case ShaderStage::Compute:
+        if (!SupportsCompute())
+            return {};
+        result = D3D11Device->CreateComputeShader(bytecode, bytecodeSize, nullptr, &obj->ComputeShader);
+        break;
+    default:
+        return {};
+    }
+
+    if (FAILED(result))
+    {
+        GLog->Error("DX11 shader creation failed for '%s': 0x%08lX", name.c_str(), result);
+        return {};
+    }
+    return obj;
 }
 
 GPUShaderObject* RendererDx11::CreateGPUShaderObject(const ShaderCode& code, BaseShader* InShader)
@@ -402,56 +478,157 @@ Handle RendererDx11::CreateShaderSamplerBinding(GPUShaderObject* shaderHandle, c
     return FindShaderBinding(shaderHandle, name, D3D_SIT_SAMPLER, RESOURCE_FLAG_SAMPLER);
 }
 
-int ShaderResourceBindingDX11(bool vertex, ShaderResourceKindDX11 kind, uint32_t slot)
-{
-    return static_cast<Handle>(slot) |
-        (kind == ShaderResourceKindDX11::Sampler ? RESOURCE_FLAG_SAMPLER : RESOURCE_FLAG_TEXTURE) |
-        (vertex ? SHADER_FLAG_VERTEX : SHADER_FLAG_PIXEL);
-}
-
 bool RendererDx11::SetSampler(Handle binding, const SamplerDesc* desc)
 {
     if (binding < 0 || !(binding & RESOURCE_FLAG_SAMPLER))
         return false;
 
     ID3D11SamplerState* state = nullptr;
-    if (desc)
-    {
-        auto cached = std::find_if(samplerStates_.begin(), samplerStates_.end(),
-            [&](const auto& item) { return item.first == *desc; });
-        if (cached != samplerStates_.end())
-            state = cached->second.Get();
-        else
-        {
-            const auto address = [](TextureAddress mode) {
-                return mode == TextureAddress::Clamp ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
-            };
-            D3D11_SAMPLER_DESC native{};
-            native.Filter = desc->filter == TextureFilter::Point ? D3D11_FILTER_MIN_MAG_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-            native.AddressU = address(desc->addressU);
-            native.AddressV = address(desc->addressV);
-            native.AddressW = address(desc->addressW);
-            native.MaxAnisotropy = 1;
-            native.ComparisonFunc = D3D11_COMPARISON_NEVER;
-            native.MaxLOD = D3D11_FLOAT32_MAX;
-
-            ComPtr<ID3D11SamplerState> sampler;
-            const HRESULT hr = D3D11Device->CreateSamplerState(&native, sampler.GetAddressOf());
-            if (FAILED(hr))
-            {
-                GLog->Error("DX11 sampler creation failed: 0x%08lX", hr);
-                return false;
-            }
-            state = sampler.Get();
-            samplerStates_.emplace_back(*desc, std::move(sampler));
-        }
-    }
+    if (!ResolveSamplerState(samplerStates_, desc, state))
+        return false;
 
     const UINT slot = binding & 0xffff;
     if (binding & SHADER_FLAG_VERTEX)
         ImmediateContext->VSSetSamplers(slot, 1, &state);
     if (binding & SHADER_FLAG_PIXEL)
         ImmediateContext->PSSetSamplers(slot, 1, &state);
+    return true;
+}
+
+void RendererDx11::BindConstantBuffer(ShaderStage stage, uint32 slot, const GPUBuffer* buffer)
+{
+    if (!ImmediateContext)
+        return;
+
+    const auto* dxBuffer = AsGPUBufferDX11(buffer);
+    ID3D11Buffer* native = (dxBuffer && dxBuffer->IsCurrentDevice()) ? dxBuffer->Buffer() : nullptr;
+    switch (stage)
+    {
+    case ShaderStage::Vertex:
+        ImmediateContext->VSSetConstantBuffers(slot, 1, &native);
+        break;
+    case ShaderStage::Pixel:
+        ImmediateContext->PSSetConstantBuffers(slot, 1, &native);
+        break;
+    case ShaderStage::Compute:
+        ImmediateContext->CSSetConstantBuffers(slot, 1, &native);
+        break;
+    }
+}
+
+void RendererDx11::BindShaderTexture(ShaderStage stage, uint32 slot, Texture* texture)
+{
+    if (!ImmediateContext)
+        return;
+
+    auto* view = texture ? static_cast<ID3D11ShaderResourceView*>(texture->HALHandle) : nullptr;
+    switch (stage)
+    {
+    case ShaderStage::Vertex:
+        ImmediateContext->VSSetShaderResources(slot, 1, &view);
+        break;
+    case ShaderStage::Pixel:
+        ImmediateContext->PSSetShaderResources(slot, 1, &view);
+        break;
+    case ShaderStage::Compute:
+        ImmediateContext->CSSetShaderResources(slot, 1, &view);
+        break;
+    }
+}
+
+bool RendererDx11::SetShaderSampler(ShaderStage stage, uint32 slot, const SamplerDesc* desc)
+{
+    if (!D3D11Device || !ImmediateContext)
+        return false;
+
+    ID3D11SamplerState* state = nullptr;
+    if (!ResolveSamplerState(samplerStates_, desc, state))
+        return false;
+
+    switch (stage)
+    {
+    case ShaderStage::Vertex:
+        ImmediateContext->VSSetSamplers(slot, 1, &state);
+        break;
+    case ShaderStage::Pixel:
+        ImmediateContext->PSSetSamplers(slot, 1, &state);
+        break;
+    case ShaderStage::Compute:
+        ImmediateContext->CSSetSamplers(slot, 1, &state);
+        break;
+    }
+    return true;
+}
+
+bool RendererDx11::DispatchCompute(const ComputeDispatchDesc& desc)
+{
+    if (!D3D11Device || !ImmediateContext || !SupportsCompute() || !desc.shader ||
+        desc.groupCountX == 0 || desc.groupCountY == 0 || desc.groupCountZ == 0)
+        return false;
+
+    const auto* dxShader = AsDX11Type(desc.shader);
+    if (!dxShader->ComputeShader)
+        return false;
+
+    vector<ID3D11ShaderResourceView*> srvs(desc.srvCount, nullptr);
+    for (uint32 i = 0; i < desc.srvCount; ++i)
+    {
+        const auto* dxBuf = AsGPUBufferDX11(desc.srvBuffers ? desc.srvBuffers[i] : nullptr);
+        if (!dxBuf || !dxBuf->IsCurrentDevice() || !dxBuf->SRV())
+            return false;
+        srvs[i] = dxBuf->SRV();
+    }
+
+    vector<ID3D11UnorderedAccessView*> uavs(desc.uavCount, nullptr);
+    for (uint32 i = 0; i < desc.uavCount; ++i)
+    {
+        auto* dxBuf = AsGPUBufferDX11(desc.uavBuffers ? desc.uavBuffers[i] : nullptr);
+        if (!dxBuf || !dxBuf->IsCurrentDevice() || !dxBuf->UAV())
+            return false;
+        uavs[i] = dxBuf->UAV();
+    }
+
+    vector<ID3D11Buffer*> cbs(desc.constantCount, nullptr);
+    for (uint32 i = 0; i < desc.constantCount; ++i)
+    {
+        const auto* dxBuf = AsGPUBufferDX11(desc.constantBuffers ? desc.constantBuffers[i] : nullptr);
+        if (!dxBuf || !dxBuf->IsCurrentDevice() || !dxBuf->Buffer())
+            return false;
+        cbs[i] = dxBuf->Buffer();
+    }
+
+    // Unbind IA slot 0 defensively before binding a writable vertex buffer as a CS UAV.
+    ID3D11Buffer* nullVb = nullptr;
+    UINT zero = 0;
+    ImmediateContext->IASetVertexBuffers(0, 1, &nullVb, &zero, &zero);
+
+    ImmediateContext->CSSetShader(dxShader->ComputeShader, nullptr, 0);
+    if (!srvs.empty())
+        ImmediateContext->CSSetShaderResources(0, desc.srvCount, srvs.data());
+    if (!uavs.empty())
+        ImmediateContext->CSSetUnorderedAccessViews(0, desc.uavCount, uavs.data(), nullptr);
+    if (!cbs.empty())
+        ImmediateContext->CSSetConstantBuffers(0, desc.constantCount, cbs.data());
+
+    ImmediateContext->Dispatch(desc.groupCountX, desc.groupCountY, desc.groupCountZ);
+
+    // Clear compute bindings immediately so subsequent graphics draws bind cleanly.
+    if (!uavs.empty())
+    {
+        vector<ID3D11UnorderedAccessView*> nullUavs(desc.uavCount, nullptr);
+        ImmediateContext->CSSetUnorderedAccessViews(0, desc.uavCount, nullUavs.data(), nullptr);
+    }
+    if (!srvs.empty())
+    {
+        vector<ID3D11ShaderResourceView*> nullSrvs(desc.srvCount, nullptr);
+        ImmediateContext->CSSetShaderResources(0, desc.srvCount, nullSrvs.data());
+    }
+    if (!cbs.empty())
+    {
+        vector<ID3D11Buffer*> nullCbs(desc.constantCount, nullptr);
+        ImmediateContext->CSSetConstantBuffers(0, desc.constantCount, nullCbs.data());
+    }
+    ImmediateContext->CSSetShader(nullptr, nullptr, 0);
     return true;
 }
 

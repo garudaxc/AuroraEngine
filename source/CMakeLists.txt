@@ -127,6 +127,7 @@ target_link_libraries(ga_core_common PUBLIC ga_build_config ga_thirdparty)
 
 # OpenGL backend
 set(GA_OPENGL_SOURCES
+    ${GA_GL_COMMON_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/OpenGLContextWGL.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/OpenGLRenderDevice.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/GuiOpenGLStub.cpp
@@ -139,18 +140,12 @@ target_link_libraries(ga_opengl PUBLIC ga_build_config)
 if(USE_DX11)
     set(GA_DX11_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/BufferDX11.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/DepthPassDX11.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/DirectionalShadowDX11.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/FormatDX11.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/GuiDX11.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/HdrSceneDX11.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/RendererDX11.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/RenderStateDx11.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/ShaderAssetsDX11.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/ShaderDX11.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/ShaderProgramDX11.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/SkinningPassDX11.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/StudioEnvironmentDX11.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/DX11/TextureDX11.cpp
     )
     source_group_by_dir(GA_DX11_SOURCES)
@@ -184,17 +179,11 @@ set(GA_ENGINE_RUNTIME_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/umconverter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/vmquery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/DeviceWindow.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/HelperDraw.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/HelperRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/OcclusionQuery.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/ShadowRender.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/SimpleRendering.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/SkinningRender.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/FileSystem.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/Material.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialInstance.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialRuntime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/PakFile.cpp

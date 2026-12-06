@@ -13,17 +13,9 @@
 
 #include <cmath>
 #include <cstring>
-#include <d3d11.h>
 #include <iostream>
 #include <limits>
 #include <thread>
-#include <wrl/client.h>
-
-namespace Aurora
-{
-extern ID3D11Device* D3D11Device;
-extern ID3D11DeviceContext* ImmediateContext;
-}
 
 namespace
 {
@@ -214,62 +206,17 @@ bool CheckShadowProjection()
 bool ReadShadowMask(const Aurora::Texture& texture, std::vector<uint8_t>& mask)
 {
     using namespace Aurora;
-    using Microsoft::WRL::ComPtr;
-    auto* sampled = static_cast<ID3D11ShaderResourceView*>(texture.HALHandle);
-    ComPtr<ID3D11Resource> resource;
-    sampled->GetResource(resource.GetAddressOf());
+    if (!GRenderDevice)
+        return false;
     const auto& shape = texture.GetDesc();
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = shape.nWidth;
-    desc.Height = shape.nHeight;
-    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-    desc.Format = DXGI_FORMAT_R32_TYPELESS;
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Texture2D> staging;
-    if (FAILED(D3D11Device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())))
+    std::vector<float> texels(static_cast<size_t>(shape.nWidth) * shape.nHeight);
+    if (!GRenderDevice->ReadTexture2D(texture, texels.data(), texels.size() * sizeof(float)))
         return false;
-    ImmediateContext->CopyResource(staging.Get(), resource.Get());
-    mask.resize(size_t(desc.Width) * desc.Height);
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(ImmediateContext->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
-        return false;
-    for (UINT y = 0; y < desc.Height; ++y)
-    {
-        const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch);
-        for (UINT x = 0; x < desc.Width; ++x)
-            mask[size_t(y) * desc.Width + x] = row[x] < 1.0f;
-    }
-    ImmediateContext->Unmap(staging.Get(), 0);
+    mask.resize(texels.size());
+    for (size_t i = 0; i < texels.size(); ++i)
+        mask[i] = texels[i] < 1.0f ? 1 : 0;
     return std::find(mask.begin(), mask.end(), 1) != mask.end();
 }
-
-struct ShadowTestOutputState
-{
-    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> color;
-    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
-    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depthState;
-    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer;
-    UINT stencil = 0;
-    D3D11_VIEWPORT viewport{};
-
-    ShadowTestOutputState()
-    {
-        auto* context = Aurora::ImmediateContext;
-        context->OMGetRenderTargets(1, color.GetAddressOf(), depth.GetAddressOf());
-        context->OMGetDepthStencilState(depthState.GetAddressOf(), &stencil);
-        context->RSGetState(rasterizer.GetAddressOf());
-        UINT count = 1;
-        context->RSGetViewports(&count, &viewport);
-    }
-
-    bool operator==(const ShadowTestOutputState& other) const
-    {
-        return color.Get() == other.color.Get() && depth.Get() == other.depth.Get() &&
-            depthState.Get() == other.depthState.Get() && stencil == other.stencil &&
-            rasterizer.Get() == other.rasterizer.Get() && std::memcmp(&viewport, &other.viewport, sizeof(viewport)) == 0;
-    }
-};
 
 bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
     const std::shared_ptr<const Aurora::ShaderAssetDX11>& shader,
@@ -288,13 +235,14 @@ bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
     device.GetFrameBufferSize(width, height);
     if (width < 128 || height < 128 || !device.SetRasterizerState({true, CullMode::Front, FillMode::WireFrame}))
         return false;
-    ImmediateContext->OMSetDepthStencilState(nullptr, 3);
+    if (!device.SetDepthStencilState(DepthStencilDesc{}, 3))
+        return false;
     device.SetViewport(13, 17, width - 26, height - 34);
     const auto render = [&]()
     {
-        const auto before = ShadowTestOutputState{};
+        const auto before = device.CaptureOutputState();
         auto frame = pass.Render(shader, model.displayBounds, {0.5f, -0.7f, 1.0f}, &draw, 1, error);
-        if (!(before == ShadowTestOutputState{}))
+        if (!(before == device.CaptureOutputState()))
             return DirectionalShadowFrameDX11{};
         return frame;
     };
@@ -922,7 +870,8 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
     std::memset(triangle.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
     std::memset(triangle.AddStream(Vertex::USAGE_COLOR, Vertex::TYPE_FLOAT4), 0, 12 * sizeof(float));
     std::memcpy(triangle.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), indices, sizeof(indices));
-    const std::unique_ptr<CGPUGeometryBuffer> geometry(CreateShaderGeometryDX11(&triangle, &factory));
+    const std::unique_ptr<CGPUGeometryBuffer> geometry(GRenderDevice->CreateGeometryBuffer(
+        &triangle, &factory, GeometryBufferDesc{true, false}));
     ShaderProgramDX11 program;
     std::string error;
     if (!geometry || !program.Create(asset, error) || !program.Prepare(factory))

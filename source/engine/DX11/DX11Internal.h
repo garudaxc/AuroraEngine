@@ -6,6 +6,7 @@
 #include <d3d11shader.h>
 #include <D3Dcompiler.h>
 #include <DXGI.h>
+#include <array>
 #include <wrl/client.h>
 
 #include "DX11/GPUBufferDX11.h"
@@ -62,7 +63,9 @@ public:
 
     ID3D11VertexShader* VertexShader = nullptr;
     ID3D11PixelShader* PixelShader = nullptr;
+    ID3D11ComputeShader* ComputeShader = nullptr;
     ID3D11ShaderReflection* Reflector = nullptr;
+    vector<uint8_t> Bytecode;
     vector<int32> constBuffers;
 
     class GPUShaderParameterBufferDX11* ParameterBuffer = nullptr;
@@ -122,6 +125,7 @@ public:
     int32 Flag = 0;
     Microsoft::WRL::ComPtr<ID3D11BlendState> BlendState;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> RasterizerState;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> DepthStencilState;
 };
 
 class RendererDx11 : public IRenderDevice
@@ -135,7 +139,14 @@ public:
     Texture* CreateTexture(File* file) override;
     Texture* CreateTexture(Texture::Type type, const Texture::Desc& desc) override;
     std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc& desc, const Texture::InitialData& data) override;
+    std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc& desc, const Texture::InitialData* subresources,
+        size_t subresourceCount) override;
     RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) override;
+    std::unique_ptr<RenderTarget> CreateColorTarget(uint width, uint height, Surface::Format format) override;
+    std::unique_ptr<RenderTarget> CreateDepthTarget(uint width, uint height, Surface::Format format) override;
+
+    uint64 GetDeviceGeneration() const override;
+    bool SupportsCompute() const override;
 
     void Clear(int clearMask, const Color& clearColor = Color::BLUE, float fDepth = 1.0f, uint8 nStencil = 0) override;
     bool Present() override;
@@ -187,16 +198,52 @@ public:
         int DepthBias, int SlopeScaledDepthBias, bool AntialiasedLineEnable) override;
     void BindRasterizerState(RenderStateObject* handle) override;
     bool SetRasterizerState(const RasterizerDesc& desc) override;
+    bool SetDepthStencilState(const DepthStencilDesc& desc, uint32 stencilRef = 0) override;
+    bool SetBlendState(const BlendDesc& desc, const Color& blendFactor = Color::BLACK) override;
+
+    bool BeginRenderPass(const RenderPassDesc& desc) override;
+    void EndRenderPass() override;
+
+    std::unique_ptr<GPUShaderObject> CreateShaderStage(ShaderStage stage, const std::string& name,
+        const void* bytecode, size_t bytecodeSize) override;
+    void BindConstantBuffer(ShaderStage stage, uint32 slot, const GPUBuffer* buffer) override;
+    void BindShaderTexture(ShaderStage stage, uint32 slot, Texture* texture) override;
+    bool SetShaderSampler(ShaderStage stage, uint32 slot, const SamplerDesc* desc) override;
+    bool PrepareShaderLayout(const CVertexFactory& factory, const GPUShaderObject& vertexShader) override;
+    bool ExecuteShaderDraw(const RenderOperator& op, const GPUShaderObject& vertexShader) override;
+    bool DispatchCompute(const ComputeDispatchDesc& desc) override;
+    bool ReadTexture2D(const Texture& texture, void* destination, size_t byteSize) override;
+    RenderOutputStateSnapshot CaptureOutputState() const override;
 
 private:
+    struct SavedRenderPassState
+    {
+        std::array<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
+        Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
+        Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depthStencil;
+        UINT stencilRef = 0;
+        Microsoft::WRL::ComPtr<ID3D11BlendState> blend;
+        float blendFactor[4]{};
+        UINT sampleMask = 0xffffffffu;
+        Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer;
+        std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> viewports{};
+        UINT viewportCount = 0;
+    };
+
     vector<pair<RasterizerDesc, std::unique_ptr<RenderStateObject>>> rasterizerStates_;
+    vector<pair<DepthStencilDesc, Microsoft::WRL::ComPtr<ID3D11DepthStencilState>>> depthStencilStates_;
+    vector<pair<BlendDesc, Microsoft::WRL::ComPtr<ID3D11BlendState>>> blendStates_;
     vector<pair<SamplerDesc, Microsoft::WRL::ComPtr<ID3D11SamplerState>>> samplerStates_;
+    vector<SavedRenderPassState> renderPassStack_;
 };
 
 extern ID3D11Device* D3D11Device;
 extern ID3D11DeviceContext* ImmediateContext;
 extern DeviceState11 GDeviceState;
 extern uint64 DeviceGenerationDX11;
+
+inline ID3D11Device* GetDX11Device() { return D3D11Device; }
+inline ID3D11DeviceContext* GetDX11ImmediateContext() { return ImmediateContext; }
 
 inline CGPUGeometryBufferDX11* AsDX11Type(CGPUGeometryBuffer* InBase)
 {
