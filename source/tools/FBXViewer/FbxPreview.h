@@ -34,6 +34,7 @@ struct PreviewShaders
 };
 
 void RegisterPreviewCVars();
+std::filesystem::path ExecutableDirectory();
 int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene = {},
     std::wstring_view pipeName = {});
 int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,

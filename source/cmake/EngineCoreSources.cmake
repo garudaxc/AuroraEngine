@@ -15,6 +15,9 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Core/stdheader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/Application.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/Config.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/CmdSystem.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/CVarConfig.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/EngineCVars.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Mesh.cpp
@@ -28,6 +31,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderPreprocessor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/FileReplacement.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DirectionalShadow.cpp

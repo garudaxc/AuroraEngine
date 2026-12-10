@@ -2,6 +2,7 @@
 #include <d3d11sdklayers.h>
 #include <cstring>
 
+#include "Core/EngineCVars.h"
 #include "Core/Log.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "PlatformWin.h"
@@ -118,10 +119,7 @@ bool CreateDX11Device(CScreen* InScreen)
     const D3D_DRIVER_TYPE drivers[] = {
         D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_REFERENCE,
     };
-    UINT flags = 0;
-#ifdef _DEBUG
-    flags = D3D11_CREATE_DEVICE_DEBUG;
-#endif
+    UINT flags = DX11DebugLayerEnabled() ? D3D11_CREATE_DEVICE_DEBUG : 0;
 
     D3D_FEATURE_LEVEL featureLevel{};
     HRESULT hr = E_FAIL;
@@ -138,15 +136,19 @@ bool CreateDX11Device(CScreen* InScreen)
                 device.ReleaseAndGetAddressOf(), &featureLevel, context.ReleaseAndGetAddressOf());
         };
 
-        hr = create(0);
+        const auto createWithSupportedLevels = [&]()
+        {
+            const auto result = create(0);
+            // Older D3D11 runtimes do not accept feature level 11.1.
+            return result == E_INVALIDARG ? create(1) : result;
+        };
+        hr = createWithSupportedLevels();
         if (hr == DXGI_ERROR_SDK_COMPONENT_MISSING && flags != 0)
         {
             GLog->Warning("DX11 debug layer is unavailable. Retrying without it.");
             flags = 0;
-            hr = create(0);
+            hr = createWithSupportedLevels();
         }
-        if (hr == E_INVALIDARG)
-            hr = create(1); // Older D3D11 runtimes do not accept feature level 11.1.
 
         if (SUCCEEDED(hr))
         {

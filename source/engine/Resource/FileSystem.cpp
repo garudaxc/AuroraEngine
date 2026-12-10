@@ -233,47 +233,6 @@ namespace Aurora
 		return bytes;
 	}
 
-	FileReplacement::FileReplacement(const std::filesystem::path& destination)
-		: destination_(std::filesystem::absolute(destination))
-	{
-		const auto directory = destination_.parent_path();
-		std::filesystem::create_directories(directory);
-	#if defined(_WIN32)
-		wchar_t file[MAX_PATH]{};
-		if (!GetTempFileNameW(directory.c_str(), L"ga", 0, file))
-			throw std::runtime_error("cannot create temporary file for " + destination_.u8string());
-		temporary_ = file;
-	#else
-		auto pattern = (directory / ".ga-XXXXXX").string();
-		const auto fd = mkstemp(pattern.data());
-		if (fd < 0)
-			throw std::runtime_error("cannot create temporary file for " + destination_.u8string());
-		close(fd);
-		temporary_ = pattern;
-	#endif
-	}
-
-	FileReplacement::~FileReplacement()
-	{
-		if (!temporary_.empty())
-		{
-			std::error_code error;
-			std::filesystem::remove(temporary_, error);
-		}
-	}
-
-	void FileReplacement::Commit()
-	{
-	#if defined(_WIN32)
-		if (!MoveFileExW(temporary_.c_str(), destination_.c_str(), MOVEFILE_REPLACE_EXISTING))
-			throw std::runtime_error("cannot replace " + destination_.u8string() +
-				" (Win32 error " + std::to_string(GetLastError()) + ")");
-	#else
-		std::filesystem::rename(temporary_, destination_);
-	#endif
-		temporary_.clear();
-	}
-
 	char* StringBuffer::Ptr()
 	{
 		return buffer_;

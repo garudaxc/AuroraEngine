@@ -19,16 +19,16 @@ namespace
 
 using namespace Aurora;
 
-const FloatCVar& InspectorFontSize()
+struct PreviewCVars
 {
-    static auto& variable = GCommandSystem->RegisterFloatCVar("fbxviewer.FontSize", 18.0f, 12.0f, 32.0f);
-    return variable;
-}
+    CVar<float> fontSize{"fbxviewer.FontSize", 18.0f, CVarFlags::Application, {12.0f, 32.0f}};
+    CVar<float> fontCoverage{"fbxviewer.FontRasterizerMultiply", 1.10f, CVarFlags::Application, {0.5f, 2.0f}};
+};
 
-const FloatCVar& InspectorFontCoverage()
+const PreviewCVars& GetPreviewCVars()
 {
-    static auto& variable = GCommandSystem->RegisterFloatCVar("fbxviewer.FontRasterizerMultiply", 1.10f, 0.5f, 2.0f);
-    return variable;
+    static const PreviewCVars variables;
+    return variables;
 }
 
 void LoadInspectorFont(float pixelSize, float coverage)
@@ -164,8 +164,7 @@ void DrawSkeleton(const PreviewModel& model, const PreviewSession& session, cons
 
 void RegisterPreviewCVars()
 {
-    InspectorFontSize();
-    InspectorFontCoverage();
+    GetPreviewCVars();
 }
 
 std::size_t ChosenUvIndex(const PreviewUiState& state, const SceneNode& node)
@@ -177,8 +176,9 @@ std::size_t ChosenUvIndex(const PreviewUiState& state, const SceneNode& node)
 void PreviewUi::UpdateDisplayScale(HWND window)
 {
     const UINT dpi = GetWindowDpi(window);
-    const float pixels = std::round(InspectorFontSize().Get() * dpi / USER_DEFAULT_SCREEN_DPI);
-    const float coverage = InspectorFontCoverage().Get();
+    const auto& variables = GetPreviewCVars();
+    const float pixels = std::round(variables.fontSize.Get() * dpi / USER_DEFAULT_SCREEN_DPI);
+    const float coverage = variables.fontCoverage.Get();
     if (dpi == dpi_ && pixels == fontPixels_ && coverage == fontCoverage_)
         return;
     if (dpi != dpi_)

@@ -1,4 +1,5 @@
 #include "Animation/SkeletalAnimation.h"
+#include "Core/CVarConfig.h"
 #include "Math/MathFunction.h"
 #include "Math/Matrix.h"
 #include "Math/Quaternion.h"
@@ -18,8 +19,10 @@
 #endif
 
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -50,6 +53,64 @@ bool Near(float a, float b, float eps = 1e-4f)
 bool NearVec3(const Vector3f& a, const Vector3f& b, float eps = 1e-4f)
 {
     return Near(a.x, b.x, eps) && Near(a.y, b.y, eps) && Near(a.z, b.z, eps);
+}
+
+void TestCVarConfig()
+{
+    CVar<bool> toggle{"test.Toggle", true, CVarFlags::Engine};
+    CVar<std::int32_t> count{"test.Count", 4, CVarFlags::Application};
+    CVar<float> size{"test.Size", 18.0f, CVarFlags::Application, {12.0f, 32.0f}};
+    CVar<std::string> label{"test.Label", "", CVarFlags::Application};
+    auto& registry = GetCommandSystem();
+    auto* existing = registry.FindFloatCVar("test.Size");
+    GA_CHECK(existing && existing->Get() == 18.0f);
+    GA_CHECK(&registry.RegisterFloatCVar("test.Size", 20.0f, 12.0f, 32.0f) == existing);
+    GA_CHECK(registry.ListCVarNames(CVarFlags::Application) ==
+        (CVarNameList{"test.Count", "test.Label", "test.Size"}));
+    GA_CHECK(registry.ListCVarNames(CVarFlags::Engine) == (CVarNameList{"test.Toggle"}));
+
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("aurora-cvars-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!std::filesystem::create_directory(directory))
+    {
+        GA_CHECK(false);
+        return;
+    }
+    const auto path = directory / "initial.cfg";
+    const auto exported = directory / "exported.cfg";
+    GA_CHECK(LoadCVarConfig(path).status == CVarConfigStatus::Missing);
+    GA_CHECK(LoadCVarConfig(directory).status == CVarConfigStatus::ReadFailed);
+    const std::string labelValue = u8" 材质\\quoted\" item\n";
+    {
+        std::ofstream file(path, std::ios::binary);
+        file << "\xef\xbb\xbf; CVar test\r\n[Other]\r\ntest.Toggle=true\r\n"
+            "[ConsoleVariables]\r\ntest.Toggle=false\r\ntest.Count=2147483648\r\ntest.Count=-23\r\n"
+            "test.Unknown=2\r\ntest.Size=nan\r\ntest.Size=22\r\ntest.Size=40\r\n"
+            "invalid line\r\ntest.Label=" << FormatCVarValue(labelValue) << "\r\n";
+    }
+    const auto loaded = LoadCVarConfig(path);
+    GA_CHECK(loaded.status == CVarConfigStatus::Ok && loaded.applied == 4 && loaded.diagnostics.size() == 5);
+    GA_CHECK(!toggle.Get() && count.Get() == -23 && size.Get() == 22.0f && label.Get() == labelValue);
+    GA_CHECK(existing && existing->Get() == size.Get());
+    GA_CHECK(registry.SetCVarText("test.Size", "26", CVarSource::CommandLine) == CVarSetResult::Applied);
+    GA_CHECK(registry.SetCVarText("test.Size", "22", CVarSource::ConfigFile) == CVarSetResult::LowerPriority);
+    const CVarNameList names{"test.Size", "test.Unknown", "test.Count", "test.Toggle", "test.Label", "test.Size"};
+    const auto text = ExportCVarConfigText(names);
+    GA_CHECK(text.status == CVarConfigStatus::Ok && text.unknownNames == (CVarNameList{"test.Unknown"}));
+    GA_CHECK(text.count == 4 && text.text.find("[ConsoleVariables]\ntest.Size=26\n") == 0);
+    GA_CHECK(ExportCVarConfigFile(exported, names, CVarFileMode::CreateIfMissing).status == CVarConfigStatus::Ok);
+    GA_CHECK(ExportCVarConfigFile(exported, {"test.Size"}, CVarFileMode::CreateIfMissing).status ==
+        CVarConfigStatus::AlreadyExists);
+    GA_CHECK(ExportCVarConfigFile(exported, {"test.Unknown"}).status == CVarConfigStatus::NoEntries);
+    GA_CHECK(registry.SetCVarText("test.Label", "\"\"", CVarSource::ConfigFile) == CVarSetResult::Applied);
+    GA_CHECK(registry.SetCVarText("test.Count", "0", CVarSource::ConfigFile) == CVarSetResult::Applied);
+    GA_CHECK(registry.SetCVarText("test.Toggle", "true", CVarSource::ConfigFile) == CVarSetResult::Applied);
+    GA_CHECK(LoadCVarConfig(exported).applied == 3);
+    GA_CHECK(!toggle.Get() && count.Get() == -23 && size.Get() == 26.0f && label.Get() == labelValue);
+
+    std::filesystem::remove(exported);
+    std::filesystem::remove(path);
+    std::filesystem::remove(directory);
 }
 
 void TestMathAndAabb()
@@ -435,6 +496,7 @@ int main()
     TestMathAndAabb();
     TestSkeletalAnimation();
     TestTangentSpace();
+    TestCVarConfig();
     TestRhiDescriptorsAndShadowMath();
 #if defined(GA_HAS_FBXVIEWER_CORE)
     TestTextureChannelScript();

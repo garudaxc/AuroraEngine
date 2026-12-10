@@ -2,9 +2,9 @@
 #include "FbxScene.h"
 
 #include "Core/CmdSystem.h"
+#include "Core/CVarConfig.h"
 #include "tinygltf/json.hpp"
 
-#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <cmath>
@@ -29,6 +29,8 @@ struct ParsedCommand {
     std::wstring_view output;
     PreviewShaders shaders;
     std::wstring_view pipeName;
+    std::filesystem::path config;
+    std::vector<std::pair<std::string, std::string>> cvarOverrides;
 };
 
 void PrintUsage(std::ostream& out) {
@@ -38,6 +40,7 @@ void PrintUsage(std::ostream& out) {
         << "      [--cvar fbxviewer.FontSize=<12-32>] [--cvar fbxviewer.FontRasterizerMultiply=<0.5-2>]\n"
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
+        << "      [--config <path.cfg>] (preview and render; defaults to FBXViewer.cfg beside the executable)\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
         << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
         << "      [--texture-preset <preset.json>] (repeatable in interactive preview)\n"
@@ -66,23 +69,23 @@ bool ParseVector(std::wstring_view value, std::array<float, 3>& result) {
     return input.eof();
 }
 
-const char* ApplyCVarOverride(std::wstring_view argument) {
+const char* ParseCVarOverride(std::wstring_view argument,
+    std::vector<std::pair<std::string, std::string>>& overrides) {
     const auto utf8 = std::filesystem::path(argument).u8string();
     const std::string_view assignment = utf8;
     const auto separator = assignment.find('=');
     if (separator == std::string_view::npos || separator == 0)
         return "expected name=value after --cvar";
 
-    auto* variable = Aurora::GCommandSystem->FindFloatCVar(assignment.substr(0, separator));
-    if (!variable)
+    const auto name = assignment.substr(0, separator);
+    const auto value = assignment.substr(separator + 1);
+    const auto result = Aurora::GetCommandSystem().ValidateCVarText(name, value);
+    if (result == Aurora::CVarSetResult::UnknownName)
         return "unknown CVar name";
 
-    const auto value = assignment.substr(separator + 1);
-    float number = 0.0f;
-    const auto end = value.data() + value.size();
-    const auto parsed = std::from_chars(value.data(), end, number);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || !variable->Set(number))
-        return "expected a finite CVar value in its supported range";
+    if (result != Aurora::CVarSetResult::Applied)
+        return "invalid CVar value for its registered type or range";
+    overrides.emplace_back(name, value);
     return nullptr;
 }
 
@@ -115,6 +118,8 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
 
     std::wstring_view outputPath;
     std::wstring_view pipeName;
+    std::filesystem::path config;
+    std::vector<std::pair<std::string, std::string>> cvarOverrides;
     std::optional<PreviewStyle> renderStyle;
     PreviewShaders shaders;
     for (int i = optionsStart; i < argc; i += 2) {
@@ -132,10 +137,16 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (inspect || render || !pipeName.empty() || !IsPath(value))
                 return {Operation::Invalid, "expected one pipe name after --ipc-pipe in interactive preview"};
             pipeName = value;
+        } else if (option == L"--config") {
+            if (inspect || !config.empty() || !IsPath(value))
+                return {Operation::Invalid, "expected one --config path in preview or render mode"};
+            config = value;
+            if (_wcsicmp(config.extension().c_str(), L".cfg") != 0)
+                return {Operation::Invalid, "expected a .cfg file after --config"};
         } else if (option == L"--cvar") {
             if (inspect || render)
                 return {Operation::Invalid, "--cvar is only available in interactive preview"};
-            if (const auto* error = ApplyCVarOverride(value))
+            if (const auto* error = ParseCVarOverride(value, cvarOverrides))
                 return {Operation::Invalid, error};
         } else if (option == L"--mode") {
             if (!render) {
@@ -214,7 +225,61 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     }
     const PreviewStyle defaultStyle{shaders.materialShader.empty() ? SurfaceMode::Solid : SurfaceMode::Material};
     return {inspect ? Operation::Inspect : (render ? Operation::Render : Operation::Preview), nullptr,
-        renderStyle.value_or(defaultStyle), inputPath, outputPath, std::move(shaders), pipeName};
+        renderStyle.value_or(defaultStyle), inputPath, outputPath, std::move(shaders), pipeName,
+        std::move(config), std::move(cvarOverrides)};
+}
+
+const char* DescribeConfigIssue(Aurora::CVarConfigIssue issue)
+{
+    using Aurora::CVarConfigIssue;
+    switch (issue)
+    {
+    case CVarConfigIssue::Syntax: return "invalid configuration syntax";
+    case CVarConfigIssue::UnknownName: return "unknown CVar";
+    case CVarConfigIssue::InvalidValue: return "invalid CVar value";
+    case CVarConfigIssue::LowerPriority: return "a higher-priority CVar value is active";
+    }
+    return "configuration issue";
+}
+
+void ConfigurePreview(const ParsedCommand& command)
+{
+    using namespace Aurora;
+    auto path = command.config;
+    if (path.empty())
+    {
+        const auto directory = FbxViewer::ExecutableDirectory();
+        if (!directory.empty())
+            path = directory / L"FBXViewer.cfg";
+        else
+            std::cerr << "warning: cannot locate FBXViewer.cfg beside the executable\n";
+    }
+    if (!path.empty())
+    {
+        auto report = LoadCVarConfig(path);
+        if (report.status == CVarConfigStatus::Missing)
+        {
+            const auto names = GetCommandSystem().ListCVarNames(CVarFlags::Application);
+            const auto generated = ExportCVarConfigFile(path, names, CVarFileMode::CreateIfMissing);
+            if (generated.status == CVarConfigStatus::AlreadyExists)
+                report = LoadCVarConfig(path);
+            else if (!generated.error.empty())
+                std::cerr << "warning: " << generated.error << '\n';
+        }
+        if (!report.error.empty())
+            std::cerr << "warning: " << report.error << '\n';
+        for (const auto& diagnostic : report.diagnostics)
+        {
+            std::cerr << "warning: " << report.path.u8string() << ':' << diagnostic.line << ": "
+                << DescribeConfigIssue(diagnostic.issue);
+            if (!diagnostic.name.empty())
+                std::cerr << ": " << diagnostic.name;
+            std::cerr << '\n';
+        }
+    }
+
+    for (const auto& [name, value] : command.cvarOverrides)
+        GetCommandSystem().SetCVarText(name, value, CVarSource::CommandLine);
 }
 
 template <class T>
@@ -340,6 +405,7 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
 
 int wmain(int argc, wchar_t* argv[]) {
     try {
+        Aurora::RegisterEngineCVars();
         FbxViewer::RegisterPreviewCVars();
         ParsedCommand command = ParseCommandLine(argc, argv);
         if (command.operation == Operation::Help) {
@@ -354,13 +420,15 @@ int wmain(int argc, wchar_t* argv[]) {
 
         const std::filesystem::path input(command.input);
         const std::filesystem::path output(command.output);
-        if (command.operation == Operation::Preview && input.empty()) {
-            return FbxViewer::RunPreview(input, std::move(command.shaders), {}, command.pipeName);
-        }
         std::error_code pathError;
         if (!output.empty() && std::filesystem::equivalent(input, output, pathError)) {
             std::cerr << "error: output must not overwrite the input model\n";
             return 5;
+        }
+        if (command.operation != Operation::Inspect)
+            ConfigurePreview(command);
+        if (command.operation == Operation::Preview && input.empty()) {
+            return FbxViewer::RunPreview(input, std::move(command.shaders), {}, command.pipeName);
         }
 
         std::string importError;

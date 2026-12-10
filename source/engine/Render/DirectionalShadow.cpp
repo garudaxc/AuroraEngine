@@ -1,16 +1,35 @@
 #include "Core/stdheader.h"
+#include "Core/CmdSystem.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/Renderer.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace Aurora
 {
 namespace
 {
-// A 3x3 point kernel can reach 1.5 texels along each axis from the receiver.
-// The rasterizer descriptor stores the slope bias in thousandths.
-constexpr RasterizerDesc ShadowRasterizer{false, CullMode::None, FillMode::Solid, 2, 3000};
+bool ValidSlopeBias(const float& factor)
+{
+    const double scaled = std::round(double(factor) * 1000.0);
+    return scaled >= (std::numeric_limits<int>::min)() && scaled <= (std::numeric_limits<int>::max)();
+}
+
+struct DirectionalShadowCVars
+{
+    // The projection needs room for its two-texel border on both sides.
+    CVar<std::int32_t> mapSize{"r.Shadow.Directional.MapSize", DirectionalShadowPass::MapSize, CVarFlags::Engine, {5, 8192}};
+    CVar<std::int32_t> depthBias{"r.Shadow.Directional.DepthBias", 2, CVarFlags::Engine};
+    CVar<float> slopeBias{"r.Shadow.Directional.SlopeScaledDepthBias", 3.0f, CVarFlags::Engine, ValidSlopeBias};
+};
+
+DirectionalShadowCVars& GetDirectionalShadowCVars()
+{
+    static DirectionalShadowCVars variables;
+    return variables;
+}
 
 bool CanCast(const ShadowCasterDraw& caster)
 {
@@ -19,6 +38,11 @@ bool CanCast(const ShadowCasterDraw& caster)
         (draw.PrimType == RenderOperator::PT_TRIANGLELIST || draw.PrimType == RenderOperator::PT_TRIANGLESTRIP);
 }
 } // namespace
+
+void RegisterDirectionalShadowCVars()
+{
+    GetDirectionalShadowCVars();
+}
 
 struct DirectionalShadowPass::Resources
 {
@@ -31,7 +55,12 @@ struct DirectionalShadowPass::Resources
     ShaderProgram::Parameter opacity, cutoff;
 };
 
-DirectionalShadowPass::DirectionalShadowPass() = default;
+DirectionalShadowPass::DirectionalShadowPass()
+    : mapSize_(static_cast<unsigned>(GetDirectionalShadowCVars().mapSize.Get())),
+      rasterizer_{false, CullMode::None, FillMode::Solid, GetDirectionalShadowCVars().depthBias.Get(),
+          static_cast<int>(std::round(double(GetDirectionalShadowCVars().slopeBias.Get()) * 1000.0))}
+{
+}
 DirectionalShadowPass::~DirectionalShadowPass() = default;
 
 void DirectionalShadowPass::Reset()
@@ -45,7 +74,7 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
 {
     error.clear();
     DirectionalShadowFrame frame;
-    if (!casters || !count || !FitDirectionalShadow(sceneBounds, directionToLight, MapSize, frame.worldToClip))
+    if (!casters || !count || !FitDirectionalShadow(sceneBounds, directionToLight, mapSize_, frame.worldToClip))
         return {};
 
     const auto* end = casters + count;
@@ -65,7 +94,7 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         auto next = std::make_unique<Resources>();
         next->deviceGeneration = generation;
         next->asset = casterShader;
-        next->depth = GRenderDevice->CreateDepthTarget(MapSize, MapSize, Surface::FMT_D32F);
+        next->depth = GRenderDevice->CreateDepthTarget(mapSize_, mapSize_, Surface::FMT_D32F);
         if (!next->depth)
         {
             error = "Could not create the sampled shadow depth target.";
@@ -101,13 +130,13 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         passDesc.depthTarget = data.depth.get();
         passDesc.clearDepth = true;
         passDesc.clearDepthValue = 1.0f;
-        passDesc.viewportWidth = MapSize;
-        passDesc.viewportHeight = MapSize;
+        passDesc.viewportWidth = mapSize_;
+        passDesc.viewportHeight = mapSize_;
         passDesc.overrideDepthStencil = true;
         passDesc.depthStencilDesc = DepthStencilDesc{};
 
         const ScopedRenderPass depthPass(*GRenderDevice, passDesc);
-        if (!depthPass || !GRenderDevice->SetRasterizerState(ShadowRasterizer))
+        if (!depthPass || !GRenderDevice->SetRasterizerState(rasterizer_))
         {
             error = "Could not set the shadow depth pass or rasterizer state.";
             return {};

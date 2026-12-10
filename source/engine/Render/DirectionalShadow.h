@@ -6,6 +6,8 @@
 namespace Aurora
 {
 
+void RegisterDirectionalShadowCVars();
+
 // The texture belongs to the pass. Consume it before the next Render or Reset.
 struct DirectionalShadowFrame
 {
@@ -30,6 +32,8 @@ public:
 
 private:
     struct Resources;
+    unsigned mapSize_;
+    RasterizerDesc rasterizer_;
     std::unique_ptr<Resources> resources_;
 };
 

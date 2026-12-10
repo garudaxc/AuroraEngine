@@ -1,5 +1,6 @@
 #include "DX11/DX11Internal.h"
 #include "DX11/ShaderAssetsDX11.h"
+#include "Core/EngineCVars.h"
 #include "Core/Log.h"
 #include "System/Util.h"
 
@@ -395,10 +396,12 @@ GPUShaderObject* RendererDx11::CreateGPUShaderObject(const ShaderCode& code, Bas
         return nullptr;
     }
 
-    UINT flags = 0;
-#ifdef _DEBUG
-    flags = D3DCOMPILE_DEBUG;
+#if defined(_DEBUG)
+    constexpr bool defaultDebugInfo = true;
+#else
+    constexpr bool defaultDebugInfo = false;
 #endif
+    const UINT flags = DX11ShaderDebugInfoEnabled(defaultDebugInfo) ? D3DCOMPILE_DEBUG : 0;
     MyInclude include;
     include.mIncludePath = Util::GetPath(code.name);
     include.mParametersCode = ParameterCode;

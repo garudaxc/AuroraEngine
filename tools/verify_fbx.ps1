@@ -419,7 +419,33 @@ foreach ($node in $attributes.nodes) {
 if (Test-Path -LiteralPath (Join-Path $runDirectory.FullName 'GaEngine.log')) {
     throw 'Inspect unexpectedly initialized the engine.'
 }
+$defaultConfig = Join-Path $exeDirectory.FullName 'FBXViewer.cfg'
+if (Test-Path -LiteralPath $defaultConfig) {
+    throw 'Help, invalid arguments or inspection unexpectedly created a CVar configuration.'
+}
 Invoke-Viewer 'render-solid' 0 @('--render', $unicodeCube, '--output', $solidPng)
+$generatedConfig = Get-Content -LiteralPath $defaultConfig
+if ($generatedConfig[0] -cne '[ConsoleVariables]' -or
+    $generatedConfig -cnotcontains 'fbxviewer.FontRasterizerMultiply=1.1' -or
+    $generatedConfig -cnotcontains 'fbxviewer.FontSize=18' -or
+    ($generatedConfig -cmatch '^r\.')) {
+    throw 'The first-run CVar configuration did not preserve application defaults or included engine settings.'
+}
+$renderConfig = Join-Path $runDirectory.FullName 'render-cvars.cfg'
+@(
+    '[ConsoleVariables]'
+    'r.D3D11.DebugLayer=false'
+    'r.D3D11.ShaderDebugInfo="on"'
+    'r.Shadow.Directional.MapSize=2048'
+    'r.Shadow.Directional.DepthBias=2'
+    'r.Shadow.Directional.SlopeScaledDepthBias=3'
+) | Set-Content -LiteralPath $renderConfig -Encoding ASCII
+$configHash = (Get-FileHash -LiteralPath $renderConfig).Hash
+Invoke-Viewer 'render-explicit-config' 0 @('--render', $unicodeCube, '--config', $renderConfig, '--output',
+    (Join-Path $runDirectory.FullName 'configured.png'))
+if ((Get-FileHash -LiteralPath $renderConfig).Hash -ne $configHash) {
+    throw 'FBXViewer rewrote an existing CVar configuration.'
+}
 Invoke-Viewer 'render-wireframe' 0 @('--render', $unicodeCube, '--output', $wirePng, '--mode', 'wireframe')
 Invoke-Viewer 'render-transforms' 0 @('--render', $transforms, '--output', $transformsPng)
 Invoke-Viewer 'png-output-error' 5 @('--render', $cube, '--output', (Join-Path $runDirectory.FullName 'missing/frame.png'))
@@ -956,6 +982,7 @@ if ($SwitchTest) {
     Invoke-Viewer 'environment-sh' 0 @('--environment') $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'environment-sh.stdout.txt')
     Invoke-Viewer 'shadow-resources' 0 @('--shadows', $unicodeCube, $shaderRoot, $materialFbx) $switchExe
+    Invoke-Viewer 'render-cvars' 0 @('--render-cvars', $unicodeCube, $shaderRoot, $renderConfig) $switchExe
     Invoke-Viewer 'texture-routing-resources' 0 @('--texture-routing', $pbrFbx, $unicodeCube, $opaqueRoute, $dimRoute) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'shadow-resources.stdout.txt')
     Invoke-Viewer 'texture-drop' 0 @('--texture-drop', $instanceFbx, $unicodeCube, $tgaPath, $truncatedTga) $switchExe

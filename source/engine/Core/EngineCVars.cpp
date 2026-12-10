@@ -1,0 +1,53 @@
+#include "Core/EngineCVars.h"
+#include "Core/CmdSystem.h"
+#include "Render/DirectionalShadow.h"
+
+namespace Aurora
+{
+#if defined(USE_DX11)
+	namespace
+	{
+#if defined(_DEBUG)
+		constexpr bool DefaultDX11DebugLayer = true;
+#else
+		constexpr bool DefaultDX11DebugLayer = false;
+#endif
+
+		bool ValidShaderDebugMode(const std::string& mode)
+		{
+			return mode == "auto" || mode == "on" || mode == "off";
+		}
+
+		struct DX11CVars
+		{
+			CVar<bool> debugLayer{"r.D3D11.DebugLayer", DefaultDX11DebugLayer, CVarFlags::Engine};
+			CVar<std::string> shaderDebugInfo{"r.D3D11.ShaderDebugInfo", "auto", CVarFlags::Engine, ValidShaderDebugMode};
+		};
+
+		DX11CVars& GetDX11CVars()
+		{
+			static DX11CVars variables;
+			return variables;
+		}
+	}
+
+	bool DX11DebugLayerEnabled()
+	{
+		return GetDX11CVars().debugLayer.Get();
+	}
+
+	bool DX11ShaderDebugInfoEnabled(bool defaultEnabled)
+	{
+		const auto& mode = GetDX11CVars().shaderDebugInfo.Get();
+		return mode == "auto" ? defaultEnabled : mode == "on";
+	}
+#endif
+
+	void RegisterEngineCVars()
+	{
+		RegisterDirectionalShadowCVars();
+#if defined(USE_DX11)
+		GetDX11CVars();
+#endif
+	}
+}

@@ -1,4 +1,5 @@
 #include "ShaderAssetsDX11.h"
+#include "Core/EngineCVars.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -288,7 +289,7 @@ Manifest ReadManifest(const fs::path& path)
 }
 
 ShaderStageDX11 Compile(const fs::path& root, const StageSource& source, StageKind kind,
-    std::vector<SignatureField>& signature)
+    std::vector<SignatureField>& signature, UINT flags)
 {
     const char* profile = kind == StageKind::Vertex ? "vs_4_0" :
         (kind == StageKind::Pixel ? "ps_4_0" : "cs_5_0");
@@ -300,7 +301,7 @@ ShaderStageDX11 Compile(const fs::path& root, const StageSource& source, StageKi
         Includes includes(root, path);
         ComPtr<ID3DBlob> output, diagnostic;
         if (FAILED(D3DCompile(input.data(), input.size(), name.c_str(), nullptr, &includes,
-            source.entry.c_str(), profile, D3DCOMPILE_ENABLE_STRICTNESS, 0,
+            source.entry.c_str(), profile, flags, 0,
             output.GetAddressOf(), diagnostic.GetAddressOf())))
         {
             const auto* message = diagnostic ? static_cast<const char*>(diagnostic->GetBufferPointer()) :
@@ -463,6 +464,7 @@ struct ShaderAssetsDX11::Storage
     json indexed;
     std::unique_ptr<PakReader> archive;
     std::map<std::string, std::shared_ptr<const ShaderAssetDX11>> loaded;
+    UINT compileFlags = D3DCOMPILE_ENABLE_STRICTNESS;
 
 };
 
@@ -471,10 +473,17 @@ ShaderAssetsDX11::~ShaderAssetsDX11() = default;
 
 bool ShaderAssetsDX11::OpenSources(const fs::path& root, std::string& error)
 {
+    return OpenSources(root, error, DX11ShaderDebugInfoEnabled(false));
+}
+
+bool ShaderAssetsDX11::OpenSources(const fs::path& root, std::string& error, bool debugInfo)
+{
     try
     {
         auto next = std::make_unique<Storage>();
         next->path = fs::canonical(root);
+        if (debugInfo)
+            next->compileFlags |= D3DCOMPILE_DEBUG;
         for (const auto& entry : fs::recursive_directory_iterator(next->path))
         {
             if (!entry.is_regular_file() || entry.path().extension() != L".shader")
@@ -564,14 +573,14 @@ std::shared_ptr<const ShaderAssetDX11> ShaderAssetsDX11::Load(const std::string&
             std::vector<SignatureField> outputs, inputs;
             if (manifest.compute)
             {
-                asset->compute = Compile(storage_->path, *manifest.compute, StageKind::Compute, outputs);
+                asset->compute = Compile(storage_->path, *manifest.compute, StageKind::Compute, outputs, storage_->compileFlags);
             }
             else
             {
-                asset->vertex = Compile(storage_->path, *manifest.vertex, StageKind::Vertex, outputs);
+                asset->vertex = Compile(storage_->path, *manifest.vertex, StageKind::Vertex, outputs, storage_->compileFlags);
                 if (manifest.pixel)
                 {
-                    asset->pixel = Compile(storage_->path, *manifest.pixel, StageKind::Pixel, inputs);
+                    asset->pixel = Compile(storage_->path, *manifest.pixel, StageKind::Pixel, inputs, storage_->compileFlags);
                     ValidateStageLink(outputs, inputs);
                 }
             }
@@ -590,7 +599,7 @@ std::shared_ptr<const ShaderAssetDX11> ShaderAssetsDX11::Load(const std::string&
 bool PublishShaderPackDX11(const fs::path& root, const fs::path& output, std::string& error)
 {
     ShaderAssetsDX11 sources;
-    if (!sources.OpenSources(root, error))
+    if (!sources.OpenSources(root, error, false))
         return false;
     try
     {

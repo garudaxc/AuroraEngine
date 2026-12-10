@@ -92,6 +92,7 @@ namespace Aurora
 
 		const std::filesystem::path& TemporaryPath() const { return temporary_; }
 		void Commit();
+		bool CommitIfMissing();
 
 	private:
 		std::filesystem::path destination_;

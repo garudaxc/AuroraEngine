@@ -1,6 +1,7 @@
 #include "NamedPipe.h"
 
 #include "Core/Application.h"
+#include "Core/CmdSystem.h"
 #include "Core/Log.h"
 #include "Core/Timer.h"
 #include "System/Platform.h"
@@ -264,6 +265,10 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
 
 int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptions& options)
 {
+    RegisterEngineCVars();
+    if (auto* application = Application::GetCurrentApplication())
+        application->OnConfigureStartup();
+
     const ScopedWindowDpi dpi(options.perMonitorDpi);
     GMainScreen.Options = &options;
     if (!CreateCanvas(options))

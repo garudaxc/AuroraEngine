@@ -169,7 +169,6 @@ endif()
 
 # Umbrella runtime engine static library (preserves downstream link contract)
 set(GA_ENGINE_RUNTIME_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/CmdSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/Console.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/engine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/LogBackendWin.cpp

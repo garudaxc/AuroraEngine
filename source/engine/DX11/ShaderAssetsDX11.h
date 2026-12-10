@@ -33,6 +33,7 @@ public:
 
 private:
     friend bool PublishShaderPackDX11(const std::filesystem::path&, const std::filesystem::path&, std::string&);
+    bool OpenSources(const std::filesystem::path& root, std::string& error, bool debugInfo);
     struct Storage;
     std::unique_ptr<Storage> storage_;
 };

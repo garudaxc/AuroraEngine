@@ -20,6 +20,8 @@ namespace Aurora
         virtual ~Application();
 
 
+        // Called on Windows before the window and renderer are created.
+        virtual void OnConfigureStartup() {}
         virtual bool OnInitApp() = 0;
         // Also called after a failed OnInitApp, while the render device is still available.
         virtual void OnShutdownApp() {}

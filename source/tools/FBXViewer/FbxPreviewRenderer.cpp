@@ -37,7 +37,9 @@ struct DirectionVertex
 
 static_assert(sizeof(DirectionVertex) == 7 * sizeof(float));
 
-std::filesystem::path AdjacentShaderPack()
+} // namespace
+
+std::filesystem::path ExecutableDirectory()
 {
     std::wstring path(MAX_PATH, L'\0');
     for (;;)
@@ -48,13 +50,11 @@ std::filesystem::path AdjacentShaderPack()
         if (size < path.size())
         {
             path.resize(size);
-            return std::filesystem::path(path).parent_path() / L"fbxviewer.shaderpack";
+            return std::filesystem::path(path).parent_path();
         }
         path.resize(path.size() * 2);
     }
 }
-
-} // namespace
 
 bool PreviewProgram::Create(const std::shared_ptr<const ShaderAssetDX11>& asset, const char* pass,
     const CVertexFactory& factory, const StudioEnvironmentDX11& environment, std::string& error)
@@ -193,7 +193,8 @@ void PreviewProgram::SetSurface(const Vector4f& color, float displayPattern, Tex
 bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& style, bool interactive,
     const CVertexFactory& meshFactory, std::string& error)
 {
-    const auto adjacent = AdjacentShaderPack();
+    const auto directory = ExecutableDirectory();
+    const auto adjacent = directory.empty() ? std::filesystem::path{} : directory / L"fbxviewer.shaderpack";
     const auto pack = !settings.pack.empty() ? settings.pack :
         (settings.sourceRoot.empty() && std::filesystem::exists(adjacent) ? adjacent : std::filesystem::path{});
     const auto root = settings.sourceRoot.empty() ? std::filesystem::path(GA_FBX_SHADER_ROOT) : settings.sourceRoot;

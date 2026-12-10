@@ -2,6 +2,8 @@
 #include "FbxPreview.h"
 
 #include "Core/Application.h"
+#include "Core/CVarConfig.h"
+#include "DX11/DX11Internal.h"
 #include "DX11/DirectionalShadowDX11.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/ShaderProgramDX11.h"
@@ -11,6 +13,8 @@
 #include "Resource/FileSystem.h"
 #include "Shader/Shader.h"
 
+#include <d3dcompiler.h>
+#include <wrl/client.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -171,12 +175,12 @@ bool CheckDiffuseShProjection()
     return std::equal(directionalCoefficients.begin(), directionalCoefficients.end(), expected.begin(), matches);
 }
 
-bool CheckShadowProjection()
+bool CheckShadowProjection(unsigned size = Aurora::DirectionalShadowPassDX11::MapSize)
 {
     using namespace Aurora;
     const AABB box({-7, 2, -14}, {-3, 9, -6});
     const AABB flat({-2, 1, 3}, {2, 3, 3});
-    constexpr auto size = DirectionalShadowPassDX11::MapSize;
+    const auto clipLimit = 1.0f - 4.0f / size + 0.0001f;
     Matrix4f projection;
     for (const auto& bounds : {box, flat})
     {
@@ -189,7 +193,7 @@ bool CheckShadowProjection()
             for (const auto& corner : corners)
             {
                 const auto clip = corner * projection;
-                if (std::abs(clip.x) > 0.997f || std::abs(clip.y) > 0.997f || clip.z <= 0 || clip.z >= 1)
+                if (std::abs(clip.x) > clipLimit || std::abs(clip.y) > clipLimit || clip.z <= 0 || clip.z >= 1)
                     return false;
             }
         }
@@ -205,19 +209,126 @@ bool CheckShadowProjection()
         !FitDirectionalShadow(box, Vector3f::UNIT_Z, 4, projection);
 }
 
-bool ReadShadowMask(const Aurora::Texture& texture, std::vector<uint8_t>& mask)
+bool ReadShadowDepth(const Aurora::Texture& texture, std::vector<float>& texels)
 {
     using namespace Aurora;
     if (!GRenderDevice)
         return false;
     const auto& shape = texture.GetDesc();
-    std::vector<float> texels(static_cast<size_t>(shape.nWidth) * shape.nHeight);
-    if (!GRenderDevice->ReadTexture2D(texture, texels.data(), texels.size() * sizeof(float)))
+    texels.resize(static_cast<size_t>(shape.nWidth) * shape.nHeight);
+    return GRenderDevice->ReadTexture2D(texture, texels.data(), texels.size() * sizeof(float));
+}
+
+bool ReadShadowMask(const Aurora::Texture& texture, std::vector<uint8_t>& mask)
+{
+    std::vector<float> texels;
+    if (!ReadShadowDepth(texture, texels))
         return false;
     mask.resize(texels.size());
     for (size_t i = 0; i < texels.size(); ++i)
         mask[i] = texels[i] < 1.0f ? 1 : 0;
     return std::find(mask.begin(), mask.end(), 1) != mask.end();
+}
+
+bool HasShaderDebugInfo(const std::vector<uint8_t>& bytecode)
+{
+    for (const auto part : {D3D_BLOB_DEBUG_INFO, D3D_BLOB_PDB})
+    {
+        Microsoft::WRL::ComPtr<ID3DBlob> debug;
+        if (SUCCEEDED(D3DGetBlobPart(bytecode.data(), bytecode.size(), part, 0, debug.GetAddressOf())) &&
+            debug && debug->GetBufferSize() != 0)
+            return true;
+    }
+    return false;
+}
+
+bool CheckConfiguredRendering(const std::filesystem::path& modelPath, const std::filesystem::path& shaderRoot,
+    const std::filesystem::path& packPath)
+{
+    using namespace Aurora;
+    auto& cvars = GetCommandSystem();
+    if (!GetDX11Device() || (GetDX11Device()->GetCreationFlags() & D3D11_CREATE_DEVICE_DEBUG) != 0)
+    {
+        std::cerr << "DX11 device was not created with the configured debug layer setting\n";
+        return false;
+    }
+
+    std::string error;
+    ShaderAssetsDX11 debugSources;
+    const auto caster = debugSources.OpenSources(shaderRoot, error) ?
+        debugSources.Load(DirectionalShadowPassDX11::CasterShaderId, error) : nullptr;
+    if (!caster || !HasShaderDebugInfo(caster->vertex.bytecode))
+    {
+        std::cerr << "configured source shader has no debug information: " << error << '\n';
+        return false;
+    }
+    ShaderAssetsDX11 publishedSources;
+    const auto publishedCaster = PublishShaderPackDX11(shaderRoot, packPath, error) &&
+        publishedSources.OpenPack(packPath, error) ?
+        publishedSources.Load(DirectionalShadowPassDX11::CasterShaderId, error) : nullptr;
+    if (!publishedCaster || HasShaderDebugInfo(publishedCaster->vertex.bytecode))
+    {
+        std::cerr << "shader pack publication was affected by the runtime debug CVar: " << error << '\n';
+        return false;
+    }
+    if (cvars.SetCVarText("r.D3D11.ShaderDebugInfo", "off", CVarSource::ConfigFile) != CVarSetResult::Applied)
+        return false;
+    ShaderAssetsDX11 plainSources;
+    const auto plainCaster = plainSources.OpenSources(shaderRoot, error) ?
+        plainSources.Load(DirectionalShadowPassDX11::CasterShaderId, error) : nullptr;
+    if (!plainCaster || HasShaderDebugInfo(plainCaster->vertex.bytecode) ||
+        publishedCaster->vertex.bytecode != plainCaster->vertex.bytecode ||
+        debugSources.Load(DirectionalShadowPassDX11::CasterShaderId, error) != caster)
+    {
+        std::cerr << "debug-off source or the already opened debug shader library was incorrect: " << error << '\n';
+        return false;
+    }
+
+    FbxViewer::PreviewSession session;
+    if (!session.OpenModel(modelPath, error))
+    {
+        std::cerr << "CVar test model could not open: " << error << '\n';
+        return false;
+    }
+    const auto& model = *session.Model();
+    const ShadowCasterDraw draw{RenderOperator(model.Geometry(), RenderOperator::PT_TRIANGLELIST,
+        0, 0, static_cast<int32>(model.scene.indices.size()), &session.VertexFactory())};
+    const Vector3f light(0.5f, -0.7f, 1.0f);
+    const auto capture = [&](DirectionalShadowPassDX11& pass, std::vector<float>& texels)
+    {
+        const auto frame = pass.Render(caster, model.displayBounds, light, &draw, 1, error);
+        return frame && frame.depth->GetDesc().nWidth == 2048 && frame.depth->GetDesc().nHeight == 2048 &&
+            ReadShadowDepth(*frame.depth, texels);
+    };
+
+    DirectionalShadowPassDX11 configured;
+    std::vector<float> baseline, constantChanged, slopeChanged;
+    if (!CheckShadowProjection(2048) || !capture(configured, baseline) ||
+        cvars.SetCVarText("r.Shadow.Directional.DepthBias", "200000", CVarSource::ConfigFile) != CVarSetResult::Applied)
+    {
+        std::cerr << "2048 shadow texture or projection check failed: " << error << '\n';
+        return false;
+    }
+    DirectionalShadowPassDX11 constantBias;
+    if (!capture(constantBias, constantChanged) || constantChanged == baseline ||
+        cvars.SetCVarText("r.Shadow.Directional.DepthBias", "2", CVarSource::ConfigFile) != CVarSetResult::Applied ||
+        cvars.SetCVarText("r.Shadow.Directional.SlopeScaledDepthBias", "11", CVarSource::ConfigFile) != CVarSetResult::Applied)
+    {
+        std::cerr << "constant depth bias did not change the shadow depth: " << error << '\n';
+        return false;
+    }
+    DirectionalShadowPassDX11 slopeBias;
+    if (!capture(slopeBias, slopeChanged) || slopeChanged == baseline)
+    {
+        std::cerr << "slope-scaled bias did not change the shadow depth: " << error << '\n';
+        return false;
+    }
+    if (!capture(configured, constantChanged) || constantChanged != baseline)
+    {
+        std::cerr << "existing shadow pass did not retain its startup parameters: " << error << '\n';
+        return false;
+    }
+    return true;
 }
 
 bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
@@ -1197,6 +1308,36 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
 
 int wmain(int argc, wchar_t* argv[])
 {
+    if (argc == 5 && std::wstring_view(argv[1]) == L"--render-cvars")
+    {
+        using namespace Aurora;
+        class ConfigureApp final : public Application
+        {
+        public:
+            explicit ConfigureApp(std::filesystem::path path) : Application("CVar rendering test"), path_(std::move(path)) {}
+            void OnConfigureStartup() override { report_ = LoadCVarConfig(path_); }
+            bool OnInitApp() override
+            {
+                return report_.status == CVarConfigStatus::Ok && report_.applied == 5 && report_.diagnostics.empty();
+            }
+        private:
+            std::filesystem::path path_;
+            LoadReport report_;
+        } app(argv[4]);
+        WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            const auto packPath = std::filesystem::path(argv[4]).parent_path() / L"cvar-verification.shaderpack";
+            if (!CheckConfiguredRendering(argv[2], argv[3], packPath))
+            {
+                std::cerr << "error: startup CVar device flags, shader debug bytecode or shadow resources failed\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: startup CVar device flags, shader debug bytecode and shadow size/bias passed\n";
+            return true;
+        };
+        return RunWindowsApplication("", options);
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--environment")
     {
         if (!CheckDiffuseShProjection())
