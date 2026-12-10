@@ -22,6 +22,7 @@ struct PreviewShaders
     std::filesystem::path sourceRoot;
     std::filesystem::path pack;
     std::string materialShader;
+    std::vector<std::filesystem::path> texturePresets;
     std::array<float, 3> lightDirection{0.5f, -0.7f, 1.0f};
     std::array<float, 3> lightColor{1.0f, 1.0f, 1.0f};
     std::optional<float> lightIntensity;

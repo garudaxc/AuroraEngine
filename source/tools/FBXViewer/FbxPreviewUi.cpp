@@ -287,6 +287,27 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
             }
             if (style.surface == SurfaceMode::Material && renderer.SupportsNormalMaps())
                 ImGui::Checkbox("Normal maps", &state.normalMapsEnabled);
+            if (style.surface == SurfaceMode::Material && renderer.SupportsRoutedTextures())
+            {
+                const auto current = session.SelectedRoutePreset();
+                if (ImGui::BeginCombo("Texture routing", session.RoutePresetName(current)))
+                {
+                    for (std::size_t i = 0; i < session.RoutePresetCount(); ++i)
+                    {
+                        ImGui::PushID(static_cast<int>(i));
+                        if (ImGui::Selectable(session.RoutePresetName(i), i == current))
+                            session.SelectRoutePreset(i);
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Drop a texture preset JSON to load it.");
+                if (session.RoutingInProgress())
+                    ImGui::TextUnformatted("Generating routed textures...");
+                if (!session.RouteError().empty())
+                    ImGui::TextWrapped("%s", session.RouteError().c_str());
+            }
             if (renderer.HasHdrScene() && ImGui::CollapsingHeader("Environment"))
             {
                 ImGui::Checkbox("Studio sky", &settings.showSky);
@@ -524,7 +545,7 @@ void PreviewUi::DrawModelInspector(const PreviewModel& model, PreviewSession& se
         DrawNodeUv(node, state);
         if (style.surface == SurfaceMode::VertexColor && style.wireframe != WireframeMode::Only && node.triangleCount)
             ImGui::Text("Vertex colors: %zu / %zu corners", node.validColorCount, node.triangleCount * 3);
-        DrawNodeMaterials(model, *index, style, renderer, state);
+        DrawNodeMaterials(model, *index, session, style, renderer, state);
     }
     else
         ImGui::TextUnformatted("Select a node to view its properties.");
@@ -598,7 +619,7 @@ void PreviewUi::DrawTextureTarget(std::size_t node, std::size_t slot, MaterialMa
         ImGui::TextWrapped("%s (%s)", texture.original.c_str(), texture.status);
 }
 
-void PreviewUi::DrawNodeMaterials(const PreviewModel& model, std::size_t index, const PreviewStyle& style,
+void PreviewUi::DrawNodeMaterials(const PreviewModel& model, std::size_t index, PreviewSession& session, const PreviewStyle& style,
     const PreviewRenderer& renderer, PreviewUiState& state)
 {
     const auto& node = model.scene.nodes[index];
@@ -617,10 +638,11 @@ void PreviewUi::DrawNodeMaterials(const PreviewModel& model, std::size_t index, 
         {
             const auto& texture = material.texture;
             const auto& normalMap = material.normalMap;
-            std::set<std::string_view> baseUvIssues, normalUvIssues;
-            std::optional<std::size_t> normalUv;
+            std::set<std::string_view> uvIssues;
+            bool hasUv0 = false;
             bool baseFallback = false;
             bool assigned = false;
+            const PreviewRoutedDraw* routed = nullptr;
             const auto& ranges = model.scene.ranges;
             const auto first = std::lower_bound(ranges.begin(), ranges.end(), index,
                 [](const DrawRange& range, std::size_t nodeIdx) { return range.node < nodeIdx; });
@@ -629,13 +651,36 @@ void PreviewUi::DrawNodeMaterials(const PreviewModel& model, std::size_t index, 
                 if (range->materialSlot != slot)
                     continue;
                 assigned = true;
+                const auto drawIndex = static_cast<std::size_t>(range - ranges.begin());
+                if (!routed && drawIndex < model.routedDraws.size())
+                    routed = &model.routedDraws[drawIndex];
                 baseFallback |= !range->materialUv || !texture.image;
+                hasUv0 |= range->materialUv.has_value();
                 if (range->uvIssue)
-                    baseUvIssues.emplace(range->uvIssue);
-                if (range->normalUv.issue)
-                    normalUvIssues.emplace(range->normalUv.issue);
-                if (model.DataTexture(normalMap, range->normalUv))
-                    normalUv = range->normalUv.index;
+                    uvIssues.emplace(range->uvIssue);
+            }
+            if (const auto* preset = session.ActiveRoutePreset(); preset && renderer.SupportsRoutedTextures())
+            {
+                const RouteSlot target{index, slot};
+                auto values = session.RouteValues(target);
+                bool changed = false;
+                for (std::size_t i = 0; i < values.size(); ++i)
+                {
+                    const auto& parameter = preset->parameters[i];
+                    auto& value = values[i];
+                    if (parameter.min < parameter.max)
+                        changed |= ImGui::DragScalarN(parameter.name.c_str(), ImGuiDataType_Float, value.components.data(),
+                            static_cast<int>(value.type), (parameter.max - parameter.min) / 200.0f,
+                            &parameter.min, &parameter.max, "%.3f");
+                }
+                if (changed)
+                    session.SetRouteValues(target, std::move(values));
+                if (!preset->parameters.empty() && ImGui::Button("Reset route parameters"))
+                    session.ResetRouteValues(target);
+                if (routed && !routed->sources.empty())
+                    ImGui::TextWrapped("%s", routed->sources.c_str());
+                if (routed && !routed->diagnostic.empty())
+                    ImGui::TextWrapped("%s", routed->diagnostic.c_str());
             }
             ImGui::Text("Base color %.3f  %.3f  %.3f", material.color[0], material.color[1], material.color[2]);
             DrawTextureTarget(index, slot, MaterialMap::BaseColor, "Drop base-color map", texture, state);
@@ -654,13 +699,6 @@ void PreviewUi::DrawNodeMaterials(const PreviewModel& model, std::size_t index, 
                         ImGui::TextWrapped("Use a PBR shader to preview the normal map.");
                     else if (!state.normalMapsEnabled)
                         ImGui::TextWrapped("Normal maps are turned off.");
-                    else if (normalUv)
-                    {
-                        const auto& name = node.uvSets[*normalUv].name;
-                        ImGui::TextWrapped("Normal map UV %zu (%s).", *normalUv + 1, name.empty() ? "unnamed" : name.c_str());
-                    }
-                    for (const auto issue : normalUvIssues)
-                        ImGui::TextWrapped("Normal map UV issue (%s).", issue.data());
                 }
             }
             DrawTextureTarget(index, slot, MaterialMap::Metallic, "Drop metallic map", material.metallic.texture, state);
@@ -673,18 +711,22 @@ void PreviewUi::DrawNodeMaterials(const PreviewModel& model, std::size_t index, 
                 ImGui::TextColored(ImVec4(1.0f, 0.51f, 0.42f, 1.0f), "%s", state.textureError.c_str());
                 ImGui::PopTextWrapPos();
             }
+            if (hasUv0)
+            {
+                const auto& name = node.uvSets.front().name;
+                ImGui::TextWrapped("Material UV0 (%s).", name.empty() ? "unnamed" : name.c_str());
+            }
+            for (const auto issue : uvIssues)
+                ImGui::TextWrapped("UV0 issue: %s", issue.data());
             if (std::string_view(texture.status) == "none")
                 ImGui::TextUnformatted("No base-color texture.");
             else
             {
                 ImGui::TextWrapped("Texture: %s (%s)", texture.original.c_str(), texture.status);
-                ImGui::TextWrapped("Texture UV: %s", texture.uvSet.empty() ? "(first set)" : texture.uvSet.c_str());
                 if (!texture.resolved.empty())
                     ImGui::TextWrapped("Found: %s", texture.resolved.u8string().c_str());
                 for (const auto& path : texture.attempted)
                     ImGui::TextWrapped("Tried: %s", path.u8string().c_str());
-                for (const auto issue : baseUvIssues)
-                    ImGui::TextWrapped("UV issue: %s", issue.data());
                 if (assigned && baseFallback)
                     ImGui::TextWrapped("Affected faces use the base color.");
             }

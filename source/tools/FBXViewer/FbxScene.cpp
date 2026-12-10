@@ -164,7 +164,7 @@ TextureReference LoadTexture(const ufbx_texture& texture, const std::filesystem:
     Scene& scene, ImageCache& cache)
 {
     TextureReference result;
-    result.uvSet = String(texture.uv_set);
+    result.authoredUvSet = String(texture.uv_set);
     if (texture.type != UFBX_TEXTURE_FILE)
     {
         result.status = "unsupported_texture";
@@ -341,49 +341,25 @@ std::optional<VertexColor> ReadColor(const ufbx_vertex_vec4& source, std::size_t
     return color;
 }
 
-TextureUv ResolveTextureUv(const SceneNode& node, const DrawRange& range, const TextureReference& texture)
+void ResolveMaterialUv(const SceneNode& node, DrawRange& range)
 {
-    if (std::string_view(texture.status) == "none")
-        return {};
     if (node.uvSets.empty())
-        return {{}, "no_uv_sets"};
-
-    std::optional<std::size_t> uv;
-    if (texture.uvSet.empty())
-        uv = 0;
-    else
     {
-        for (std::size_t i = 0; i < node.uvSets.size(); ++i)
-        {
-            if (node.uvSets[i].name != texture.uvSet)
-                continue;
-            if (uv)
-            {
-                return {{}, "ambiguous_uv_set"};
-            }
-            uv = i;
-        }
+        range.uvIssue = "no_uv_sets";
+        return;
     }
-    if (!uv)
-        return {{}, "missing_uv_set"};
-    const auto& corners = node.uvSets[*uv].corners;
+
+    const auto& corners = node.uvSets.front().corners;
     const auto first = corners.begin() + (range.firstIndex - node.firstIndex);
     if (std::any_of(first, first + range.indexCount, [](const auto& corner) { return !corner; }))
-        return {{}, "invalid_uv_corners"};
-    return {uv, nullptr};
+    {
+        range.uvIssue = "invalid_uv_corners";
+        return;
+    }
+    range.materialUv = 0;
 }
 
 } // namespace
-
-void ResolveMaterialUv(const SceneNode& node, const Material& material, DrawRange& range)
-{
-    const auto base = ResolveTextureUv(node, range, material.texture);
-    range.materialUv = base.index;
-    range.uvIssue = base.issue;
-    range.normalUv = ResolveTextureUv(node, range, material.normalMap);
-    range.metallicUv = ResolveTextureUv(node, range, material.metallic.texture);
-    range.roughnessUv = ResolveTextureUv(node, range, material.roughness.texture);
-}
 
 void UvSet::Append(std::optional<Uv> uv)
 {
@@ -621,11 +597,7 @@ std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& err
             node.skin.reset();
     }
     for (auto& range : scene.ranges)
-    {
-        const auto& node = scene.nodes[range.node];
-        if (range.materialSlot && node.materialSlots[*range.materialSlot])
-            ResolveMaterialUv(node, scene.materials[*node.materialSlots[*range.materialSlot]], range);
-    }
+        ResolveMaterialUv(scene.nodes[range.node], range);
 
     for (const ufbx_warning& warning : source->metadata.warnings)
         scene.warnings.emplace_back(warning.description.data, warning.description.length);

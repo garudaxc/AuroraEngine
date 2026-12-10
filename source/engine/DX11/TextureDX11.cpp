@@ -87,7 +87,8 @@ std::unique_ptr<Texture> RendererDx11::CreateTexture2D(const Texture::Desc& desc
     if (!data.pixels || desc.nWidth == 0 || desc.nHeight == 0 ||
         desc.nWidth > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || desc.nHeight > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         desc.nMipLevels != 1 || desc.nDepth != 1 || desc.nUsage != Surface::USAGE_DEFAULT || desc.bDynamic || desc.bMultiSample ||
-        (desc.nFormat != Surface::FMT_R8G8B8A8 && desc.nFormat != Surface::FMT_R8G8B8A8_SRGB))
+        (desc.nFormat != Surface::FMT_R8G8B8A8 && desc.nFormat != Surface::FMT_R8G8B8A8_SRGB &&
+            desc.nFormat != Surface::FMT_R16F && desc.nFormat != Surface::FMT_A16B16G16R16F))
         return {};
 
     const uint rowBytes = desc.nWidth * Surface::GetStride(desc.nFormat);

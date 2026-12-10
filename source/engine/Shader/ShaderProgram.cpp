@@ -75,7 +75,7 @@ bool ShaderProgram::Create(std::shared_ptr<const ShaderAsset> asset, std::string
     next->deviceGeneration = GRenderDevice->GetDeviceGeneration();
     next->vertex = GRenderDevice->CreateShaderStage(ShaderStage::Vertex, next->asset->id + ":VS",
         next->asset->vertex.bytecode.data(), next->asset->vertex.bytecode.size());
-    const bool needsPixel = next->asset->pass != ShadowCasterPass;
+    const bool needsPixel = next->asset->pass != ShadowCasterPass || !next->asset->pixel.bytecode.empty();
     if (needsPixel)
     {
         next->pixel = GRenderDevice->CreateShaderStage(ShaderStage::Pixel, next->asset->id + ":PS",

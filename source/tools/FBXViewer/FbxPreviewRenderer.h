@@ -51,6 +51,7 @@ struct PreviewProgram
     Aurora::ShaderProgramDX11::Parameter projection, direction, intensity, lightColor, baseColor, pattern, texture;
     Aurora::ShaderProgramDX11::Parameter cameraPosition, metallic, roughness, pbrMaps, pbrChannels;
     Aurora::ShaderProgramDX11::Parameter normalMap, metallicMap, roughnessMap;
+    Aurora::ShaderProgramDX11::Parameter opacityMap, emissiveMap, aoMap, alphaCutoff;
     Aurora::ShaderProgramDX11::Parameter world, normalTransform;
     Aurora::DirectionalShadowReceiverDX11 shadow;
     bool linearHdr = false;
@@ -58,9 +59,11 @@ struct PreviewProgram
     bool Create(const std::shared_ptr<const Aurora::ShaderAssetDX11>& asset, const char* pass,
         const Aurora::CVertexFactory& factory, const Aurora::StudioEnvironmentDX11& environment, std::string& error);
     void SetView(const PreviewDrawView& frame, const PreviewShaders& settings);
-    bool SupportsNormalMaps() const { return pbrMaps && normalMap; }
+    bool SupportsRoutedTextures() const { return opacityMap && emissiveMap && alphaCutoff; }
+    bool SupportsNormalMaps() const { return normalMap && (SupportsRoutedTextures() || pbrMaps); }
     void SetPbrMaps(const PreviewModel& model, const DrawRange& range, const Material* source,
         Aurora::Texture* baseImage, bool normalMapsEnabled);
+    bool SetRoutedTextures(const PreviewRoutedDraw& draw, Aurora::Texture* flatNormal);
     void SetSurface(const Aurora::Vector4f& color, float displayPattern, Aurora::Texture* image);
 
 private:
@@ -114,7 +117,8 @@ public:
 
     bool HasHdrScene() const { return static_cast<bool>(hdrScene_); }
     bool SupportsNormalMaps() const { return currentMaterial_ && currentMaterial_->SupportsNormalMaps(); }
-    bool HasPbrMaps() const { return currentMaterial_ && currentMaterial_->pbrMaps; }
+    bool HasPbrMaps() const { return currentMaterial_ && (currentMaterial_->SupportsRoutedTextures() || currentMaterial_->pbrMaps); }
+    bool SupportsRoutedTextures() const { return currentMaterial_ && currentMaterial_->SupportsRoutedTextures(); }
     int MaterialPreset() const { return materialPreset_; }
     bool ShaderDrawFailed() const { return shaderDrawFailed_; }
     const std::string& ShadowError() const { return shadowError_; }
@@ -132,7 +136,7 @@ private:
         std::size_t first, std::size_t count) const;
     void ExecuteSkinning(PreviewSession& session, const PreviewModel& model, bool interactive, std::string& errorOut);
     Aurora::DirectionalShadowFrameDX11 RenderShadows(const PreviewSession& session, const PreviewModel& model,
-        const PreviewDrawView& view, const PreviewShaders& settings);
+        const PreviewDrawView& view, const PreviewShaders& settings, bool routed);
     PreviewProgram& SurfaceProgram(const PreviewStyle& style, bool interactive) const;
     void DrawModel(const PreviewSession& session, const PreviewModel& model, const PreviewDrawView& view,
         PreviewProgram& shader, const PreviewRenderRequest& request, std::string& errorOut);
@@ -148,6 +152,9 @@ private:
     std::string skinningError_;
     Aurora::DirectionalShadowPassDX11 shadowPass_;
     std::shared_ptr<const Aurora::ShaderAssetDX11> shadowCaster_;
+    std::shared_ptr<const Aurora::ShaderAssetDX11> maskedShadowCaster_;
+    std::unique_ptr<Aurora::Texture> flatNormal_;
+    std::uint64_t flatNormalGeneration_ = 0;
     bool shadowAssetLoadAttempted_ = false;
     std::string shadowAssetLoadError_;
     std::string shadowError_;

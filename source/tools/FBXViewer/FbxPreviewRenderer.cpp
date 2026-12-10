@@ -69,7 +69,7 @@ bool PreviewProgram::Create(const std::shared_ptr<const ShaderAssetDX11>& asset,
         return false;
     if (!program.Prepare(factory))
     {
-        error = asset->id + ": incompatible DX11 vertex input layout";
+        error = asset->id + ": incompatible DX11 vertex input layout; use matching Shader sources or rebuild the Shader pack";
         return false;
     }
     view = program.MakeParameters(ShaderScopeDX11::View);
@@ -97,6 +97,10 @@ bool PreviewProgram::Create(const std::shared_ptr<const ShaderAssetDX11>& asset,
     normalMap = program.FindShaderResource(ShaderValueType::Texture2D, "NormalMap");
     metallicMap = program.FindShaderResource(ShaderValueType::Texture2D, "MetallicMap");
     roughnessMap = program.FindShaderResource(ShaderValueType::Texture2D, "RoughnessMap");
+    opacityMap = program.FindShaderResource(ShaderValueType::Texture2D, "OpacityMap");
+    emissiveMap = program.FindShaderResource(ShaderValueType::Texture2D, "EmissiveMap");
+    aoMap = program.FindShaderResource(ShaderValueType::Texture2D, "AmbientOcclusionMap");
+    alphaCutoff = program.Find(ShaderScopeDX11::Material, "AlphaCutoff");
     if (const auto sampler = program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler"))
         material.SetSampler(sampler, &BaseColorSampler);
 
@@ -123,7 +127,7 @@ bool PreviewProgram::Create(const std::shared_ptr<const ShaderAssetDX11>& asset,
         !Assign(material, baseColor, defaultColor) ||
         !Assign(material, pattern, 0.0f) || !Assign(material, metallic, defaultMetallic) ||
         !Assign(material, roughness, defaultRoughness) || !Assign(material, pbrMaps, Vector4f::ZERO) ||
-        !Assign(material, pbrChannels, Vector3f::ZERO))
+        !Assign(material, pbrChannels, Vector3f::ZERO) || !Assign(material, alphaCutoff, 0.0f))
     {
         error = asset->id + ": incompatible parameter type for FBXViewer";
         return false;
@@ -148,10 +152,10 @@ void PreviewProgram::SetPbrMaps(const PreviewModel& model, const DrawRange& rang
     if (!pbrMaps)
         return;
     auto* normalImage = source && normalMapsEnabled && SupportsNormalMaps()
-        ? model.DataTexture(source->normalMap, range.normalUv)
+        ? model.DataTexture(source->normalMap, range)
         : nullptr;
-    auto* metallicImage = source ? model.DataTexture(source->metallic.texture, range.metallicUv) : nullptr;
-    auto* roughnessImage = source ? model.DataTexture(source->roughness.texture, range.roughnessUv) : nullptr;
+    auto* metallicImage = source ? model.DataTexture(source->metallic.texture, range) : nullptr;
+    auto* roughnessImage = source ? model.DataTexture(source->roughness.texture, range) : nullptr;
     material.SetTexture(normalMap, normalImage);
     material.SetTexture(metallicMap, metallicImage);
     material.SetTexture(roughnessMap, roughnessImage);
@@ -165,6 +169,18 @@ void PreviewProgram::SetPbrMaps(const PreviewModel& model, const DrawRange& rang
         : defaultMetallic);
     material.Set(roughness, source ? source->roughness.factor.value_or(roughnessImage ? 1.0f : defaultRoughness)
         : defaultRoughness);
+}
+
+bool PreviewProgram::SetRoutedTextures(const PreviewRoutedDraw& draw, Texture* flatNormal)
+{
+    return material.SetTexture(texture, draw.images[RouteBase].get()) &&
+        material.SetTexture(normalMap, flatNormal ? flatNormal : draw.images[RouteNormal].get()) &&
+        material.SetTexture(metallicMap, draw.images[RouteMetallic].get()) &&
+        material.SetTexture(roughnessMap, draw.images[RouteRoughness].get()) &&
+        material.SetTexture(opacityMap, draw.images[RouteOpacity].get()) &&
+        material.SetTexture(emissiveMap, draw.images[RouteEmissive].get()) &&
+        (!aoMap || material.SetTexture(aoMap, draw.images[RouteAo].get())) &&
+        material.Set(alphaCutoff, draw.cutoff);
 }
 
 void PreviewProgram::SetSurface(const Vector4f& color, float displayPattern, Texture* image)
@@ -253,6 +269,7 @@ void PreviewRenderer::Shutdown()
     ClearDirections();
     skinningPass_.Reset();
     shadowPass_.Reset();
+    flatNormal_.reset();
     programs_.clear();
     hdrScene_.Reset();
     environment_.Reset();
@@ -365,7 +382,7 @@ void PreviewRenderer::ExecuteSkinning(PreviewSession& session, const PreviewMode
 }
 
 DirectionalShadowFrameDX11 PreviewRenderer::RenderShadows(const PreviewSession& session, const PreviewModel& model,
-    const PreviewDrawView& view, const PreviewShaders& settings)
+    const PreviewDrawView& view, const PreviewShaders& settings, bool routed)
 {
     if (!shadowAssetLoadAttempted_)
     {
@@ -375,7 +392,28 @@ DirectionalShadowFrameDX11 PreviewRenderer::RenderShadows(const PreviewSession& 
 
     DirectionalShadowFrameDX11 frame;
     std::string error;
-    if (shadowCaster_)
+    const bool masked = routed && std::any_of(model.routedDraws.begin(), model.routedDraws.end(),
+        [](const PreviewRoutedDraw& draw) { return draw.cutoff > 0.0f; });
+    if (masked)
+    {
+        if (!maskedShadowCaster_)
+            maskedShadowCaster_ = assets_.Load("directional-shadow-caster-mask", error);
+        if (maskedShadowCaster_)
+        {
+            std::vector<ShadowCasterDraw> casters;
+            casters.reserve(model.scene.ranges.size());
+            for (std::size_t i = 0; i < model.scene.ranges.size(); ++i)
+            {
+                const auto& range = model.scene.ranges[i];
+                const auto& draw = model.routedDraws[i];
+                casters.push_back({ModelTriangles(session, model, range.firstIndex, range.indexCount), view.world,
+                    draw.images[RouteOpacity].get(), draw.cutoff});
+            }
+            frame = shadowPass_.Render(maskedShadowCaster_, view.bounds, Vector3f(settings.lightDirection.data()),
+                casters.data(), casters.size(), error);
+        }
+    }
+    else if (shadowCaster_)
     {
         const ShadowCasterDraw caster{ModelTriangles(session, model, 0, model.scene.indices.size()), view.world};
         frame = shadowPass_.Render(shadowCaster_, view.bounds,
@@ -399,7 +437,7 @@ PreviewProgram& PreviewRenderer::SurfaceProgram(const PreviewStyle& style, bool 
     if (style.surface == SurfaceMode::VertexColor)
         return *vertexColor_;
     const bool checker = style.surface == SurfaceMode::Checker;
-    return *(checker && (interactive || currentMaterial_->pbrMaps) ? checkerMaterial_ : currentMaterial_);
+    return *(checker && (interactive || HasPbrMaps()) ? checkerMaterial_ : currentMaterial_);
 }
 
 void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewModel& model, const PreviewDrawView& view,
@@ -415,13 +453,41 @@ void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewMode
     }
 
     const bool checker = request.style.surface == SurfaceMode::Checker;
+    const bool routed = !checker && shader.SupportsRoutedTextures();
     const auto shadow = request.shadowsEnabled && shader.shadow
-        ? RenderShadows(session, model, view, request.settings)
+        ? RenderShadows(session, model, view, request.settings, routed)
         : DirectionalShadowFrameDX11{};
     shader.SetView(view, request.settings);
     shader.shadow.Apply(shader.view, shader.material, shadow);
-    for (const auto& range : model.scene.ranges)
+    if (routed && !request.normalMapsEnabled &&
+        (!flatNormal_ || flatNormalGeneration_ != GRenderDevice->GetDeviceGeneration()))
     {
+        Texture::Desc desc{};
+        desc.nWidth = desc.nHeight = desc.nDepth = desc.nMipLevels = 1;
+        desc.nFormat = Surface::FMT_A16B16G16R16F;
+        constexpr std::uint16_t pixels[]{0, 0, 0x3c00, 0x3c00};
+        flatNormal_ = GRenderDevice->CreateTexture2D(desc, {pixels, sizeof(pixels), sizeof(pixels)});
+        flatNormalGeneration_ = GRenderDevice->GetDeviceGeneration();
+        if (!flatNormal_)
+        {
+            ReportDrawFailure("Could not upload the neutral normal texture.", errorOut);
+            return;
+        }
+    }
+    for (std::size_t i = 0; i < model.scene.ranges.size(); ++i)
+    {
+        const auto& range = model.scene.ranges[i];
+        if (routed)
+        {
+            if (i >= model.routedDraws.size() || !shader.SetRoutedTextures(model.routedDraws[i],
+                    request.normalMapsEnabled ? nullptr : flatNormal_.get()))
+            {
+                ReportDrawFailure("Could not bind a routed PBR material.", errorOut);
+                return;
+            }
+            DrawTriangles(shader, session, model, range.firstIndex, range.indexCount, errorOut);
+            continue;
+        }
         Texture* texture = nullptr;
         float pattern = 0.0f;
         auto color = shader.defaultColor;

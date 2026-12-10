@@ -28,6 +28,7 @@ struct DirectionalShadowPass::Resources
     ShaderProgram program;
     ShaderProgram::Parameters view, material, object;
     ShaderProgram::Parameter lightProjection, world;
+    ShaderProgram::Parameter opacity, cutoff;
 };
 
 DirectionalShadowPass::DirectionalShadowPass() = default;
@@ -77,6 +78,13 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         next->object = next->program.MakeParameters(ShaderScope::Draw);
         next->lightProjection = next->program.Find(ShaderScope::View, "ShadowWorldToClip");
         next->world = next->program.Find(ShaderScope::Draw, "World");
+        next->opacity = next->program.FindShaderResource(ShaderValueType::Texture2D, "OpacityMap");
+        next->cutoff = next->program.Find(ShaderScope::Material, "AlphaCutoff");
+        if (const auto sampler = next->program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler"))
+        {
+            static constexpr SamplerDesc opacitySampler{};
+            next->material.SetSampler(sampler, &opacitySampler);
+        }
         if (!next->view.Set(next->lightProjection, frame.worldToClip) ||
             !next->object.Set(next->world, Matrix4f::IDENTITY))
         {
@@ -109,6 +117,12 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
             if (!CanCast(*caster))
                 continue;
             data.object.Set(data.world, caster->world);
+            if (data.opacity && (!caster->opacity || !data.material.SetTexture(data.opacity, caster->opacity) ||
+                !data.material.Set(data.cutoff, caster->cutoff)))
+            {
+                error = "Could not bind shadow caster opacity.";
+                return {};
+            }
             if (!data.program.Draw(caster->draw, data.view, data.material, data.object))
             {
                 error = "Could not submit a shadow caster draw.";

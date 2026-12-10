@@ -231,6 +231,8 @@ if(WIN32 AND USE_DX11)
     target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
 
     add_library(ga_fbxviewer_core STATIC
+        tools/FBXViewer/TextureChannelScript.cpp
+        tools/FBXViewer/FbxTextureRouting.cpp
         tools/FBXViewer/FbxAnimation.cpp
         tools/FBXViewer/FbxScene.cpp
         tools/FBXViewer/FbxPreviewView.cpp

@@ -2,6 +2,7 @@
 
 #include "FbxScene.h"
 #include "FbxPreviewView.h"
+#include "FbxTextureRouting.h"
 
 #include "Core/stdheader.h"
 #include "Render/Renderer.h"
@@ -19,11 +20,24 @@ enum class MaterialMap { BaseColor, Normal, Metallic, Roughness };
 struct PreviewVertex
 {
     Vertex geometry;
-    Uv materialUv;
+    Uv uv0;
     Uv checkerUv;
     VertexColor color;
-    Uv normalUv, metallicUv, roughnessUv;
     std::array<float, 4> tangent;
+};
+
+struct PreviewSourceImage
+{
+    std::shared_ptr<const TextureImage> image;
+    std::uint64_t revision;
+};
+
+struct PreviewRoutedDraw
+{
+    std::array<std::shared_ptr<Aurora::Texture>, PbrInputCount> images;
+    float cutoff = 0.0f;
+    std::string diagnostic;
+    std::string sources;
 };
 
 struct PreviewBoneBounds
@@ -53,6 +67,8 @@ struct PreviewModel
     std::unique_ptr<Aurora::SkinnedGeometry> skinnedGeometry;
     std::vector<std::unique_ptr<Aurora::Texture>> textures;
     std::vector<std::unique_ptr<Aurora::Texture>> dataTextures;
+    std::vector<PreviewSourceImage> sourceImages;
+    std::vector<PreviewRoutedDraw> routedDraws;
     std::optional<std::size_t> checkerNode;
     std::size_t checkerSet = 0;
     std::unordered_map<std::uint32_t, std::size_t> nodeIndices;
@@ -84,7 +100,7 @@ struct PreviewModel
     Direction DisplayDirection(std::size_t node, std::size_t corner, const Direction& direction) const;
     const UvSet* CheckerUv(std::size_t node) const;
     const Material* MaterialFor(const DrawRange& range) const;
-    Aurora::Texture* DataTexture(const TextureReference& reference, const TextureUv& uv) const;
+    Aurora::Texture* DataTexture(const TextureReference& reference, const DrawRange& range) const;
 };
 
 class PreviewSession
@@ -96,6 +112,21 @@ public:
     bool SetMaterialTexture(std::size_t node, std::size_t slot, MaterialMap map,
                             const std::filesystem::path& path, std::string& error);
     bool SetCheckerUv(std::optional<std::size_t> node, std::size_t set, std::string& error);
+    bool LoadRoutePreset(const std::filesystem::path& path, std::string& error);
+    void SelectRoutePreset(std::size_t index);
+    void UpdateTextureRoutes();
+    bool RoutingInProgress() const
+    {
+        return model_ && (routeRequest_ != routeRevision_ || (routeJob_.valid() && routeJobRevision_ == routeRevision_));
+    }
+    const std::string& RouteError() const { return routeError_; }
+    std::size_t SelectedRoutePreset() const { return routePreset_; }
+    std::size_t RoutePresetCount() const { return routePresets_.size() + 1; }
+    const char* RoutePresetName(std::size_t index) const;
+    const TextureRoutePreset* ActiveRoutePreset() const;
+    std::vector<ChannelScript::Value> RouteValues(RouteSlot slot) const;
+    void SetRouteValues(RouteSlot slot, std::vector<ChannelScript::Value> values);
+    void ResetRouteValues(RouteSlot slot);
     void Clear();
     void UpdateAnimation(double seconds);
     void SelectAnimation(std::size_t index);
@@ -134,6 +165,26 @@ private:
     void PollAnimationJobs();
     bool ApplyPose(const Aurora::Animation::AnimationPlayer& player);
     Aurora::Animation::PlaybackMode PlaybackMode() const;
+    TextureRouteRequest MakeRouteRequest(const PreviewModel& model) const;
+    bool UploadRoutes(TextureRouteResult result, std::vector<PreviewRoutedDraw>& draws, std::string& error);
+    bool ApplyRouteResult(TextureRouteResult result, std::string& error);
+
+    struct GpuRouteTexture
+    {
+        std::shared_ptr<const RoutedPixels> pixels;
+        std::shared_ptr<Aurora::Texture> texture;
+        std::uint64_t lastUse;
+    };
+    std::shared_ptr<TextureRouteCache> cpuRouteCache_ = std::make_shared<TextureRouteCache>();
+    std::unordered_map<const RoutedPixels*, GpuRouteTexture> gpuRouteCache_;
+    std::uint64_t routeDevice_ = 0, gpuRouteAge_ = 0, sourceRevision_ = 0;
+    std::size_t gpuRouteBytes_ = 0;
+    std::vector<std::pair<std::filesystem::path, std::shared_ptr<const TextureRoutePreset>>> routePresets_;
+    std::map<std::filesystem::path, std::map<std::size_t, RouteParameters>> routeOverrides_;
+    std::size_t routePreset_ = 0;
+    std::uint64_t routeRevision_ = 0, routeRequest_ = 0, routeJobRevision_ = 0;
+    std::string routeError_;
+    std::future<TextureRouteResult> routeJob_;
 
     Aurora::CVertexFactory vertexFactory_;
     std::unique_ptr<PreviewModel> model_;

@@ -59,15 +59,44 @@ Viewer 默认使用 18 px 基准字号和 1.10 的字形覆盖率倍率。字号
 
 选择网格节点后，可通过 `UV set` 切换命名 UV 集。棋盘按所选节点的 UV 集绘制，其他节点用各自的第一套。勾选 `UV Space` 查看所选节点的二维三角网格、U/V 轴和 0–1 方框，方框外的 UV 也会显示。拖动鼠标左键平移，滚轮缩放，`Fit UV` 或视口内的 `F` 重新取景。
 
-材质模式显示不透明基础色和外部 PNG、JPEG、TGA 贴图。先从 FBX 文件所在目录解析引用中的相对路径，找不到再依次从同目录、`textures/` 和 `materials/` 按文件名查找。原始绝对路径只用于提取文件名。找到的贴图无法读取或解码时，受影响的面使用材质基础色。贴图按其指定的 UV 集采样，未指定时用第一套。指定的 UV 集缺失、重名或角点数据无效时也回退到基础色。材质槽详情提供路径和回退原因。
+默认 FBX 导入预设显示不透明基础色和外部 PNG、JPEG、TGA 贴图。先从 FBX 文件所在目录解析引用中的相对路径，找不到再依次从同目录、`textures/` 和 `materials/` 按文件名查找。原始绝对路径只用于提取文件名。找到的贴图无法读取或解码时，受影响的面使用材质基础色。材质贴图统一采样模型的第一套 UV（UV0）。某个绘制范围的 UV0 缺失或角点数据无效时，该范围使用材质默认值。材质槽详情提供路径和回退原因。
 
-选中网格节点，在 `Material slots` 展开材质槽，把单张图片从资源管理器拖入对应的基础色、法线、金属度或粗糙度区域。TGA 支持未压缩和 RLE 压缩的 24/32 位真彩色与 8 位灰度图。拖放沿用槽位已有的 UV 集设置，未指定时使用第一套。图像加载后立即更新当前槽位的预览，重新打开模型时从 FBX 重新读取材质。法线、金属度和粗糙度贴图在 `PBR` 预设中生效。
+选中网格节点，在 `Material slots` 展开材质槽，把单张图片从资源管理器拖入对应的基础色、法线、金属度或粗糙度区域。TGA 支持未压缩和 RLE 压缩的 24/32 位真彩色与 8 位灰度图。图像加载后立即更新当前槽位的预览，重新打开模型时从 FBX 重新读取材质。法线、金属度和粗糙度贴图在 `PBR` 预设中生效。
 
 `--inspect` 无需创建窗口或 DX11 设备。它以右手 Z-up、米制坐标输出包围盒，并报告整模型和节点统计、命名 UV 集及其范围、顶点色与切线覆盖、每段三角面的材质槽和贴图诊断。`source_vertex_count` 是 FBX 控制点数。`vertex_count` 是按位置和法线去重后的预览顶点数。
 `--render` 使用同一绘制路径，由 DX11 读回 1280×720 PNG 后退出。省略 `--mode` 时使用灰模，棋盘模式按各网格的第一套 UV 绘制。两个命令都支持带空格和中文的路径。
 
 命令返回 `0` 表示成功，`2` 表示参数错误，`3` 表示导入失败，`4` 表示预览启动或绘制失败，`5` 表示输出失败。运行日志写入启动目录的 `GaEngine.log`。
 验证脚本从独立工作目录启动程序，检查模型数据、贴图回退和各预览模式。传入 `-SwitchTest` 还会验证模型切换以及 DX11 设备重建。结果保存在 `tools/out/fbx`。
+
+### PBR 纹理路由预设
+
+在 PBR 材质模式下，把预设 JSON 拖入窗口即可加载。`Texture routing` 切换已加载的预设和 `FBX import`。展开材质槽可以查看匹配到的贴图、UV 和缺图诊断，也可以调整参数或恢复预设值。参数只在当前会话保留。
+
+交互启动支持重复传入 `--texture-preset`，命令行渲染使用 `--mode material --texture-preset <路径>`。例如，把下面的配置保存为 `mask-route.json`，在模型目录、`textures/` 或 `materials/` 中放置名称为「材质名加 `_Mask.png`」的图。`{material}` 自动替换为材质名。如果意外匹配到多张图，查看器显示诊断并填充相应输出的默认值。
+
+材质名和文件名前缀不同时，可用 `"materialAliases": {"BP_Up_Zeus": "T_HSH_Zeus_Up"}` 指定 `{material}` 的替换文本。
+
+```json
+{
+  "version": 1,
+  "name": "Metallic and cutout mask",
+  "inputs": {
+    "Mask": {"fileRegex": "^{material}_Mask[.]png$", "sample": "linear"},
+    "Base": {"fbx": "baseColor", "sample": "srgb"}
+  },
+  "script": [
+    "metallic = Mask.r",
+    "roughness = 1 - Mask.a",
+    "opacity = Base.a",
+    "emissive = rgb(1, .4, .2) * Mask.g * $glow"
+  ],
+  "surface": {"mode": "mask", "cutoff": 0.5},
+  "parameters": {"glow": {"default": 1, "min": 0, "max": 8}}
+}
+```
+
+脚本支持 `+`、`-`、`*`、`/`、括号、RGBA 取值以及 `rgb`、`clamp01`、`normalize`、`decodeNormal` 等函数。可写入 `baseColor`、`normal`、`metallic`、`roughness`、`opacity`、`emissive` 和 `ao`。AO 为线性标量，缺图时使用 `1`，只影响间接光照。FBX 输入支持 `baseColor`、`normal`、`metallic` 和 `roughness`。CPU 生成并缓存标准纹理，固定 Shader 统一用模型 UV0 采样，并执行光照和遮罩裁剪。缺少有效 UV0 的绘制范围使用纹理相关输出的默认值，常量脚本仍可生效。
 
 ### 通过命名管道验证功能
 
@@ -103,13 +132,13 @@ $shaderRoot = '.\dev\data\shader\dx11'
 
 新增 Forward Shader 可参考 `preview-unlit.shader`。给清单分配唯一的小写 ID，填写 VS、PS、入口和材质默认值。共享顶点输出结构可以保持 VS 与 PS 的签名一致。引擎提供 `ViewParams` 中的相机和灯光，以及 `DrawParams` 中的变换。`MaterialParams` 中的值可在清单中声明默认值。通过 `--shader <ID>` 选择资产。交互预览和材质截图默认使用 `PBR`。交互窗口的 `Material preset` 可切换 `Unlit`、`Lit` 和 `PBR`。展开 `Directional light` 可调节光照方向、颜色和强度。
 
-Viewer 从每个 FBX 材质槽读取基础色、RGB 法线贴图、金属度和粗糙度及其外部 PNG、JPEG、TGA 贴图。各贴图分别使用自己的 UV。基础色贴图以 sRGB 采样，其余贴图使用线性值。独立的金属度和粗糙度灰度图取 R 通道。FBX 的 glTF 材质将两项连到同一张图时，分别读取 B 和 G。贴图缺失时使用材质的标量或 Shader 默认值。
+Viewer 从每个 FBX 材质槽读取基础色、RGB 法线贴图、金属度和粗糙度及其外部 PNG、JPEG、TGA 贴图。PBR、Lit、Unlit 与遮罩投影都从模型 UV0 采样。基础色贴图以 sRGB 采样，其余贴图使用线性值。独立的金属度和粗糙度灰度图取 R 通道。FBX 的 glTF 材质将两项连到同一张图时，分别读取 B 和 G。贴图缺失时使用材质的标量或 Shader 默认值。
 
-法线贴图的绿色轴对应所选 FBX UV 的 +V。Viewer 优先使用匹配的导入切线，缺少切线时调用引擎补算。无法建立有效切线空间的三角形使用几何法线。用 `Normal maps` 开关可在同一视角对比法线贴图效果。材质槽会显示法线贴图的 UV 或查找、绑定失败的原因。`--inspect` 输出 PBR 材质值、贴图状态和各绘制范围的 UV 解析结果。
+法线贴图的绿色轴对应模型 UV0 的 +V。Viewer 优先使用匹配的导入切线，缺少切线时调用引擎补算。无法建立有效切线空间的三角形使用几何法线。用 `Normal maps` 开关可在同一视角对比法线贴图效果。材质槽会显示当前采样的 UV0 或回退原因。`--inspect` 的贴图 `uv_set` 保留 FBX 原始标签，`draw_ranges` 报告实际使用的 UV0 与贴图状态。
 
 默认构建使用源码 Shader。发布时运行 `.uild_fbxviewer.bat --publish-shaders`，在 `Binaries/FBXViewer/Publish` 取得 `FBXViewer.exe` 和 `fbxviewer.shaderpack`。分发时将两个文件放在同一目录。可用 `--shader-pack <路径>` 指定其他发布包。
 
-交互窗口的 Lit 和 PBR 默认开启方向光阴影，可在 `Directional light` 下关闭 `Shadows`。命令行截图默认关闭，使用 `--mode material --shadows on` 可开启。两个入口都接受 `--shadows on|off`。单张 1024×1024 阴影图覆盖当前模型，随模型旋转和动画姿态更新。旧 Shader 包仍可用于材质预览，阴影需要包含 `directional-shadow-caster` 和接收 Shader 的包。
+交互窗口的 Lit 和 PBR 默认开启方向光阴影，可在 `Directional light` 下关闭 `Shadows`。命令行截图默认关闭，使用 `--mode material --shadows on` 可开启。两个入口都接受 `--shadows on|off`。单张 1024×1024 阴影图覆盖当前模型，随模型旋转和动画姿态更新。请为当前版本重新构建配套 Shader 包，其中的 `forward-pbr` 和 `directional-shadow-caster-mask` 使用精简后的顶点布局。
 
 引擎调用方将场景世界包围盒、方向光朝向和不透明几何交给 `DirectionalShadowPassDX11`，再把返回的本帧结果交给 `DirectionalShadowReceiverDX11`。骨骼动画模型通过 `SkinnedGeometry` 与 `SkinningPassDX11`（`Compute` Pass，`skinning-linear` / `skinning.cs.hlsl`）在 GPU Compute Shader 中完成顶点位置、法线和切线蒙皮，并原地写入可绑定为顶点缓冲的 GPU 缓冲；渲染管线按蒙皮、阴影深度、前向材质、叠加层的顺序显式执行，后续阴影、前向和线框叠加 Pass 直接复用同一份蒙皮结果。`fbxviewer.shaderpack` 已升级至 v2 格式以包含 Compute Shader，发布时需使用 `.\build_fbxviewer.bat --publish-shaders` 重新打包。结果中的纹理由 Pass 持有，应在下一次执行或重置前消费。渲染功能可声明自己的 `ViewParams_*` 常量缓冲，继续使用现有的视图参数反射和上传接口。
 

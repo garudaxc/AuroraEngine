@@ -95,8 +95,8 @@ function New-TestTexture([string]$Path, [Drawing.Imaging.ImageFormat]$Format, [s
         for ($y = 0; $y -lt 16; ++$y) {
             for ($x = 0; $x -lt 16; ++$x) {
                 $color = [Drawing.Color]::Magenta
-                if ($Pattern -and $x -lt 8) {
-                    $color = if ($y -lt 8) { [Drawing.Color]::Red } else { [Drawing.Color]::Lime }
+                if ($Pattern) {
+                    $color = if ($x -lt 12) { [Drawing.Color]::Red } else { [Drawing.Color]::Lime }
                 }
                 $bitmap.SetPixel($x, $y, $color)
             }
@@ -268,7 +268,7 @@ if ($materials.vertex_count -ne 6 -or ($node.material_slots -join ',') -ne '0,1'
     ($node.uv_sets.name -join ',') -ne 'Lightmap,Diffuse' -or ($node.uv_sets.valid_corner_count -join ',') -ne '12,12' -or
     $node.uv_sets[0].bounds.min[0] -ge 0 -or $node.uv_sets[0].bounds.max[1] -le 1 -or
     ($ranges.material_slot -join ',') -ne '0,1' -or ($ranges.triangle_count -join ',') -ne '2,2' -or
-    $ranges[0].material_uv_set -ne 1 -or !$ranges[0].uses_base_color_texture -or $ranges[1].uses_base_color_texture -or
+    $ranges[0].material_uv_set -ne 0 -or !$ranges[0].uses_base_color_texture -or $ranges[1].uses_base_color_texture -or
     $texture.status -ne 'ready' -or $texture.uv_set -ne 'Diffuse' -or $texture.original -ne "maps/$textureName" -or
     $texture.resolved_path -ne $preferred -or $texture.attempted_paths.Count -ne 1) {
     throw 'Unexpected face materials, UV sets or preferred Unicode texture path.'
@@ -356,17 +356,19 @@ if ($noUv.nodes[0].uv_sets.Count -ne 0 -or $noUv.draw_ranges[0].uv_issue -ne 'no
 }
 $missingUvFbx = Write-TestFbx 'missing-uv' ($textureTemplate.Replace('Name: "Diffuse"', 'Name: "Other"'))
 $ambiguousUvFbx = Write-TestFbx 'ambiguous-uv' ($textureTemplate.Replace('Name: "Lightmap"', 'Name: "Diffuse"'))
-$invalidUvFbx = Write-TestFbx 'invalid-uv' ($textureTemplate.Replace('UVIndex: *8 { a: 0,1,2,3,4,5,6,7 }',
-    'UVIndex: *8 { a: 100,1,2,3,4,5,6,7 }'))
-foreach ($case in @(
-    @{ Name = 'missing'; Path = $missingUvFbx; Issue = 'missing_uv_set' },
-    @{ Name = 'ambiguous'; Path = $ambiguousUvFbx; Issue = 'ambiguous_uv_set' },
-    @{ Name = 'invalid'; Path = $invalidUvFbx; Issue = 'invalid_uv_corners' }
-)) {
-    $report = Read-TestInspection "inspect-$($case.Name)-uv" $case.Path
-    if ($report.draw_ranges[0].uv_issue -ne $case.Issue -or $report.draw_ranges[0].uses_base_color_texture) {
-        throw "Unexpected diagnostic for $($case.Name) UVs."
+foreach ($modelWithAuthoredUv in @($missingUvFbx, $ambiguousUvFbx)) {
+    $report = Read-TestInspection "inspect-$([IO.Path]::GetFileNameWithoutExtension($modelWithAuthoredUv))" $modelWithAuthoredUv
+    if ($report.draw_ranges[0].material_uv_set -ne 0 -or $report.draw_ranges[0].uv_issue -or
+        !$report.draw_ranges[0].uses_base_color_texture) {
+        throw 'The authored texture UV name affected model UV0 sampling.'
     }
+}
+$uvIndices = [regex] [regex]::Escape('UVIndex: *8 { a: 0,1,2,3,4,5,6,7 }')
+$invalidUvFbx = Write-TestFbx 'invalid-uv0' ($uvIndices.Replace($textureTemplate, 'UVIndex: *8 { a: 100,1,2,3,4,5,6,7 }', 1))
+$invalidUv = Read-TestInspection 'inspect-invalid-uv0' $invalidUvFbx
+if ($invalidUv.draw_ranges[0].uv_issue -ne 'invalid_uv_corners' -or $invalidUv.draw_ranges[0].uses_base_color_texture -or
+    $invalidUv.nodes[0].uv_sets[1].valid_corner_count -ne 12) {
+    throw 'An invalid UV0 must use the material fallback even when UV1 is valid.'
 }
 $unnamedUvFbx = Write-TestFbx 'default-uv' ($textureTemplate.Replace('"", "Diffuse"', '"", ""'))
 $defaultUv = Read-TestInspection 'inspect-default-uv' $unnamedUvFbx
@@ -394,8 +396,8 @@ Assert-Inspection $instances 2 8 @(-2, -1, 0) @(2, 4, 0)
 $mirroredUv = $instances.nodes | Where-Object name -eq 'MirroredUV'
 $mirroredRanges = $instances.draw_ranges | Where-Object node_id -eq $mirroredUv.id
 if (($mirroredUv.material_slots -join ',') -ne '1,0' -or $mirroredRanges[0].uses_base_color_texture -or
-    !$mirroredRanges[1].uses_base_color_texture -or $mirroredRanges[1].material_uv_set -ne 1) {
-    throw 'The mirrored instance must use its own material ordering and matching UV sets.'
+    !$mirroredRanges[1].uses_base_color_texture -or $mirroredRanges[1].material_uv_set -ne 0) {
+    throw 'The mirrored instance must use its own material ordering and model UV0.'
 }
 
 $attributes = Read-TestInspection 'inspect-vertex-attributes' $vertexAttributes
@@ -429,6 +431,20 @@ $checkerSolidPng = Join-Path $runDirectory.FullName 'checker-solid.png'
 $jpegPng = Join-Path $runDirectory.FullName 'jpeg.png'
 $fallbackPng = Join-Path $runDirectory.FullName 'fallback.png'
 Invoke-Viewer 'render-material' 0 @('--render', $materialFbx, '--output', $materialPng, '--mode', 'material')
+$changedUv0Fbx = Write-TestFbx 'changed-uv0' ($textureTemplate.Replace('.70,.65,.80,.65,.80,.74,.70,.74',
+    '.10,.22,.32,.22,.32,.80,.10,.80'))
+foreach ($shader in @('preview-unlit', 'preview-lit', 'forward-pbr')) {
+    $images = @{}
+    foreach ($variant in @{ authoredUv1 = $materialFbx; unnamed = $unnamedUvFbx; changedUv0 = $changedUv0Fbx }.GetEnumerator()) {
+        $name = "$shader-$($variant.Key)"
+        $images[$variant.Key] = Join-Path $runDirectory.FullName "$name.png"
+        Invoke-Viewer $name 0 @('--render', $variant.Value, '--shader', $shader, '--output', $images[$variant.Key])
+    }
+    $reference = Get-Sha256 $images.authoredUv1
+    if ((Get-Sha256 $images.unnamed) -ne $reference -or (Get-Sha256 $images.changedUv0) -eq $reference) {
+        throw "$shader did not sample UV0 independently of the authored texture UV set."
+    }
+}
 $tgaName = "$unicodeName paint.TGA"
 $tgaPath = Join-Path $maps $tgaName
 Convert-TestTga $preferred $tgaPath
@@ -446,6 +462,11 @@ Invoke-Viewer 'render-checker' 0 @('--render', $materialFbx, '--output', $checke
 Invoke-Viewer 'render-checker-solid' 0 @('--render', $materialFbx, '--output', $checkerSolidPng, '--mode', 'solid')
 Invoke-Viewer 'render-jpeg' 0 @('--render', $jpegFbx, '--output', $jpegPng, '--mode', 'material')
 Invoke-Viewer 'render-fallback' 0 @('--render', $noUvFbx, '--output', $fallbackPng, '--mode', 'material')
+$invalidUvPng = Join-Path $runDirectory.FullName 'invalid-uv0.png'
+Invoke-Viewer 'render-invalid-uv0' 0 @('--render', $invalidUvFbx, '--output', $invalidUvPng, '--mode', 'material')
+if ((Get-Sha256 $invalidUvPng) -ne (Get-Sha256 $fallbackPng)) {
+    throw 'Invalid UV0 rendered differently from absent UVs despite using the same material defaults.'
+}
 $vertexColorPng = Join-Path $runDirectory.FullName 'vertex-color.png'
 Invoke-Viewer 'render-vertex-color' 0 @('--render', $vertexAttributes, '--output', $vertexColorPng, '--mode', 'vertex-color')
 $vertexColors = Get-PreviewColors $vertexColorPng
@@ -508,16 +529,16 @@ $flat = [Drawing.Color]::FromArgb(128, 128, 255)
 New-PbrMap (Join-Path $maps 'pbr-normal.png') $tilt $tilt 16
 New-PbrMap (Join-Path $maps 'pbr-flat.png') $flat $flat 16
 New-PbrMap (Join-Path $maps 'pbr-metallic.png') ([Drawing.Color]::FromArgb(40,40,40)) ([Drawing.Color]::White) 12
-New-PbrMap (Join-Path $maps 'pbr-roughness.png') ([Drawing.Color]::FromArgb(86,86,86)) ([Drawing.Color]::White) 4
+New-PbrMap (Join-Path $maps 'pbr-roughness.png') ([Drawing.Color]::FromArgb(86,86,86)) ([Drawing.Color]::White) 12
 $pbrInspection = Read-TestInspection 'inspect-pbr' $pbrFbx
 $pbrMaterial = $pbrInspection.materials[0]
 $pbrRange = $pbrInspection.draw_ranges[0]
 if ([Math]::Abs($pbrMaterial.metallic - 0.65) -gt 0.00001 -or [Math]::Abs($pbrMaterial.roughness - 0.75) -gt 0.00001 -or
-    $pbrRange.material_uv_set -ne 1 -or !$pbrRange.normal_map.uses_texture -or $pbrRange.normal_map.uv_set -ne 0 -or
+    $pbrRange.material_uv_set -ne 0 -or !$pbrRange.normal_map.uses_texture -or $pbrRange.normal_map.uv_set -ne 0 -or
     !$pbrRange.metallic_map.uses_texture -or $pbrRange.metallic_map.uv_set -ne 0 -or
-    !$pbrRange.roughness_map.uses_texture -or $pbrRange.roughness_map.uv_set -ne 1 -or
+    !$pbrRange.roughness_map.uses_texture -or $pbrRange.roughness_map.uv_set -ne 0 -or
     $pbrInspection.draw_ranges[1].normal_map.uses_texture) {
-    throw 'PBR material values and UV sets did not resolve independently.'
+    throw 'PBR material values or shared UV0 selection were incorrect.'
 }
 
 function Render-PbrCase([string]$Name, [string]$Model, [string[]]$Extra = @(), [string]$Light = '-0.53,0.67,0.52') {
@@ -534,6 +555,68 @@ Invoke-Viewer 'pbr-default-material' 0 @('--render', $pbrFbx, '--mode', 'materia
     '--light-direction', '-0.53,0.67,0.52')
 if ((Get-Sha256 $defaultPbr) -ne (Get-Sha256 $pbrAll)) {
     throw 'The default material render did not use forward-pbr.'
+}
+$routeTextures = New-Item -ItemType Directory -Force (Join-Path $materialDirectory 'textures')
+New-PbrMap (Join-Path $routeTextures.FullName 'Route-Mask.png') ([Drawing.Color]::FromArgb(0,128,64,32)) ([Drawing.Color]::White) 16
+function Write-RouteTestPreset([string]$Name, [double]$Emission, [bool]$Masked) {
+    $path = Join-Path $materialDirectory "$Name.json"
+    $aliases = @{}
+    foreach ($material in $pbrInspection.materials) {
+        $aliases[$material.name] = 'Route-Mask'
+    }
+    $preset = @{
+        version = 1
+        name = $Name
+        materialAliases = $aliases
+        inputs = @{ Mask = @{ fileRegex = '^{material}[.]png$'; sample = 'linear' } }
+        script = @('metallic = Mask.r', 'roughness = (1 - Mask.g) * .8', 'opacity = Mask.a',
+            'emissive = rgb(1, .25, .125) * $emission')
+        parameters = @{ emission = @{ default = $Emission; min = 0; max = 8 } }
+        surface = @{ mode = $(if ($Masked) { 'mask' } else { 'opaque' }); cutoff = 0.5 }
+    }
+    [IO.File]::WriteAllText($path, ($preset | ConvertTo-Json -Depth 6))
+    return $path
+}
+$opaqueRoute = Write-RouteTestPreset 'route-opaque' 4 $false
+$maskedRoute = Write-RouteTestPreset 'route-masked' 4 $true
+$dimRoute = Write-RouteTestPreset 'route-dim' 1 $false
+$brightRouted = Render-PbrCase 'pbr-route-opaque' $pbrFbx @('--mode', 'material', '--texture-preset', $opaqueRoute, '--exposure', '-2')
+$maskedRouted = Render-PbrCase 'pbr-route-mask' $pbrFbx @('--mode', 'material', '--texture-preset', $maskedRoute, '--shadows', 'on')
+$dimRouted = Render-PbrCase 'pbr-route-dim' $pbrFbx @('--mode', 'material', '--texture-preset', $dimRoute, '--exposure', '-2')
+if ((Get-ForegroundCount $brightRouted) -lt 100 -or (Get-ForegroundCount $maskedRouted) -ne 0) {
+    throw 'Routed opacity did not distinguish mask mode from opaque mode.'
+}
+if ((Get-PbrImageDifference $brightRouted $dimRouted).Max -lt 15) {
+    throw 'Routed emissive did not preserve HDR intensity above one.'
+}
+if (Select-String -LiteralPath (Join-Path $runDirectory.FullName 'pbr-route-mask.stderr.txt') -Pattern 'Shadows unavailable') {
+    throw 'Routed shadow caster failed to bind the opacity texture.'
+}
+New-PbrMap (Join-Path $routeTextures.FullName 'AO-Zero.png') ([Drawing.Color]::Cyan) ([Drawing.Color]::Cyan) 16
+function Write-AoTestPreset([string]$Name, [string]$Expression, [string]$FileName = 'AO-Zero') {
+    $path = Join-Path $materialDirectory "$Name.json"
+    $preset = @{
+        version = 1
+        name = $Name
+        inputs = @{ AO = @{ fileRegex = ('^' + $FileName + '[.]png$'); sample = 'linear' } }
+        script = @("ao = $Expression")
+    }
+    [IO.File]::WriteAllText($path, ($preset | ConvertTo-Json -Depth 6))
+    return $path
+}
+$aoNeutral = Write-AoTestPreset 'ao-neutral' '1'
+$aoMissing = Write-AoTestPreset 'ao-missing' 'AO.r' 'AO-Missing'
+$aoBlocked = Write-AoTestPreset 'ao-blocked' 'AO.r'
+$aoIndirect = Render-PbrCase 'pbr-ao-neutral' $pbrFbx @('--texture-preset', $aoNeutral, '--light-intensity', '0')
+$aoFallback = Render-PbrCase 'pbr-ao-missing' $pbrFbx @('--texture-preset', $aoMissing, '--light-intensity', '0')
+$aoNoIndirect = Render-PbrCase 'pbr-ao-blocked' $pbrFbx @('--texture-preset', $aoBlocked, '--light-intensity', '0')
+$aoDirect = Render-PbrCase 'pbr-ao-direct' $pbrFbx @('--texture-preset', $aoBlocked, '--light-intensity', '2.5')
+if ((Get-Sha256 $aoIndirect) -ne (Get-Sha256 $aoFallback)) {
+    throw 'A missing AO source did not produce neutral AO.'
+}
+if ((Get-PbrImageDifference $aoIndirect $aoNoIndirect).Max -lt 20 -or
+    (Get-PbrImageDifference $aoDirect $aoNoIndirect).Max -lt 20) {
+    throw 'AO did not attenuate indirect light while preserving the directional light response.'
 }
 Convert-TestTga (Join-Path $maps 'pbr-normal.png') (Join-Path $maps 'pbr-normal.tga') -Rle
 $pbrTgaFbx = Write-TestFbx 'pbr-tga' ($pbrTemplate.Replace('pbr-normal.png', 'pbr-normal.tga'))
@@ -621,8 +704,8 @@ if ((Get-PbrImageDifference $positiveVImage $mirroredImage).Sum -lt 100) {
 $normalUvProperty = [regex] '("UVSet", "KString", "", "", )"Lightmap"'
 $badUvModel = Write-TestFbx 'pbr-bad-normal-uv' ($normalUvProperty.Replace($pbrTemplate, '$1"MissingSet"', 1))
 $badUvImage = Render-PbrCase 'pbr-bad-normal-uv' $badUvModel
-if ((Get-Sha256 $badUvImage) -ne (Get-Sha256 $geometricNormal)) {
-    throw 'Invalid normal UV did not fall back to the geometric normal.'
+if ((Get-Sha256 $badUvImage) -ne (Get-Sha256 $pbrAll)) {
+    throw 'The texture-authored normal UV name overrode the model UV0.'
 }
 $degenerateTemplate = $pbrTemplate.Replace('.70,.65,.80,.65,.80,.74,.70,.74', '.75,.70,.75,.70,.75,.70,.75,.70')
 $degenerateModel = Write-TestFbx 'pbr-degenerate-uv' $degenerateTemplate
@@ -872,7 +955,8 @@ if ($SwitchTest) {
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
     Invoke-Viewer 'environment-sh' 0 @('--environment') $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'environment-sh.stdout.txt')
-    Invoke-Viewer 'shadow-resources' 0 @('--shadows', $unicodeCube, $shaderRoot) $switchExe
+    Invoke-Viewer 'shadow-resources' 0 @('--shadows', $unicodeCube, $shaderRoot, $materialFbx) $switchExe
+    Invoke-Viewer 'texture-routing-resources' 0 @('--texture-routing', $pbrFbx, $unicodeCube, $opaqueRoute, $dimRoute) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'shadow-resources.stdout.txt')
     Invoke-Viewer 'texture-drop' 0 @('--texture-drop', $instanceFbx, $unicodeCube, $tgaPath, $truncatedTga) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'texture-drop.stdout.txt')
@@ -920,7 +1004,7 @@ if ($solid -lt 100 -or $wire -lt 10 -or $wire -ge $solid -or $transformed -lt 10
 }
 Write-Output "FBX smoke passed. PNG samples: solid=$solid wireframe=$wire transforms=$transformed."
 Write-Output 'Shader smoke passed. Lit responds to the light and Unlit stays unchanged.'
-Write-Output 'PBR smoke passed. Each data map, tangent fallback, and independent UV routing were checked.'
+Write-Output 'PBR smoke passed. Each data map, tangent fallback, and shared UV0 sampling were checked.'
 Write-Output 'Shadow smoke passed. Lit and PBR retained ambient lighting with filtered shadows, and the unlit image was unchanged.'
 Write-Output 'HDR smoke passed. Studio sky, environment-only lighting and reflections, HDR light intensity and exposure were checked.'
 Write-Output 'TGA smoke passed. Uncompressed base-color, RLE normal and RLE grayscale roughness maps matched PNG output.'

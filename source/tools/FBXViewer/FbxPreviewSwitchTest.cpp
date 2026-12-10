@@ -11,6 +11,8 @@
 #include "Resource/FileSystem.h"
 #include "Shader/Shader.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -317,6 +319,99 @@ bool CheckLocalFile(const std::filesystem::path& path)
     {
         return true;
     }
+}
+
+bool CheckMaskedShadow(Aurora::DirectionalShadowPassDX11& pass,
+    const std::shared_ptr<const Aurora::ShaderAssetDX11>& shader, const std::filesystem::path& modelPath)
+{
+    using namespace Aurora;
+    FbxViewer::PreviewSession session;
+    std::string error;
+    if (!session.OpenModel(modelPath, error))
+        return false;
+    const auto& model = *session.Model();
+    const auto& range = model.scene.ranges.front();
+    Texture::Desc desc{};
+    desc.nWidth = 16;
+    desc.nHeight = desc.nDepth = desc.nMipLevels = 1;
+    desc.nFormat = Surface::FMT_R16F;
+    std::array<std::uint16_t, 16> texels;
+    texels.fill(0x3400); // Opacity 0.25 to the left of U=0.75.
+    std::fill(texels.begin() + 12, texels.end(), std::uint16_t{0x3c00});
+    const auto opacity = GRenderDevice->CreateTexture2D(desc, {texels.data(), sizeof(texels), sizeof(texels)});
+    if (!opacity)
+        return false;
+    const auto capture = [&](float cutoff, std::vector<uint8_t>& pixels)
+    {
+        ShadowCasterDraw caster{RenderOperator(model.Geometry(), RenderOperator::PT_TRIANGLELIST,
+            0, static_cast<uint>(range.firstIndex), static_cast<int32>(range.indexCount), &session.VertexFactory())};
+        caster.opacity = opacity.get();
+        caster.cutoff = cutoff;
+        const auto frame = pass.Render(shader, model.displayBounds, {0.5f, -0.7f, 1.0f}, &caster, 1, error);
+        return frame && ReadShadowMask(*frame.depth, pixels);
+    };
+    std::vector<uint8_t> full, masked, checkerUv1;
+    return capture(0.2f, full) && capture(0.5f, masked) &&
+        std::count(masked.begin(), masked.end(), 1) < std::count(full.begin(), full.end(), 1) &&
+        session.SetCheckerUv(range.node, 1, error) && capture(0.5f, checkerUv1) && checkerUv1 == masked;
+}
+
+bool CheckTextureRouteSwitch(const std::filesystem::path& firstModel, const std::filesystem::path& secondModel,
+    const std::filesystem::path& brightPreset, const std::filesystem::path& dimPreset)
+{
+    using namespace FbxViewer;
+    PreviewSession session;
+    std::string error;
+    const auto waitForRoutes = [&]() {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        do
+        {
+            session.UpdateTextureRoutes();
+            if (!session.RoutingInProgress())
+                return session.RouteError().empty();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    if (!session.OpenModel(firstModel, error) || !session.LoadRoutePreset(brightPreset, error) || !waitForRoutes())
+        return false;
+    const auto& first = *session.Model();
+    const auto* geometry = first.Geometry();
+    if (first.routedDraws.empty() || !first.scene.ranges.front().materialSlot)
+        return false;
+    const auto bright = first.routedDraws.front().images[RouteEmissive];
+    const auto base = first.routedDraws.front().images[RouteBase];
+    const auto& range = first.scene.ranges.front();
+    const RouteSlot slot{range.node, *range.materialSlot};
+    if (!session.LoadRoutePreset(dimPreset, error) || !waitForRoutes())
+        return false;
+    const auto dim = first.routedDraws.front().images[RouteEmissive];
+    if (dim == bright || first.routedDraws.front().images[RouteBase] != base || first.Geometry() != geometry)
+        return false;
+    session.SelectRoutePreset(1);
+    if (!waitForRoutes() || first.routedDraws.front().images[RouteEmissive] != bright)
+        return false;
+    auto values = session.RouteValues(slot);
+    if (values.size() != 1)
+        return false;
+    values.front().components[0] = 2.0f;
+    session.SetRouteValues(slot, std::move(values));
+    if (!waitForRoutes() || first.routedDraws.front().images[RouteEmissive] == bright ||
+        first.routedDraws.front().images[RouteBase] != base || first.Geometry() != geometry)
+        return false;
+
+    session.ResetRouteValues(slot);
+    session.UpdateTextureRoutes();
+    session.SelectRoutePreset(2);
+    if (!waitForRoutes() || first.routedDraws.front().images[RouteEmissive] != dim)
+        return false;
+    session.SelectRoutePreset(0);
+    session.UpdateTextureRoutes();
+    if (!session.OpenModel(secondModel, error) || !waitForRoutes())
+        return false;
+    const auto& second = *session.Model();
+    return second.path == secondModel && second.routedDraws.size() == second.scene.ranges.size();
 }
 
 bool CheckSkeletalRuntime()
@@ -1024,10 +1119,10 @@ bool CheckPbrTextures(const std::filesystem::path& modelPath, const std::filesys
     const auto* material = model.MaterialFor(range);
     const auto image = material ? material->texture.image : std::nullopt;
     const auto* color = image ? model.textures[*image].get() : nullptr;
-    const auto* linear = material ? model.DataTexture(material->metallic.texture, range.metallicUv) : nullptr;
+    const auto* linear = material ? model.DataTexture(material->metallic.texture, range) : nullptr;
     if (!color || !linear || color == linear || image != material->metallic.texture.image ||
         color->GetDesc().nFormat != Surface::FMT_R8G8B8A8_SRGB || linear->GetDesc().nFormat != Surface::FMT_R8G8B8A8 ||
-        !model.DataTexture(material->normalMap, range.normalUv) || !model.DataTexture(material->roughness.texture, range.roughnessUv))
+        !model.DataTexture(material->normalMap, range) || !model.DataTexture(material->roughness.texture, range))
     {
         std::cerr << "error: PBR color and data textures did not use separate GPU formats\n";
         return false;
@@ -1072,16 +1167,16 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
     {
         const auto* previousGeometry = model.Geometry();
         if (!session.SetMaterialTexture(0, 0, map, tga, error) ||
-            model.Geometry() == previousGeometry ||
+            model.Geometry() != previousGeometry ||
             !model.dataTextures.back() || model.dataTextures.back()->GetDesc().nFormat != Surface::FMT_R8G8B8A8)
             return false;
     }
     const auto* edited = model.MaterialFor(ranges[0]);
     if (model.textures.size() != originalCount + 4 ||
-        ranges[0].normalUv.index != 0 || ranges[0].metallicUv.index != 0 || ranges[0].roughnessUv.index != 0 ||
-        !model.DataTexture(edited->normalMap, ranges[0].normalUv) ||
-        !model.DataTexture(edited->metallic.texture, ranges[0].metallicUv) ||
-        !model.DataTexture(edited->roughness.texture, ranges[0].roughnessUv))
+        ranges[0].materialUv != 0 ||
+        !model.DataTexture(edited->normalMap, ranges[0]) ||
+        !model.DataTexture(edited->metallic.texture, ranges[0]) ||
+        !model.DataTexture(edited->roughness.texture, ranges[0]))
         return false;
 
     const auto* beforeFailure = model.Geometry();
@@ -1122,7 +1217,7 @@ int wmain(int argc, wchar_t* argv[])
         std::cout << "FBXViewerSwitchTest: viewport drags, axis snaps, fit, and shadow defaults passed\n";
         return 0;
     }
-    if (argc == 4 && std::wstring_view(argv[1]) == L"--shadows")
+    if (argc == 5 && std::wstring_view(argv[1]) == L"--shadows")
     {
         using namespace Aurora;
         if (!CheckShadowProjection())
@@ -1135,7 +1230,8 @@ int wmain(int argc, wchar_t* argv[])
         const auto shader = assets.OpenSources(argv[3], error) ?
             assets.Load(DirectionalShadowPassDX11::CasterShaderId, error) : nullptr;
         const auto receiver = shader ? assets.Load("preview-lit", error) : nullptr;
-        if (!receiver)
+        const auto mask = receiver ? assets.Load("directional-shadow-caster-mask", error) : nullptr;
+        if (!mask)
         {
             std::cerr << "error: " << error << '\n';
             return 1;
@@ -1145,19 +1241,19 @@ int wmain(int argc, wchar_t* argv[])
         options.captureFrame = [&]()
         {
             DirectionalShadowPassDX11 pass;
-            if (!CheckShadowFrames(pass, shader, receiver, argv[2]))
+            if (!CheckShadowFrames(pass, shader, receiver, argv[2]) || !CheckMaskedShadow(pass, mask, argv[4]))
             {
                 std::cerr << "error: shadow submission, output-state restoration, camera orbit or resize reuse failed\n";
                 return false;
             }
             GRenderDevice->Shutdown();
             if (!IRenderDevice::CreateDevice(RendererType::DirectX11, CPlatform::MainScreen) ||
-                !CheckShadowFrames(pass, shader, receiver, argv[2]))
+                !CheckShadowFrames(pass, shader, receiver, argv[2]) || !CheckMaskedShadow(pass, mask, argv[4]))
             {
                 std::cerr << "error: Shadow Pass did not recover after DX11 device recreation\n";
                 return false;
             }
-            std::cout << "FBXViewerSwitchTest: shadow bounds, camera orbit, world transform, output state, resize and DX11 device recreation passed\n";
+            std::cout << "FBXViewerSwitchTest: shadow bounds, camera orbit, world transform, opacity cutoff, output state, resize and DX11 device recreation passed\n";
             return true;
         };
         return RunWindowsApplication("", options);
@@ -1200,6 +1296,22 @@ int wmain(int argc, wchar_t* argv[])
             if (CheckTextureDrop(argv[2], argv[3], argv[4], argv[5]))
                 return true;
             std::cerr << "error: material-slot texture drop test failed\n";
+            return false;
+        };
+        return Aurora::RunWindowsApplication("", options);
+    }
+    if (argc == 6 && std::wstring_view(argv[1]) == L"--texture-routing")
+    {
+        TestApp app;
+        Aurora::WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            if (CheckTextureRouteSwitch(argv[2], argv[3], argv[4], argv[5]))
+            {
+                std::cout << "FBXViewerSwitchTest: preset cache, parameter changes and async route switching passed\n";
+                return true;
+            }
+            std::cerr << "error: texture route switching or cache validation failed\n";
             return false;
         };
         return Aurora::RunWindowsApplication("", options);

@@ -53,7 +53,7 @@ struct TextureImage
 struct TextureReference
 {
     std::string original;
-    std::string uvSet;
+    std::string authoredUvSet;
     std::vector<std::filesystem::path> attempted;
     std::filesystem::path resolved;
     std::optional<std::size_t> image;
@@ -101,21 +101,14 @@ struct SceneNode
     Aurora::Matrix4<double> nodeToParent = nodeToWorld;
 };
 
-struct TextureUv
-{
-    std::optional<std::size_t> index;
-    const char* issue = nullptr;
-};
-
 struct DrawRange
 {
     std::size_t node;
     std::size_t firstIndex;
     std::size_t indexCount;
     std::optional<std::size_t> materialSlot;
-    std::optional<std::size_t> materialUv;
+    std::optional<std::size_t> materialUv; // UV0, present when valid for this range.
     const char* uvIssue = nullptr;
-    TextureUv normalUv, metallicUv, roughnessUv;
 };
 
 struct Scene
@@ -141,7 +134,6 @@ struct Scene
 std::array<double, 3> BoundsSize(const std::array<double, 3>& min, const std::array<double, 3>& max);
 std::string LowerExtension(const std::filesystem::path& path);
 const char* DecodeImage(const std::filesystem::path& path, TextureImage& image);
-void ResolveMaterialUv(const SceneNode& node, const Material& material, DrawRange& range);
 std::optional<Scene> LoadFbx(const std::filesystem::path& path, std::string& error);
 
 } // namespace FbxViewer

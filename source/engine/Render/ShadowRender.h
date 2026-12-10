@@ -10,6 +10,8 @@ struct ShadowCasterDraw
 {
     RenderOperator draw;
     Matrix4f world = Matrix4f::IDENTITY;
+    Texture* opacity = nullptr;
+    float cutoff = 0.0f;
 };
 
 // The direction points from the surface toward the light, as in ViewParams.

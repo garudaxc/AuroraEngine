@@ -7,15 +7,16 @@ float3 NormalizeOrZero(float3 v)
 }
 
 float3 EvaluatePbr(float3 baseColor, float metallic, float roughness, float3 normal,
-    float3 view, float3 light, float3 radiance, float3 worldPosition)
+    float3 view, float3 light, float3 radiance, float3 worldPosition, float ao)
 {
     const float pi = 3.14159265;
     float3 f0 = lerp(0.04, baseColor, metallic);
     float nl = saturate(dot(normal, light));
     float nv = saturate(dot(normal, view));
     float3 environmentFresnel = f0 + (max(1.0 - roughness, f0) - f0) * pow(1.0 - nv, 5.0);
-    float3 ambient = (1.0 - environmentFresnel) * (1.0 - metallic) * baseColor * SampleDiffuseEnvironment(normal) +
-        environmentFresnel * SampleSpecularEnvironment(reflect(-view, normal), roughness);
+    float3 ambient = saturate(ao) * ((1.0 - environmentFresnel) * (1.0 - metallic) *
+        baseColor * SampleDiffuseEnvironment(normal) +
+        environmentFresnel * SampleSpecularEnvironment(reflect(-view, normal), roughness));
     if (nl <= 0.0 || nv <= 0.0)
         return ambient;
 

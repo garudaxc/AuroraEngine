@@ -15,7 +15,7 @@ namespace FbxViewer
 namespace
 {
 
-static_assert(sizeof(PreviewVertex) == 24 * sizeof(float));
+static_assert(sizeof(PreviewVertex) == 18 * sizeof(float));
 constexpr VertexColor MissingColor{0.5f, 0.5f, 0.5f, 1.0f};
 
 Aurora::Matrix3f LinearPart(const Aurora::Matrix4f& matrix)
@@ -173,39 +173,34 @@ UploadedGeometry UploadGeometry(const PreviewModel& model, const std::vector<Dra
 
     std::vector<PreviewVertex> vertices;
     vertices.reserve(scene.indices.size());
-    std::map<std::pair<size_t, size_t>, std::vector<Aurora::Vector4f>> tangents;
+    std::map<std::size_t, std::vector<Aurora::Vector4f>> tangents;
     for (const auto& range : ranges)
     {
         const auto& node = scene.nodes[range.node];
-        const auto* materialUv = range.materialUv ? &node.uvSets[*range.materialUv] : nullptr;
+        const auto* uv0 = range.materialUv ? &node.uvSets.front() : nullptr;
         const auto* checkerUv = model.CheckerUv(range.node);
-        const auto copyUv = [&](const TextureUv& resolved, size_t corner) {
-            return resolved.index ? node.uvSets[*resolved.index].corners[corner].value_or(Uv{}) : Uv{};
-        };
         const std::vector<Aurora::Vector4f>* normalTangents = nullptr;
-        if (range.normalUv.index)
+        if (uv0)
         {
-            const auto key = std::make_pair(range.node, *range.normalUv.index);
-            auto entry = tangents.try_emplace(key);
+            auto entry = tangents.try_emplace(range.node);
             if (entry.second)
-                entry.first->second = BuildTangents(model, node, node.uvSets[*range.normalUv.index]);
+                entry.first->second = BuildTangents(model, node, *uv0);
             normalTangents = &entry.first->second;
         }
         for (std::size_t i = range.firstIndex; i < range.firstIndex + range.indexCount; ++i)
         {
             const auto outputVertexIndex = vertices.size();
-            PreviewVertex vertex{scene.vertices[scene.indices[i]], {}, {}, MissingColor, {}, {}, {}, {}};
+            PreviewVertex vertex{};
+            vertex.geometry = scene.vertices[scene.indices[i]];
+            vertex.color = MissingColor;
             vertex.geometry.position = model.DisplayPosition(vertex.geometry);
             const auto corner = i - node.firstIndex;
-            if (materialUv)
-                vertex.materialUv = materialUv->corners[corner].value_or(Uv{});
+            if (uv0)
+                vertex.uv0 = *uv0->corners[corner];
             if (checkerUv)
                 vertex.checkerUv = checkerUv->corners[corner].value_or(Uv{});
             if (!node.vertexColors.empty())
                 vertex.color = node.vertexColors[corner].value_or(MissingColor);
-            vertex.normalUv = copyUv(range.normalUv, corner);
-            vertex.metallicUv = copyUv(range.metallicUv, corner);
-            vertex.roughnessUv = copyUv(range.roughnessUv, corner);
             if (normalTangents)
             {
                 const auto& tangent = (*normalTangents)[corner];
@@ -291,24 +286,18 @@ UploadedGeometry UploadGeometry(const PreviewModel& model, const std::vector<Dra
     Aurora::CGeometry geometry(static_cast<unsigned>(vertexCount), static_cast<unsigned>(indices.size() / 3));
     auto* positions = geometry.AddStream(GeometryVertex::USAGE_POSITION, GeometryVertex::TYPE_FLOAT3);
     auto* normals = geometry.AddStream(GeometryVertex::USAGE_NORMAL, GeometryVertex::TYPE_FLOAT3);
-    auto* materialUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
+    auto* uv0 = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
     auto* checkerUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
     auto* colors = geometry.AddStream(GeometryVertex::USAGE_COLOR, GeometryVertex::TYPE_FLOAT4);
-    auto* normalUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
-    auto* metallicUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
-    auto* roughnessUvs = geometry.AddStream(GeometryVertex::USAGE_TEXCOORD, GeometryVertex::TYPE_FLOAT2);
     auto* vertexTangents = geometry.AddStream(GeometryVertex::USAGE_TANGENT, GeometryVertex::TYPE_FLOAT4);
     for (std::size_t i = 0; i < vertexCount; ++i)
     {
         const auto& vertex = vertices[i];
         std::memcpy(positions + i * sizeof(vertex.geometry.position), vertex.geometry.position.data(), sizeof(vertex.geometry.position));
         std::memcpy(normals + i * sizeof(vertex.geometry.normal), vertex.geometry.normal.data(), sizeof(vertex.geometry.normal));
-        std::memcpy(materialUvs + i * sizeof(Uv), vertex.materialUv.data(), sizeof(Uv));
+        std::memcpy(uv0 + i * sizeof(Uv), vertex.uv0.data(), sizeof(Uv));
         std::memcpy(checkerUvs + i * sizeof(Uv), vertex.checkerUv.data(), sizeof(Uv));
         std::memcpy(colors + i * sizeof(VertexColor), vertex.color.data(), sizeof(VertexColor));
-        std::memcpy(normalUvs + i * sizeof(Uv), vertex.normalUv.data(), sizeof(Uv));
-        std::memcpy(metallicUvs + i * sizeof(Uv), vertex.metallicUv.data(), sizeof(Uv));
-        std::memcpy(roughnessUvs + i * sizeof(Uv), vertex.roughnessUv.data(), sizeof(Uv));
         std::memcpy(vertexTangents + i * sizeof(VertexColor), vertex.tangent.data(), sizeof(VertexColor));
     }
     auto* indexData = geometry.AddStream(GeometryVertex::USAGE_INDEX, GeometryVertex::TYPE_UINT);
@@ -342,6 +331,22 @@ std::unique_ptr<Aurora::Texture> UploadTexture(const TextureImage& image, bool s
     desc.nDepth = desc.nMipLevels = 1;
     desc.nFormat = srgb ? Aurora::Surface::FMT_R8G8B8A8_SRGB : Aurora::Surface::FMT_R8G8B8A8;
     return Aurora::GRenderDevice->CreateTexture2D(desc, {image.rgba.data(), image.rgba.size(), desc.nWidth * 4});
+}
+
+void LimitImportedPixels(PreviewModel& model)
+{
+    constexpr std::size_t budget = 128u * 1024u * 1024u;
+    std::size_t retained = 0;
+    for (auto item = model.sourceImages.rbegin(); item != model.sourceImages.rend(); ++item)
+    {
+        if (!item->image)
+            continue;
+        const auto bytes = item->image->rgba.size();
+        if (bytes > budget - retained)
+            item->image.reset();
+        else
+            retained += bytes;
+    }
 }
 
 void UpdateSkeletonPose(PreviewModel& model, const std::vector<Aurora::Matrix4f>& joints)
@@ -475,9 +480,9 @@ const Material* PreviewModel::MaterialFor(const DrawRange& range) const
     return material ? &scene.materials[*material] : nullptr;
 }
 
-Aurora::Texture* PreviewModel::DataTexture(const TextureReference& reference, const TextureUv& uv) const
+Aurora::Texture* PreviewModel::DataTexture(const TextureReference& reference, const DrawRange& range) const
 {
-    return uv.index && reference.image ? dataTextures[*reference.image].get() : nullptr;
+    return range.materialUv && reference.image ? dataTextures[*reference.image].get() : nullptr;
 }
 
 PreviewSession::PreviewSession()
@@ -487,9 +492,6 @@ PreviewSession::PreviewSession()
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 0});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 1});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT4, Aurora::Vertex::USAGE_COLOR, 0});
-    vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 2});
-    vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 3});
-    vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT2, Aurora::Vertex::USAGE_TEXCOORD, 4});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT4, Aurora::Vertex::USAGE_TANGENT, 0});
     vertexFactory_.mStride = sizeof(PreviewVertex);
 }
@@ -528,14 +530,6 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
         next->displayBounds.vMin.Ptr()[axis] = float(((next->scene.boundsMin[axis] - origin) - next->center[axis]) / next->radius);
         next->displayBounds.vMax.Ptr()[axis] = float(((next->scene.boundsMax[axis] - origin) - next->center[axis]) / next->radius);
     }
-    auto uploaded = UploadGeometry(*next, next->scene.ranges, vertexFactory_, error);
-    if (!uploaded)
-        return false;
-    next->staticGeometry = std::move(uploaded.staticGeometry);
-    next->skinnedGeometry = std::move(uploaded.skinnedGeometry);
-    next->nodeBoneOffsets = std::move(uploaded.nodeBoneOffsets);
-    next->boneBounds = std::move(uploaded.boneBounds);
-    next->staticDisplayBounds = uploaded.staticDisplayBounds;
     next->textures.resize(next->scene.images.size());
     next->dataTextures.resize(next->scene.images.size());
     std::vector<bool> colorImages(next->scene.images.size()), dataImages(next->scene.images.size());
@@ -574,7 +568,21 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
             }
         }
     }
+    next->sourceImages.reserve(next->scene.images.size());
+    for (auto& image : next->scene.images)
+        next->sourceImages.push_back({std::make_shared<TextureImage>(std::move(image)), ++sourceRevision_});
     next->scene.images.clear();
+    if (!UploadRoutes(cpuRouteCache_->Generate(MakeRouteRequest(*next)), next->routedDraws, error))
+        return false;
+    LimitImportedPixels(*next);
+    auto uploaded = UploadGeometry(*next, next->scene.ranges, vertexFactory_, error);
+    if (!uploaded)
+        return false;
+    next->staticGeometry = std::move(uploaded.staticGeometry);
+    next->skinnedGeometry = std::move(uploaded.skinnedGeometry);
+    next->nodeBoneOffsets = std::move(uploaded.nodeBoneOffsets);
+    next->boneBounds = std::move(uploaded.boneBounds);
+    next->staticDisplayBounds = uploaded.staticDisplayBounds;
     const auto& nodes = next->scene.nodes;
     next->children.resize(nodes.size());
     for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -591,6 +599,8 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
     importedMaterialCount_ = next->scene.materials.size();
     importedTextureCount_ = next->textures.size();
     model_ = std::move(next);
+    routeRequest_ = ++routeRevision_;
+    routeError_.clear();
     ResetAnimation();
     selectedNode.reset();
     orbit = {};
@@ -631,6 +641,7 @@ bool PreviewSession::SetMaterialTexture(std::size_t nodeIndex, std::size_t slot,
             error = "DX11 texture upload failed.";
             return false;
         }
+        const auto sourceImage = std::make_shared<TextureImage>(std::move(image));
 
         auto& materialIndex = *node.materialSlots[slot];
         Material material = model.scene.materials[materialIndex];
@@ -648,35 +659,14 @@ bool PreviewSession::SetMaterialTexture(std::size_t nodeIndex, std::size_t slot,
 
         const bool replacing = reference->image && *reference->image >= importedTextureCount_;
         const auto imageIndex = replacing ? *reference->image : model.textures.size();
-        *reference = TextureReference{path.filename().u8string(), reference->uvSet, {}, path, imageIndex, "ready"};
-
-        auto ranges = model.scene.ranges;
-        bool changedUv = false;
-        auto range = std::lower_bound(ranges.begin(), ranges.end(), nodeIndex,
-            [](const DrawRange& candidate, std::size_t index) { return candidate.node < index; });
-        for (; range != ranges.end() && range->node == nodeIndex; ++range)
-        {
-            if (range->materialSlot != slot)
-                continue;
-            const auto previous = *range;
-            ResolveMaterialUv(node, material, *range);
-            changedUv |= previous.materialUv != range->materialUv || previous.normalUv.index != range->normalUv.index ||
-                previous.metallicUv.index != range->metallicUv.index || previous.roughnessUv.index != range->roughnessUv.index;
-        }
-
-        UploadedGeometry uploadedGeometry;
-        if (changedUv)
-        {
-            uploadedGeometry = UploadGeometry(model, ranges, vertexFactory_, error);
-            if (!uploadedGeometry)
-                return false;
-        }
+        *reference = TextureReference{path.filename().u8string(), {}, {}, path, imageIndex, "ready"};
 
         // Copy the FBX material on first edit, since other slots or instances can share it.
         if (!replacing)
         {
             model.textures.reserve(imageIndex + 1);
             model.dataTextures.reserve(imageIndex + 1);
+            model.sourceImages.reserve(imageIndex + 1);
         }
         if (materialIndex < importedMaterialCount_)
         {
@@ -690,19 +680,12 @@ bool PreviewSession::SetMaterialTexture(std::size_t nodeIndex, std::size_t slot,
         {
             model.textures.emplace_back();
             model.dataTextures.emplace_back();
+            model.sourceImages.emplace_back();
         }
         (srgb ? model.textures : model.dataTextures)[imageIndex] = std::move(uploaded);
-        model.scene.ranges = std::move(ranges);
-        if (uploadedGeometry)
-        {
-            model.staticGeometry = std::move(uploadedGeometry.staticGeometry);
-            model.skinnedGeometry = std::move(uploadedGeometry.skinnedGeometry);
-            model.nodeBoneOffsets = std::move(uploadedGeometry.nodeBoneOffsets);
-            model.boneBounds = std::move(uploadedGeometry.boneBounds);
-            model.staticDisplayBounds = uploadedGeometry.staticDisplayBounds;
-            model.skinnedRevision = 0;
-            UpdateSkeletonPose(model, {});
-        }
+        model.sourceImages[imageIndex] = {sourceImage, ++sourceRevision_};
+        LimitImportedPixels(model);
+        ++routeRevision_;
         error.clear();
         return true;
     }
@@ -760,8 +743,296 @@ bool PreviewSession::SetCheckerUv(std::optional<std::size_t> node, std::size_t s
 void PreviewSession::Clear()
 {
     model_.reset();
+    routeRequest_ = ++routeRevision_;
     selectedNode.reset();
     ResetAnimation();
+}
+
+bool PreviewSession::LoadRoutePreset(const std::filesystem::path& path, std::string& error)
+{
+    auto preset = LoadTextureRoutePreset(path, error);
+    if (!preset)
+        return false;
+    std::error_code pathError;
+    const auto absolute = std::filesystem::absolute(path, pathError).lexically_normal();
+    if (pathError)
+    {
+        error = "Could not resolve the preset path: " + pathError.message();
+        return false;
+    }
+    const auto found = std::find_if(routePresets_.begin(), routePresets_.end(),
+        [&](const auto& entry) { return entry.first == absolute; });
+    if (found == routePresets_.end())
+    {
+        routePresets_.emplace_back(absolute, std::move(preset));
+        SelectRoutePreset(routePresets_.size());
+    }
+    else
+    {
+        const auto index = static_cast<std::size_t>(found - routePresets_.begin()) + 1;
+        found->second = std::move(preset);
+        for (auto& entry : routeOverrides_)
+            entry.second.erase(index);
+        if (routePreset_ == index)
+            ++routeRevision_;
+        else
+            SelectRoutePreset(index);
+    }
+    return true;
+}
+
+void PreviewSession::SelectRoutePreset(std::size_t index)
+{
+    if (index > routePresets_.size() || index == routePreset_)
+        return;
+    routePreset_ = index;
+    if (model_)
+        ++routeRevision_;
+}
+
+const char* PreviewSession::RoutePresetName(std::size_t index) const
+{
+    return index ? routePresets_.at(index - 1).second->name.c_str() : "FBX import";
+}
+
+const TextureRoutePreset* PreviewSession::ActiveRoutePreset() const
+{
+    return routePreset_ ? routePresets_[routePreset_ - 1].second.get() : nullptr;
+}
+
+std::vector<ChannelScript::Value> PreviewSession::RouteValues(RouteSlot slot) const
+{
+    const auto* preset = ActiveRoutePreset();
+    if (!preset || !model_)
+        return {};
+    if (const auto model = routeOverrides_.find(model_->path); model != routeOverrides_.end())
+    {
+        if (const auto overrides = model->second.find(routePreset_); overrides != model->second.end())
+        {
+            if (const auto values = overrides->second.find(slot); values != overrides->second.end())
+                return values->second;
+        }
+    }
+    std::vector<ChannelScript::Value> values;
+    values.reserve(preset->parameters.size());
+    for (const auto& parameter : preset->parameters)
+        values.push_back(parameter.initial);
+    return values;
+}
+
+void PreviewSession::SetRouteValues(RouteSlot slot, std::vector<ChannelScript::Value> values)
+{
+    const auto* preset = ActiveRoutePreset();
+    if (!preset || !model_ || values.size() != preset->parameters.size())
+        return;
+    for (std::size_t i = 0; i < values.size(); ++i)
+    {
+        const auto& parameter = preset->parameters[i];
+        auto& value = values[i];
+        if (value.type != parameter.initial.type)
+            return;
+        for (std::size_t j = 0; j < static_cast<std::size_t>(value.type); ++j)
+        {
+            if (!std::isfinite(value.components[j]))
+                return;
+            value.components[j] = std::clamp(value.components[j], parameter.min, parameter.max);
+        }
+    }
+    const auto previous = RouteValues(slot);
+    bool changed = false;
+    bool onlyCutoffChanged = preset->masked && preset->cutoffParameter.has_value();
+    for (std::size_t i = 0; i < values.size(); ++i)
+    {
+        if (previous[i].components == values[i].components)
+            continue;
+        changed = true;
+        onlyCutoffChanged &= preset->cutoffParameter == i;
+    }
+    if (!changed)
+        return;
+    const auto cutoff = preset->cutoffParameter;
+    const bool cutoffInScript = cutoff && std::any_of(preset->program.Outputs().begin(), preset->program.Outputs().end(),
+        [&](const auto& output) {
+            return std::find(output.parameters.begin(), output.parameters.end(), *cutoff) != output.parameters.end();
+        });
+    auto& applied = routeOverrides_[model_->path][routePreset_][slot];
+    applied = std::move(values);
+    if (onlyCutoffChanged && !cutoffInScript && !RoutingInProgress() && routeError_.empty())
+    {
+        const auto value = std::clamp(applied[*cutoff].components[0], 0.0f, 1.0f);
+        for (std::size_t i = 0; i < model_->scene.ranges.size(); ++i)
+        {
+            const auto& range = model_->scene.ranges[i];
+            if (range.node == slot.first && range.materialSlot == slot.second)
+                model_->routedDraws[i].cutoff = value;
+        }
+    }
+    else
+        ++routeRevision_;
+}
+
+void PreviewSession::ResetRouteValues(RouteSlot slot)
+{
+    if (!model_ || !routePreset_)
+        return;
+    if (routeOverrides_[model_->path][routePreset_].erase(slot))
+        ++routeRevision_;
+}
+
+TextureRouteRequest PreviewSession::MakeRouteRequest(const PreviewModel& model) const
+{
+    TextureRouteRequest request;
+    request.modelPath = model.path;
+    if (routePreset_)
+    {
+        request.preset = routePresets_[routePreset_ - 1].second;
+        if (const auto existing = routeOverrides_.find(model.path); existing != routeOverrides_.end())
+            if (const auto overrides = existing->second.find(routePreset_); overrides != existing->second.end())
+                request.overrides = overrides->second;
+    }
+    request.draws.reserve(model.scene.ranges.size());
+    for (const auto& range : model.scene.ranges)
+    {
+        auto& draw = request.draws.emplace_back();
+        if (range.materialSlot)
+            draw.slot = RouteSlot{range.node, *range.materialSlot};
+        draw.hasUv0 = range.materialUv.has_value();
+        const auto* material = model.MaterialFor(range);
+        if (!material)
+            continue;
+        draw.material = material->name;
+        draw.baseColor = material->color;
+        draw.metallic = material->metallic.factor;
+        draw.roughness = material->roughness.factor;
+        draw.metallicChannel = material->metallic.texture.channel;
+        draw.roughnessChannel = material->roughness.texture.channel;
+        draw.invertRoughness = material->roughness.invertTexture;
+        const auto bind = [&](const TextureReference& reference) -> TextureRouteSource {
+            if (!reference.image || *reference.image >= model.sourceImages.size())
+                return {};
+            const auto& image = model.sourceImages[*reference.image];
+            return {image.image, "fbx:" + std::to_string(image.revision), reference.resolved};
+        };
+        draw.imported[RouteBase] = bind(material->texture);
+        draw.imported[RouteNormal] = bind(material->normalMap);
+        draw.imported[RouteMetallic] = bind(material->metallic.texture);
+        draw.imported[RouteRoughness] = bind(material->roughness.texture);
+    }
+    return request;
+}
+
+bool PreviewSession::UploadRoutes(TextureRouteResult result, std::vector<PreviewRoutedDraw>& draws, std::string& error)
+{
+    if (!result.error.empty())
+    {
+        error = std::move(result.error);
+        return false;
+    }
+    const auto device = Aurora::GRenderDevice->GetDeviceGeneration();
+    if (routeDevice_ != device)
+    {
+        gpuRouteCache_.clear();
+        gpuRouteBytes_ = 0;
+        routeDevice_ = device;
+    }
+    std::vector<PreviewRoutedDraw> next;
+    next.reserve(result.draws.size());
+    for (auto& draw : result.draws)
+    {
+        auto& routed = next.emplace_back();
+        routed.cutoff = draw.cutoff;
+        routed.diagnostic = std::move(draw.diagnostic);
+        routed.sources = std::move(draw.sources);
+        for (std::size_t i = 0; i < draw.images.size(); ++i)
+        {
+            const auto& image = draw.images[i];
+            auto found = gpuRouteCache_.find(image.get());
+            if (found == gpuRouteCache_.end())
+            {
+                Aurora::Texture::Desc desc{};
+                desc.nWidth = image->width;
+                desc.nHeight = image->height;
+                desc.nDepth = desc.nMipLevels = 1;
+                desc.nFormat = image->channels == 1 ? Aurora::Surface::FMT_R16F : Aurora::Surface::FMT_A16B16G16R16F;
+                const auto bytes = image->pixels.size() * sizeof(std::uint16_t);
+                auto uploaded = Aurora::GRenderDevice->CreateTexture2D(desc,
+                    {image->pixels.data(), bytes, static_cast<unsigned>(image->width * image->channels * sizeof(std::uint16_t))});
+                if (!uploaded)
+                {
+                    error = std::string("Could not upload routed ") + PbrInputNames[i] + " texture.";
+                    return false;
+                }
+                found = gpuRouteCache_.emplace(image.get(), GpuRouteTexture{image, std::move(uploaded), 0}).first;
+                gpuRouteBytes_ += bytes;
+            }
+            found->second.lastUse = ++gpuRouteAge_;
+            routed.images[i] = found->second.texture;
+        }
+    }
+    constexpr std::size_t budget = 128u * 1024u * 1024u;
+    while (gpuRouteBytes_ > budget)
+    {
+        const auto victim = std::min_element(gpuRouteCache_.begin(), gpuRouteCache_.end(),
+            [](const auto& a, const auto& b) { return a.second.lastUse < b.second.lastUse; });
+        gpuRouteBytes_ -= victim->second.pixels->pixels.size() * sizeof(std::uint16_t);
+        gpuRouteCache_.erase(victim);
+    }
+    draws = std::move(next);
+    error.clear();
+    return true;
+}
+
+bool PreviewSession::ApplyRouteResult(TextureRouteResult result, std::string& error)
+{
+    const bool deviceChanged = routeDevice_ != Aurora::GRenderDevice->GetDeviceGeneration();
+    std::vector<PreviewRoutedDraw> next;
+    if (!UploadRoutes(std::move(result), next, error))
+        return false;
+    auto& model = *model_;
+    if (deviceChanged)
+    {
+        auto uploaded = UploadGeometry(model, model.scene.ranges, vertexFactory_, error);
+        if (!uploaded)
+            return false;
+        model.staticGeometry = std::move(uploaded.staticGeometry);
+        model.skinnedGeometry = std::move(uploaded.skinnedGeometry);
+        model.nodeBoneOffsets = std::move(uploaded.nodeBoneOffsets);
+        model.boneBounds = std::move(uploaded.boneBounds);
+        model.staticDisplayBounds = uploaded.staticDisplayBounds;
+        model.skinnedRevision = 0;
+        UpdateSkeletonPose(model, model.pose.joints);
+    }
+    model.routedDraws = std::move(next);
+    return true;
+}
+
+void PreviewSession::UpdateTextureRoutes()
+{
+    try
+    {
+        if (routeJob_.valid() && routeJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            auto result = routeJob_.get();
+            if (model_ && routeJobRevision_ == routeRevision_)
+                ApplyRouteResult(std::move(result), routeError_);
+        }
+        if (!model_ || routeJob_.valid())
+            return;
+        if (routeRequest_ == routeRevision_ && routeDevice_ != Aurora::GRenderDevice->GetDeviceGeneration())
+            ++routeRevision_;
+        if (routeRequest_ == routeRevision_)
+            return;
+        routeRequest_ = routeJobRevision_ = routeRevision_;
+        auto input = MakeRouteRequest(*model_);
+        routeError_.clear();
+        routeJob_ = std::async(std::launch::async, [cache = cpuRouteCache_, input = std::move(input)] {
+            return cache->Generate(input);
+        });
+    }
+    catch (const std::exception& failure)
+    {
+        routeError_ = failure.what();
+    }
 }
 
 void PreviewSession::AlignView(PreviewAxis axis)

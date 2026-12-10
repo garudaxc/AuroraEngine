@@ -40,12 +40,14 @@ void PrintUsage(std::ostream& out) {
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
         << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
+        << "      [--texture-preset <preset.json>] (repeatable in interactive preview)\n"
         << "      [--light-direction <x,y,z>] [--light-color <r,g,b>] [--light-intensity <value>] [--shadows on|off]\n"
         << "      [--sky on|off] [--exposure <-8 to 8 EV>]\n"
         << "\n"
         << "3D view: left drag rotates the model, right drag orbits, Ctrl+left drag rotates the light, middle drag pans.\n"
         << "Wheel zooms. F/B/T/D/L/R align the view and reset model rotation. Home fits, Tab toggles wireframe.\n"
-        << "Ctrl+O or drop to open. F fits the UV view. Shadows default to on in the window and off for --render.\n"
+        << "Ctrl+O or drop to open. Drop a texture preset JSON to load it. F fits the UV view.\n"
+        << "Shadows default to on in the window and off for --render.\n"
         << "The default render mode is solid. Screenshots are 1280 x 720 PNG.\n";
 }
 
@@ -167,6 +169,10 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (!IsPath(value) || !shaders.materialShader.empty())
                 return {Operation::Invalid, "expected one Forward Shader ID after --shader"};
             shaders.materialShader = std::filesystem::path(value).u8string();
+        } else if (!inspect && option == L"--texture-preset") {
+            if (!IsPath(value) || (render && !shaders.texturePresets.empty()))
+                return {Operation::Invalid, "expected a texture preset JSON path after --texture-preset"};
+            shaders.texturePresets.emplace_back(value);
         } else if (!inspect && option == L"--shadows") {
             if (shaders.shadows.has_value() || (value != L"on" && value != L"off"))
                 return {Operation::Invalid, "expected one --shadows on|off option"};
@@ -222,7 +228,7 @@ json InspectTexture(const FbxViewer::TextureReference& texture) {
         paths.push_back(path.u8string());
     return {
         {"original", texture.original},
-        {"uv_set", texture.uvSet},
+        {"uv_set", texture.authoredUvSet},
         {"attempted_paths", std::move(paths)},
         {"resolved_path", texture.resolved.empty() ? json(nullptr) : json(texture.resolved.u8string())},
         {"status", texture.status},
@@ -230,11 +236,12 @@ json InspectTexture(const FbxViewer::TextureReference& texture) {
     };
 }
 
-json InspectMapUv(const FbxViewer::TextureUv& uv, const FbxViewer::TextureReference* texture) {
+json InspectMapUv(const FbxViewer::DrawRange& range, const FbxViewer::TextureReference* texture) {
+    const bool hasReference = texture && std::string_view(texture->status) != "none";
     return {
-        {"uv_set", OptionalValue(uv.index)},
-        {"uv_issue", uv.issue ? json(uv.issue) : json(nullptr)},
-        {"uses_texture", uv.index && texture && texture->image},
+        {"uv_set", hasReference ? OptionalValue(range.materialUv) : json(nullptr)},
+        {"uv_issue", hasReference && range.uvIssue ? json(range.uvIssue) : json(nullptr)},
+        {"uses_texture", range.materialUv && hasReference && texture->image},
     };
 }
 
@@ -299,9 +306,9 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
             {"material_uv_set", OptionalValue(range.materialUv)},
             {"uv_issue", range.uvIssue ? json(range.uvIssue) : json(nullptr)},
             {"uses_base_color_texture", usesTexture},
-            {"normal_map", InspectMapUv(range.normalUv, data ? &data->normalMap : nullptr)},
-            {"metallic_map", InspectMapUv(range.metallicUv, data ? &data->metallic.texture : nullptr)},
-            {"roughness_map", InspectMapUv(range.roughnessUv, data ? &data->roughness.texture : nullptr)},
+            {"normal_map", InspectMapUv(range, data ? &data->normalMap : nullptr)},
+            {"metallic_map", InspectMapUv(range, data ? &data->metallic.texture : nullptr)},
+            {"roughness_map", InspectMapUv(range, data ? &data->roughness.texture : nullptr)},
         });
     }
     const json document = {

@@ -274,10 +274,8 @@ Manifest ReadManifest(const fs::path& path)
             if (source.contains("compute"))
                 throw Error("graphics pass cannot declare a compute stage");
             result.vertex = stage("vertex");
-            if (result.pass != ShadowCasterPassDX11)
+            if (result.pass != ShadowCasterPassDX11 || source.contains("pixel"))
                 result.pixel = stage("pixel");
-            else if (source.contains("pixel"))
-                throw Error("ShadowCaster requires only a vertex stage");
             if (source.contains("defaults"))
                 result.defaults = source.at("defaults").get<decltype(result.defaults)>();
         }
@@ -338,14 +336,14 @@ void ValidateLayout(const ShaderAssetDX11& asset)
 {
     ValidateIdentity(asset.id, asset.pass);
     const bool computeOnly = asset.pass == ComputePassDX11;
-    const bool vertexOnly = asset.pass == ShadowCasterPassDX11;
+    const bool pixelOptional = asset.pass == ShadowCasterPassDX11;
     if (computeOnly)
     {
         if (asset.compute.bytecode.empty() || !asset.vertex.bytecode.empty() || !asset.pixel.bytecode.empty() ||
             !asset.materialDefaults.empty())
             throw Error("invalid Shader stages for Compute pass");
     }
-    else if (asset.vertex.bytecode.empty() || (asset.pixel.bytecode.empty() != vertexOnly) ||
+    else if (asset.vertex.bytecode.empty() || (!pixelOptional && asset.pixel.bytecode.empty()) ||
         !asset.compute.bytecode.empty())
     {
         throw Error("invalid Shader stages for pass '" + asset.pass + "'");

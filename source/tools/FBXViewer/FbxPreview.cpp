@@ -93,6 +93,20 @@ public:
     {
         if (!renderer_.Initialize(settings_, style_, interactive_, session_.VertexFactory(), uiState_.error))
             return false;
+        for (const auto& preset : settings_.texturePresets)
+        {
+            if (!session_.LoadRoutePreset(preset, uiState_.error))
+            {
+                std::cerr << "error: " << uiState_.error << '\n';
+                return false;
+            }
+        }
+        if (!interactive_ && !settings_.texturePresets.empty() &&
+            (style_.surface != SurfaceMode::Material || !renderer_.SupportsRoutedTextures()))
+        {
+            std::cerr << "error: --texture-preset requires --mode material and the routed PBR Shader\n";
+            return false;
+        }
 
         if (initialScene_)
         {
@@ -156,6 +170,11 @@ public:
                 pendingPath_ = std::move(path);
                 return true;
             }
+            if (extension == ".json")
+            {
+                pendingRoute_ = std::move(path);
+                return true;
+            }
             POINT point{};
             const auto target = DragQueryPoint(drop.handle, &point) != FALSE
                 ? ui_.HitTestTextureTarget(uiState_, point) : std::nullopt;
@@ -190,6 +209,8 @@ public:
 
         if (!pendingPath_.empty())
             OpenModel(std::exchange(pendingPath_, {}));
+        if (!pendingRoute_.empty())
+            session_.LoadRoutePreset(std::exchange(pendingRoute_, {}), uiState_.error);
         if (pendingTexture_)
         {
             const auto drop = std::exchange(pendingTexture_, std::nullopt);
@@ -201,6 +222,7 @@ public:
                 uiState_.textureError = drop->path.filename().u8string() + ": " + uiState_.textureError;
         }
         session_.UpdateAnimation(uiState_.scrubbingAnimation ? 0.0 : seconds);
+        session_.UpdateTextureRoutes();
     }
 
     void OnRender() override
@@ -483,6 +505,7 @@ private:
     std::optional<ViewportDrag> drag_;
     bool viewportFocused_ = true;
     std::optional<TextureDrop> pendingTexture_;
+    std::filesystem::path pendingRoute_;
     HWND window_ = nullptr;
     PreviewSession session_;
     PreviewRenderer renderer_;

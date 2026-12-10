@@ -95,7 +95,7 @@ private:
     void DrawNodeUv(const SceneNode& node, PreviewUiState& state);
     void DrawTextureTarget(std::size_t node, std::size_t slot, MaterialMap map, const char* label,
         const TextureReference& texture, PreviewUiState& state);
-    void DrawNodeMaterials(const PreviewModel& model, std::size_t index, const PreviewStyle& style,
+    void DrawNodeMaterials(const PreviewModel& model, std::size_t index, PreviewSession& session, const PreviewStyle& style,
         const PreviewRenderer& renderer, PreviewUiState& state);
     void DrawUvView(int sidebar, Aurora::uint width, Aurora::uint height, const PreviewSession& session,
         PreviewUiState& state);
