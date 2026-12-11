@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -111,6 +112,65 @@ void TestCVarConfig()
     std::filesystem::remove(exported);
     std::filesystem::remove(path);
     std::filesystem::remove(directory);
+}
+
+void TestConsoleCommands()
+{
+    CVar<float> size{"consoleTest.Size", 18.0f, CVarFlags::Application, {12.0f, 32.0f},
+        "Font size for the test."};
+    CVar<std::string> label{"consoleTest.Label", "", CVarFlags::Application};
+    auto& registry = GetCommandSystem();
+    GA_CHECK(registry.SetCVarText("consoleTest.Size", "20", CVarSource::ConfigFile) == CVarSetResult::Applied);
+    GA_CHECK(registry.SetCVarText("consoleTest.Size", "16", CVarSource::CommandLine) == CVarSetResult::Applied);
+    GA_CHECK(size.Set(17.0f));
+    GA_CHECK(registry.ExecuteConsoleLine("cvar.list consoleTest.Size").lines ==
+        (std::vector<std::string>{"consoleTest.Size = 17"}));
+    GA_CHECK(registry.ExecuteConsoleLine("consoleTest.Size 24").success && size.Get() == 24.0f);
+    GA_CHECK(size.Source() == CVarSource::Console && !size.Set(18.0f));
+    const auto detail = registry.ExecuteConsoleLine("help consoleTest.Size");
+    GA_CHECK(detail.success && detail.lines.size() == 2 && detail.lines[0].find("range [12, 32]") != std::string::npos &&
+        detail.lines[1] == "Font size for the test.");
+    const auto outside = registry.ExecuteConsoleLine("consoleTest.Size 40");
+    GA_CHECK(!outside.success && size.Get() == 24.0f && outside.lines[0].find("validation") != std::string::npos);
+    const auto malformed = registry.ExecuteConsoleLine("consoleTest.Size twenty");
+    GA_CHECK(!malformed.success && malformed.lines[0].find("format") != std::string::npos);
+    GA_CHECK(size.Set(18.0f, CVarPriority::OverrideConsole) && size.Get() == 18.0f);
+    GA_CHECK(registry.SetCVarText("consoleTest.Size", "19", CVarSource::Console) == CVarSetResult::LowerPriority);
+    const auto blocked = registry.ExecuteConsoleLine("consoleTest.Size 21");
+    GA_CHECK(!blocked.success && blocked.lines[0].find("Code, priority OverrideConsole") != std::string::npos);
+    const auto info = registry.DescribeCVar("consoleTest.Size");
+    GA_CHECK(info && info->priority == CVarPriority::OverrideConsole && info->source == CVarSource::Code);
+    GA_CHECK(size.Set(19.0f, CVarPriority::OverrideConsole) && size.Get() == 19.0f);
+
+    const auto changedLabel = registry.ExecuteConsoleLine(R"(consoleTest.Label "a value with \"quotes\" and \\")");
+    GA_CHECK(changedLabel.success);
+    GA_CHECK(label.Get() == "a value with \"quotes\" and \\");
+    const auto clearedLabel = registry.ExecuteConsoleLine(R"(consoleTest.Label "")");
+    GA_CHECK(clearedLabel.success && label.Get().empty());
+
+    const auto echo = [](const Arguments& args) -> CommandResult {
+        if (args.NumArgs() != 3)
+            return {false, {"Expected two arguments."}};
+        return {true, {args.Args(1), args.Args(2)}};
+    };
+    ConsoleCommand declared{"consoleTest.echo", "Print two arguments.", echo};
+    {
+        auto scoped = registry.RegisterCommand("consoleTest.scoped", "Instance-owned.", echo);
+        const auto result = registry.ExecuteConsoleLine(R"(consoleTest.scoped "two words" "")");
+        GA_CHECK(result.success && result.lines == (std::vector<std::string>{"two words", ""}));
+        GA_CHECK(registry.ListConsoleNames("consoleTest.s") == (std::vector<std::string>{"consoleTest.scoped"}));
+        bool duplicate = false;
+        try { auto again = registry.RegisterCommand("consoleTest.echo", "", echo); }
+        catch (const std::invalid_argument&) { duplicate = true; }
+        GA_CHECK(duplicate);
+    }
+    GA_CHECK(!registry.ExecuteConsoleLine("consoleTest.scoped").success);
+    GA_CHECK(registry.ExecuteConsoleLine("help consoleTest.echo").lines ==
+        (std::vector<std::string>{"Print two arguments."}));
+    GA_CHECK(registry.ExecuteConsoleLine("cmd.list consoleTest.").lines ==
+        (std::vector<std::string>{"consoleTest.echo"}));
+    GA_CHECK(!registry.ExecuteConsoleLine("consoleTest.echo \"missing end").success);
+    GA_CHECK(!registry.ExecuteConsoleLine("consoleTest.missing").success);
 }
 
 void TestMathAndAabb()
@@ -497,6 +557,7 @@ int main()
     TestSkeletalAnimation();
     TestTangentSpace();
     TestCVarConfig();
+    TestConsoleCommands();
     TestRhiDescriptorsAndShadowMath();
 #if defined(GA_HAS_FBXVIEWER_CORE)
     TestTextureChannelScript();

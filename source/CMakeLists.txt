@@ -177,6 +177,7 @@ set(GA_ENGINE_RUNTIME_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/Platform.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/umconverter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/vmquery.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/ConsoleOverlay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/DeviceWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/HelperDraw.cpp

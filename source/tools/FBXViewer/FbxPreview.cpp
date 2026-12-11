@@ -6,9 +6,11 @@
 #include "NamedPipe.h"
 
 #include "Core/Application.h"
+#include "Core/CmdSystem.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/GuiDX11.h"
 #include "PlatformWin.h"
+#include "Render/ConsoleOverlay.h"
 #include "Render/Renderer.h"
 #include "Scene/Camera.h"
 #include "Scene/Input.h"
@@ -20,6 +22,8 @@
 #include <windowsx.h>
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <bitset>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -33,6 +37,14 @@ namespace
 using namespace Aurora;
 using Microsoft::WRL::ComPtr;
 using nlohmann::json;
+
+const ConsoleCommand PreviewShortcuts{"fbxviewer.shortcuts",
+    "fbxviewer.shortcuts - Show FBXViewer viewport shortcuts.", [](const Arguments& args) -> CommandResult {
+        if (args.NumArgs() != 1)
+            return {false, {"Usage: fbxviewer.shortcuts"}};
+        return {true, {"Ctrl+O: Open FBX", "Grave/tilde key: Toggle Console", "Tab: Toggle wireframe",
+            "F/B/T/D/L/R: Align view", "Home: Fit model"}};
+    }};
 
 HRESULT PickFbxFile(HWND window, std::filesystem::path& path)
 {
@@ -127,11 +139,41 @@ public:
         ImGui::GetIO().IniFilename = nullptr;
         DragAcceptFiles(window_, TRUE);
         GEventDisPatcher->AddKeyEventListener(this);
+        modelCommand_.emplace(GetCommandSystem().RegisterCommand("fbxviewer.model",
+            "fbxviewer.model - Show the loaded model path and node count.",
+            [this](const Arguments& args) -> CommandResult {
+                if (args.NumArgs() != 1)
+                    return {false, {"Usage: fbxviewer.model"}};
+                const auto* model = session_.Model();
+                if (!model)
+                    return {true, {"No FBX model loaded."}};
+                return {true, {model->path.u8string(), "Nodes: " + std::to_string(model->scene.nodes.size())}};
+            }));
         return true;
     }
 
     bool HandleWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {
+        const auto scanCode = (lParam >> 16) & 0xff;
+        const bool consoleKey = scanCode == 0x29 || (scanCode == 0 && wParam == VK_OEM_3);
+        if (window_ && consoleKey && (message == WM_KEYDOWN || message == WM_KEYUP))
+        {
+            if (message == WM_KEYDOWN && !(lParam & (1L << 30)))
+            {
+                console_.Toggle();
+                EndDrag();
+            }
+            return true;
+        }
+        if (window_ && (message == WM_CHAR || message == WM_DEADCHAR) &&
+            (scanCode == 0x29 || (scanCode == 0 && (wParam == 0x60 || wParam == '~'))))
+            return true;
+
+        // Let the ImGui backend see the input, then stop it before the engine dispatcher.
+        if (console_.IsOpen() && ((message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
+            (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST)))
+            return false;
+
         switch (message)
         {
         case WM_KEYDOWN:
@@ -186,13 +228,36 @@ public:
                 pendingPath_ = std::move(path);
             return true;
         }
-        case WM_CAPTURECHANGED:
-        case WM_CANCELMODE:
         case WM_KILLFOCUS:
+            consoleKeys_.reset();
+            if (console_.IsOpen())
+            {
+                auto& io = ImGui::GetIO();
+                std::fill_n(io.KeysDown, IM_ARRAYSIZE(io.KeysDown), false);
+                std::fill_n(io.MouseDown, IM_ARRAYSIZE(io.MouseDown), false);
+            }
+            [[fallthrough]];
+        case WM_CANCELMODE:
+        case WM_CAPTURECHANGED:
             EndDrag();
             break;
         }
         return HandleViewportInput(window, message, wParam, lParam);
+    }
+
+    bool CaptureConsoleInput(UINT message, WPARAM key)
+    {
+        if (key < consoleKeys_.size())
+        {
+            if (message == WM_KEYDOWN && console_.IsOpen())
+                consoleKeys_.set(key);
+            if (message == WM_KEYUP && consoleKeys_.test(key))
+            {
+                consoleKeys_.reset(key);
+                return true;
+            }
+        }
+        return console_.IsOpen();
     }
 
     void OnUpdate(float seconds) override
@@ -231,10 +296,12 @@ public:
         GRenderDevice->GetFrameBufferSize(width, height);
         int sidebar = 0;
         uint viewHeight = height;
+        float consoleHeight = 0.0f;
         if (interactive_)
         {
             const auto actions = ui_.DrawFrame(window_, width, height, session_, style_, settings_, renderer_,
                 shadowsEnabled_, uiState_, sidebar, viewHeight);
+            consoleHeight = console_.Draw();
             if (actions.openDialog)
                 openDialog_ = true;
             if (actions.endDrag)
@@ -292,7 +359,7 @@ public:
                 static_cast<float>(width - sidebar), static_cast<float>(viewHeight), ui_.DpiScale()};
             const bool showSkeleton = uiState_.showSkeleton && !model->skeleton.empty();
             ui_.DrawViewportOverlays(*model, session_, result.drawView, result.view,
-                Vector3f(settings_.lightDirection.data()), viewport, showSkeleton);
+                Vector3f(settings_.lightDirection.data()), viewport, showSkeleton, consoleHeight);
         }
     }
 
@@ -396,6 +463,7 @@ public:
 
     void OnShutdownApp() override
     {
+        modelCommand_.reset();
         EndDrag();
         if (window_)
             DragAcceptFiles(window_, FALSE);
@@ -514,6 +582,9 @@ private:
     Camera camera_;
     PreviewShaders settings_;
     bool shadowsEnabled_;
+    ConsoleOverlay console_;
+    std::bitset<256> consoleKeys_;
+    std::optional<ConsoleCommand> modelCommand_;
 };
 
 } // namespace
@@ -539,6 +610,7 @@ int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::
     {
         return app.HandleWindowMessage(window, message, wParam, lParam);
     };
+    options.captureInput = [&](UINT message, WPARAM key) { return app.CaptureConsoleInput(message, key); };
     if (RunWindowsApplication("", options) == 0)
         return 0;
     std::cerr << "error: preview startup or rendering failed. See GaEngine.log for diagnostics.\n";

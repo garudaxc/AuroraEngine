@@ -126,6 +126,9 @@ static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM
             const auto& io = ImGui::GetIO();
             const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
             const bool keyboard = message >= WM_KEYFIRST && message <= WM_KEYLAST;
+            if ((mouse || keyboard) && GMainScreen.Options && GMainScreen.Options->captureInput &&
+                GMainScreen.Options->captureInput(message, wParam))
+                return 0;
             if ((mouse && io.WantCaptureMouse) || (keyboard && io.WantCaptureKeyboard))
                 return 0;
         }

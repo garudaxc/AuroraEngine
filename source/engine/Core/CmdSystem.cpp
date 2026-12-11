@@ -97,84 +97,327 @@ namespace Aurora
 		}, value);
 	}
 
-	class CommandInfo
+	namespace
 	{
-	public:
-		CommandFunction	func;
-		string name;
-		string comment;
-		CommandInfo* next;
-	};
+		constexpr std::string_view Whitespace = " \t\r\n";
+		constexpr const char* SourceNames[] = {"Default", "ConfigFile", "CommandLine", "Code", "Console"};
+		constexpr const char* PriorityNames[] = {"Default", "ConfigFile", "CommandLine", "Code", "Console", "OverrideConsole"};
 
-
-	Arguments::Arguments(const string& args)
-	{
-		size_t i = 0, j = 0;
-		for (;;)
+		CVarPriority DefaultPriority(CVarSource source)
 		{
-			i = args.find_first_not_of(' ', j);
-			if (i == string::npos)
-				break;
+			switch (source)
+			{
+			case CVarSource::Default: return CVarPriority::Default;
+			case CVarSource::ConfigFile: return CVarPriority::ConfigFile;
+			case CVarSource::CommandLine: return CVarPriority::CommandLine;
+			case CVarSource::Code: return CVarPriority::Code;
+			case CVarSource::Console: return CVarPriority::Console;
+			}
+			return CVarPriority::Default;
+		}
 
-			j = args.find_first_of(' ', i);
-			if (j == string::npos)
-				j = args.size();
+		std::string_view Trim(std::string_view text)
+		{
+			const auto start = text.find_first_not_of(Whitespace);
+			return start == std::string_view::npos ? std::string_view{} :
+				text.substr(start, text.find_last_not_of(Whitespace) - start + 1);
+		}
 
-			m_args.push_back(args.substr(i, j - i));
-		}		
+		bool HasPrefix(std::string_view name, std::string_view prefix)
+		{
+			return name.substr(0, prefix.size()) == prefix;
+		}
+
+		std::string DescribeSource(const CVarInfo& info)
+		{
+			return std::string(SourceNames[static_cast<int>(info.source)]) + ", priority " +
+				PriorityNames[static_cast<int>(info.priority)];
+		}
+
+		std::string FormatRange(const CVarRange<CVarValue>& range)
+		{
+			return "[" + FormatCVarValue(range.min) + ", " + FormatCVarValue(range.max) + "]";
+		}
+
+		std::string FormatInfo(const std::string& name, const CVarInfo& info)
+		{
+			constexpr const char* types[] = {"bool", "int32", "float", "string"};
+			std::string description = name + " = " + FormatCVarValue(info.value) +
+				" (" + types[info.value.index()] + ", default " + FormatCVarValue(info.defaultValue) +
+				", source " + DescribeSource(info);
+			if (info.range)
+				description += ", range " + FormatRange(*info.range);
+			return description + ")";
+		}
+
+		CommandResult VariableDetails(const std::string& name, const CVarInfo& info)
+		{
+			CommandResult result{true, {FormatInfo(name, info)}};
+			if (!info.help.empty())
+				result.lines.push_back(info.help);
+			return result;
+		}
+	}
+
+	Arguments::Arguments(std::string_view line)
+	{
+		for (auto pos = line.find_first_not_of(Whitespace); pos != std::string_view::npos;
+			pos = line.find_first_not_of(Whitespace, pos))
+		{
+			std::string token;
+			bool quoted = false;
+			while (pos < line.size())
+			{
+				const char ch = line[pos];
+				if (ch == '"')
+					quoted = !quoted;
+				else if (quoted && ch == '\\' && pos + 1 < line.size() &&
+					(line[pos + 1] == '"' || line[pos + 1] == '\\'))
+					token += line[++pos];
+				else if (!quoted && Whitespace.find(ch) != std::string_view::npos)
+					break;
+				else
+					token += ch;
+				++pos;
+			}
+			if (quoted)
+			{
+				valid_ = false;
+				return;
+			}
+			if (args_.empty())
+				valueOffset_ = pos;
+			args_.push_back(std::move(token));
+		}
 	}
 
 	int Arguments::NumArgs() const
 	{
-		return m_args.size();
+		return static_cast<int>(args_.size());
 	}
 
 	const char* Arguments::Args(int i) const
 	{
-		return m_args[i].c_str();
+		return args_[i].c_str();
 	}
 
-	//////////////////////////////////////////////////////////////////////////
-
-
-
-	void CommandSystem::Initialize()
+	ConsoleCommand::ConsoleCommand(std::string name, std::string help, ConsoleCommandFunction function)
+		: ConsoleCommand(GetCommandSystem(), std::move(name), std::move(help), std::move(function))
 	{
 	}
 
-	void CommandSystem::Finalize()
+	ConsoleCommand::ConsoleCommand(CommandSystem& system, std::string name, std::string help,
+		ConsoleCommandFunction function)
+		: system_(&system), name_(std::move(name))
+	{
+		system_->InsertCommand(name_, std::move(help), std::move(function));
+	}
+
+	ConsoleCommand::ConsoleCommand(ConsoleCommand&& other) noexcept
+		: system_(std::exchange(other.system_, nullptr)), name_(std::move(other.name_))
 	{
 	}
 
+	ConsoleCommand::~ConsoleCommand()
+	{
+		if (system_)
+			system_->commands_.erase(name_);
+	}
 
-	CVarSetResult Detail::CVarEntry::Set(CVarValue candidate, CVarSource candidateSource)
+	CommandSystem::CommandSystem()
+	{
+		InsertCommand("help", "help [name] - Show how to use the console or get details about a name.",
+			[this](const Arguments& args) { return Help(args); });
+		InsertCommand("cvar.list", "cvar.list [prefix] - List console variables and their current values.",
+			[this](const Arguments& args) { return ListVariables(args); });
+		InsertCommand("cmd.list", "cmd.list [prefix] - List registered commands.",
+			[this](const Arguments& args) { return ListCommands(args); });
+	}
+
+	CommandSystem& GetCommandSystem()
+	{
+		static CommandSystem commandSystem;
+		return commandSystem;
+	}
+
+	CommandSystem* GCommandSystem = &GetCommandSystem();
+
+	void CommandSystem::Initialize() {}
+	void CommandSystem::Finalize() {}
+
+	void CommandSystem::InsertCommand(const std::string& name, std::string help, ConsoleCommandFunction function)
+	{
+		if (!IsValidName(name) || name.find_first_of(" \"") != std::string::npos || !function)
+			throw std::invalid_argument("Invalid console command: " + name);
+		if (cvars_.find(name) != cvars_.end() || commands_.find(name) != commands_.end())
+			throw std::invalid_argument("Console name already registered: " + name);
+		commands_.emplace(name, CommandEntry{std::move(help),
+			std::make_shared<ConsoleCommandFunction>(std::move(function))});
+	}
+
+	void CommandSystem::AddCommand(const string& name, CommandFunction func, const string& comment)
+	{
+		if (!func)
+			throw std::invalid_argument("Invalid console command: " + name);
+		InsertCommand(name, comment, [func](const Arguments& args) {
+			func(args);
+			return CommandResult{};
+		});
+	}
+
+	ConsoleCommand CommandSystem::RegisterCommand(std::string name, std::string help, ConsoleCommandFunction function)
+	{
+		return ConsoleCommand(*this, std::move(name), std::move(help), std::move(function));
+	}
+
+	void CommandSystem::ExecuteCommand(const char* command)
+	{
+		if (command)
+			ExecuteConsoleLine(command);
+	}
+
+	CommandResult CommandSystem::ExecuteConsoleLine(std::string_view line)
+	{
+		const Arguments args(line);
+		if (args.NumArgs() == 0)
+			return args.valid_ ? CommandResult{} : CommandResult{false, {"Unterminated quoted argument."}};
+
+		const auto& name = args.args_.front();
+		const auto variable = cvars_.find(name);
+		if (variable != cvars_.end())
+		{
+			auto& entry = variable->second;
+			const auto text = Trim(line.substr(args.valueOffset_));
+			if (text.empty())
+				return VariableDetails(name, entry.info);
+
+			auto value = ParseCVarValue(entry.info.value, text);
+			if (!value)
+				return {false, {"Invalid value format. " + FormatInfo(name, entry.info)}};
+
+			switch (entry.Set(std::move(*value), CVarSource::Console, CVarPriority::Console))
+			{
+			case CVarSetResult::Applied:
+				return VariableDetails(name, entry.info);
+			case CVarSetResult::LowerPriority:
+				return {false, {"Console write rejected by " + DescribeSource(entry.info) + ".",
+					FormatInfo(name, entry.info)}};
+			default:
+				return {false, {"Value failed validation. " + FormatInfo(name, entry.info)}};
+			}
+		}
+
+		if (!args.valid_)
+			return {false, {"Unterminated quoted argument."}};
+		const auto command = commands_.find(name);
+		if (command == commands_.end())
+			return {false, {"Unknown command or variable: " + name}};
+
+		// The callback can unregister its own command while it runs.
+		const auto function = command->second.function;
+		try
+		{
+			return (*function)(args);
+		}
+		catch (const std::exception& error)
+		{
+			return {false, {name + ": " + error.what()}};
+		}
+	}
+
+	std::vector<std::string> CommandSystem::ListConsoleNames(std::string_view prefix) const
+	{
+		std::vector<std::string> names;
+		for (const auto& [name, entry] : cvars_)
+			if (HasPrefix(name, prefix))
+				names.push_back(name);
+		for (const auto& [name, entry] : commands_)
+			if (HasPrefix(name, prefix))
+				names.push_back(name);
+		std::sort(names.begin(), names.end());
+		return names;
+	}
+
+	CommandResult CommandSystem::ListVariables(const Arguments& args) const
+	{
+		if (args.NumArgs() > 2)
+			return {false, {commands_.at("cvar.list").help}};
+		const std::string_view prefix = args.NumArgs() == 2 ? args.Args(1) : "";
+		CommandResult result;
+		for (const auto& [name, entry] : cvars_)
+			if (HasPrefix(name, prefix))
+				result.lines.push_back(name + " = " + FormatCVarValue(entry.info.value));
+		if (result.lines.empty())
+			result.lines.emplace_back("No matching variables.");
+		return result;
+	}
+
+	CommandResult CommandSystem::ListCommands(const Arguments& args) const
+	{
+		if (args.NumArgs() > 2)
+			return {false, {commands_.at("cmd.list").help}};
+		const std::string_view prefix = args.NumArgs() == 2 ? args.Args(1) : "";
+		CommandResult result;
+		for (const auto& [name, entry] : commands_)
+			if (HasPrefix(name, prefix))
+				result.lines.push_back(name);
+		if (result.lines.empty())
+			result.lines.emplace_back("No matching commands.");
+		return result;
+	}
+
+	CommandResult CommandSystem::Help(const Arguments& args) const
+	{
+		if (args.NumArgs() == 1)
+			return {true, {"cvar.list [prefix] - Browse variables",
+				"<variable> - Inspect value, default, range and source",
+				"<variable> <value> - Change the value for this run",
+				"cmd.list [prefix] - Browse commands", "help <name> - Show details"}};
+		if (args.NumArgs() != 2)
+			return {false, {commands_.at("help").help}};
+		const std::string name = args.Args(1);
+		const auto variable = cvars_.find(name);
+		if (variable != cvars_.end())
+			return VariableDetails(name, variable->second.info);
+		const auto command = commands_.find(name);
+		if (command != commands_.end())
+			return {true, {command->second.help.empty() ? name : command->second.help}};
+		return {false, {"Unknown command or variable: " + name}};
+	}
+
+	CVarSetResult Detail::CVarEntry::Set(CVarValue candidate, CVarSource source, CVarPriority priority)
 	{
 		if (!IsSupportedValue(candidate) || !validate(candidate))
 			return CVarSetResult::InvalidValue;
-		if (candidateSource < source)
+		if (priority < info.priority)
 			return CVarSetResult::LowerPriority;
-		value = std::move(candidate);
-		source = candidateSource;
+		info.value = std::move(candidate);
+		info.source = source;
+		info.priority = priority;
 		return CVarSetResult::Applied;
 	}
 
 	Detail::CVarEntry& CommandSystem::RegisterCVar(std::string name, CVarValue value, CVarFlags flags,
-		std::function<bool(const CVarValue&)> validate)
+		std::function<bool(const CVarValue&)> validate, std::optional<CVarRange<CVarValue>> range,
+		std::string_view help)
 	{
 		if (!IsValidName(name) || !IsSupportedValue(value) || !validate(value))
 			throw std::invalid_argument("Invalid CVar definition: " + name);
+		if (commands_.find(name) != commands_.end())
+			throw std::invalid_argument("Console name already registered: " + name);
 
 		const auto found = cvars_.find(name);
 		if (found != cvars_.end())
 		{
-			if (found->second.value.index() != value.index() || found->second.flags != flags)
+			if (found->second.info.value.index() != value.index() || found->second.info.flags != flags)
 				throw std::invalid_argument("Conflicting CVar definition: " + name);
 			return found->second;
 		}
 
 		auto& entry = cvars_.try_emplace(std::move(name), Detail::CVarEntry{
-			value, std::move(value), flags, CVarSource::Default, std::move(validate), std::nullopt}).first->second;
-		if (std::holds_alternative<float>(entry.value))
+			{value, std::move(value), flags, CVarSource::Default, CVarPriority::Default,
+				std::move(range), std::string(help)}, std::move(validate), std::nullopt}).first->second;
+		if (std::holds_alternative<float>(entry.info.value))
 			entry.legacyFloat = FloatCVar(entry);
 		return entry;
 	}
@@ -184,11 +427,11 @@ namespace Aurora
 		if (!std::isfinite(min) || !std::isfinite(max))
 			throw std::invalid_argument("Invalid float CVar definition: " + name);
 		const auto found = cvars_.find(name);
-		const auto flags = found == cvars_.end() ? CVarFlags::Engine : found->second.flags;
+		const auto flags = found == cvars_.end() ? CVarFlags::Engine : found->second.info.flags;
 		return *RegisterCVar(std::move(name), value, flags, [min, max](const CVarValue& candidate) {
 			const float number = std::get<float>(candidate);
 			return min <= number && number <= max;
-		}).legacyFloat;
+		}, CVarRange<CVarValue>{min, max}, {}).legacyFloat;
 	}
 
 	FloatCVar* CommandSystem::FindFloatCVar(std::string_view name)
@@ -200,7 +443,13 @@ namespace Aurora
 	const CVarValue* CommandSystem::FindCVar(std::string_view name) const
 	{
 		const auto found = cvars_.find(name);
-		return found == cvars_.end() ? nullptr : &found->second.value;
+		return found == cvars_.end() ? nullptr : &found->second.info.value;
+	}
+
+	std::optional<CVarInfo> CommandSystem::DescribeCVar(std::string_view name) const
+	{
+		const auto found = cvars_.find(name);
+		return found == cvars_.end() ? std::nullopt : std::make_optional(found->second.info);
 	}
 
 	CVarNameList CommandSystem::ListCVarNames(CVarFlags filter) const
@@ -208,7 +457,7 @@ namespace Aurora
 		CVarNameList names;
 		for (const auto& [name, entry] : cvars_)
 		{
-			if (entry.flags == filter)
+			if (entry.info.flags == filter)
 				names.push_back(name);
 		}
 		return names;
@@ -219,7 +468,7 @@ namespace Aurora
 		const auto found = cvars_.find(name);
 		if (found == cvars_.end())
 			return CVarSetResult::UnknownName;
-		const auto candidate = ParseCVarValue(found->second.value, value);
+		const auto candidate = ParseCVarValue(found->second.info.value, value);
 		return candidate && found->second.validate(*candidate) ? CVarSetResult::Applied : CVarSetResult::InvalidValue;
 	}
 
@@ -228,80 +477,8 @@ namespace Aurora
 		const auto found = cvars_.find(name);
 		if (found == cvars_.end())
 			return CVarSetResult::UnknownName;
-		auto candidate = ParseCVarValue(found->second.value, value);
-		return candidate ? found->second.Set(std::move(*candidate), source) : CVarSetResult::InvalidValue;
+		auto candidate = ParseCVarValue(found->second.info.value, value);
+		return candidate ? found->second.Set(std::move(*candidate), source, DefaultPriority(source)) :
+			CVarSetResult::InvalidValue;
 	}
-
-	class CommandSystemLocal : public CommandSystem
-	{
-	public:
-		CommandSystemLocal();
-		~CommandSystemLocal();
-
-		virtual void AddCommand(const string& name, CommandFunction func, const string& comment);
-
-		virtual void ExecuteCommand(const char* command);
-
-		static void ListCommand(const Arguments& args);
-
-	private:
-		CommandInfo* m_pCmds;
-
-	};
-
-
-	CommandSystem& GetCommandSystem()
-	{
-		static CommandSystemLocal commandSystem;
-		return commandSystem;
-	}
-
-	CommandSystem* GCommandSystem = &GetCommandSystem();
-
-
-	void CommandSystemLocal::ListCommand(const Arguments& args)
-	{
-
-	}
-
-
-	CommandSystemLocal::CommandSystemLocal()
-	{
-		m_pCmds = nullptr;
-	}
-
-	CommandSystemLocal::~CommandSystemLocal()
-	{
-	}
-
-	void CommandSystemLocal::AddCommand(const string& name, CommandFunction func, const string& comment)
-	{
-		CommandInfo* pCmd = new CommandInfo();
-		pCmd->name = name;
-		pCmd->func = func;
-		pCmd->comment = comment;
-		pCmd->next = m_pCmds;
-		m_pCmds = pCmd;
-	}
-
-	void CommandSystemLocal::ExecuteCommand(const char* command)
-	{
-		Arguments args(command);
-
-		if (args.NumArgs() == 0)
-			return;
-
-		for (CommandInfo* c = m_pCmds; c != nullptr; c = c->next)
-		{
-			if (c->name == args.Args(0))
-			{
-				c->func(args);
-				break;
-			}
-		}
-		
-		// not found
-	}
-
-
 }

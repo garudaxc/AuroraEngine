@@ -69,6 +69,16 @@ Viewer 默认使用 18 px 基准字号和 1.10 的字形覆盖率倍率。字号
 命令返回 `0` 表示成功，`2` 表示参数错误，`3` 表示导入失败，`4` 表示预览启动或绘制失败，`5` 表示输出失败。运行日志写入启动目录的 `GaEngine.log`。
 验证脚本从独立工作目录启动程序，检查模型数据、贴图回退和各预览模式。传入 `-SwitchTest` 还会验证模型切换以及 DX11 设备重建。结果保存在 `tools/out/fbx`。
 
+### 屏幕内 Console
+
+在交互窗口按反引号键（通常在 `Esc` 下方）打开或收起 Console。按 `Tab` 补全命令或参数名，用 `↑` 和 `↓` 查找命令历史。
+
+- `cvar.list fbxviewer.` 列出 Viewer 参数和当前值。
+- `fbxviewer.FontSize` 查看参数详情，`fbxviewer.FontSize 24` 在本次运行中调整字号。
+- `cmd.list` 列出命令，`help fbxviewer.model` 查询命令用法。
+
+C++ 可以在文件作用域声明 `Aurora::ConsoleCommand`，也可以用 `GetCommandSystem().RegisterCommand` 注册实例命令并持有返回的句柄。普通 `CVar::Set(value)` 的优先级低于 Console，需要覆盖时可显式使用 `Set(value, CVarPriority::OverrideConsole)`。
+
 ### PBR 纹理路由预设
 
 在 PBR 材质模式下，把预设 JSON 拖入窗口即可加载。`Texture routing` 切换已加载的预设和 `FBX import`。展开材质槽可以查看匹配到的贴图、UV 和缺图诊断，也可以调整参数或恢复预设值。参数只在当前会话保留。

@@ -20,8 +20,10 @@ namespace Aurora
 
 		struct DX11CVars
 		{
-			CVar<bool> debugLayer{"r.D3D11.DebugLayer", DefaultDX11DebugLayer, CVarFlags::Engine};
-			CVar<std::string> shaderDebugInfo{"r.D3D11.ShaderDebugInfo", "auto", CVarFlags::Engine, ValidShaderDebugMode};
+			CVar<bool> debugLayer{"r.D3D11.DebugLayer", DefaultDX11DebugLayer, CVarFlags::Engine,
+				"Enable the D3D11 debug layer. Applies when the device is created. Set at startup to use it on the current device."};
+			CVar<std::string> shaderDebugInfo{"r.D3D11.ShaderDebugInfo", "auto", CVarFlags::Engine, ValidShaderDebugMode,
+				"Debug information for DX11 source shader assets: auto, on, or off. Applies when the shader library is opened."};
 		};
 
 		DX11CVars& GetDX11CVars()

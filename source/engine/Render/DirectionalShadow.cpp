@@ -20,9 +20,12 @@ bool ValidSlopeBias(const float& factor)
 struct DirectionalShadowCVars
 {
     // The projection needs room for its two-texel border on both sides.
-    CVar<std::int32_t> mapSize{"r.Shadow.Directional.MapSize", DirectionalShadowPass::MapSize, CVarFlags::Engine, {5, 8192}};
-    CVar<std::int32_t> depthBias{"r.Shadow.Directional.DepthBias", 2, CVarFlags::Engine};
-    CVar<float> slopeBias{"r.Shadow.Directional.SlopeScaledDepthBias", 3.0f, CVarFlags::Engine, ValidSlopeBias};
+    CVar<std::int32_t> mapSize{"r.Shadow.Directional.MapSize", DirectionalShadowPass::MapSize, CVarFlags::Engine,
+        {5, 8192}, "Directional shadow map size in texels. Applies when the directional shadow pass is created."};
+    CVar<std::int32_t> depthBias{"r.Shadow.Directional.DepthBias", 2, CVarFlags::Engine,
+        "Constant depth bias. Applies when the directional shadow pass is created."};
+    CVar<float> slopeBias{"r.Shadow.Directional.SlopeScaledDepthBias", 3.0f, CVarFlags::Engine, ValidSlopeBias,
+        "Slope-scaled depth bias. Applies when the directional shadow pass is created."};
 };
 
 DirectionalShadowCVars& GetDirectionalShadowCVars()

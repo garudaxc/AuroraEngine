@@ -21,8 +21,10 @@ using namespace Aurora;
 
 struct PreviewCVars
 {
-    CVar<float> fontSize{"fbxviewer.FontSize", 18.0f, CVarFlags::Application, {12.0f, 32.0f}};
-    CVar<float> fontCoverage{"fbxviewer.FontRasterizerMultiply", 1.10f, CVarFlags::Application, {0.5f, 2.0f}};
+    CVar<float> fontSize{"fbxviewer.FontSize", 18.0f, CVarFlags::Application, {12.0f, 32.0f},
+        "FBXViewer UI font size at 100% display scaling. Applies on the next frame."};
+    CVar<float> fontCoverage{"fbxviewer.FontRasterizerMultiply", 1.10f, CVarFlags::Application, {0.5f, 2.0f},
+        "FBXViewer UI font rasterizer coverage multiplier. Applies on the next frame."};
 };
 
 const PreviewCVars& GetPreviewCVars()
@@ -228,12 +230,22 @@ PreviewUiActions PreviewUi::DrawFrame(HWND window, uint width, uint height, Prev
 
 void PreviewUi::DrawViewportOverlays(const PreviewModel& model, const PreviewSession& session,
     const PreviewDrawView& frame, const Matrix4f& view, const Vector3f& lightDirection,
-    const GizmoViewport& viewport, bool showSkeleton) const
+    const GizmoViewport& viewport, bool showSkeleton, float consoleHeight) const
 {
+    if (consoleHeight >= viewport.y + viewport.height)
+        return;
     auto& draw = *ImGui::GetForegroundDrawList();
+    const bool clipConsole = consoleHeight > viewport.y;
+    if (clipConsole)
+    {
+        draw.PushClipRect(ImVec2(viewport.x, consoleHeight),
+            ImVec2(viewport.x + viewport.width, viewport.y + viewport.height), true);
+    }
     if (showSkeleton)
         DrawSkeleton(model, session, frame, draw, viewport);
     DrawReferenceGizmos(draw, viewport, view, lightDirection);
+    if (clipConsole)
+        draw.PopClipRect();
 }
 
 std::optional<TextureTarget> PreviewUi::HitTestTextureTarget(const PreviewUiState& state, POINT point) const

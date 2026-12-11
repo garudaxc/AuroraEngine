@@ -78,7 +78,7 @@ public:
     void DrawViewportOverlays(const PreviewModel& model, const PreviewSession& session,
         const PreviewDrawView& frame, const Aurora::Matrix4f& view,
         const Aurora::Vector3f& lightDirection, const Aurora::GizmoViewport& viewport,
-        bool showSkeleton) const;
+        bool showSkeleton, float consoleHeight) const;
 
     std::optional<TextureTarget> HitTestTextureTarget(const PreviewUiState& state, POINT point) const;
 
