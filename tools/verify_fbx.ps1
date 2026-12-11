@@ -426,10 +426,32 @@ if (Test-Path -LiteralPath $defaultConfig) {
 Invoke-Viewer 'render-solid' 0 @('--render', $unicodeCube, '--output', $solidPng)
 $generatedConfig = Get-Content -LiteralPath $defaultConfig
 if ($generatedConfig[0] -cne '[ConsoleVariables]' -or
+    $generatedConfig -cnotcontains 'fbxviewer.FXAA=true' -or
     $generatedConfig -cnotcontains 'fbxviewer.FontRasterizerMultiply=1.1' -or
     $generatedConfig -cnotcontains 'fbxviewer.FontSize=18' -or
     ($generatedConfig -cmatch '^r\.')) {
     throw 'The first-run CVar configuration did not preserve application defaults or included engine settings.'
+}
+$fxaaOffConfig = Join-Path $runDirectory.FullName 'fxaa-off.cfg'
+@('[ConsoleVariables]', 'fbxviewer.FXAA=false') | Set-Content -LiteralPath $fxaaOffConfig -Encoding ASCII
+$solidFxaaOff = Join-Path $runDirectory.FullName 'solid-fxaa-off.png'
+$vertexFxaaOn = Join-Path $runDirectory.FullName 'vertex-fxaa-on.png'
+$vertexFxaaOff = Join-Path $runDirectory.FullName 'vertex-fxaa-off.png'
+Invoke-Viewer 'hdr-fxaa-off' 0 @('--render', $unicodeCube, '--config', $fxaaOffConfig, '--output', $solidFxaaOff)
+Invoke-Viewer 'ldr-fxaa-on' 0 @('--render', $vertexAttributes, '--mode', 'vertex-color', '--output', $vertexFxaaOn)
+Invoke-Viewer 'ldr-fxaa-off' 0 @('--render', $vertexAttributes, '--mode', 'vertex-color', '--config', $fxaaOffConfig,
+    '--output', $vertexFxaaOff)
+if ((Get-PbrImageDifference $solidPng $solidFxaaOff).Max -lt 3 -or
+    (Get-PbrImageDifference $vertexFxaaOn $vertexFxaaOff).Max -lt 3) {
+    throw 'FXAA did not affect both the HDR and LDR render paths.'
+}
+if ($ShaderPack) {
+    $solidFxaaSource = Join-Path $runDirectory.FullName 'solid-fxaa-source.png'
+    Invoke-Viewer 'hdr-fxaa-source' 0 @('--render', $unicodeCube, '--shader-root', $shaderRoot,
+        '--output', $solidFxaaSource)
+    if ((Get-Sha256 $solidPng) -ne (Get-Sha256 $solidFxaaSource)) {
+        throw 'FXAA output differs between source and published shaders.'
+    }
 }
 $renderConfig = Join-Path $runDirectory.FullName 'render-cvars.cfg'
 @(
@@ -493,9 +515,8 @@ Invoke-Viewer 'render-invalid-uv0' 0 @('--render', $invalidUvFbx, '--output', $i
 if ((Get-Sha256 $invalidUvPng) -ne (Get-Sha256 $fallbackPng)) {
     throw 'Invalid UV0 rendered differently from absent UVs despite using the same material defaults.'
 }
-$vertexColorPng = Join-Path $runDirectory.FullName 'vertex-color.png'
-Invoke-Viewer 'render-vertex-color' 0 @('--render', $vertexAttributes, '--output', $vertexColorPng, '--mode', 'vertex-color')
-$vertexColors = Get-PreviewColors $vertexColorPng
+# Check the importer seam before FXAA blends its two colors.
+$vertexColors = Get-PreviewColors $vertexFxaaOff
 if ($vertexColors.Red -lt 100 -or $vertexColors.Blue -lt 100 -or $vertexColors.Magenta -ne 0) {
     throw "Vertex colors did not preserve the red/blue seam: $($vertexColors | ConvertTo-Json -Compress)."
 }
@@ -923,6 +944,19 @@ Invoke-Viewer 'damaged-shader-pack' 4 @('--render', $cube, '--output', $failedRe
 
 if ($ShaderPackTool) {
     $publisher = (Resolve-Path -LiteralPath $ShaderPackTool).Path
+    $preFxaaRoot = Join-Path $runDirectory.FullName 'pre-fxaa-shaders'
+    Copy-Item -LiteralPath $shaderRoot -Destination $preFxaaRoot -Recurse
+    Remove-Item -LiteralPath (Join-Path $preFxaaRoot 'fxaa.shader')
+    $preFxaaPack = Join-Path $runDirectory.FullName 'pre-fxaa.shaderpack'
+    $preFxaaImage = Join-Path $runDirectory.FullName 'pre-fxaa.png'
+    Invoke-Viewer 'publish-pre-fxaa-pack' 0 @($preFxaaRoot, $preFxaaPack) $publisher
+    Invoke-Viewer 'render-pre-fxaa-pack' 0 @('--render', $unicodeCube, '--shader-pack', $preFxaaPack,
+        '--output', $preFxaaImage)
+    $fxaaWarnings = @(Select-String -LiteralPath (Join-Path $runDirectory.FullName 'render-pre-fxaa-pack.stderr.txt') `
+        -SimpleMatch 'warning: FXAA unavailable:')
+    if ((Get-Sha256 $solidFxaaOff) -ne (Get-Sha256 $preFxaaImage) -or $fxaaWarnings.Count -ne 1) {
+        throw 'A pack without FXAA did not reproduce the unfiltered render and report one diagnostic.'
+    }
     $customRoot = Join-Path $runDirectory.FullName "$unicodeName shader-source"
     Copy-Item -LiteralPath $shaderRoot -Destination $customRoot -Recurse
     $customPixel = Join-Path $customRoot 'smoke.ps.hlsl'
@@ -981,6 +1015,8 @@ if ($SwitchTest) {
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'switch-model.stdout.txt')
     Invoke-Viewer 'environment-sh' 0 @('--environment') $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'environment-sh.stdout.txt')
+    Invoke-Viewer 'fxaa-viewport' 0 @('--fxaa-viewport', $shaderRoot) $switchExe
+    Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'fxaa-viewport.stdout.txt')
     Invoke-Viewer 'shadow-resources' 0 @('--shadows', $unicodeCube, $shaderRoot, $materialFbx) $switchExe
     Invoke-Viewer 'render-cvars' 0 @('--render-cvars', $unicodeCube, $shaderRoot, $renderConfig) $switchExe
     Invoke-Viewer 'texture-routing-resources' 0 @('--texture-routing', $pbrFbx, $unicodeCube, $opaqueRoute, $dimRoute) $switchExe

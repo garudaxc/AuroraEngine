@@ -166,6 +166,12 @@ Viewer 启动时根据暖色主光、冷色补光和轮廓光生成工作室天�
 & $viewer --render $model --mode material --exposure -1 --output .\tools\out\fbx\studio.png
 ```
 
+### FXAA
+
+FBXViewer 默认对 3D 预览和 PNG 截图启用 FXAA。取消侧栏的 `FXAA` 勾选可立即对比效果，本次更改只在当前会话生效。FXAA 处理色调映射后的场景颜色，界面、骨骼和线框叠加层随后绘制。
+
+要在启动时关闭，在可执行文件旁的 `FBXViewer.cfg` 的 `[ConsoleVariables]` 中设置 `fbxviewer.FXAA=false`。窗口和 `--render` 均支持 `--config <路径.cfg>` 选择配置文件。旧 Shader 包若缺少 FXAA，仍可预览和导出，并在日志中提示。重新发布 Shader 包即可启用。
+
 需要运行包含模型切换的完整发布验证时，从仓库根目录运行以下命令。
 
 ```powershell

@@ -272,6 +272,9 @@ void PreviewRenderer::Shutdown()
     shadowPass_.Reset();
     flatNormal_.reset();
     programs_.clear();
+    postProcess_.Reset();
+    fxaaDeviceGeneration_ = 0;
+    fxaaError_.clear();
     hdrScene_.Reset();
     environment_.Reset();
     solid_ = nullptr;
@@ -616,6 +619,36 @@ void PreviewRenderer::DrawDirections(const PreviewModel& model, const PreviewDra
         0, 0, directionCount_, &directionFactory_), errorOut);
 }
 
+bool PreviewRenderer::DrawWithFxaa(const PreviewRenderRequest& request, const std::function<void()>& drawScene)
+{
+    std::string error;
+    const auto generation = GRenderDevice->GetDeviceGeneration();
+    if (fxaaDeviceGeneration_ != generation)
+    {
+        postProcess_.Reset();
+        fxaaError_.clear();
+        fxaaDeviceGeneration_ = generation;
+        postProcess_.Create(assets_, error);
+    }
+
+    const PostProcess::Viewport viewport{static_cast<unsigned>(request.sidebar), 0,
+        request.width - request.sidebar, request.viewHeight};
+    if (postProcess_ && postProcess_.TryDrawFxaa(request.width, request.height, viewport, request.clearColor,
+            drawScene, error))
+    {
+        fxaaError_.clear();
+        return true;
+    }
+    if (fxaaError_.empty() && !error.empty())
+    {
+        fxaaError_ = std::move(error);
+        if (GLog)
+            GLog->Warning("FXAA unavailable: %s", fxaaError_.c_str());
+        std::cerr << "warning: FXAA unavailable: " << fxaaError_ << '\n';
+    }
+    return false;
+}
+
 PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera& camera,
     const PreviewRenderRequest& request, std::string& errorOut)
 {
@@ -661,24 +694,29 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera&
     auto* surface = model ? &SurfaceProgram(request.style, request.interactive) : nullptr;
     const bool hdrSurface = surface && surface->linearHdr;
     const bool showSky = hdrScene_ && request.settings.showSky;
-    if (showSky || hdrSurface)
+    const auto drawScene = [&]
     {
-        // Reconstruct the world ray using the camera basis and perspective scale.
-        const Matrix4f clipToSky(
-            view._11 / projection._11, view._21 / projection._11, view._31 / projection._11, 0.0f,
-            view._12 / projection._22, view._22 / projection._22, view._32 / projection._22, 0.0f,
-            0.0f, 0.0f, 0.0f, 0.0f,
-            -view._13, -view._23, -view._33, 1.0f);
-        std::function<void()> opaque;
-        if (hdrSurface)
-            opaque = [&] { DrawModel(session, *model, frame, *surface, request, errorOut); };
-        std::string error;
-        if (!hdrScene_.Draw(request.width, request.height, showSky ? &clipToSky : nullptr,
-                request.settings.exposureEv, opaque, error))
-            ReportDrawFailure(error, errorOut);
-    }
-    if (surface && !hdrSurface)
-        DrawModel(session, *model, frame, *surface, request, errorOut);
+        if (showSky || hdrSurface)
+        {
+            // Reconstruct the world ray using the camera basis and perspective scale.
+            const Matrix4f clipToSky(
+                view._11 / projection._11, view._21 / projection._11, view._31 / projection._11, 0.0f,
+                view._12 / projection._22, view._22 / projection._22, view._32 / projection._22, 0.0f,
+                0.0f, 0.0f, 0.0f, 0.0f,
+                -view._13, -view._23, -view._33, 1.0f);
+            std::function<void()> opaque;
+            if (hdrSurface)
+                opaque = [&] { DrawModel(session, *model, frame, *surface, request, errorOut); };
+            std::string error;
+            if (!hdrScene_.Draw(request.width, request.height, showSky ? &clipToSky : nullptr,
+                    request.settings.exposureEv, opaque, error))
+                ReportDrawFailure(error, errorOut);
+        }
+        if (surface && !hdrSurface)
+            DrawModel(session, *model, frame, *surface, request, errorOut);
+    };
+    if (!request.settings.fxaa || !DrawWithFxaa(request, drawScene))
+        drawScene();
     if (model && request.style.wireframe == WireframeMode::Overlay)
     {
         GRenderDevice->SetRasterizerState(WireOverlayRasterizer);

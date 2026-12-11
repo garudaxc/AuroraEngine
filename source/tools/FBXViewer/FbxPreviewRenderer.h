@@ -10,7 +10,9 @@
 #include "DX11/ShaderProgramDX11.h"
 #include "DX11/SkinningPassDX11.h"
 #include "DX11/StudioEnvironmentDX11.h"
+#include "Math/Color.h"
 #include "Math/Matrix.h"
+#include "Render/PostProcess.h"
 #include "Scene/AABB.h"
 #include "Scene/Camera.h"
 
@@ -81,6 +83,7 @@ struct PreviewRenderRequest
     Aurora::uint width = 0;
     Aurora::uint height = 0;
     Aurora::uint viewHeight = 0;
+    Aurora::Color clearColor;
     PreviewStyle style{};
     const PreviewShaders& settings;
     bool interactive = false;
@@ -121,6 +124,7 @@ public:
     bool SupportsRoutedTextures() const { return currentMaterial_ && currentMaterial_->SupportsRoutedTextures(); }
     int MaterialPreset() const { return materialPreset_; }
     bool ShaderDrawFailed() const { return shaderDrawFailed_; }
+    const std::string& FxaaError() const { return fxaaError_; }
     const std::string& ShadowError() const { return shadowError_; }
     const std::string& SkinningError() const { return skinningError_; }
     const std::string& DirectionError() const { return directionError_; }
@@ -140,6 +144,7 @@ private:
     PreviewProgram& SurfaceProgram(const PreviewStyle& style, bool interactive) const;
     void DrawModel(const PreviewSession& session, const PreviewModel& model, const PreviewDrawView& view,
         PreviewProgram& shader, const PreviewRenderRequest& request, std::string& errorOut);
+    bool DrawWithFxaa(const PreviewRenderRequest& request, const std::function<void()>& drawScene);
     void UploadDirections(const PreviewModel& model, std::size_t nodeIndex, const UvSet* set);
     void DrawDirections(const PreviewModel& model, const PreviewDrawView& view, const PreviewRenderRequest& request,
         std::string& errorOut);
@@ -147,6 +152,9 @@ private:
     Aurora::ShaderAssetsDX11 assets_;
     Aurora::StudioEnvironmentDX11 environment_;
     Aurora::HdrSceneDX11 hdrScene_;
+    Aurora::PostProcess postProcess_;
+    Aurora::uint64 fxaaDeviceGeneration_ = 0;
+    std::string fxaaError_;
     Aurora::SkinningPassDX11 skinningPass_;
     std::shared_ptr<const Aurora::ShaderAssetDX11> skinningShader_;
     std::string skinningError_;

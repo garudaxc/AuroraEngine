@@ -1,55 +1,16 @@
 #include "Core/stdheader.h"
 #include "Render/HdrScene.h"
+#include "Render/FullscreenDraw.h"
 #include "Render/StudioEnvironment.h"
-#include "Render/Renderer.h"
-#include "Scene/CGeometry.h"
 
 #include <cmath>
-#include <cstring>
 
 namespace Aurora
 {
-namespace
-{
-constexpr RasterizerDesc FullscreenRasterizer{false, CullMode::None, FillMode::Solid};
-
-struct FullscreenProgram
-{
-    ShaderProgram program;
-    ShaderProgram::Parameters view, material, object;
-
-    bool Create(IShaderAssetLibrary& assets, const char* id, const CVertexFactory& factory, std::string& error)
-    {
-        auto asset = assets.Load(id, error);
-        if (!asset)
-            return false;
-        if (asset->pass != FullscreenPass)
-        {
-            error = asset->id + ": expected a Fullscreen pass.";
-            return false;
-        }
-        if (!program.Create(std::move(asset), error))
-            return false;
-        if (!program.Prepare(factory))
-        {
-            error = std::string(id) + ": incompatible fullscreen vertex layout.";
-            return false;
-        }
-        view = program.MakeParameters(ShaderScope::View);
-        material = program.MakeParameters(ShaderScope::Material);
-        object = program.MakeParameters(ShaderScope::Draw);
-        return true;
-    }
-
-    bool Draw(const RenderOperator& triangle) { return program.Draw(triangle, view, material, object); }
-};
-} // namespace
-
 struct HdrScene::Resources
 {
     uint64 deviceGeneration = 0;
-    CVertexFactory factory;
-    std::unique_ptr<CGPUGeometryBuffer> geometry;
+    FullscreenTriangle triangle;
     std::unique_ptr<RenderTarget> target;
     FullscreenProgram sky, tonemap;
     ShaderProgram::Parameter clipToSky, exposure, sceneColor;
@@ -70,21 +31,8 @@ bool HdrScene::Create(IShaderAssetLibrary& assets, Texture& skyCube, std::string
 
     auto next = std::make_unique<Resources>();
     next->deviceGeneration = generation;
-    next->factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
-    next->factory.mStride = 3 * sizeof(float);
-    const float positions[] = {-1, -1, 0, -1, 3, 0, 3, -1, 0};
-    const uint32_t indices[] = {0, 1, 2};
-    CGeometry triangle(3, 1);
-    std::memcpy(triangle.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), positions, sizeof(positions));
-    std::memcpy(triangle.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), indices, sizeof(indices));
-    next->geometry = GRenderDevice->CreateGeometryBuffer(&triangle, &next->factory, GeometryBufferDesc{true, false});
-    if (!next->geometry)
-    {
-        error = "Could not create the fullscreen triangle.";
-        return false;
-    }
-    if (!next->sky.Create(assets, SkyShaderId, next->factory, error) ||
-        !next->tonemap.Create(assets, TonemapShaderId, next->factory, error))
+    if (!next->triangle.Create(error) || !next->sky.Create(assets, SkyShaderId, next->triangle, error) ||
+        !next->tonemap.Create(assets, TonemapShaderId, next->triangle, error))
         return false;
 
     next->clipToSky = next->sky.program.Find(ShaderScope::View, "ClipToSky");
@@ -142,7 +90,6 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         data.target = std::move(target);
     }
 
-    const RenderOperator triangle(data.geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &data.factory);
     const Color clearZero(0.0f, 0.0f, 0.0f, 0.0f);
     bool targetCleared = false;
 
@@ -161,7 +108,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         }
         targetCleared = true;
         data.sky.view.Set(data.clipToSky, *clipToSky);
-        if (!GRenderDevice->SetRasterizerState(FullscreenRasterizer) || !data.sky.Draw(triangle))
+        if (!data.sky.Draw(data.triangle))
         {
             error = "Could not draw the studio sky.";
             return false;
@@ -211,7 +158,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
     data.tonemap.view.Set(data.exposure, exposureEv);
     data.tonemap.material.SetTexture(data.sceneColor, data.target.get());
-    const bool drawn = GRenderDevice->SetRasterizerState(FullscreenRasterizer) && data.tonemap.Draw(triangle);
+    const bool drawn = data.tonemap.Draw(data.triangle);
     data.tonemap.material.SetTexture(data.sceneColor, nullptr);
     if (!drawn)
         error = "Could not draw the tonemap pass.";

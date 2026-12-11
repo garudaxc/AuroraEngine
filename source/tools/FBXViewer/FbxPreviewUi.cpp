@@ -25,6 +25,8 @@ struct PreviewCVars
         "FBXViewer UI font size at 100% display scaling. Applies on the next frame."};
     CVar<float> fontCoverage{"fbxviewer.FontRasterizerMultiply", 1.10f, CVarFlags::Application, {0.5f, 2.0f},
         "FBXViewer UI font rasterizer coverage multiplier. Applies on the next frame."};
+    CVar<bool> fxaa{"fbxviewer.FXAA", true, CVarFlags::Application,
+        "Enable FXAA in the 3D preview and PNG output. Read at startup."};
 };
 
 const PreviewCVars& GetPreviewCVars()
@@ -169,6 +171,11 @@ void RegisterPreviewCVars()
     GetPreviewCVars();
 }
 
+bool PreviewFxaaEnabledAtStartup()
+{
+    return GetPreviewCVars().fxaa.Get();
+}
+
 std::size_t ChosenUvIndex(const PreviewUiState& state, const SceneNode& node)
 {
     const auto choice = state.uvChoices.find(node.id);
@@ -291,6 +298,9 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
         }
         if (!state.uvView)
         {
+            ImGui::Checkbox("FXAA", &settings.fxaa);
+            if (settings.fxaa && !renderer.FxaaError().empty())
+                ImGui::TextWrapped("FXAA unavailable. See GaEngine.log.");
             if (style.surface == SurfaceMode::Material && settings.materialShader.empty())
             {
                 int preset = renderer.MaterialPreset();

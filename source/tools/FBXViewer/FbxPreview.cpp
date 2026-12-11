@@ -97,6 +97,7 @@ public:
           interactive_(interactive), style_(style), settings_(std::move(shaders)),
           shadowsEnabled_(settings_.ShadowsEnabled(interactive_))
     {
+        settings_.fxaa = PreviewFxaaEnabledAtStartup();
     }
 
     bool ShaderDrawFailed() const { return renderer_.ShaderDrawFailed(); }
@@ -313,8 +314,8 @@ public:
         }
 
         viewport_ = {sidebar, 0, static_cast<LONG>(width), static_cast<LONG>(viewHeight)};
-        GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
-                            Color(0.07f, 0.09f, 0.12f, 1.0f));
+        const Color clearColor(0.07f, 0.09f, 0.12f, 1.0f);
+        GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, clearColor);
         const auto* model = session_.Model();
         if (uiState_.uvView || IsRectEmpty(&viewport_))
         {
@@ -340,6 +341,7 @@ public:
             width,
             height,
             viewHeight,
+            clearColor,
             style_,
             settings_,
             interactive_,

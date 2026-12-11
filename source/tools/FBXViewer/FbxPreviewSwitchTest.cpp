@@ -10,10 +10,12 @@
 #include "DX11/SkinningPassDX11.h"
 #include "PlatformWin.h"
 #include "Render/DiffuseSphericalHarmonics.h"
+#include "Render/PostProcess.h"
 #include "Resource/FileSystem.h"
 #include "Shader/Shader.h"
 
 #include <d3dcompiler.h>
+#include <d3d11_1.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -1144,6 +1146,61 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
     return true;
 }
 
+bool CheckFxaaViewport(const std::filesystem::path& shaderRoot)
+{
+    using namespace Aurora;
+    using Microsoft::WRL::ComPtr;
+    ShaderAssetsDX11 assets;
+    PostProcess postProcess;
+    std::string error;
+    if (!assets.OpenSources(shaderRoot, error) || !postProcess.Create(assets, error))
+    {
+        std::cerr << "error: " << error << '\n';
+        return false;
+    }
+
+    ComPtr<ID3D11DeviceContext1> context;
+    if (FAILED(GetDX11ImmediateContext()->QueryInterface(IID_PPV_ARGS(context.GetAddressOf()))))
+        return false;
+    auto& device = *GRenderDevice;
+    const auto checkSize = [&](uint width, uint height)
+    {
+        if (!device.ResizeFrameBuffer(width, height))
+            return false;
+
+        const PostProcess::Viewport viewport{11, 7, width - 29, height - 21};
+        const D3D11_RECT region{11, 7, static_cast<LONG>(width - 18), static_cast<LONG>(height - 14)};
+        device.SetViewport(11, 7, viewport.width, viewport.height);
+        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color::BLUE);
+        const auto before = device.CaptureOutputState();
+        const auto drawScene = [&]
+        {
+            // Paint only the viewport. The rest of the input stays black to detect bleed at the edges.
+            ComPtr<ID3D11RenderTargetView> scene;
+            context->OMGetRenderTargets(1, scene.GetAddressOf(), nullptr);
+            context->ClearView(scene.Get(), Color::RED.Ptr(), &region, 1);
+        };
+        Dx11Frame frame;
+        if (!postProcess.TryDrawFxaa(width, height, viewport, Color::BLACK, drawScene, error) ||
+            !(before == device.CaptureOutputState()) || !ReadDx11Frame(frame))
+            return false;
+
+        for (uint y = 0; y < height; ++y)
+        {
+            for (uint x = 0; x < width; ++x)
+            {
+                const bool inside = x >= viewport.x && x < viewport.x + viewport.width &&
+                    y >= viewport.y && y < viewport.y + viewport.height;
+                const auto* pixel = &frame.rgba[(size_t(y) * width + x) * 4];
+                if (pixel[0] != (inside ? 255 : 0) || pixel[1] != 0 || pixel[2] != (inside ? 0 : 255))
+                    return false;
+            }
+        }
+        return true;
+    };
+    return checkSize(96, 72) && checkSize(113, 83) && checkSize(96, 72);
+}
+
 bool CheckSwitching(const std::filesystem::path& first, const std::filesystem::path& second,
                     const std::filesystem::path& invalid, const std::filesystem::path& textured)
 {
@@ -1357,6 +1414,22 @@ int wmain(int argc, wchar_t* argv[])
         }
         std::cout << "FBXViewerSwitchTest: viewport drags, axis snaps, fit, and shadow defaults passed\n";
         return 0;
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--fxaa-viewport")
+    {
+        TestApp app;
+        Aurora::WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            if (!CheckFxaaViewport(argv[2]))
+            {
+                std::cerr << "error: FXAA viewport edges, output state or resize failed\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: FXAA viewport edges, output state and resize passed\n";
+            return true;
+        };
+        return Aurora::RunWindowsApplication("", options);
     }
     if (argc == 5 && std::wstring_view(argv[1]) == L"--shadows")
     {

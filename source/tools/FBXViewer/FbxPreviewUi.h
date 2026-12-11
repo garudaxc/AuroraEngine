@@ -18,6 +18,8 @@
 namespace FbxViewer
 {
 
+bool PreviewFxaaEnabledAtStartup();
+
 struct TextureTarget
 {
     std::size_t node;

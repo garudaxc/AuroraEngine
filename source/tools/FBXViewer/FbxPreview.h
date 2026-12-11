@@ -28,6 +28,7 @@ struct PreviewShaders
     std::optional<float> lightIntensity;
     float exposureEv = 0.0f;
     bool showSky = true;
+    bool fxaa = true;
     std::optional<bool> shadows;
 
     bool ShadowsEnabled(bool interactive) const { return shadows.value_or(interactive); }

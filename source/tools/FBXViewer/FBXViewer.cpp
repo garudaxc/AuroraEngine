@@ -41,6 +41,7 @@ void PrintUsage(std::ostream& out) {
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
         << "      [--config <path.cfg>] (preview and render; defaults to FBXViewer.cfg beside the executable)\n"
+        << "      FXAA defaults to on. Set fbxviewer.FXAA=false in the config to disable it.\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
         << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
         << "      [--texture-preset <preset.json>] (repeatable in interactive preview)\n"
