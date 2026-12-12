@@ -228,7 +228,7 @@ endfunction()
 DefineAProject(SampleDX11 sample/prelighting/SampleDX11.cpp)
 DefineAProject(OpenGLTest sample/OpenGLTest/NewOpenGLTest.cpp)
 
-if(WIN32 AND USE_DX11)
+if(WIN32 AND (USE_DX11 OR USE_VULKAN))
     add_library(ufbx STATIC ThirdParty/ufbx/ufbx.c)
     target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
 
@@ -261,19 +261,35 @@ if(WIN32 AND USE_DX11)
         ga_add_viewer_vulkan_shaders("${fbxShaderRoot}")
     endif()
 
-    add_executable(ShaderPackDX11 tools/ShaderPackDX11.cpp)
-    target_compile_options(ShaderPackDX11 PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
-    target_link_libraries(ShaderPackDX11 PRIVATE engine dxguid)
+    add_custom_target(FBXViewerPublish DEPENDS FBXViewer)
+    if(USE_DX11)
+        add_executable(ShaderPackDX11 tools/ShaderPackDX11.cpp)
+        target_compile_options(ShaderPackDX11 PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+        target_link_libraries(ShaderPackDX11 PRIVATE engine dxguid)
 
-    add_custom_target(FBXViewerPublish
-        COMMAND ShaderPackDX11 "${fbxShaderRoot}" "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.shaderpack"
-        DEPENDS FBXViewer ShaderPackDX11
-        COMMENT "Publishing FBXViewer DX11 shaders"
-        VERBATIM)
+        add_custom_target(FBXViewerPublishDX11
+            COMMAND ShaderPackDX11 "${fbxShaderRoot}" "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.shaderpack"
+            DEPENDS FBXViewer ShaderPackDX11
+            COMMENT "Publishing FBXViewer DX11 shaders"
+            VERBATIM)
+        add_dependencies(FBXViewerPublish FBXViewerPublishDX11)
 
-    add_executable(FBXViewerSwitchTest tools/FBXViewer/FbxPreviewSwitchTest.cpp)
-    target_compile_options(FBXViewerSwitchTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
-    target_link_libraries(FBXViewerSwitchTest PRIVATE ga_fbxviewer_core winmm)
+        add_executable(FBXViewerSwitchTest tools/FBXViewer/FbxPreviewSwitchTest.cpp)
+        target_compile_options(FBXViewerSwitchTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+        target_link_libraries(FBXViewerSwitchTest PRIVATE ga_fbxviewer_core winmm)
+    endif()
+    if(USE_VULKAN)
+        add_executable(ShaderPackVulkan tools/ShaderPackVulkan.cpp)
+        target_compile_options(ShaderPackVulkan PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+        target_link_libraries(ShaderPackVulkan PRIVATE engine)
+
+        add_custom_target(FBXViewerPublishVulkan
+            COMMAND ShaderPackVulkan "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan" "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan.shaderpack"
+            DEPENDS FBXViewer FBXViewerVulkanShaders ShaderPackVulkan
+            COMMENT "Publishing FBXViewer Vulkan shaders"
+            VERBATIM)
+        add_dependencies(FBXViewerPublish FBXViewerPublishVulkan)
+    endif()
 endif()
 
 add_executable(ShaderSystemTest ${CMAKE_CURRENT_SOURCE_DIR}/sample/ShaderSystemTest/ShaderSystemTest.cpp)
@@ -315,7 +331,25 @@ if(TARGET FBXViewerSwitchTest)
         add_test(NAME VulkanRhiCompute
             COMMAND FBXViewerSwitchTest --vulkan-compute "${vulkanRhiTestShaders}"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiHdrAndFxaa
+            COMMAND FBXViewerSwitchTest --vulkan-hdr "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiShadows
+            COMMAND FBXViewerSwitchTest --vulkan-shadows "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/fbx/cube.fbx"
+                "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/fbx/vertex-attributes.fbx"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiSkinning
+            COMMAND FBXViewerSwitchTest --vulkan-skinning "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/fbx/animation/model.fbx"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/fbx/cube.fbx"
+                "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiShaderPack
+            COMMAND FBXViewerSwitchTest --vulkan-pack "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(VulkanRhiShaderPack PROPERTIES LABELS "cpu")
         set_tests_properties(FBXViewerVulkanUnlit VulkanRhiRenderTargets VulkanRhiCompute
+            VulkanRhiHdrAndFxaa VulkanRhiShadows VulkanRhiSkinning
             PROPERTIES LABELS "gpu" RESOURCE_LOCK "vulkan_rhi_test_log")
     endif()
 endif()
@@ -328,8 +362,16 @@ if(MSVC)
         set_property(TARGET OpenGLTest SampleDX11 ShaderSystemTest GaUnitTests
             PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
         if(TARGET FBXViewer)
-            set_property(TARGET FBXViewer FBXViewerSwitchTest ShaderPackDX11
-                PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+            set_property(TARGET FBXViewer PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+        endif()
+        if(TARGET FBXViewerSwitchTest)
+            set_property(TARGET FBXViewerSwitchTest PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+        endif()
+        if(TARGET ShaderPackDX11)
+            set_property(TARGET ShaderPackDX11 PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+        endif()
+        if(TARGET ShaderPackVulkan)
+            set_property(TARGET ShaderPackVulkan PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
         endif()
     endif()
 endif()

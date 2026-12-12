@@ -4,6 +4,8 @@ param(
     [string]$SwitchTest,
     [string]$ShaderPack,
     [string]$ShaderPackTool,
+    [string]$VulkanShaderPack,
+    [string]$VulkanShaderPackTool,
     [switch]$Vulkan
 )
 
@@ -13,11 +15,25 @@ $runDirectory = New-Item -ItemType Directory -Force -Path (Join-Path $OutputDire
 $exeDirectory = New-Item -ItemType Directory -Path (Join-Path $runDirectory.FullName 'portable')
 $exe = Join-Path $exeDirectory.FullName 'FBXViewer.exe'
 Copy-Item -LiteralPath $sourceExe -Destination $exe
+$shaderRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../dev/data/shader/dx11')).Path
 if ($Vulkan) {
     $spirv = Join-Path (Split-Path -Parent $sourceExe) 'fbxviewer.vulkan'
     Copy-Item -LiteralPath $spirv -Destination $exeDirectory.FullName -Recurse
+    if (!$VulkanShaderPack) {
+        $adjacentVkPack = Join-Path (Split-Path -Parent $sourceExe) 'fbxviewer.vulkan.shaderpack'
+        if (Test-Path -LiteralPath $adjacentVkPack) { $VulkanShaderPack = $adjacentVkPack }
+    }
+    if ($VulkanShaderPack) {
+        Copy-Item -LiteralPath (Resolve-Path -LiteralPath $VulkanShaderPack).Path `
+            -Destination (Join-Path $exeDirectory.FullName 'fbxviewer.vulkan.shaderpack')
+    }
+    if (!$VulkanShaderPackTool -and $SwitchTest) {
+        $adjacentVkTool = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $SwitchTest).Path) 'ShaderPackVulkan.exe'
+        if (Test-Path -LiteralPath $adjacentVkTool) { $VulkanShaderPackTool = $adjacentVkTool }
+    }
 }
-$shaderRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../dev/data/shader/dx11')).Path
+$activeShaderRoot = if ($Vulkan) { Join-Path $exeDirectory.FullName 'fbxviewer.vulkan' } else { $shaderRoot }
+$activePack = if ($Vulkan) { $VulkanShaderPack } else { $ShaderPack }
 $portablePack = Join-Path $exeDirectory.FullName 'fbxviewer.shaderpack'
 if ($ShaderPack) {
     Copy-Item -LiteralPath (Resolve-Path -LiteralPath $ShaderPack).Path -Destination $portablePack
@@ -35,9 +51,6 @@ function Invoke-Viewer([string]$Name, [int]$ExpectedCode, [string[]]$Arguments, 
     # Foreground and material comparisons use the flat background as a pixel mask.
     if (!$UseDefaultSky -and $Arguments[0] -eq '--render' -and $Arguments -notcontains '--sky') {
         $Arguments += @('--sky', 'off')
-    }
-    if ($Vulkan -and !$UseDefaultRenderer -and $Arguments[0] -eq '--render' -and $Arguments -notcontains '--renderer') {
-        $Arguments += @('--renderer', 'dx11')
     }
     $settings = @{
         FilePath = $Executable
@@ -209,6 +222,44 @@ function Assert-UnlitBackendMatch([string]$Dx11Path, [string]$VulkanPath) {
             $differing -gt $foreground * 0.06) {
             throw "Unlit backend captures disagree: $differing of $foreground foreground samples differ."
         }
+    }
+    finally {
+        $dx11.Dispose()
+        $vk.Dispose()
+    }
+}
+
+function Assert-BackendVisualMatch([string]$Dx11Path, [string]$VulkanPath, [string]$Label, [int]$ChannelTolerance = 18) {
+    $dx11 = [Drawing.Bitmap]::new($Dx11Path)
+    $vk = [Drawing.Bitmap]::new($VulkanPath)
+    try {
+        if ($dx11.Width -ne 1280 -or $dx11.Height -ne 720 -or
+            $vk.Width -ne $dx11.Width -or $vk.Height -ne $dx11.Height) {
+            throw "$Label backend captures have unexpected dimensions."
+        }
+        $bgA = $dx11.GetPixel(0, 0)
+        $bgB = $vk.GetPixel(0, 0)
+        if ([Math]::Abs($bgA.R - $bgB.R) + [Math]::Abs($bgA.G - $bgB.G) + [Math]::Abs($bgA.B - $bgB.B) -gt 6) {
+            throw "$Label backend captures disagree on the background color."
+        }
+        $foreground = 0
+        $differing = 0
+        for ($y = 0; $y -lt $dx11.Height; $y += 4) {
+            for ($x = 0; $x -lt $dx11.Width; $x += 4) {
+                $a = $dx11.GetPixel($x, $y)
+                $b = $vk.GetPixel($x, $y)
+                $isBgA = ($a.ToArgb() -eq $bgA.ToArgb())
+                $isBgB = ($b.ToArgb() -eq $bgB.ToArgb())
+                if ($isBgA -and $isBgB) { continue }
+                ++$foreground
+                $difference = [Math]::Abs($a.R - $b.R) + [Math]::Abs($a.G - $b.G) + [Math]::Abs($a.B - $b.B)
+                if ($difference -gt $ChannelTolerance) { ++$differing }
+            }
+        }
+        if ($foreground -lt 50 -or $differing -gt $foreground * 0.08) {
+            throw "$Label backend captures disagree: $differing of $foreground foreground samples differ."
+        }
+        Write-Output "Vulkan vs DX11 $Label match passed ($differing/$foreground differing samples)."
     }
     finally {
         $dx11.Dispose()
@@ -469,8 +520,9 @@ if (Test-Path -LiteralPath $defaultConfig) {
 }
 Invoke-Viewer 'render-solid' 0 @('--render', $unicodeCube, '--output', $solidPng)
 $rendererLog = Join-Path $runDirectory.FullName 'GaEngine.log'
-if (!(Select-String -LiteralPath $rendererLog -SimpleMatch 'Active RHI: DirectX 11')) {
-    throw 'The engine did not report the DX11 renderer.'
+$expectedRenderer = if ($Vulkan) { 'Active RHI: Vulkan' } else { 'Active RHI: DirectX 11' }
+if (!(Select-String -LiteralPath $rendererLog -SimpleMatch $expectedRenderer)) {
+    throw "The engine did not report the expected renderer ($expectedRenderer)."
 }
 $generatedConfig = Get-Content -LiteralPath $defaultConfig
 if ($generatedConfig[0] -cne '[ConsoleVariables]' -or
@@ -493,9 +545,9 @@ if ((Get-PbrImageDifference $solidPng $solidFxaaOff).Max -lt 3 -or
     (Get-PbrImageDifference $vertexFxaaOn $vertexFxaaOff).Max -lt 3) {
     throw 'FXAA did not affect both the HDR and LDR render paths.'
 }
-if ($ShaderPack) {
+if ($activePack) {
     $solidFxaaSource = Join-Path $runDirectory.FullName 'solid-fxaa-source.png'
-    Invoke-Viewer 'hdr-fxaa-source' 0 @('--render', $unicodeCube, '--shader-root', $shaderRoot,
+    Invoke-Viewer 'hdr-fxaa-source' 0 @('--render', $unicodeCube, '--shader-root', $activeShaderRoot,
         '--output', $solidFxaaSource)
     if ((Get-Sha256 $solidPng) -ne (Get-Sha256 $solidFxaaSource)) {
         throw 'FXAA output differs between source and published shaders.'
@@ -543,7 +595,29 @@ if ($Vulkan) {
         throw 'The explicit DX11 override reported the wrong renderer.'
     }
     Assert-UnlitBackendMatch $dx11Unlit $vulkanUnlit
-    Write-Output 'Vulkan Unlit smoke passed. Both backends agree on textured geometry and color.'
+
+    $dx11Solid = Join-Path $runDirectory.FullName 'solid-dx11.png'
+    Invoke-Viewer 'solid-dx11' 0 @('--render', $unicodeCube, '--sky', 'on', '--renderer', 'dx11', '--output', $dx11Solid)
+    $vkSolidSky = Join-Path $runDirectory.FullName 'solid-vk-sky.png'
+    Invoke-Viewer 'solid-vk-sky' 0 @('--render', $unicodeCube, '--sky', 'on', '--output', $vkSolidSky)
+    Assert-BackendVisualMatch $dx11Solid $vkSolidSky 'solid+sky'
+
+    $dx11Lit = Join-Path $runDirectory.FullName 'lit-dx11.png'
+    $vkLit = Join-Path $runDirectory.FullName 'lit-vk.png'
+    $litArgs = @('--render', $materialFbx, '--mode', 'material', '--shader', 'preview-lit', '--light-direction', '-0.53,0.67,0.52')
+    Invoke-Viewer 'lit-dx11' 0 ($litArgs + @('--renderer', 'dx11', '--output', $dx11Lit))
+    Invoke-Viewer 'lit-vk' 0 ($litArgs + @('--output', $vkLit))
+    Assert-BackendVisualMatch $dx11Lit $vkLit 'preview-lit'
+
+    $dx11Wire = Join-Path $runDirectory.FullName 'matwire-dx11.png'
+    $vkWire = Join-Path $runDirectory.FullName 'matwire-vk.png'
+    Invoke-Viewer 'matwire-dx11' 0 @('--render', $materialFbx, '--mode', 'material-wireframe', '--shader', 'preview-lit',
+        '--renderer', 'dx11', '--output', $dx11Wire)
+    Invoke-Viewer 'matwire-vk' 0 @('--render', $materialFbx, '--mode', 'material-wireframe', '--shader', 'preview-lit',
+        '--output', $vkWire)
+    Assert-BackendVisualMatch $dx11Wire $vkWire 'material-wireframe'
+
+    Write-Output 'Vulkan Unlit/Solid/Lit/Wireframe parity passed.'
 }
 $changedUv0Fbx = Write-TestFbx 'changed-uv0' ($textureTemplate.Replace('.70,.65,.80,.65,.80,.74,.70,.74',
     '.10,.22,.32,.22,.32,.80,.10,.80'))
@@ -828,8 +902,8 @@ $degenerateReference = Render-PbrCase 'pbr-degenerate-no-map' $degenerateBaselin
 if ((Get-Sha256 $degenerateImage) -ne (Get-Sha256 $degenerateReference)) {
     throw 'A degenerate normal UV triangle did not fall back to the geometric normal.'
 }
-if ($ShaderPack) {
-    $sourcePbr = Render-PbrCase 'pbr-source' $pbrFbx @('--shader-root', $shaderRoot)
+if ($activePack) {
+    $sourcePbr = Render-PbrCase 'pbr-source' $pbrFbx @('--shader-root', $activeShaderRoot)
     if ((Get-Sha256 $sourcePbr) -ne (Get-Sha256 $pbrAll)) {
         throw 'PBR output differs between source and published shaders.'
     }
@@ -848,9 +922,9 @@ foreach ($shader in @('preview-lit', 'preview-unlit')) {
     if ($sameImage -ne ($shader -eq 'preview-unlit')) {
         throw "$shader did not respond to the light change as expected."
     }
-    if ($ShaderPack) {
+    if ($activePack) {
         $sourceImage = Join-Path $runDirectory.FullName "$shader-source.png"
-        Invoke-Viewer "$shader-source" 0 ($shaderArgs + @('--output', $sourceImage, '--shader-root', $shaderRoot,
+        Invoke-Viewer "$shader-source" 0 ($shaderArgs + @('--output', $sourceImage, '--shader-root', $activeShaderRoot,
             '--light-direction', '0.5,-0.7,1'))
         if ((Get-Sha256 $lightA) -ne (Get-Sha256 $sourceImage)) {
             throw "$shader differs between source and pack rendering."
@@ -938,11 +1012,21 @@ foreach ($shader in @('preview-lit', 'forward-pbr', 'preview-unlit')) {
     $shadowAmbient = Join-Path $runDirectory.FullName "$shader-shadow-ambient.png"
     Invoke-Viewer "$shader-shadow-ambient" 0 ($shadowArgs + @('--output', $shadowAmbient, '--light-intensity', '0'))
     Assert-ShadowImages $shadowOff $shadowOn $shadowAmbient $shader
-    if ($ShaderPack) {
+    if ($activePack) {
         $shadowSource = Join-Path $runDirectory.FullName "$shader-shadow-source.png"
         Invoke-Viewer "$shader-shadow-source" 0 ($shadowArgs + @('--output', $shadowSource, '--shadows', 'on',
-            '--shader-root', $shaderRoot))
+            '--shader-root', $activeShaderRoot))
         if ((Get-Sha256 $shadowSource) -ne (Get-Sha256 $shadowOn)) { throw "$shader shadow differs between source and pack." }
+    }
+}
+if ($Vulkan) {
+    foreach ($shadowState in @('off', 'on')) {
+        $vkPbrShadow = Join-Path $runDirectory.FullName "forward-pbr-shadow-$shadowState.png"
+        $dxPbrShadow = Join-Path $runDirectory.FullName "forward-pbr-shadow-$shadowState-dx11.png"
+        Invoke-Viewer "forward-pbr-shadow-$shadowState-dx11" 0 @('--render', $shadowFbx, '--mode', 'material',
+            '--shader', 'forward-pbr', '--light-direction', '-0.65,0.55,1', '--shadows', $shadowState,
+            '--renderer', 'dx11', '--output', $dxPbrShadow)
+        Assert-BackendVisualMatch $dxPbrShadow $vkPbrShadow "forward-pbr-shadows-$shadowState" 24
     }
 }
 $shadowOverlay = Join-Path $runDirectory.FullName 'shadow-wire-overlay.png'
@@ -995,9 +1079,9 @@ Invoke-Viewer 'hdr-light-24' 0 ($hdrArgs + @('--output', $hdrHigh, '--light-inte
 if ((Get-PbrImageDifference $hdrHigh $hdrLow).Max -lt 10) {
     throw 'HDR light intensities collapsed to the same display value before exposure.'
 }
-if ($ShaderPack) {
+if ($activePack) {
     $studioSource = Join-Path $runDirectory.FullName 'studio-sky-source.png'
-    Invoke-Viewer 'studio-sky-source' 0 ($ambientArgs + @('--output', $studioSource, '--sky', 'on', '--shader-root', $shaderRoot))
+    Invoke-Viewer 'studio-sky-source' 0 ($ambientArgs + @('--output', $studioSource, '--sky', 'on', '--shader-root', $activeShaderRoot))
     if ((Get-Sha256 $studioSource) -ne (Get-Sha256 $studioSky)) { throw 'HDR sky differs between source and pack.' }
 }
 
@@ -1008,19 +1092,56 @@ $badPack = Join-Path $runDirectory.FullName 'damaged.shaderpack'
 [IO.File]::WriteAllText($badPack, 'invalid archive')
 Invoke-Viewer 'damaged-shader-pack' 4 @('--render', $cube, '--output', $failedRender, '--shader-pack', $badPack)
 
+if ($Vulkan -and $VulkanShaderPackTool) {
+    $vkPublisher = (Resolve-Path -LiteralPath $VulkanShaderPackTool).Path
+    $vkPreFxaaRoot = Join-Path $runDirectory.FullName 'vk-pre-fxaa-shaders'
+    Copy-Item -LiteralPath $activeShaderRoot -Destination $vkPreFxaaRoot -Recurse
+    Remove-Item -LiteralPath (Join-Path $vkPreFxaaRoot 'fxaa.shader')
+    $vkPreFxaaPack = Join-Path $runDirectory.FullName 'vk-pre-fxaa.vulkan.shaderpack'
+    $vkPreFxaaImage = Join-Path $runDirectory.FullName 'vk-pre-fxaa.png'
+    Invoke-Viewer 'publish-vk-pre-fxaa-pack' 0 @($vkPreFxaaRoot, $vkPreFxaaPack) $vkPublisher
+    Invoke-Viewer 'render-vk-pre-fxaa-pack' 0 @('--render', $unicodeCube, '--shader-pack', $vkPreFxaaPack,
+        '--output', $vkPreFxaaImage)
+    $vkFxaaWarnings = @(Select-String -LiteralPath (Join-Path $runDirectory.FullName 'render-vk-pre-fxaa-pack.stderr.txt') `
+        -SimpleMatch 'warning: FXAA unavailable:')
+    if ((Get-Sha256 $solidFxaaOff) -ne (Get-Sha256 $vkPreFxaaImage) -or $vkFxaaWarnings.Count -ne 1) {
+        throw 'A Vulkan pack without FXAA did not reproduce the unfiltered render and report one diagnostic.'
+    }
+    $vkCorruptPack = Join-Path $runDirectory.FullName 'vk-invalid-crc.vulkan.shaderpack'
+    $vkArchive = [IO.File]::ReadAllBytes($vkPreFxaaPack)
+    $vkArchiveText = [Text.Encoding]::GetEncoding(28591).GetString($vkArchive)
+    $vkIndexStart = $vkArchiveText.IndexOf('{"backend":"vulkan",', [StringComparison]::Ordinal)
+    if ($vkIndexStart -lt 0) {
+        throw 'The stored Vulkan Shader index was not found for the CRC check.'
+    }
+    $vkArchive[$vkIndexStart] = $vkArchive[$vkIndexStart] -bxor 1
+    [IO.File]::WriteAllBytes($vkCorruptPack, $vkArchive)
+    Invoke-Viewer 'damaged-vk-shader-entry' 4 @('--render', $cube, '--output', $failedRender, '--shader-pack', $vkCorruptPack)
+    if (!(Select-String -LiteralPath (Join-Path $runDirectory.FullName 'damaged-vk-shader-entry.stderr.txt') -SimpleMatch "damaged pack entry 'index.json'")) {
+        throw 'The Vulkan archive reader did not report the damaged entry.'
+    }
+}
+
 if ($ShaderPackTool) {
     $publisher = (Resolve-Path -LiteralPath $ShaderPackTool).Path
+    $dx11ExtraArgs = if ($Vulkan) { @('--renderer', 'dx11') } else { @() }
+    $dx11FxaaOffRef = $solidFxaaOff
+    if ($Vulkan) {
+        $dx11FxaaOffRef = Join-Path $runDirectory.FullName 'dx11-solid-fxaa-off.png'
+        Invoke-Viewer 'dx11-fxaa-off-ref' 0 (@('--render', $unicodeCube, '--config', $fxaaOffConfig,
+            '--output', $dx11FxaaOffRef) + $dx11ExtraArgs)
+    }
     $preFxaaRoot = Join-Path $runDirectory.FullName 'pre-fxaa-shaders'
     Copy-Item -LiteralPath $shaderRoot -Destination $preFxaaRoot -Recurse
     Remove-Item -LiteralPath (Join-Path $preFxaaRoot 'fxaa.shader')
     $preFxaaPack = Join-Path $runDirectory.FullName 'pre-fxaa.shaderpack'
     $preFxaaImage = Join-Path $runDirectory.FullName 'pre-fxaa.png'
     Invoke-Viewer 'publish-pre-fxaa-pack' 0 @($preFxaaRoot, $preFxaaPack) $publisher
-    Invoke-Viewer 'render-pre-fxaa-pack' 0 @('--render', $unicodeCube, '--shader-pack', $preFxaaPack,
-        '--output', $preFxaaImage)
+    Invoke-Viewer 'render-pre-fxaa-pack' 0 (@('--render', $unicodeCube, '--shader-pack', $preFxaaPack,
+        '--output', $preFxaaImage) + $dx11ExtraArgs)
     $fxaaWarnings = @(Select-String -LiteralPath (Join-Path $runDirectory.FullName 'render-pre-fxaa-pack.stderr.txt') `
         -SimpleMatch 'warning: FXAA unavailable:')
-    if ((Get-Sha256 $solidFxaaOff) -ne (Get-Sha256 $preFxaaImage) -or $fxaaWarnings.Count -ne 1) {
+    if ((Get-Sha256 $dx11FxaaOffRef) -ne (Get-Sha256 $preFxaaImage) -or $fxaaWarnings.Count -ne 1) {
         throw 'A pack without FXAA did not reproduce the unfiltered render and report one diagnostic.'
     }
     $customRoot = Join-Path $runDirectory.FullName "$unicodeName shader-source"
@@ -1030,8 +1151,8 @@ if ($ShaderPackTool) {
     [IO.File]::WriteAllText((Join-Path $customRoot 'smoke.shader'),
         '{"id":"smoke-red","pass":"Forward","vertex":{"file":"mesh.vs.hlsl"},"pixel":{"file":"smoke.ps.hlsl"}}')
     $customImage = Join-Path $runDirectory.FullName 'custom-source.png'
-    Invoke-Viewer 'custom-source' 0 @('--render', $cube, '--shader', 'smoke-red', '--output', $customImage,
-        '--shader-root', $customRoot)
+    Invoke-Viewer 'custom-source' 0 (@('--render', $cube, '--shader', 'smoke-red', '--output', $customImage,
+        '--shader-root', $customRoot) + $dx11ExtraArgs)
     if ((Get-PreviewColors $customImage).Red -lt 100) {
         throw 'The asset-only Shader did not render its expected color.'
     }
@@ -1039,8 +1160,8 @@ if ($ShaderPackTool) {
     Invoke-Viewer 'publish-custom' 0 @($customRoot, $customPack) $publisher
     $customPackHash = Get-Sha256 $customPack
     $packedImage = Join-Path $runDirectory.FullName 'custom-packed.png'
-    Invoke-Viewer 'custom-packed' 0 @('--render', $cube, '--shader', 'smoke-red', '--output', $packedImage,
-        '--shader-pack', $customPack)
+    Invoke-Viewer 'custom-packed' 0 (@('--render', $cube, '--shader', 'smoke-red', '--output', $packedImage,
+        '--shader-pack', $customPack) + $dx11ExtraArgs)
     if ((Get-Sha256 $customImage) -ne (Get-Sha256 $packedImage)) {
         throw 'The asset-only Shader differed between the source and the pack.'
     }
@@ -1054,7 +1175,7 @@ if ($ShaderPackTool) {
     }
     $archive[$indexStart] = $archive[$indexStart] -bxor 1
     [IO.File]::WriteAllBytes($corruptPack, $archive)
-    Invoke-Viewer 'damaged-shader-entry' 4 @('--render', $cube, '--output', $failedRender, '--shader-pack', $corruptPack)
+    Invoke-Viewer 'damaged-shader-entry' 4 (@('--render', $cube, '--output', $failedRender, '--shader-pack', $corruptPack) + $dx11ExtraArgs)
     if (!(Select-String -LiteralPath (Join-Path $runDirectory.FullName 'damaged-shader-entry.stderr.txt') -SimpleMatch "damaged pack entry 'index.json'")) {
         throw 'The archive reader did not report the damaged entry.'
     }
@@ -1122,6 +1243,22 @@ SkinningType: "Blend"
     if ($nonzeroBlend.status -ne 'ready' -or $nonzeroBlend.triangle_count -ne 2 -or
         -not ($nonzeroBlend.warnings -like '*Blend with zero dual-quaternion weights*')) {
         throw 'A nonzero Blend skin must remain viewable as a static model with a skinning diagnostic.'
+    }
+    if ($Vulkan) {
+        Invoke-Viewer 'vulkan-unlit' 0 @('--vulkan-unlit', $activeShaderRoot) $switchExe
+        Invoke-Viewer 'vulkan-targets' 0 @('--vulkan-targets', $activeShaderRoot) $switchExe
+        Invoke-Viewer 'vulkan-hdr' 0 @('--vulkan-hdr', $activeShaderRoot) $switchExe
+        Invoke-Viewer 'vulkan-shadows' 0 @('--vulkan-shadows', $unicodeCube, $activeShaderRoot, $materialFbx) $switchExe
+        Invoke-Viewer 'vulkan-skinning' 0 @('--vulkan-skinning', $animationModel, $unicodeCube, $activeShaderRoot) $switchExe
+        Invoke-Viewer 'vulkan-pack' 0 @('--vulkan-pack', $activeShaderRoot) $switchExe
+        if ($VulkanShaderPack) {
+            $vkPortablePack = Join-Path $exeDirectory.FullName 'fbxviewer.vulkan.shaderpack'
+            Invoke-Viewer 'vulkan-skinning-pack' 0 @('--vulkan-skinning', $animationModel, $unicodeCube, $vkPortablePack) $switchExe
+        }
+        $vkComputeRoot = Join-Path (Split-Path -Parent $switchExe) 'vulkan-rhi-test'
+        if (Test-Path -LiteralPath $vkComputeRoot) {
+            Invoke-Viewer 'vulkan-compute' 0 @('--vulkan-compute', $vkComputeRoot) $switchExe
+        }
     }
 }
 

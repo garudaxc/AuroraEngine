@@ -54,7 +54,7 @@ void PrintUsage(std::ostream& out) {
         << "Wheel zooms. F/B/T/D/L/R align the view and reset model rotation. Home fits, Tab toggles wireframe.\n"
         << "Ctrl+O or drop to open. Drop a texture preset JSON to load it. F fits the UV view.\n"
         << "Shadows default to on in the window and off for --render.\n"
-        << "The default render mode is solid on DX11 and material on Vulkan. Screenshots are 1280 x 720 PNG.\n";
+        << "The default render mode is solid. Screenshots are 1280 x 720 PNG.\n";
 }
 
 bool IsPath(std::wstring_view argument) {
@@ -89,14 +89,6 @@ const char* ParseCVarOverride(std::wstring_view argument,
     if (result != Aurora::CVarSetResult::Applied)
         return "invalid CVar value for its registered type or range";
     overrides.emplace_back(name, value);
-    return nullptr;
-}
-
-const char* RenderStyleError(Aurora::RendererType renderer, const std::optional<PreviewStyle>& style)
-{
-    if (renderer == Aurora::RendererType::Vulkan && style &&
-        (style->surface != SurfaceMode::Material || style->wireframe != WireframeMode::Off))
-        return "Vulkan rendering supports --mode material with preview-unlit";
     return nullptr;
 }
 
@@ -242,9 +234,6 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     if ((inspect || render) && outputPath.empty()) {
         return {Operation::Invalid, "missing required --output"};
     }
-    const auto renderer = rendererOverride.value_or(Aurora::IRenderDevice::GetDefaultType());
-    if (const auto* error = RenderStyleError(renderer, renderStyle))
-        return {Operation::Invalid, error};
     return {inspect ? Operation::Inspect : (render ? Operation::Render : Operation::Preview), nullptr,
         renderStyle, inputPath, outputPath, std::move(shaders), pipeName,
         std::move(config), std::move(cvarOverrides), rendererOverride};
@@ -449,7 +438,6 @@ int wmain(int argc, wchar_t* argv[]) {
         if (command.operation != Operation::Inspect)
             ConfigurePreview(command);
         const auto renderer = command.rendererOverride.value_or(Aurora::IRenderDevice::GetDefaultType());
-        const bool useVulkan = renderer == Aurora::RendererType::Vulkan;
         if (command.operation == Operation::Preview && input.empty()) {
             return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, {}, command.pipeName);
         }
@@ -471,7 +459,7 @@ int wmain(int argc, wchar_t* argv[]) {
         if (command.operation == Operation::Preview) {
             return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, std::move(scene), command.pipeName);
         }
-        const PreviewStyle defaultStyle{command.shaders.materialShader.empty() && !useVulkan ?
+        const PreviewStyle defaultStyle{command.shaders.materialShader.empty() ?
             SurfaceMode::Solid : SurfaceMode::Material};
         return FbxViewer::RenderPreview(input, std::move(*scene), command.style.value_or(defaultStyle),
             std::move(command.shaders), renderer, output);

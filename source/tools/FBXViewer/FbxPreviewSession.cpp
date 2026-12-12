@@ -638,7 +638,7 @@ bool PreviewSession::SetMaterialTexture(std::size_t nodeIndex, std::size_t slot,
         auto uploaded = UploadTexture(image, srgb);
         if (!uploaded)
         {
-            error = "DX11 texture upload failed.";
+            error = "GPU texture upload failed.";
             return false;
         }
         const auto sourceImage = std::make_shared<TextureImage>(std::move(image));

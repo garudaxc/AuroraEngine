@@ -10,9 +10,15 @@
 #include "DX11/SkinningPassDX11.h"
 #include "PlatformWin.h"
 #include "Render/DiffuseSphericalHarmonics.h"
+#include "Render/HdrScene.h"
 #include "Render/PostProcess.h"
+#include "Render/StudioEnvironment.h"
 #include "Resource/FileSystem.h"
+#include "Resource/PakFile.h"
 #include "Shader/Shader.h"
+#if defined(USE_VULKAN)
+#include "vulkan/VulkanShaderAssets.h"
+#endif
 
 #include <d3dcompiler.h>
 #include <d3d11_1.h>
@@ -21,6 +27,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <thread>
@@ -33,6 +40,7 @@ class TestApp : public Aurora::Application
 public:
     TestApp() : Application("FBXViewerSwitchTest") {}
     bool OnInitApp() override { return true; }
+    Aurora::RendererType GetPreferredRendererType() const override { return Aurora::RendererType::DirectX11; }
 };
 
 bool CheckViewportControls()
@@ -386,7 +394,7 @@ bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
         if (!shadow || !binding.Apply(view, material, shadow))
             return false;
         device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color::BLACK);
-        return receiver.Draw(draw.draw, view, material, object) && ReadDx11Frame(image);
+        return receiver.Draw(draw.draw, view, material, object) && ReadRenderFrame(image);
     };
     DirectionalShadowFrameDX11 first, orbited;
     Dx11Frame firstView, secondView;
@@ -750,14 +758,13 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         return false;
     }
 
-    ShaderAssetsDX11 shaders;
-    const bool openedShaders = std::filesystem::is_directory(shaderRoot)
-        ? shaders.OpenSources(shaderRoot, error)
-        : shaders.OpenPack(shaderRoot, error);
-    ShaderProgramDX11 program;
-    const auto skinningShader = openedShaders ? shaders.Load(SkinningPassDX11::ShaderId, error) : nullptr;
+    const auto shaders = std::filesystem::is_directory(shaderRoot)
+        ? OpenShaderAssets(shaderRoot, {}, error)
+        : OpenShaderAssets({}, shaderRoot, error);
+    ShaderProgram program;
+    const auto skinningShader = shaders ? shaders->Load(SkinningPass::ShaderId, error) : nullptr;
     if (!skinningShader ||
-        !program.Create(shaders.Load("preview-unlit", error), error) || !program.Prepare(session.VertexFactory()))
+        !program.Create(shaders->Load("preview-unlit", error), error) || !program.Prepare(session.VertexFactory()))
     {
         std::cerr << "error: animation test shader failed: " << error << '\n';
         return false;
@@ -831,8 +838,8 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         return RenderOperator(model.Geometry(), RenderOperator::PT_TRIANGLELIST, 0, 0,
             static_cast<int32>(range.indexCount), &session.VertexFactory());
     };
-    const auto casterShader = shaders.Load(DirectionalShadowPassDX11::CasterShaderId, error);
-    DirectionalShadowPassDX11 shadowPass;
+    const auto casterShader = shaders->Load(DirectionalShadowPass::CasterShaderId, error);
+    DirectionalShadowPass shadowPass;
     const AABB shadowEnvelope({-2, -2, -2}, {2, 2, 2});
     const auto readShadow = [&](std::vector<uint8_t>& mask)
     {
@@ -841,13 +848,13 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
             Vector3f::UNIT_Y, &caster, 1, error);
         return shadow && ReadShadowMask(*shadow.depth, mask);
     };
-    const auto readFrame = [&](Dx11Frame& frame)
+    const auto readFrame = [&](FramePixels& frame)
     {
         device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
         const auto world = FbxViewer::PreviewModelMatrix(session.modelRotation);
         return object.Set(program.Find(Scope::Draw, "World"), world) &&
             object.Set(program.Find(Scope::Draw, "NormalTransform"), world) &&
-            program.Draw(makeDraw(), view, material, object) && ReadDx11Frame(frame);
+            program.Draw(makeDraw(), view, material, object) && ReadRenderFrame(frame);
     };
     Dx11Frame first, later;
     std::vector<uint8_t> firstShadow, laterShadow;
@@ -1271,6 +1278,392 @@ bool CheckVulkanDrawing(const std::filesystem::path& root, bool checkTargets)
             !check(64, 48, redPixel) || !check(74, 48, bluePixel) || !check(38, 29, blackPixel))
             return false;
     }
+
+    // RGBA16F color target creation, rendering, and ReadTexture2D readback.
+    const auto hdrTarget = device.CreateColorTarget(32, 32, Surface::FMT_A16B16G16R16F);
+    if (!hdrTarget)
+    {
+        std::cerr << "error: Vulkan RGBA16F CreateColorTarget failed\n";
+        return false;
+    }
+    {
+        RenderPassDesc hdrPass{};
+        hdrPass.colorTarget = hdrTarget.get();
+        hdrPass.viewportWidth = 32;
+        hdrPass.viewportHeight = 32;
+        hdrPass.clearColor = true;
+        hdrPass.clearColorValue = Color::BLACK;
+        const ScopedRenderPass pass(device, hdrPass);
+        if (!pass || !object.Set(world, Matrix4f::IDENTITY) || !material.SetTexture(texture, red.get()) ||
+            !program.Draw(draw, view, material, object))
+        {
+            std::cerr << "error: Vulkan RGBA16F pass draw failed\n";
+            return false;
+        }
+    }
+    std::vector<uint16_t> hdrPixels(32u * 32u * 4u);
+    if (!device.ReadTexture2D(*hdrTarget, hdrPixels.data(), hdrPixels.size() * sizeof(uint16_t)))
+    {
+        std::cerr << "error: Vulkan RGBA16F ReadTexture2D failed\n";
+        return false;
+    }
+    const size_t hdrCenter = (16u * 32u + 16u) * 4u;
+    if (hdrPixels[0] != 0 || hdrPixels[1] != 0 || hdrPixels[2] != 0 ||
+        hdrPixels[hdrCenter] == 0 || hdrPixels[hdrCenter + 1] != 0 || hdrPixels[hdrCenter + 2] != 0)
+    {
+        std::cerr << "error: Vulkan RGBA16F pixel mismatch\n";
+        return false;
+    }
+
+    // Depth-only pass (colorTarget == nullptr) + ReadTexture2D depth readback.
+    {
+        RenderPassDesc depthOnly{};
+        depthOnly.depthTarget = depthTarget.get();
+        depthOnly.viewportWidth = 64;
+        depthOnly.viewportHeight = 48;
+        depthOnly.clearDepth = true;
+        const ScopedRenderPass pass(device, depthOnly);
+        if (!pass || !object.Set(world, scale) || !material.SetTexture(texture, red.get()) ||
+            !program.Draw(draw, view, material, object))
+        {
+            std::cerr << "error: Vulkan depth-only pass draw failed\n";
+            return false;
+        }
+    }
+    std::vector<float> depthPixels;
+    if (!ReadShadowDepth(*depthTarget, depthPixels) || depthPixels.size() != 64u * 48u ||
+        depthPixels[0] != 1.0f || !(depthPixels[24u * 64u + 32u] < 1.0f))
+    {
+        std::cerr << "error: Vulkan depth-only readback mismatch\n";
+        return false;
+    }
+
+    // Constant-factor blending, CaptureOutputState state preservation, and resetBlendState.
+    device.SetViewport(0, 0, 128, 96);
+    device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLUE);
+    const BlendDesc factorBlend{true, BlendFactor::BlendFactor, BlendFactor::InvBlendFactor, BlendOp::Add, 0x0F, false};
+    if (!device.SetBlendState(factorBlend, Color(0.5f, 0.5f, 0.5f, 1.0f)) ||
+        !object.Set(world, Matrix4f::IDENTITY) || !material.SetTexture(texture, red.get()) ||
+        !program.Draw(composite, view, material, object) || !ReadRenderFrame(frame))
+    {
+        std::cerr << "error: Vulkan alpha blend draw failed\n";
+        return false;
+    }
+    const size_t midOffset = (size_t(frame.height / 2) * frame.width + frame.width / 2) * 4u;
+    if (frame.rgba[midOffset] < 60 || frame.rgba[midOffset] > 210 ||
+        frame.rgba[midOffset + 1] > 4 || frame.rgba[midOffset + 2] < 60 || frame.rgba[midOffset + 2] > 210)
+    {
+        std::cerr << "error: Vulkan alpha blend pixel mismatch rgba=" << int(frame.rgba[midOffset])
+                  << "," << int(frame.rgba[midOffset + 1]) << "," << int(frame.rgba[midOffset + 2]) << "\n";
+        return false;
+    }
+
+    const auto beforePass = device.CaptureOutputState();
+    {
+        RenderPassDesc resetPass{};
+        resetPass.colorTarget = colorTarget.get();
+        resetPass.depthTarget = depthTarget.get();
+        resetPass.viewportWidth = 64;
+        resetPass.viewportHeight = 48;
+        resetPass.clearColor = resetPass.clearDepth = true;
+        resetPass.resetBlendState = true;
+        const ScopedRenderPass pass(device, resetPass);
+        if (!pass || !object.Set(world, Matrix4f::IDENTITY) || !material.SetTexture(texture, red.get()) ||
+            !program.Draw(composite, view, material, object) ||
+            !device.SetRasterizerState({true, CullMode::Front, FillMode::WireFrame}) ||
+            !device.SetDepthStencilState({false, false, CompareFunc::Always, false}, 5))
+        {
+            std::cerr << "error: Vulkan resetBlendState pass draw failed\n";
+            return false;
+        }
+    }
+    if (!(beforePass == device.CaptureOutputState()))
+    {
+        std::cerr << "error: Vulkan CaptureOutputState did not restore state\n";
+        return false;
+    }
+    // resetBlendState forced opaque blend inside resetPass despite active alphaBlend & alpha=0.5.
+    std::vector<uint8_t> offscreenRgba(64u * 48u * 4u);
+    if (!device.ReadTexture2D(*colorTarget, offscreenRgba.data(), offscreenRgba.size()))
+    {
+        std::cerr << "error: Vulkan offscreen ReadTexture2D failed\n";
+        return false;
+    }
+    const size_t offCenter = (24u * 64u + 32u) * 4u;
+    if (offscreenRgba[offCenter] < 250 || offscreenRgba[offCenter + 1] > 2 || offscreenRgba[offCenter + 2] > 2)
+    {
+        std::cerr << "error: Vulkan resetBlendState pixel mismatch\n";
+        return false;
+    }
+
+    if (!material.Set(color, Vector4f(1, 1, 1, 1)) || !device.SetBlendState(BlendDesc{}))
+        return false;
+
+    // FillMode::WireFrame keeps the triangle interior empty.
+    device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
+    if (!device.SetRasterizerState({false, CullMode::None, FillMode::WireFrame}) ||
+        !object.Set(world, Matrix4f::IDENTITY) || !material.SetTexture(texture, red.get()) ||
+        !program.Draw(draw, view, material, object) || !ReadRenderFrame(frame) ||
+        !check(frame.width / 2, frame.height / 2, blackPixel))
+    {
+        std::cerr << "error: Vulkan wireframe interior check failed\n";
+        return false;
+    }
+
+    // Non-indexed RenderOperator::PT_LINELIST draw through pixel row 48 (center of 128x96).
+    CGeometry line(2, 0);
+    const float linePos[]{-0.8f, -1.0f / 96.0f, 0.5f, 0.8f, -1.0f / 96.0f, 0.5f};
+    std::memcpy(line.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), linePos, sizeof(linePos));
+    std::memset(line.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3), 0, 6 * sizeof(float));
+    std::memset(line.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 4 * sizeof(float));
+    std::memset(line.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 4 * sizeof(float));
+    std::memset(line.AddStream(Vertex::USAGE_COLOR, Vertex::TYPE_FLOAT4), 0, 8 * sizeof(float));
+    const auto lineGeom = device.CreateGeometryBuffer(&line, &factory, GeometryBufferDesc{false, false});
+    if (!lineGeom)
+        return false;
+    device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
+    if (!device.SetRasterizerState({false, CullMode::None, FillMode::Solid}) ||
+        !program.Draw(RenderOperator(lineGeom.get(), RenderOperator::PT_LINELIST, 0, 0, 2, &factory),
+            view, material, object) ||
+        !ReadRenderFrame(frame) || !check(0, 0, blackPixel) ||
+        !(check(frame.width / 2, frame.height / 2, redPixel) ||
+          check(frame.width / 2, frame.height / 2 - 1, redPixel)))
+    {
+        std::cerr << "error: Vulkan PT_LINELIST center check failed\n";
+        return false;
+    }
+
+    return true;
+}
+
+bool CheckVulkanHdrAndFxaa(const std::filesystem::path& spirvRoot)
+{
+    using namespace Aurora;
+    std::string error;
+    const auto assets = OpenShaderAssets(spirvRoot, {}, error);
+    StudioEnvironment environment;
+    HdrScene hdrScene;
+    PostProcess postProcess;
+    if (!assets || !environment.Create(error) || !environment.Radiance() ||
+        environment.Radiance()->GetDesc().nMipLevels != 7 ||
+        !hdrScene.Create(*assets, *environment.Radiance(), error) ||
+        !postProcess.Create(*assets, error))
+    {
+        std::cerr << "error: Vulkan HDR/FXAA setup failed: " << error << '\n';
+        return false;
+    }
+
+    CVertexFactory factory;
+    const auto triangle = CreateUnlitTestTriangle(factory);
+    const auto fullscreen = CreateUnlitTestTriangle(factory, true);
+    ShaderProgram unlit;
+    if (!triangle || !fullscreen || !unlit.Create(assets->Load("preview-unlit", error), error) ||
+        !unlit.Prepare(factory))
+    {
+        std::cerr << "error: Vulkan HDR/FXAA triangle setup failed: " << error << '\n';
+        return false;
+    }
+
+    auto& device = *GRenderDevice;
+    auto view = unlit.MakeParameters(ShaderScope::View);
+    auto material = unlit.MakeParameters(ShaderScope::Material);
+    auto object = unlit.MakeParameters(ShaderScope::Draw);
+    Texture::Desc desc{};
+    desc.nWidth = desc.nHeight = desc.nDepth = desc.nMipLevels = 1;
+    desc.nFormat = Surface::FMT_R8G8B8A8_SRGB;
+    const uint8 redPixel[]{255, 0, 0, 255};
+    const auto red = device.CreateTexture2D(desc, {redPixel, sizeof(redPixel), sizeof(redPixel)});
+    const SamplerDesc point{TextureFilter::Point};
+    if (!red || !view.Set(unlit.Find(ShaderScope::View, "ViewProjection"), Matrix4f::IDENTITY) ||
+        !object.Set(unlit.Find(ShaderScope::Draw, "World"), Matrix4f::IDENTITY) ||
+        !object.Set(unlit.Find(ShaderScope::Draw, "NormalTransform"), Matrix4f::IDENTITY) ||
+        !material.Set(unlit.Find(ShaderScope::Material, "BaseColor"), Vector4f(1, 1, 1, 1)) ||
+        !material.Set(unlit.Find(ShaderScope::Material, "DisplayPattern"), 1.0f) ||
+        !material.SetTexture(unlit.FindShaderResource(ShaderValueType::Texture2D, "BaseTexture"), red.get()) ||
+        !material.SetSampler(unlit.FindShaderResource(ShaderValueType::Sampler, "BaseSampler"), &point))
+        return false;
+
+    uint width = 0, height = 0;
+    device.GetFrameBufferSize(width, height);
+    device.SetViewport(0, 0, width, height);
+    if (!device.SetRasterizerState({false, CullMode::None, FillMode::Solid}))
+        return false;
+
+    const auto cameraView = Matrix4f::LookAtRH({2, -2, 1});
+    const auto cameraProjection = Matrix4f::PerspectiveFovRH(0.8f, float(width) / height, 0.1f, 10.0f);
+    const Matrix4f clipToSky(
+        cameraView._11 / cameraProjection._11, cameraView._21 / cameraProjection._11, cameraView._31 / cameraProjection._11, 0.0f,
+        cameraView._12 / cameraProjection._22, cameraView._22 / cameraProjection._22, cameraView._32 / cameraProjection._22, 0.0f,
+        0.0f, 0.0f, 0.0f, 0.0f,
+        -cameraView._13, -cameraView._23, -cameraView._33, 1.0f);
+    const RenderOperator op(triangle.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
+    const auto drawHdr = [&](float exposureEv, FramePixels& out) {
+        device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
+        return hdrScene.Draw(width, height, &clipToSky, exposureEv,
+            [&] { unlit.Draw(op, view, material, object); }, error) &&
+            ReadRenderFrame(out);
+    };
+    FramePixels ev0, ev1;
+    if (!drawHdr(0.0f, ev0) || !drawHdr(1.0f, ev1))
+        return false;
+    const size_t center = (size_t(height / 2) * width + width / 2) * 4u;
+    const size_t bottomRight = (size_t(height - 1) * width + (width - 1)) * 4u;
+    if ((ev0.rgba[0] == ev0.rgba[bottomRight] && ev0.rgba[1] == ev0.rgba[bottomRight + 1]) ||
+        ev1.rgba[0] <= ev0.rgba[0] || ev0.rgba[center] < 100 || ev0.rgba[center + 2] > 5)
+        return false;
+
+    const RenderOperator fullOp(fullscreen.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
+    const auto checkSize = [&](uint w, uint h) {
+        if (!device.ResizeFrameBuffer(w, h))
+            return false;
+        const PostProcess::Viewport viewport{11, 7, w - 29, h - 21};
+        device.SetViewport(11, 7, viewport.width, viewport.height);
+        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color::BLUE);
+        const auto before = device.CaptureOutputState();
+        FramePixels frame;
+        if (!postProcess.TryDrawFxaa(w, h, viewport, Color::BLACK,
+                [&] { unlit.Draw(fullOp, view, material, object); }, error) ||
+            !(before == device.CaptureOutputState()) || !ReadRenderFrame(frame))
+            return false;
+        for (uint y = 0; y < h; ++y)
+        {
+            for (uint x = 0; x < w; ++x)
+            {
+                const bool inside = x >= viewport.x && x < viewport.x + viewport.width &&
+                    y >= viewport.y && y < viewport.y + viewport.height;
+                const auto* pixel = &frame.rgba[(size_t(y) * w + x) * 4u];
+                if (pixel[0] != (inside ? 255 : 0) || pixel[1] != 0 || pixel[2] != (inside ? 0 : 255))
+                    return false;
+            }
+        }
+        return true;
+    };
+    return checkSize(96, 72) && checkSize(113, 83) && checkSize(96, 72);
+}
+
+bool CheckVulkanShadows(const std::filesystem::path& cubePath, const std::filesystem::path& spirvRoot,
+    const std::filesystem::path& uvModelPath)
+{
+    using namespace Aurora;
+    std::string error;
+    const auto assets = OpenShaderAssets(spirvRoot, {}, error);
+    const auto shader = assets ? assets->Load(DirectionalShadowPass::CasterShaderId, error) : nullptr;
+    const auto receiver = shader ? assets->Load("preview-lit", error) : nullptr;
+    const auto mask = receiver ? assets->Load("directional-shadow-caster-mask", error) : nullptr;
+    if (!mask)
+    {
+        std::cerr << "error: Vulkan shadow shader load failed: " << error << '\n';
+        return false;
+    }
+    DirectionalShadowPass pass;
+    if (!CheckShadowFrames(pass, shader, receiver, cubePath) || !CheckMaskedShadow(pass, mask, uvModelPath))
+        return false;
+    GRenderDevice->Shutdown();
+    if (!IRenderDevice::CreateDevice(RendererType::Vulkan, CPlatform::MainScreen) ||
+        !CheckShadowFrames(pass, shader, receiver, cubePath) || !CheckMaskedShadow(pass, mask, uvModelPath))
+    {
+        std::cerr << "error: DirectionalShadowPass did not recover after Vulkan device recreation\n";
+        return false;
+    }
+    return true;
+}
+
+bool CheckVulkanPack(const std::filesystem::path& spirvRoot)
+{
+    using namespace Aurora;
+    struct TempDir
+    {
+        std::filesystem::path path;
+        ~TempDir()
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } temp{std::filesystem::temp_directory_path() / "gaengine-vulkan-pack-test"};
+    std::error_code ec;
+    std::filesystem::remove_all(temp.path, ec);
+    std::filesystem::create_directories(temp.path, ec);
+
+    const auto packPath = temp.path / "test.vulkan.shaderpack";
+    std::string error;
+    if (!PublishShaderPackVulkan(spirvRoot, packPath, error))
+    {
+        std::cerr << "error: PublishShaderPackVulkan failed: " << error << '\n';
+        return false;
+    }
+    VulkanShaderAssets packed;
+    if (!packed.OpenPack(packPath, error))
+    {
+        std::cerr << "error: VulkanShaderAssets::OpenPack failed: " << error << '\n';
+        return false;
+    }
+    constexpr const char* expectedIds[]{
+        "directional-shadow-caster", "directional-shadow-caster-mask", "forward-pbr", "fxaa",
+        "preview-directions", "preview-lit", "preview-solid", "preview-unlit",
+        "preview-vertex-color", "preview-wire-overlay", "skinning-linear", "studio-sky", "tonemap"
+    };
+    for (const char* id : expectedIds)
+    {
+        if (!packed.Contains(id) || !packed.Load(id, error))
+        {
+            std::cerr << "error: missing or unloadable Vulkan packed shader " << id << ": " << error << '\n';
+            return false;
+        }
+    }
+
+    // Corrupt a byte of the stored index.json payload and confirm PakReader CRC catches it.
+    std::ifstream in(packPath, std::ios::binary);
+    std::vector<uint8_t> archive((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const std::string_view marker = "\"backend\":\"vulkan\"";
+    const auto it = std::search(archive.begin(), archive.end(), marker.begin(), marker.end());
+    if (it == archive.end())
+        return false;
+    *it ^= 1u;
+    const auto corruptPack = temp.path / "corrupt.vulkan.shaderpack";
+    std::ofstream out(corruptPack, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(archive.data()), static_cast<std::streamsize>(archive.size()));
+    out.close();
+    VulkanShaderAssets damaged;
+    if (damaged.OpenPack(corruptPack, error) || error.find("damaged pack entry") == std::string::npos)
+    {
+        std::cerr << "error: corrupted Vulkan shader pack was not diagnosed: " << error << '\n';
+        return false;
+    }
+
+    // Inject mismatched VS/PS SPIR-V signatures and verify PublishShaderPackVulkan rejects without overwriting.
+    const auto mismatchedDir = temp.path / "mismatched";
+    std::filesystem::copy(spirvRoot, mismatchedDir, std::filesystem::copy_options::recursive, ec);
+    if (ec)
+        return false;
+    std::filesystem::copy_file(mismatchedDir / "preview-directions.ps.spv",
+        mismatchedDir / "preview-unlit.ps.spv", std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec)
+        return false;
+    const auto packSizeBefore = std::filesystem::file_size(packPath, ec);
+    if (PublishShaderPackVulkan(mismatchedDir, packPath, error) ||
+        error.find("VS/PS signature mismatch") == std::string::npos ||
+        std::filesystem::file_size(packPath, ec) != packSizeBefore)
+    {
+        std::cerr << "error: VS/PS mismatch was not rejected cleanly: " << error << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool CheckVulkanSkinning(const std::filesystem::path& rigPath, const std::filesystem::path& staticPath,
+    const std::filesystem::path& spirvRoot)
+{
+    using namespace Aurora;
+    if (!CheckSkeletalRuntime() || !CheckAnimationPreview(rigPath, staticPath, spirvRoot))
+        return false;
+    GRenderDevice->Shutdown();
+    if (!IRenderDevice::CreateDevice(RendererType::Vulkan, CPlatform::MainScreen) ||
+        !CheckAnimationPreview(rigPath, staticPath, spirvRoot))
+    {
+        std::cerr << "error: compute skinning pass did not recover after Vulkan device recreation\n";
+        return false;
+    }
     return true;
 }
 
@@ -1546,8 +1939,20 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
 int wmain(int argc, wchar_t* argv[])
 {
 #if defined(USE_VULKAN)
-    if (argc == 3 && (std::wstring_view(argv[1]) == L"--vulkan-unlit" ||
-        std::wstring_view(argv[1]) == L"--vulkan-targets" || std::wstring_view(argv[1]) == L"--vulkan-compute"))
+    const std::wstring_view arg1 = argc >= 2 ? argv[1] : L"";
+    if (argc == 3 && arg1 == L"--vulkan-pack")
+    {
+        if (!CheckVulkanPack(argv[2]))
+        {
+            std::cerr << "error: Vulkan shader pack validation failed\n";
+            return 1;
+        }
+        std::cout << "FBXViewerSwitchTest: Vulkan shader pack roundtrip, CRC corruption and signature validation passed\n";
+        return 0;
+    }
+    if ((argc == 3 && (arg1 == L"--vulkan-unlit" || arg1 == L"--vulkan-targets" ||
+            arg1 == L"--vulkan-compute" || arg1 == L"--vulkan-hdr")) ||
+        (argc == 5 && (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning")))
     {
         using namespace Aurora;
         class VulkanTestApp final : public Application
@@ -1558,14 +1963,24 @@ int wmain(int argc, wchar_t* argv[])
             RendererType GetPreferredRendererType() const override { return RendererType::Vulkan; }
         } app;
         WindowsApplicationOptions options;
-        options.width = 128;
-        options.height = 96;
+        options.width = (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning") ? 256 : 128;
+        options.height = (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning") ? 256 : 96;
         options.captureFrame = [&]() {
-            const std::wstring_view test = argv[1];
-            const bool passed = test == L"--vulkan-compute" ? CheckVulkanCompute(argv[2]) :
-                CheckVulkanDrawing(argv[2], test == L"--vulkan-targets");
+            bool passed = false;
+            if (arg1 == L"--vulkan-compute")
+                passed = CheckVulkanCompute(argv[2]);
+            else if (arg1 == L"--vulkan-hdr")
+                passed = CheckVulkanHdrAndFxaa(argv[2]);
+            else if (arg1 == L"--vulkan-shadows")
+                passed = CheckVulkanShadows(argv[2], argv[3], argv[4]);
+            else if (arg1 == L"--vulkan-skinning")
+                passed = CheckVulkanSkinning(argv[2], argv[3], argv[4]);
+            else
+                passed = CheckVulkanDrawing(argv[2], arg1 == L"--vulkan-targets");
             if (!passed)
-                std::wcerr << L"error: Vulkan RHI test failed: " << test << L'\n';
+                std::wcerr << L"error: Vulkan RHI test failed: " << arg1 << L'\n';
+            else
+                std::wcout << L"FBXViewerSwitchTest: Vulkan test passed: " << arg1 << L'\n';
             return passed;
         };
         return RunWindowsApplication("", options);
@@ -1583,6 +1998,7 @@ int wmain(int argc, wchar_t* argv[])
             {
                 return report_.status == CVarConfigStatus::Ok && report_.applied == 5 && report_.diagnostics.empty();
             }
+            RendererType GetPreferredRendererType() const override { return RendererType::DirectX11; }
         private:
             std::filesystem::path path_;
             LoadReport report_;

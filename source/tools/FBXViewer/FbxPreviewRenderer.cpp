@@ -194,30 +194,14 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
     const CVertexFactory& meshFactory, std::string& error)
 {
     const auto directory = ExecutableDirectory();
-    if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
-    {
-        if (!settings.pack.empty() || !settings.texturePresets.empty() ||
-            (!settings.materialShader.empty() && settings.materialShader != "preview-unlit"))
-        {
-            error = "Vulkan preview supports preview-unlit SPIR-V assets and static base-color textures.";
-            std::cerr << "error: " << error << '\n';
-            return false;
-        }
-        settings.materialShader = "preview-unlit";
-        settings.fxaa = false;
-        settings.showSky = false;
-        materialPreset_ = 0;
-        const auto root = settings.sourceRoot.empty() ? directory / L"fbxviewer.vulkan" : settings.sourceRoot;
-        assets_ = OpenShaderAssets(root, {}, error);
-        if (!assets_)
-            return false;
-        currentMaterial_ = LoadProgram(settings.materialShader, "Forward", meshFactory, error);
-        return currentMaterial_ != nullptr;
-    }
-    const auto adjacent = directory.empty() ? std::filesystem::path{} : directory / L"fbxviewer.shaderpack";
+    const bool isVulkan = IRenderDevice::GetActiveType() == RendererType::Vulkan;
+    const auto adjacent = directory.empty() ? std::filesystem::path{} :
+        directory / (isVulkan ? L"fbxviewer.vulkan.shaderpack" : L"fbxviewer.shaderpack");
     const auto pack = !settings.pack.empty() ? settings.pack :
         (settings.sourceRoot.empty() && std::filesystem::exists(adjacent) ? adjacent : std::filesystem::path{});
-    const auto root = settings.sourceRoot.empty() ? std::filesystem::path(GA_FBX_SHADER_ROOT) : settings.sourceRoot;
+    const auto root = !settings.sourceRoot.empty() ? settings.sourceRoot :
+        (isVulkan ? (directory.empty() ? std::filesystem::path(L"fbxviewer.vulkan") : directory / L"fbxviewer.vulkan")
+                  : std::filesystem::path(GA_FBX_SHADER_ROOT));
     assets_ = OpenShaderAssets(root, pack, error);
     if (!assets_)
     {
@@ -744,7 +728,7 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera&
         wireOverlay_->SetView(frame, request.settings);
         DrawTriangles(*wireOverlay_, session, *model, 0, model->scene.indices.size(), errorOut);
     }
-    if (request.interactive && model && IRenderDevice::GetActiveType() != RendererType::Vulkan)
+    if (request.interactive && model)
         DrawDirections(*model, frame, request, errorOut);
 
     return PreviewFrameResult{true, view, frame};

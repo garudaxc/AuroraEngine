@@ -92,9 +92,9 @@ class PreviewApp : public Application, public KeyEventListener
 {
 public:
     PreviewApp(std::filesystem::path input, bool interactive, PreviewStyle style, PreviewShaders shaders,
-        RendererType renderer, std::optional<Scene> initialScene)
+        RendererType /*renderer*/, std::optional<Scene> initialScene)
         : Application("FBXViewer"), pendingPath_(std::move(input)), initialScene_(std::move(initialScene)),
-          interactive_(interactive), style_(style), session_(renderer != RendererType::Vulkan), settings_(std::move(shaders))
+          interactive_(interactive), style_(style), session_(true), settings_(std::move(shaders))
     {
         settings_.fxaa = PreviewFxaaEnabledAtStartup();
     }
@@ -103,7 +103,7 @@ public:
 
     bool OnInitApp() override
     {
-        shadowsEnabled_ = IRenderDevice::GetActiveType() != RendererType::Vulkan && settings_.ShadowsEnabled(interactive_);
+        shadowsEnabled_ = settings_.ShadowsEnabled(interactive_);
         if (!renderer_.Initialize(settings_, style_, interactive_, session_.VertexFactory(), uiState_.error))
             return false;
         for (const auto& preset : settings_.texturePresets)
@@ -553,8 +553,6 @@ private:
 
     void SetWireframe(WireframeMode mode)
     {
-        if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
-            return;
         if (mode != WireframeMode::Only)
             previousWireframe_ = mode;
         style_.wireframe = mode;

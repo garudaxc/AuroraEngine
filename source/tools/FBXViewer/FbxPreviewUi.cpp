@@ -288,9 +288,6 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
                 state.fitUv = true;
             }
         }
-        if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
-            ImGui::TextUnformatted("Vulkan / Unlit");
-        else
         {
             const char* surfaces[] = {"Material", "Solid", "UV Checker", "Vertex Color"};
             int surface = static_cast<int>(style.surface);
@@ -359,7 +356,7 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
             if (ImGui::Combo("Wireframe", &wireframe, wireframes, IM_ARRAYSIZE(wireframes)))
                 actions.wireframe = static_cast<WireframeMode>(wireframe);
         }
-        if (IRenderDevice::GetActiveType() != RendererType::Vulkan && !state.uvView && session.Model())
+        if (!state.uvView && session.Model())
         {
             if (!session.Model()->skeleton.empty() && ImGui::Checkbox("Skeleton", &state.showSkeleton))
                 state.fitSkeleton = state.showSkeleton;

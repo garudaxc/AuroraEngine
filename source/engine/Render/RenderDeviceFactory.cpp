@@ -58,8 +58,13 @@ std::unique_ptr<IShaderAssetLibrary> OpenShaderAssets(const std::filesystem::pat
     }
 #endif
 #if defined(_WIN32) && defined(USE_VULKAN)
-    if (IRenderDevice::GetActiveType() == RendererType::Vulkan && pack.empty())
-        return std::make_unique<VulkanShaderAssets>(root);
+    if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
+    {
+        auto assets = std::make_unique<VulkanShaderAssets>();
+        if (pack.empty() ? assets->OpenDirectory(root, error) : assets->OpenPack(pack, error))
+            return assets;
+        return {};
+    }
 #endif
     error = "The active renderer does not support this shader asset source.";
     return {};

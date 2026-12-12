@@ -14,6 +14,7 @@ struct VulkanShaderBinding
     uint32_t slot;
     VkDescriptorType type;
     bool writable = false;
+    bool isCube = false;
 };
 
 struct VulkanShaderInput
@@ -22,11 +23,21 @@ struct VulkanShaderInput
     uint32_t location;
 };
 
+struct VulkanShaderInterface
+{
+    uint32_t location;
+    std::string semantic;
+    uint32_t typeFlags;
+    uint32_t componentCount;
+};
+
 struct VulkanShaderReflection
 {
     std::string entry;
     std::vector<VulkanShaderBinding> bindings;
     std::vector<VulkanShaderInput> inputs;
+    std::vector<VulkanShaderInterface> stageOutputs;
+    std::vector<VulkanShaderInterface> stageInputs;
 };
 
 // Graphics assigns 0..255 to VS and 256..511 to PS. Compute uses a separate

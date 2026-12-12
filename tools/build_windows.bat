@@ -36,7 +36,10 @@ if /i "%GA_CONFIG%"=="Debug" (
 )
 if "%GA_USE_VULKAN%"=="ON" if defined GA_OUTPUT_DIR (
     set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\%GA_CONFIG%"
-    if /i "%~2"=="publish" set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\Publish"
+    if /i "%~2"=="publish" (
+        set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\Publish"
+        set "GA_OUTPUT_FILES=%GA_OUTPUT_FILES% fbxviewer.vulkan.shaderpack"
+    )
 )
 
 call :setup_msvc

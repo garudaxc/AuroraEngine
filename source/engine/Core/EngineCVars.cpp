@@ -45,11 +45,47 @@ namespace Aurora
 	}
 #endif
 
+#if defined(USE_VULKAN)
+	namespace
+	{
+#if defined(_DEBUG)
+		constexpr bool DefaultVulkanValidationLayer = true;
+#else
+		constexpr bool DefaultVulkanValidationLayer = false;
+#endif
+
+		struct VulkanCVars
+		{
+			CVar<bool> validationLayer{"r.Vulkan.ValidationLayer", DefaultVulkanValidationLayer, CVarFlags::Engine,
+				"Enable the Vulkan validation layer. Applies when the device is created."};
+		};
+
+		VulkanCVars& GetVulkanCVars()
+		{
+			static VulkanCVars variables;
+			return variables;
+		}
+	}
+
+	bool VulkanValidationLayerEnabled()
+	{
+		return GetVulkanCVars().validationLayer.Get();
+	}
+#else
+	bool VulkanValidationLayerEnabled()
+	{
+		return false;
+	}
+#endif
+
 	void RegisterEngineCVars()
 	{
 		RegisterDirectionalShadowCVars();
 #if defined(USE_DX11)
 		GetDX11CVars();
+#endif
+#if defined(USE_VULKAN)
+		GetVulkanCVars();
 #endif
 	}
 }
