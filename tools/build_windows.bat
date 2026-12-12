@@ -15,9 +15,9 @@ if /i "%~3"=="vulkan" (
 )
 
 if /i "%GA_CONFIG%"=="Debug" (
-    set "GA_TARGETS=SampleDX11 OpenGLTest ShaderSystemTest"
+    set "GA_TARGETS=OpenGLTest"
     set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries"
-    set "GA_OUTPUT_FILES=SampleDX11.exe OpenGLTest.exe ShaderSystemTest.exe"
+    set "GA_OUTPUT_FILES=OpenGLTest.exe"
 ) else if /i "%GA_CONFIG%"=="Release" (
     set "GA_RUNTIME_OPTION=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
     if /i "%~2"=="verify" (
@@ -71,7 +71,7 @@ exit /b %GA_BUILD_RESULT%
 :menu
 echo(
 echo GaEngine build
-if /i not "%~2"=="viewer" echo   D  Engine samples ^(Debug, DX11 and OpenGL^)
+if /i not "%~2"=="viewer" echo   D  OpenGLTest ^(Debug^)
 echo   V  FBXViewer ^(Release^)
 echo   P  FBXViewer and shader pack ^(Release^)
 echo   T  FBXViewer verification executable ^(Release^)

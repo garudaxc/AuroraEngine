@@ -1,23 +1,21 @@
 # GaEngine
 
-## Windows DX11
+## Windows 构建
 
 在仓库根目录执行以下命令。需要 Visual Studio 的 C++ 桌面工具、Windows SDK，以及 PATH 中的 CMake 和 Ninja。脚本会初始化 MSVC x64 环境。
 
-`build_engine.bat` 直接运行会打开菜单，可构建 Debug 引擎示例、Release FBXViewer、着色器发布包或 FBXViewer 验证程序。FBXViewer 相关选项可继续选择 DX11 或 Vulkan。`build_fbxviewer.bat` 直接进入 FBXViewer 菜单。
+`build_engine.bat` 直接运行会打开菜单，可构建 Debug 版 OpenGLTest、Release 版 FBXViewer、着色器发布包或 FBXViewer 验证程序。FBXViewer 相关选项可继续选择 DX11 或 Vulkan。`build_fbxviewer.bat` 直接进入 FBXViewer 菜单。
 
 ```powershell
 .\build_engine.bat --debug
-.\Binaries\SampleDX11.exe
+Push-Location .\Binaries
+.\OpenGLTest.exe
+Pop-Location
 ```
 
 Windows 的构建中间文件位于 `intermediate/windows/Debug` 和 `intermediate/windows/Release`。clangd 使用 Debug 构建生成的 `compile_commands.json`。
 
 Windows MSVC Release 使用 `/O1 /GL` 和 `/LTCG` 优化二进制体积，并通过 `/MD` 动态链接 C/C++ 运行库。运行发布产物的机器需安装相应架构的 Microsoft Visual C++ Redistributable。
-
-`SampleDX11` 默认显示深色背景上的青色三角形。几何和 HLSL 都随源码提供。
-拖动窗口边缘，随后最小化并恢复，确认三角形仍可见。关闭窗口后，构建和运行期间的 DX11 错误可分别在构建输出和启动目录下的 `GaEngine.log` 中查看。
-安装 Windows 的 Graphics Tools 可在 Debug 构建中启用 DX11 调试层，存活对象报告会输出到调试器。
 
 ## 程序化纹理
 

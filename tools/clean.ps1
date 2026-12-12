@@ -82,7 +82,7 @@ foreach ($directory in 'android\build', 'android\app\build') {
 
 # Preserve artifacts and reports in the old build trees.
 $targets = @(
-    'engine', 'ufbx', 'OpenGLTest', 'SampleDX11', 'ShaderSystemTest'
+    'engine', 'ufbx', 'OpenGLTest'
     'FBXViewer', 'FBXViewerSwitchTest', 'ShaderPackDX11', 'FBXViewerPublish'
 )
 $generatedFiles = @(

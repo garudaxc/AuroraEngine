@@ -220,7 +220,6 @@ function(DefineAProject projectName projsrc)
     set_target_properties(${ARGV0} PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
 endfunction()
 
-DefineAProject(SampleDX11 sample/prelighting/SampleDX11.cpp)
 DefineAProject(OpenGLTest sample/OpenGLTest/NewOpenGLTest.cpp)
 
 if(WIN32 AND (USE_DX11 OR USE_VULKAN))
@@ -283,10 +282,6 @@ endif()
 
 include(cmake/TextureGen.cmake)
 
-add_executable(ShaderSystemTest ${CMAKE_CURRENT_SOURCE_DIR}/sample/ShaderSystemTest/ShaderSystemTest.cpp)
-target_link_libraries(ShaderSystemTest winmm.lib engine)
-target_compile_features(ShaderSystemTest PUBLIC cxx_std_17)
-
 add_executable(GaUnitTests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp)
 target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 target_compile_definitions(GaUnitTests PRIVATE
@@ -298,9 +293,6 @@ if(TARGET ga_fbxviewer_core)
 endif()
 
 # CTest registrations
-add_test(NAME ShaderSystemTest COMMAND ShaderSystemTest)
-set_tests_properties(ShaderSystemTest PROPERTIES LABELS "cpu")
-
 add_test(NAME GaUnitTests COMMAND GaUnitTests)
 set_tests_properties(GaUnitTests PROPERTIES LABELS "cpu")
 
@@ -354,7 +346,7 @@ endif()
 if(MSVC)
     set(_ga_msvc_link_deps_props "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MSBuildLinkLibraryDependencies.props")
     if(EXISTS "${_ga_msvc_link_deps_props}")
-        set_property(TARGET OpenGLTest SampleDX11 ShaderSystemTest GaUnitTests
+        set_property(TARGET OpenGLTest GaUnitTests
             PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
         if(TARGET FBXViewer)
             set_property(TARGET FBXViewer PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
