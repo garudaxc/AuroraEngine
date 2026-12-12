@@ -304,11 +304,20 @@ if(TARGET FBXViewerSwitchTest)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
     set_tests_properties(FBXViewerSwitchTest PROPERTIES LABELS "gpu")
     if(TARGET FBXViewerVulkanShaders)
-        add_dependencies(FBXViewerSwitchTest FBXViewerVulkanShaders)
+        set(vulkanRhiTestShaders "${CMAKE_CURRENT_BINARY_DIR}/vulkan-rhi-test")
+        ga_add_vulkan_rhi_test_shader("${vulkanRhiTestShaders}")
+        add_dependencies(FBXViewerSwitchTest FBXViewerVulkanShaders VulkanRhiTestShaders)
         add_test(NAME FBXViewerVulkanUnlit
             COMMAND FBXViewerSwitchTest --vulkan-unlit "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-        set_tests_properties(FBXViewerVulkanUnlit PROPERTIES LABELS "gpu")
+        add_test(NAME VulkanRhiRenderTargets
+            COMMAND FBXViewerSwitchTest --vulkan-targets "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiCompute
+            COMMAND FBXViewerSwitchTest --vulkan-compute "${vulkanRhiTestShaders}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(FBXViewerVulkanUnlit VulkanRhiRenderTargets VulkanRhiCompute
+            PROPERTIES LABELS "gpu" RESOURCE_LOCK "vulkan_rhi_test_log")
     endif()
 endif()
 

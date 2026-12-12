@@ -54,3 +54,25 @@ function(ga_add_viewer_vulkan_shaders shader_root)
         VERBATIM)
     add_dependencies(FBXViewer FBXViewerVulkanShaders)
 endfunction()
+
+function(ga_add_vulkan_rhi_test_shader output_dir)
+    set(source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/vulkan")
+    set(dxc "${ga_vulkan_sdk}/Bin/dxc.exe")
+    set(validator "${ga_vulkan_sdk}/Bin/spirv-val.exe")
+    set(source "${source_dir}/rhi-compute.cs.hlsl")
+    set(manifest "${source_dir}/rhi-compute.shader")
+    set(spirv "${output_dir}/rhi-compute.cs.spv")
+    set(output_manifest "${output_dir}/rhi-compute.shader")
+    add_custom_command(OUTPUT "${spirv}" "${output_manifest}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}"
+        COMMAND "${dxc}" -spirv -fspv-target-env=vulkan1.1 -T cs_6_0 -E Main
+            -fvk-b-shift 0 0 -fvk-t-shift 32 0 -fvk-u-shift 160 0
+            -Fo "${spirv}.tmp" "${source}"
+        COMMAND "${validator}" --target-env vulkan1.1 "${spirv}.tmp"
+        COMMAND ${CMAKE_COMMAND} -E rename "${spirv}.tmp" "${spirv}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${manifest}" "${output_manifest}"
+        DEPENDS "${source}" "${manifest}" "${dxc}" "${validator}"
+        COMMENT "Compiling the Vulkan RHI compute test shader"
+        VERBATIM)
+    add_custom_target(VulkanRhiTestShaders DEPENDS "${spirv}" "${output_manifest}")
+endfunction()

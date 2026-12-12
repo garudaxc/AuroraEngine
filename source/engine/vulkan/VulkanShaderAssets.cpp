@@ -78,28 +78,35 @@ VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, Shade
         SpvReflectShaderModule& module;
         ~ReleaseModule() { spvReflectDestroyShaderModule(&module); }
     } release{module};
-    const auto expected = stage == ShaderStage::Vertex ? SPV_REFLECT_SHADER_STAGE_VERTEX_BIT :
-        SPV_REFLECT_SHADER_STAGE_FRAGMENT_BIT;
-    if (stage == ShaderStage::Compute || module.shader_stage != expected || module.entry_point_count != 1)
+    const bool compute = stage == ShaderStage::Compute;
+    const auto expected = compute ? SPV_REFLECT_SHADER_STAGE_COMPUTE_BIT :
+        (stage == ShaderStage::Vertex ? SPV_REFLECT_SHADER_STAGE_VERTEX_BIT : SPV_REFLECT_SHADER_STAGE_FRAGMENT_BIT);
+    if (module.shader_stage != expected || module.entry_point_count != 1)
         throw std::runtime_error("unexpected SPIR-V entry point or stage");
 
     VulkanShaderReflection reflection;
     reflection.entry = module.entry_point_name;
-    const uint32_t stageBase = stage == ShaderStage::Vertex ? 0 : 256;
+    const uint32_t stageBase = stage == ShaderStage::Pixel ? 256 : 0;
     for (uint32_t i = 0; i < module.descriptor_binding_count; ++i)
     {
         const auto& resource = module.descriptor_bindings[i];
         const auto type = static_cast<VkDescriptorType>(resource.descriptor_type);
         uint32_t begin = stageBase;
         uint32_t slots = 32;
-        if (type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
+        const bool writable = compute && type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && resource.binding >= 160;
+        if (compute && type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+        {
+            begin = writable ? 160 : 32;
+            slots = writable ? 32 : 128;
+        }
+        else if (!compute && type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
         {
             begin += 32;
             slots = 128;
             if (resource.image.dim != SpvDim2D || resource.image.arrayed || resource.image.ms)
                 throw std::runtime_error("expected a single-sample 2D texture");
         }
-        else if (type == VK_DESCRIPTOR_TYPE_SAMPLER)
+        else if (!compute && type == VK_DESCRIPTOR_TYPE_SAMPLER)
         {
             begin += 160;
             slots = 16;
@@ -111,13 +118,22 @@ VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, Shade
             throw std::runtime_error("invalid SPIR-V descriptor mapping");
 
         const auto slot = resource.binding - begin;
-        reflection.bindings.push_back({resource.binding, slot, type});
-        if (layout && type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+        reflection.bindings.push_back({resource.binding, slot, type, writable});
+        if (layout && !compute && type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
             AppendBuffer(resource, slot, *layout);
-        else if (layout)
+        else if (layout && type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
         {
-            const auto kind = type == VK_DESCRIPTOR_TYPE_SAMPLER ? ShaderResourceKind::Sampler :
-                ShaderResourceKind::Texture;
+            auto kind = type == VK_DESCRIPTOR_TYPE_SAMPLER ? ShaderResourceKind::Sampler : ShaderResourceKind::Texture;
+            if (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            {
+                const auto* typeName = resource.type_description ? resource.type_description->type_name : nullptr;
+                const std::string_view name = typeName ? typeName : "";
+                const bool raw = resource.user_type == SPV_REFLECT_USER_TYPE_BYTE_ADDRESS_BUFFER ||
+                    resource.user_type == SPV_REFLECT_USER_TYPE_RW_BYTE_ADDRESS_BUFFER ||
+                    name == "type.ByteAddressBuffer" || name == "type.RWByteAddressBuffer";
+                kind = writable ? (raw ? ShaderResourceKind::RWByteAddressBuffer : ShaderResourceKind::RWStructuredBuffer) :
+                    (raw ? ShaderResourceKind::ByteAddressBuffer : ShaderResourceKind::StructuredBuffer);
+            }
             layout->resources.push_back({resource.name, kind, slot});
         }
     }
@@ -151,8 +167,8 @@ std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& i
         if (!IsShaderAssetId(id))
             throw std::runtime_error("invalid shader ID");
         const auto manifest = ReadShaderManifest(root_ / (id + ".shader"));
-        if (manifest.id != id || manifest.pass != "Forward" || !manifest.vertex || !manifest.pixel)
-            throw std::runtime_error("expected a matching Forward shader with vertex and pixel stages");
+        if (manifest.id != id)
+            throw std::runtime_error("shader ID does not match the manifest");
         auto asset = std::make_shared<ShaderAsset>();
         asset->id = id;
         asset->pass = manifest.pass;
@@ -163,8 +179,15 @@ std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& i
             if (ReflectVulkanShader(binary.bytecode.data(), binary.bytecode.size(), stage, &binary).entry != source.entry)
                 throw std::runtime_error("SPIR-V entry point does not match the shader manifest");
         };
-        load(asset->vertex, ShaderStage::Vertex, ".vs.spv", *manifest.vertex);
-        load(asset->pixel, ShaderStage::Pixel, ".ps.spv", *manifest.pixel);
+        if (manifest.pass == ComputePass && manifest.compute)
+            load(asset->compute, ShaderStage::Compute, ".cs.spv", *manifest.compute);
+        else if (manifest.pass == "Forward" && manifest.vertex && manifest.pixel)
+        {
+            load(asset->vertex, ShaderStage::Vertex, ".vs.spv", *manifest.vertex);
+            load(asset->pixel, ShaderStage::Pixel, ".ps.spv", *manifest.pixel);
+        }
+        else
+            throw std::runtime_error("expected a Forward or Compute shader");
         error.clear();
         return asset;
     }

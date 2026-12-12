@@ -13,10 +13,6 @@
 #include "Render/PostProcess.h"
 #include "Resource/FileSystem.h"
 #include "Shader/Shader.h"
-#if defined(USE_VULKAN)
-#include "vulkan/VulkanRenderer.h"
-#include "vulkan/VulkanShaderAssets.h"
-#endif
 
 #include <d3dcompiler.h>
 #include <d3d11_1.h>
@@ -1060,22 +1056,33 @@ float4 Main() : SV_TARGET { return CheckTexture.SampleLevel(CheckSampler, float2
     return result;
 }
 
-std::unique_ptr<Aurora::CGPUGeometryBuffer> CreateUnlitTestTriangle(Aurora::CVertexFactory& factory)
+std::unique_ptr<Aurora::CGPUGeometryBuffer> CreateUnlitTestTriangle(Aurora::CVertexFactory& factory,
+    bool fullscreen = false)
 {
     using namespace Aurora;
-    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
-    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
-    factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
-    factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 1});
-    factory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_COLOR, 0});
-    factory.mStride = 14 * sizeof(float);
+    if (factory.mVertexLayouts.empty())
+    {
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 1});
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_COLOR, 0});
+        factory.mStride = 14 * sizeof(float);
+    }
 
     CGeometry triangle(3, 1);
     const float positions[] = {-0.8f, -0.8f, 0.5f, 0.0f, 0.8f, 0.5f, 0.8f, -0.8f, 0.5f};
+    const float fullscreenPositions[] = {-1.0f, 1.0f, 0.5f, 3.0f, 1.0f, 0.5f, -1.0f, -3.0f, 0.5f};
+    const float fullscreenUvs[] = {0, 0, 2, 0, 0, 2};
     const uint32 indices[] = {0, 1, 2};
-    std::memcpy(triangle.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), positions, sizeof(positions));
+    std::memcpy(triangle.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3),
+        fullscreen ? fullscreenPositions : positions, sizeof(positions));
     std::memset(triangle.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3), 0, 9 * sizeof(float));
-    std::memset(triangle.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
+    auto* uv = triangle.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2);
+    if (fullscreen)
+        std::memcpy(uv, fullscreenUvs, sizeof(fullscreenUvs));
+    else
+        std::memset(uv, 0, sizeof(fullscreenUvs));
     std::memset(triangle.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
     std::memset(triangle.AddStream(Vertex::USAGE_COLOR, Vertex::TYPE_FLOAT4), 0, 12 * sizeof(float));
     std::memcpy(triangle.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), indices, sizeof(indices));
@@ -1156,15 +1163,15 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
 }
 
 #if defined(USE_VULKAN)
-bool CheckVulkanUnlit(const std::filesystem::path& root)
+bool CheckVulkanDrawing(const std::filesystem::path& root, bool checkTargets)
 {
     using namespace Aurora;
     CVertexFactory factory;
     const auto geometry = CreateUnlitTestTriangle(factory);
-    VulkanShaderAssets shaders(root);
     ShaderProgram program;
     std::string error;
-    const auto asset = shaders.Load("preview-unlit", error);
+    const auto shaders = OpenShaderAssets(root, {}, error);
+    const auto asset = shaders ? shaders->Load("preview-unlit", error) : nullptr;
     if (!geometry || !asset || !program.Create(asset, error) || !program.Prepare(factory))
     {
         std::cerr << "error: Vulkan Unlit test setup failed: " << error << '\n';
@@ -1197,18 +1204,125 @@ bool CheckVulkanUnlit(const std::filesystem::path& root)
     device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
     auto scale = Matrix4f::Scale({0.45f, 0.45f, 1.0f});
     const RenderOperator draw(geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
-    const auto drawAt = [&](float location, Texture* image) {
-        return object.Set(world, scale * Matrix4f::Translate({location, 0, 0})) &&
+    const auto drawAt = [&](const Matrix4f& transform, Texture* image) {
+        return object.Set(world, transform) &&
             material.SetTexture(texture, image) && program.Draw(draw, view, material, object);
     };
     FramePixels frame;
-    if (!drawAt(-0.5f, red.get()) || !drawAt(0.5f, blue.get()) || !ReadVulkanFrame(frame))
-        return false;
-    const auto check = [&](uint32 x, const uint8* expected) {
-        const auto index = (static_cast<size_t>(frame.height / 2) * frame.width + x) * 4;
+    const auto check = [&](uint32 x, uint32 y, const uint8* expected) {
+        const auto index = (static_cast<size_t>(y) * frame.width + x) * 4;
         return index + 4 <= frame.rgba.size() && std::equal(expected, expected + 4, frame.rgba.data() + index);
     };
-    return check(frame.width / 4, redPixel) && check(frame.width * 3 / 4, bluePixel);
+    if (!checkTargets)
+    {
+        return drawAt(scale * Matrix4f::Translate({-0.5f, 0, 0}), red.get()) &&
+            drawAt(scale * Matrix4f::Translate({0.5f, 0, 0}), blue.get()) && ReadRenderFrame(frame) &&
+            check(frame.width / 4, frame.height / 2, redPixel) &&
+            check(frame.width * 3 / 4, frame.height / 2, bluePixel);
+    }
+
+    const auto colorTarget = device.CreateColorTarget(64, 48, Surface::FMT_R8G8B8A8);
+    const auto depthTarget = device.CreateDepthTarget(64, 48, Surface::FMT_D32F);
+    const auto fullscreen = CreateUnlitTestTriangle(factory, true);
+    if (!colorTarget || !depthTarget || !fullscreen ||
+        device.CreateColorTarget(UINT32_MAX, 48, Surface::FMT_R8G8B8A8) ||
+        device.CreateDepthTarget(64, 48, Surface::FMT_R8G8B8A8))
+        return false;
+    const uint8 greenPixel[]{0, 255, 0, 255}, blackPixel[]{0, 0, 0, 255};
+    const RenderOperator composite(fullscreen.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
+    for (int iteration = 0; iteration < 2; ++iteration)
+    {
+        device.SetViewport(0, 0, 128, 96);
+        device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color(0, 1, 0, 1));
+        if (!drawAt(scale * Matrix4f::Translate({-0.75f, 0, 0}), red.get()))
+            return false;
+        device.SetViewport(32, 24, 64, 48);
+        const auto saved = device.CaptureOutputState();
+        RenderPassDesc offscreen{};
+        offscreen.colorTarget = colorTarget.get();
+        offscreen.depthTarget = depthTarget.get();
+        offscreen.viewportWidth = 64;
+        offscreen.viewportHeight = 48;
+        offscreen.clearColor = offscreen.clearDepth = true;
+        auto incompatible = offscreen;
+        incompatible.depthTarget = device.GetDepthStencil();
+        if (const ScopedRenderPass invalid(device, incompatible); invalid)
+            return false;
+        if (!(saved == device.CaptureOutputState()))
+            return false;
+        {
+            const ScopedRenderPass pass(device, offscreen);
+            if (!pass || !drawAt(scale * Matrix4f::Translate({0, 0, -0.25f}), red.get()) ||
+                !drawAt(Matrix4f::Translate({0, 0, 0.25f}), blue.get()))
+                return false;
+        }
+        if (!saved.handles[0] || !(saved == device.CaptureOutputState()))
+            return false;
+        RenderPassDesc output{};
+        output.useActiveColor = true;
+        {
+            const ScopedRenderPass pass(device, output);
+            if (!pass || !object.Set(world, Matrix4f::IDENTITY) || !material.SetTexture(texture, colorTarget.get()) ||
+                !program.Draw(composite, view, material, object))
+                return false;
+        }
+        if (!(saved == device.CaptureOutputState()) || !ReadRenderFrame(frame) ||
+            !check(16, 48, redPixel) || !check(16, 10, greenPixel) ||
+            !check(64, 48, redPixel) || !check(74, 48, bluePixel) || !check(38, 29, blackPixel))
+            return false;
+    }
+    return true;
+}
+
+bool CheckVulkanCompute(const std::filesystem::path& root)
+{
+    using namespace Aurora;
+    auto& device = *GRenderDevice;
+    std::string error;
+    const auto library = OpenShaderAssets(root, {}, error);
+    const auto asset = library ? library->Load("rhi-compute", error) : nullptr;
+    if (!device.SupportsCompute() || !asset)
+    {
+        std::cerr << "error: Vulkan compute setup failed: " << error << '\n';
+        return false;
+    }
+    const auto hasResource = [&](ShaderResourceKind kind, uint32 slot) {
+        return std::any_of(asset->compute.resources.begin(), asset->compute.resources.end(),
+            [&](const auto& resource) { return resource.kind == kind && resource.slot == slot; });
+    };
+    if (!hasResource(ShaderResourceKind::StructuredBuffer, 1) ||
+        !hasResource(ShaderResourceKind::RWByteAddressBuffer, 2))
+        return false;
+    const auto shader = device.CreateShaderStage(ShaderStage::Compute, asset->id,
+        asset->compute.bytecode.data(), asset->compute.bytecode.size());
+    constexpr std::array<uint32, 9> values{1, 3, 5, 7, 9, 11, 13, 15, 17};
+    const std::array<uint32, 4> params{3, 7, static_cast<uint32>(values.size()), 0};
+    const auto input = device.CreateBuffer({sizeof(values), sizeof(uint32), GPUBufferUsage::Immutable,
+        GPU_BUFFER_BIND_SHADER_RESOURCE, GPUBufferViewType::Structured}, values.data());
+    const auto output = device.CreateBuffer({sizeof(values), 0, GPUBufferUsage::Default,
+        GPU_BUFFER_BIND_UNORDERED_ACCESS, GPUBufferViewType::Raw}, nullptr);
+    const auto constants = device.CreateBuffer({sizeof(params), 0, GPUBufferUsage::Dynamic,
+        GPU_BUFFER_BIND_CONSTANT}, params.data());
+    if (!shader || !input || !output || !constants)
+        return false;
+    const GPUBuffer* srvs[]{nullptr, input.get()};
+    GPUBuffer* uavs[]{nullptr, nullptr, output.get()};
+    const GPUBuffer* cbuffers[]{nullptr, nullptr, nullptr, constants.get()};
+    ComputeDispatchDesc dispatch{shader.get(), srvs, 2, uavs, 3, cbuffers, 4, 3, 1, 1};
+    std::array<uint32, values.size()> actual{};
+    const auto verify = [&](const auto& expectedParams) {
+        if (!device.DispatchCompute(dispatch) || !device.ReadBuffer(*output, actual.data(), sizeof(actual)))
+            return false;
+        for (size_t i = 0; i < actual.size(); ++i)
+            if (actual[i] != values[i] * expectedParams[0] + expectedParams[1])
+                return false;
+        return true;
+    };
+    auto invalid = dispatch;
+    invalid.uavCount = 2;
+    const std::array<uint32, 4> nextParams{5, 2, params[2], 0};
+    return !device.DispatchCompute(invalid) && verify(params) &&
+        device.UpdateBuffer(*constants, nextParams.data(), sizeof(nextParams)) && verify(nextParams);
 }
 #endif
 
@@ -1432,7 +1546,8 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
 int wmain(int argc, wchar_t* argv[])
 {
 #if defined(USE_VULKAN)
-    if (argc == 3 && std::wstring_view(argv[1]) == L"--vulkan-unlit")
+    if (argc == 3 && (std::wstring_view(argv[1]) == L"--vulkan-unlit" ||
+        std::wstring_view(argv[1]) == L"--vulkan-targets" || std::wstring_view(argv[1]) == L"--vulkan-compute"))
     {
         using namespace Aurora;
         class VulkanTestApp final : public Application
@@ -1446,9 +1561,11 @@ int wmain(int argc, wchar_t* argv[])
         options.width = 128;
         options.height = 96;
         options.captureFrame = [&]() {
-            const bool passed = CheckVulkanUnlit(argv[2]);
+            const std::wstring_view test = argv[1];
+            const bool passed = test == L"--vulkan-compute" ? CheckVulkanCompute(argv[2]) :
+                CheckVulkanDrawing(argv[2], test == L"--vulkan-targets");
             if (!passed)
-                std::cerr << "error: Vulkan draws did not preserve independent transforms and textures.\n";
+                std::wcerr << L"error: Vulkan RHI test failed: " << test << L'\n';
             return passed;
         };
         return RunWindowsApplication("", options);
