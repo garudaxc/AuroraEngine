@@ -5,12 +5,74 @@
 #include "Core/Config.h"
 #include "Core/Log.h"
 #include "InputAndroid.h"
+#include "tinygltf/json.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <exception>
+#include <string_view>
 #include <utility>
 
 namespace Aurora
 {
+namespace
+{
+
+String TrimWhitespace(std::string_view text)
+{
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos)
+    {
+        return {};
+    }
+    const auto last = text.find_last_not_of(" \t\r\n");
+    return String(text.substr(first, last - first + 1));
+}
+
+}  // namespace
+
+AndroidMessageReply AndroidMessageReply::Ok(String jsonResult)
+{
+    AndroidMessageReply reply;
+    reply.ok = true;
+    reply.resultJson = jsonResult.empty() ? "{}" : std::move(jsonResult);
+    return reply;
+}
+
+AndroidMessageReply AndroidMessageReply::Error(String code, String message)
+{
+    AndroidMessageReply reply;
+    reply.ok = false;
+    reply.errorCode = code.empty() ? "error" : std::move(code);
+    reply.errorMessage = std::move(message);
+    return reply;
+}
+
+String FormatAndroidMessageReplyJson(const AndroidMessageReply& reply)
+{
+    using nlohmann::json;
+    if (reply.ok)
+    {
+        json resultVal = json::object();
+        if (!reply.resultJson.empty())
+        {
+            json parsed = json::parse(reply.resultJson, nullptr, false);
+            resultVal = parsed.is_discarded() ? json(reply.resultJson) : std::move(parsed);
+        }
+        return json{{"ok", true}, {"result", std::move(resultVal)}}
+            .dump(-1, ' ', false, json::error_handler_t::replace);
+    }
+
+    return json{
+        {"ok", false},
+        {"error",
+         {
+             {"code", reply.errorCode.empty() ? "error" : reply.errorCode},
+             {"message", reply.errorMessage},
+         }},
+    }
+        .dump(-1, ' ', false, json::error_handler_t::replace);
+}
 
 CScreenAndroid::~CScreenAndroid()
 {
@@ -240,6 +302,43 @@ void AndroidHost::OnKey(const KeyEvent& event)
     mQueueCond.notify_one();
 }
 
+AndroidMessageReply AndroidHost::SendMessage(const AndroidMessage& message, int timeoutMs)
+{
+    const int clampedTimeoutMs = std::clamp(timeoutMs, 100, 8000);
+    std::shared_ptr<std::promise<AndroidMessageReply>> promise;
+    std::future<AndroidMessageReply> future;
+
+    {
+        std::unique_lock<std::mutex> lock(mQueueMutex);
+        if (!mWorkerRunning)
+        {
+            return AndroidMessageReply::Error("host_not_running", "AndroidHost worker is not running.");
+        }
+        if (std::this_thread::get_id() == mWorkerThread.get_id())
+        {
+            lock.unlock();
+            return ProcessMessage(message);
+        }
+
+        promise = std::make_shared<std::promise<AndroidMessageReply>>();
+        future = promise->get_future();
+
+        Command cmd;
+        cmd.type = CommandType::Message;
+        cmd.message = message;
+        cmd.messagePromise = promise;
+        mQueue.push_back(std::move(cmd));
+        mQueueCond.notify_one();
+    }
+
+    if (future.wait_for(std::chrono::milliseconds(clampedTimeoutMs)) == std::future_status::ready)
+    {
+        return future.get();
+    }
+
+    return AndroidMessageReply::Error("timeout", "Timed out waiting for AndroidHost worker thread.");
+}
+
 void AndroidHost::TeardownSurface()
 {
     if (mSurfaceReady)
@@ -273,7 +372,175 @@ void AndroidHost::DrainAndReleasePendingCommands()
         {
             cmd.fence->set_value();
         }
+        if (cmd.messagePromise)
+        {
+            cmd.messagePromise->set_value(
+                AndroidMessageReply::Error("app_stopping", "AndroidHost is shutting down."));
+        }
     }
+}
+
+AndroidMessageReply AndroidHost::ProcessMessage(const AndroidMessage& rawMessage)
+{
+    using nlohmann::json;
+
+    AndroidMessage resolved = rawMessage;
+    resolved.command = TrimWhitespace(resolved.command);
+
+    if (resolved.command.empty() && !resolved.payload.empty())
+    {
+        const json envelope = json::parse(resolved.payload, nullptr, false);
+        if (envelope.is_object())
+        {
+            const auto cmdIt = envelope.find("command");
+            if (cmdIt != envelope.end() && cmdIt->is_string())
+            {
+                resolved.command = TrimWhitespace(cmdIt->get_ref<const std::string&>());
+                const auto paramsIt = envelope.find("params");
+                if (paramsIt != envelope.end())
+                {
+                    resolved.payload = paramsIt->dump(-1, ' ', false, json::error_handler_t::replace);
+                }
+                else
+                {
+                    resolved.payload.clear();
+                }
+            }
+        }
+    }
+
+    if (resolved.command.empty())
+    {
+        return AndroidMessageReply::Error(
+            "invalid_request",
+            "Missing command. Pass --es cmd <command>, --es console <line>, or JSON {\"command\":\"...\"}.");
+    }
+
+    if (GLog != nullptr)
+    {
+        String loggedPayload = resolved.payload;
+        if (loggedPayload.size() > 512)
+        {
+            loggedPayload.resize(512);
+            loggedPayload += "...";
+        }
+        GLog->Info("AndroidHost: ADB message command='%s' payload='%s'",
+                   resolved.command.c_str(),
+                   loggedPayload.c_str());
+    }
+
+    std::function<bool(const AndroidMessage&, AndroidMessageReply&)> appHandler;
+    {
+        std::lock_guard<std::mutex> lock(mQueueMutex);
+        appHandler = mCallbacks.onMessage;
+    }
+
+    if (appHandler)
+    {
+        AndroidMessageReply appReply;
+        try
+        {
+            if (appHandler(resolved, appReply))
+            {
+                return appReply;
+            }
+        }
+        catch (const std::exception& error)
+        {
+            return AndroidMessageReply::Error("handler_exception", error.what());
+        }
+    }
+
+    if (resolved.command == "ping")
+    {
+        const json result{
+            {"pong", true},
+            {"resumed", mResumed},
+            {"surface_ready", mSurfaceReady},
+            {"width", mScreen.GetSize().Width},
+            {"height", mScreen.GetSize().Height},
+            {"dpi", mScreen.GetDpi()},
+            {"density", mScreen.GetDensity()},
+        };
+        return AndroidMessageReply::Ok(result.dump(-1, ' ', false, json::error_handler_t::replace));
+    }
+
+    if (resolved.command == "console" || resolved.command == "cmd")
+    {
+        String line = resolved.payload;
+        const json parsed = json::parse(resolved.payload, nullptr, false);
+        if (parsed.is_object())
+        {
+            for (const char* key : {"line", "cmd", "command"})
+            {
+                const auto it = parsed.find(key);
+                if (it != parsed.end() && it->is_string())
+                {
+                    line = it->get<String>();
+                    break;
+                }
+            }
+        }
+
+        const String trimmedLine = TrimWhitespace(line);
+        if (trimmedLine.empty())
+        {
+            return AndroidMessageReply::Error("invalid_request", "Expected a non-empty console command line.");
+        }
+
+        const CommandResult res = GetCommandSystem().ExecuteConsoleLine(trimmedLine);
+        if (GLog != nullptr)
+        {
+            for (const auto& outLine : res.lines)
+            {
+                if (res.success)
+                {
+                    GLog->Info("[console] %s", outLine.c_str());
+                }
+                else
+                {
+                    GLog->Warning("[console] %s", outLine.c_str());
+                }
+            }
+        }
+
+        if (res.success)
+        {
+            const json result{
+                {"command", trimmedLine},
+                {"lines", res.lines},
+            };
+            return AndroidMessageReply::Ok(result.dump(-1, ' ', false, json::error_handler_t::replace));
+        }
+
+        String errorMsg;
+        for (size_t i = 0; i < res.lines.size(); ++i)
+        {
+            if (i > 0)
+            {
+                errorMsg += '\n';
+            }
+            errorMsg += res.lines[i];
+        }
+        if (errorMsg.empty())
+        {
+            errorMsg = "Console command failed.";
+        }
+        return AndroidMessageReply::Error("console_error", errorMsg);
+    }
+
+    if (resolved.command == "help")
+    {
+        const json result{
+            {"engine_commands", {"ping", "console", "cmd", "help"}},
+            {"usage", "Send --es cmd <command> [--es payload <json>] or --es console \"<line>\"."},
+        };
+        return AndroidMessageReply::Ok(result.dump(-1, ' ', false, json::error_handler_t::replace));
+    }
+
+    return AndroidMessageReply::Error(
+        "unknown_command",
+        "Unknown ADB command '" + resolved.command + "'. Try 'help', 'ping', or 'console'.");
 }
 
 void AndroidHost::HandleCommand(Command& cmd, bool& outQuit)
@@ -375,6 +642,16 @@ void AndroidHost::HandleCommand(Command& cmd, bool& outQuit)
     case CommandType::Key:
         DispatchAndroidKeyEvent(cmd.key);
         break;
+
+    case CommandType::Message:
+    {
+        AndroidMessageReply reply = ProcessMessage(cmd.message);
+        if (cmd.messagePromise)
+        {
+            cmd.messagePromise->set_value(std::move(reply));
+        }
+        break;
+    }
 
     case CommandType::AppDestroy:
         outQuit = true;

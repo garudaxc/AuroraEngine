@@ -40,12 +40,33 @@ private:
     int32 mDpi = 160;
 };
 
+struct AndroidMessage
+{
+    String command;
+    String payload;
+};
+
+struct AndroidMessageReply
+{
+    bool ok = true;
+    String errorCode;
+    String errorMessage;
+    String resultJson = "{}";
+
+    static AndroidMessageReply Ok(String jsonResult = "{}");
+    static AndroidMessageReply Error(String code, String message);
+};
+
+String FormatAndroidMessageReplyJson(const AndroidMessageReply& reply);
+
 struct AndroidHostCallbacks
 {
     std::function<bool(CScreenAndroid* screen, ANativeWindow* window)> onSurfaceCreated;
     std::function<void(CScreenAndroid* screen, ANativeWindow* window, int width, int height)> onSurfaceChanged;
     std::function<void(CScreenAndroid* screen)> onSurfaceDestroyed;
     std::function<void(float dt)> onFrame;
+    // Runs on the AndroidHost worker thread; return true if handled and reply is populated.
+    std::function<bool(const AndroidMessage& message, AndroidMessageReply& reply)> onMessage;
 };
 
 class AndroidHost
@@ -71,6 +92,7 @@ public:
 
     void OnTouch(const TouchEvent& event);
     void OnKey(const KeyEvent& event);
+    AndroidMessageReply SendMessage(const AndroidMessage& message, int timeoutMs = 5000);
 
 private:
     AndroidHost() = default;
@@ -88,6 +110,7 @@ private:
         SurfaceDestroyed,
         Touch,
         Key,
+        Message,
         AppDestroy,
     };
 
@@ -99,11 +122,14 @@ private:
         int height = 0;
         TouchEvent touch{};
         KeyEvent key{};
+        AndroidMessage message;
         std::shared_ptr<std::promise<void>> fence;
+        std::shared_ptr<std::promise<AndroidMessageReply>> messagePromise;
     };
 
     void WorkerLoop(std::shared_ptr<std::promise<void>> startupFence);
     void HandleCommand(Command& cmd, bool& outQuit);
+    AndroidMessageReply ProcessMessage(const AndroidMessage& message);
     void TeardownSurface();
     void DrainAndReleasePendingCommands();
 

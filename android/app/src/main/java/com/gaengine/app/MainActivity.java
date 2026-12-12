@@ -1,8 +1,11 @@
 package com.gaengine.app;
 
+import android.content.Context;
+import android.content.IntentFilter;
 import android.content.res.AssetManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.DisplayMetrics;
@@ -10,15 +13,22 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity implements SurfaceHolder.Callback2 {
 
@@ -33,6 +43,9 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private SurfaceView surfaceView;
     private ActivityResultLauncher<String[]> openDocumentLauncher;
+    private ExecutorService adbMessageExecutor;
+    private AdbMessageReceiver adbMessageReceiver;
+    private boolean adbReceiverRegistered = false;
 
     private native void nativeOnCreate(
             AssetManager assetManager,
@@ -56,6 +69,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private native void nativeOnTouch(int action, int pointerId, float x, float y);
 
     private native void nativeOpenModel(String localPath);
+
+    private native String nativeSendAdbMessage(String command, String payload, int timeoutMs);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -82,6 +97,46 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        applyFullscreen();
+
+        adbMessageExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "GaEngineAdbMsg");
+            t.setDaemon(true);
+            return t;
+        });
+        adbMessageReceiver = new AdbMessageReceiver(adbMessageExecutor, this::nativeSendAdbMessage);
+        IntentFilter adbFilter = new IntentFilter(AdbMessageReceiver.ACTION_ADB_MESSAGE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(adbMessageReceiver, adbFilter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(adbMessageReceiver, adbFilter);
+        }
+        adbReceiverRegistered = true;
+    }
+
+    private void applyFullscreen() {
+        Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        WindowCompat.setDecorFitsSystemWindows(window, false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(lp);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(window, window.getDecorView());
+        if (controller != null) {
+            controller.setSystemBarsBehavior(
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsetsCompat.Type.systemBars());
+        }
     }
 
     public void openFbxFilePicker() {
@@ -139,7 +194,16 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     @Override
     protected void onResume() {
         super.onResume();
+        applyFullscreen();
         nativeOnResume();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyFullscreen();
+        }
     }
 
     @Override
@@ -150,6 +214,17 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     @Override
     protected void onDestroy() {
+        if (adbReceiverRegistered && adbMessageReceiver != null) {
+            try {
+                unregisterReceiver(adbMessageReceiver);
+            } catch (IllegalArgumentException ignored) {
+            }
+            adbReceiverRegistered = false;
+        }
+        if (adbMessageExecutor != null) {
+            adbMessageExecutor.shutdownNow();
+            adbMessageExecutor = null;
+        }
         nativeOnDestroy();
         super.onDestroy();
     }

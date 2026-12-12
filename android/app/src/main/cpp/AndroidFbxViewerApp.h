@@ -31,6 +31,7 @@ public:
     void OnFrame(float dt);
 
     void OnTouchEvent(const Aurora::TouchEvent& event) override;
+    bool OnMessage(const Aurora::AndroidMessage& message, Aurora::AndroidMessageReply& reply);
 
 private:
     AndroidFbxViewerApp() = default;
@@ -40,6 +41,7 @@ private:
     AndroidFbxViewerApp& operator=(const AndroidFbxViewerApp&) = delete;
 
     bool IsUiTouchTarget(float x, float y) const;
+    std::string BuildStateJson() const;
 
     PreviewController controller_;
     std::function<void()> openPickerCallback_;

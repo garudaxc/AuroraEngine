@@ -83,6 +83,9 @@ Aurora::AndroidHostCallbacks BuildHostCallbacks()
     cb.onFrame = [](float dt) {
         FbxViewer::AndroidFbxViewerApp::Instance().OnFrame(dt);
     };
+    cb.onMessage = [](const Aurora::AndroidMessage& message, Aurora::AndroidMessageReply& reply) -> bool {
+        return FbxViewer::AndroidFbxViewerApp::Instance().OnMessage(message, reply);
+    };
     return cb;
 }
 
@@ -237,4 +240,20 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOpenM
     {
         FbxViewer::AndroidFbxViewerApp::Instance().RequestOpenModel(path);
     }
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_com_gaengine_app_MainActivity_nativeSendAdbMessage(JNIEnv* env,
+                                                                                            jobject,
+                                                                                            jstring command,
+                                                                                            jstring payload,
+                                                                                            jint timeoutMs)
+{
+    Aurora::AndroidMessage msg;
+    msg.command = JStringToStdString(env, command);
+    msg.payload = JStringToStdString(env, payload);
+
+    const Aurora::AndroidMessageReply reply =
+        Aurora::AndroidHost::Instance().SendMessage(msg, static_cast<int>(timeoutMs));
+    const Aurora::String jsonStr = Aurora::FormatAndroidMessageReplyJson(reply);
+    return env->NewStringUTF(jsonStr.c_str());
 }

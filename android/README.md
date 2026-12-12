@@ -54,9 +54,46 @@
 - **`assets/sample/`**：内置示例 FBX 模型（`material-uv.fbx`、`cube.fbx`、`vertex-attributes.fbx`、`animation/model.fbx`、`animation/motions.fbx`），首次启动自动同步至应用私有目录 `filesDir/sample/`。
 
 真机交互：
+- **默认沉浸式全屏**：启动与恢复时自动隐藏状态栏与导航栏，支持刘海/挖孔屏区域延伸（`shortEdges`），从屏幕边缘滑动可临时呼出系统栏。
 - **单指拖动**：旋转模型
 - **双指捏合 / 拖动**：缩放与平移视图
 - **Inspector 侧边栏**（支持 `Hide` / `Inspector` 折叠切换）：切换 Unlit / Lit / PBR 材质、FXAA、环境与光照、骨骼动画播放、UV 空间视图、内置 `Sample` 切换，以及 **`Open FBX...`** 调起 Android 系统文件选择器（`ACTION_OPEN_DOCUMENT`）加载本机 `.fbx` 模型。
+
+## 通过 ADB 向 App 发送消息
+
+`MainActivity` 动态注册了 `com.gaengine.app.ADB_MESSAGE` 广播接收器，通过 `adb shell am broadcast` 将消息投递到 `AndroidHost` 工作线程执行，并同步返回单行 JSON 结果（`{"ok":true,"result":...}` 或 `{"ok":false,"error":...}`）。
+
+### 使用 PowerShell 封装脚本（推荐）
+
+```powershell
+# 探活与查询渲染分辨率 / 生命周期状态
+.\tools\android_adb_msg.ps1 -Command ping
+
+# 查看全部可用指令
+.\tools\android_adb_msg.ps1 -Command help
+
+# 执行引擎控制台命令 / 读写 CVar
+.\tools\android_adb_msg.ps1 -Console "cvar.list"
+.\tools\android_adb_msg.ps1 -Console "fbxviewer.model"
+.\tools\android_adb_msg.ps1 -Console "fbxviewer.FontSize 22"
+
+# 控制 FBXViewer
+.\tools\android_adb_msg.ps1 -Command get_state
+.\tools\android_adb_msg.ps1 -Command open_sample -Parameters @{ name = "Cube" }
+.\tools\android_adb_msg.ps1 -Command open_model -Parameters @{ path = "sample/cube.fbx" }
+.\tools\android_adb_msg.ps1 -Command set_wireframe -Parameters @{ mode = "overlay" }
+.\tools\android_adb_msg.ps1 -Command set_sidebar -Parameters @{ collapsed = $true }
+.\tools\android_adb_msg.ps1 -Command align_view -Parameters @{ axis = "top" }
+.\tools\android_adb_msg.ps1 -Command fit_view
+```
+
+### 直接使用 `adb shell am broadcast`
+
+```powershell
+adb shell am broadcast -p com.gaengine.app -a com.gaengine.app.ADB_MESSAGE --es cmd ping
+adb shell am broadcast -p com.gaengine.app -a com.gaengine.app.ADB_MESSAGE --es console "fbxviewer.model"
+adb shell am broadcast -p com.gaengine.app -a com.gaengine.app.ADB_MESSAGE --es cmd set_wireframe --es mode overlay
+```
 
 ## 代码与模块分层
 
