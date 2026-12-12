@@ -410,13 +410,8 @@ bool AndroidFbxViewerApp::IsUiTouchTarget(float x, float y) const
     if (!controller_.PointInViewport(x, y))
         return true;
 
-    const auto& btn = uiState.menuButtonRect;
-    if (btn[2] > btn[0] && btn[3] > btn[1])
-    {
-        constexpr float pad = 16.0f;
-        if (x >= btn[0] - pad && x <= btn[2] + pad && y >= btn[1] - pad && y <= btn[3] + pad)
-            return true;
-    }
+    if (controller_.PointOverUiOverlay(x, y, 16.0f))
+        return true;
 
     return gui != nullptr && ImGui::GetIO().WantCaptureMouse;
 }

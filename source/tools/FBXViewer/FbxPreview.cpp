@@ -191,29 +191,7 @@ public:
                 return true;
             }
             file.resize(copied);
-            std::filesystem::path path(std::move(file));
-            const auto extension = LowerExtension(path);
-            if (extension == ".fbx")
-            {
-                controller_.QueueOpenModel(std::move(path));
-                return true;
-            }
-            if (extension == ".json")
-            {
-                controller_.QueueRoutePreset(std::move(path));
-                return true;
-            }
-            POINT point{};
-            const auto target = DragQueryPoint(drop.handle, &point) != FALSE
-                ? controller_.Ui().HitTestTextureTarget(controller_.UiState(),
-                      static_cast<float>(point.x), static_cast<float>(point.y))
-                : std::nullopt;
-            if (target)
-                controller_.QueueMaterialTexture(target->node, target->slot, target->map, std::move(path));
-            else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga")
-                controller_.UiState().error = "Drop the texture onto a target under Material slots.";
-            else
-                controller_.QueueOpenModel(std::move(path));
+            controller_.QueueOpenModel(std::filesystem::path(std::move(file)));
             return true;
         }
         case WM_KILLFOCUS:
@@ -288,7 +266,12 @@ public:
         {
             if (drag_)
                 return true;
-            viewportFocused_ = controller_.PointInViewport(static_cast<float>(position.x), static_cast<float>(position.y));
+            const float fx = static_cast<float>(position.x);
+            const float fy = static_cast<float>(position.y);
+            if (controller_.PointOverUiOverlay(fx, fy) ||
+                (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse))
+                return false;
+            viewportFocused_ = controller_.PointInViewport(fx, fy);
             if (!viewportFocused_ || !controller_.CanStartViewportInput())
                 return false;
             const auto mode = message == WM_RBUTTONDOWN ? PreviewDrag::Camera :
@@ -329,7 +312,10 @@ public:
         case WM_MOUSEWHEEL:
             if (drag_)
                 return true;
-            if (!controller_.CanStartViewportInput() || !ScreenToClient(window, &position) ||
+            if (!controller_.CanStartViewportInput() || !ScreenToClient(window, &position))
+                return false;
+            if (controller_.PointOverUiOverlay(static_cast<float>(position.x), static_cast<float>(position.y)) ||
+                (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) ||
                 !controller_.PointInViewport(static_cast<float>(position.x), static_cast<float>(position.y)))
                 return false;
             controller_.Zoom(static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA);

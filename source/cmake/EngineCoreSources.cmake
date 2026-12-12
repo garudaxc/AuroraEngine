@@ -40,6 +40,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Resource/Texture.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Thread.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/BloomPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ConsoleOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DirectionalShadow.cpp
@@ -67,6 +68,7 @@ set(GA_FBXVIEWER_CORE_SOURCES
     ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewView.cpp
     ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewSession.cpp
     ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewRenderer.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewUiTheme.cpp
     ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewUi.cpp
     ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewController.cpp
 )

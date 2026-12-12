@@ -307,6 +307,10 @@ if(TARGET FBXViewerSwitchTest)
         COMMAND FBXViewerSwitchTest --viewport
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
     set_tests_properties(FBXViewerSwitchTest PROPERTIES LABELS "gpu")
+    add_test(NAME FBXViewerBloom
+        COMMAND FBXViewerSwitchTest --bloom "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(FBXViewerBloom PROPERTIES LABELS "gpu")
     if(TARGET FBXViewerVulkanShaders)
         set(vulkanRhiTestShaders "${CMAKE_CURRENT_BINARY_DIR}/vulkan-rhi-test")
         ga_add_vulkan_rhi_test_shader("${vulkanRhiTestShaders}")

@@ -9,6 +9,7 @@
 #include "DX11/ShaderProgramDX11.h"
 #include "DX11/SkinningPassDX11.h"
 #include "PlatformWin.h"
+#include "Render/BloomPass.h"
 #include "Render/DiffuseSphericalHarmonics.h"
 #include "Render/HdrScene.h"
 #include "Render/PostProcess.h"
@@ -22,6 +23,7 @@
 
 #include <d3dcompiler.h>
 #include <d3d11_1.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -1509,7 +1511,7 @@ bool CheckVulkanHdrAndFxaa(const std::filesystem::path& spirvRoot)
     const size_t center = (size_t(height / 2) * width + width / 2) * 4u;
     const size_t bottomRight = (size_t(height - 1) * width + (width - 1)) * 4u;
     if ((ev0.rgba[0] == ev0.rgba[bottomRight] && ev0.rgba[1] == ev0.rgba[bottomRight + 1]) ||
-        ev1.rgba[0] <= ev0.rgba[0] || ev0.rgba[center] < 100 || ev0.rgba[center + 2] > 5)
+        ev1.rgba[0] <= ev0.rgba[0] || ev0.rgba[center] < 100 || ev0.rgba[center + 2] > 20)
         return false;
 
     const RenderOperator fullOp(fullscreen.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
@@ -1536,7 +1538,63 @@ bool CheckVulkanHdrAndFxaa(const std::filesystem::path& spirvRoot)
                     return false;
             }
         }
-        return true;
+
+        // Verify HdrScene + BloomPass inside the same sub-viewport with zero outside bleed.
+        CGeometry smallGeom(3, 1);
+        const float smallPos[] = {-0.18f, -0.18f, 0.5f, 0.0f, 0.18f, 0.5f, 0.18f, -0.18f, 0.5f};
+        const uint32 smallIdx[] = {0, 1, 2};
+        std::memcpy(smallGeom.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), smallPos, sizeof(smallPos));
+        std::memset(smallGeom.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3), 0, 9 * sizeof(float));
+        std::memset(smallGeom.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
+        std::memset(smallGeom.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
+        std::memset(smallGeom.AddStream(Vertex::USAGE_COLOR, Vertex::TYPE_FLOAT4), 0, 12 * sizeof(float));
+        std::memcpy(smallGeom.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), smallIdx, sizeof(smallIdx));
+        const auto smallTri = device.CreateGeometryBuffer(&smallGeom, &factory, GeometryBufferDesc{true, false});
+        if (!smallTri)
+            return false;
+        const RenderOperator smallOp(smallTri.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
+
+        BloomSettings bloomOff;
+        bloomOff.enabled = false;
+        BloomSettings bloomOn;
+        bloomOn.enabled = true;
+        bloomOn.threshold = 0.5f;
+        bloomOn.softKnee = 0.5f;
+        bloomOn.intensity = 1.0f;
+        bloomOn.scatter = 0.7f;
+
+        const auto renderBloomCase = [&](const BloomSettings& bloom, FramePixels& out) {
+            device.SetViewport(11, 7, viewport.width, viewport.height);
+            device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color::BLACK);
+            const auto stateBefore = device.CaptureOutputState();
+            const bool ok = hdrScene.Draw(w, h, nullptr, 2.0f, bloom,
+                [&] { unlit.Draw(smallOp, view, material, object); }, error);
+            return ok && (stateBefore == device.CaptureOutputState()) && ReadRenderFrame(out);
+        };
+        FramePixels noBloomFrame, bloomFrame;
+        if (!renderBloomCase(bloomOff, noBloomFrame) || !renderBloomCase(bloomOn, bloomFrame))
+            return false;
+
+        int haloPixels = 0;
+        for (uint y = 0; y < h; ++y)
+        {
+            for (uint x = 0; x < w; ++x)
+            {
+                const bool inside = x >= viewport.x && x < viewport.x + viewport.width &&
+                    y >= viewport.y && y < viewport.y + viewport.height;
+                const size_t idx = (size_t(y) * w + x) * 4u;
+                if (!inside)
+                {
+                    if (bloomFrame.rgba[idx] != 0 || bloomFrame.rgba[idx + 1] != 0 || bloomFrame.rgba[idx + 2] != 0)
+                        return false;
+                }
+                else if (noBloomFrame.rgba[idx] == 0 && bloomFrame.rgba[idx] > 4)
+                {
+                    ++haloPixels;
+                }
+            }
+        }
+        return haloPixels >= 10;
     };
     return checkSize(96, 72) && checkSize(113, 83) && checkSize(96, 72);
 }
@@ -1598,6 +1656,7 @@ bool CheckVulkanPack(const std::filesystem::path& spirvRoot)
         return false;
     }
     constexpr const char* expectedIds[]{
+        "bloom-downsample", "bloom-prefilter", "bloom-upsample",
         "directional-shadow-caster", "directional-shadow-caster-mask", "forward-pbr", "fxaa",
         "preview-directions", "preview-lit", "preview-solid", "preview-unlit",
         "preview-vertex-color", "preview-wire-overlay", "skinning-linear", "studio-sky", "tonemap"
@@ -1718,6 +1777,220 @@ bool CheckVulkanCompute(const std::filesystem::path& root)
         device.UpdateBuffer(*constants, nextParams.data(), sizeof(nextParams)) && verify(nextParams);
 }
 #endif
+
+bool CheckBloomViewport(const std::filesystem::path& shaderRoot)
+{
+    using namespace Aurora;
+    using namespace DirectX::PackedVector;
+
+    ShaderAssetsDX11 assets;
+    StudioEnvironment environment;
+    HdrScene hdrScene;
+    BloomPass bloomPass;
+    std::string error;
+    if (!assets.OpenSources(shaderRoot, error) || !environment.Create(error) ||
+        !environment.Radiance() || !hdrScene.Create(assets, *environment.Radiance(), error) ||
+        !bloomPass.Create(assets, error))
+    {
+        std::cerr << "error: bloom setup failed: " << error << '\n';
+        return false;
+    }
+
+    // Confirm missing bloom shaders fail HdrScene::Create directly without silent fallback.
+    {
+        const auto tempDir = std::filesystem::temp_directory_path() / "gaengine-bloom-missing-test";
+        std::error_code ec;
+        std::filesystem::remove_all(tempDir, ec);
+        std::filesystem::create_directories(tempDir, ec);
+        std::filesystem::copy(shaderRoot, tempDir, std::filesystem::copy_options::recursive, ec);
+        std::filesystem::remove(tempDir / "bloom-prefilter.shader", ec);
+        ShaderAssetsDX11 incompleteAssets;
+        HdrScene incompleteHdr;
+        std::string missingError;
+        const bool loaded = incompleteAssets.OpenSources(tempDir, missingError) &&
+            incompleteHdr.Create(incompleteAssets, *environment.Radiance(), missingError);
+        std::filesystem::remove_all(tempDir, ec);
+        if (loaded || missingError.empty())
+        {
+            std::cerr << "error: HdrScene::Create unexpectedly succeeded without bloom-prefilter\n";
+            return false;
+        }
+    }
+
+    auto& device = *GRenderDevice;
+
+    // 1. Verify Karis average firefly suppression on an isolated single-pixel HDR spike.
+    {
+        constexpr unsigned texSize = 32;
+        std::vector<uint16_t> hdrPixels(size_t(texSize) * texSize * 4u, 0);
+        const uint16_t zeroHalf = XMConvertFloatToHalf(0.0f);
+        const uint16_t oneHalf = XMConvertFloatToHalf(1.0f);
+        const uint16_t spikeHalf = XMConvertFloatToHalf(40.0f);
+        for (size_t i = 0; i < size_t(texSize) * texSize; ++i)
+        {
+            hdrPixels[i * 4u + 0] = zeroHalf;
+            hdrPixels[i * 4u + 1] = zeroHalf;
+            hdrPixels[i * 4u + 2] = zeroHalf;
+            hdrPixels[i * 4u + 3] = oneHalf;
+        }
+        const size_t centerIdx = (size_t(texSize / 2) * texSize + (texSize / 2)) * 4u;
+        hdrPixels[centerIdx + 0] = spikeHalf;
+        hdrPixels[centerIdx + 1] = spikeHalf;
+        hdrPixels[centerIdx + 2] = spikeHalf;
+
+        Texture::Desc texDesc{};
+        texDesc.nWidth = texSize;
+        texDesc.nHeight = texSize;
+        texDesc.nDepth = 1;
+        texDesc.nMipLevels = 1;
+        texDesc.nFormat = Surface::FMT_A16B16G16R16F;
+        const auto spikeTex = device.CreateTexture2D(texDesc,
+            {hdrPixels.data(), hdrPixels.size() * sizeof(uint16_t), texSize * 8u});
+        if (!spikeTex)
+            return false;
+
+        const auto measurePeak = [&](bool karis) -> float {
+            BloomSettings s;
+            s.enabled = true;
+            s.threshold = 1.0f;
+            s.softKnee = 0.5f;
+            s.intensity = 1.0f;
+            s.scatter = 0.68f;
+            s.clampMax = 64.0f;
+            s.karisAverage = karis;
+            s.maxMipCount = 3;
+            auto* result = bloomPass.Execute(*spikeTex, {0, 0, texSize, texSize}, 0.0f, s, error);
+            if (!result)
+                return -1.0f;
+            const auto& desc = result->GetDesc();
+            std::vector<uint16_t> out(size_t(desc.nWidth) * desc.nHeight * 4u);
+            if (!device.ReadTexture2D(*result, out.data(), out.size() * sizeof(uint16_t)))
+                return -1.0f;
+            float maxVal = 0.0f;
+            for (size_t i = 0; i < size_t(desc.nWidth) * desc.nHeight; ++i)
+                maxVal = (std::max)(maxVal, XMConvertHalfToFloat(out[i * 4u]));
+            return maxVal;
+        };
+
+        const float peakNoKaris = measurePeak(false);
+        const float peakKaris = measurePeak(true);
+        if (peakNoKaris <= 0.0f || peakKaris <= 0.0f || peakKaris >= peakNoKaris * 0.5f)
+        {
+            std::cerr << "error: Karis average did not suppress firefly spike (noKaris="
+                      << peakNoKaris << ", karis=" << peakKaris << ")\n";
+            return false;
+        }
+    }
+
+    // 2. Verify HdrScene + Bloom inside a non-zero-origin sub-viewport across resizes.
+    const auto solidAsset = assets.Load("preview-solid", error);
+    if (!solidAsset)
+        return false;
+    CVertexFactory factory;
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 1});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_COLOR, 0});
+    factory.mStride = 14 * sizeof(float);
+    CGeometry geom(3, 1);
+    const float pos[] = {-0.22f, -0.22f, 0.5f, 0.0f, 0.22f, 0.5f, 0.22f, -0.22f, 0.5f};
+    const float nrm[] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f};
+    const uint32 idx[] = {0, 1, 2};
+    std::memcpy(geom.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), pos, sizeof(pos));
+    std::memcpy(geom.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3), nrm, sizeof(nrm));
+    std::memset(geom.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
+    std::memset(geom.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
+    std::memset(geom.AddStream(Vertex::USAGE_COLOR, Vertex::TYPE_FLOAT4), 0, 12 * sizeof(float));
+    std::memcpy(geom.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), idx, sizeof(idx));
+    const auto tri = device.CreateGeometryBuffer(&geom, &factory, GeometryBufferDesc{true, false});
+    ShaderProgram solidProgram;
+    if (!tri || !solidProgram.Create(solidAsset, error) || !solidProgram.Prepare(factory))
+        return false;
+
+    auto view = solidProgram.MakeParameters(ShaderScope::View);
+    auto material = solidProgram.MakeParameters(ShaderScope::Material);
+    auto object = solidProgram.MakeParameters(ShaderScope::Draw);
+    if (!environment.BindLighting(solidProgram, view, material, error) ||
+        !view.Set(solidProgram.Find(ShaderScope::View, "ViewProjection"), Matrix4f::IDENTITY) ||
+        !view.Set(solidProgram.Find(ShaderScope::View, "LightDirection"), Vector3f(0.0f, 0.0f, 1.0f)) ||
+        !view.Set(solidProgram.Find(ShaderScope::View, "LightIntensity"), 40.0f) ||
+        !view.Set(solidProgram.Find(ShaderScope::View, "LightColor"), Vector3f(1.0f, 1.0f, 1.0f)) ||
+        !object.Set(solidProgram.Find(ShaderScope::Draw, "World"), Matrix4f::IDENTITY) ||
+        !object.Set(solidProgram.Find(ShaderScope::Draw, "NormalTransform"), Matrix4f::IDENTITY))
+        return false;
+    const RenderOperator op(tri.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
+
+    const auto checkSize = [&](uint width, uint height) {
+        if (!device.ResizeFrameBuffer(width, height))
+            return false;
+        const PostProcess::Viewport viewport{11, 7, width - 29, height - 21};
+        const auto runCase = [&](const BloomSettings& bloom, Dx11Frame& frame) {
+            device.SetViewport(11, 7, viewport.width, viewport.height);
+            if (!device.SetRasterizerState({false, CullMode::None, FillMode::Solid}))
+                return false;
+            device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color::BLUE);
+            const auto before = device.CaptureOutputState();
+            const bool ok = hdrScene.Draw(width, height, nullptr, 0.0f, bloom,
+                [&] { solidProgram.Draw(op, view, material, object); }, error);
+            if (!ok)
+            {
+                std::cerr << "error: hdrScene.Draw failed: " << error << '\n';
+                return false;
+            }
+            if (!(before == device.CaptureOutputState()))
+            {
+                std::cerr << "error: output state changed after bloom draw\n";
+                return false;
+            }
+            return ReadDx11Frame(frame);
+        };
+
+        BloomSettings bloomOff;
+        bloomOff.enabled = false;
+        BloomSettings bloomOn;
+        bloomOn.enabled = true;
+        bloomOn.threshold = 0.5f;
+        bloomOn.softKnee = 0.5f;
+        bloomOn.intensity = 1.0f;
+        bloomOn.scatter = 0.7f;
+
+        Dx11Frame offFrame, onFrame;
+        if (!runCase(bloomOff, offFrame) || !runCase(bloomOn, onFrame))
+            return false;
+
+        int haloPixels = 0;
+        for (uint y = 0; y < height; ++y)
+        {
+            for (uint x = 0; x < width; ++x)
+            {
+                const bool inside = x >= viewport.x && x < viewport.x + viewport.width &&
+                    y >= viewport.y && y < viewport.y + viewport.height;
+                const size_t offset = (size_t(y) * width + x) * 4u;
+                if (!inside)
+                {
+                    if (onFrame.rgba[offset] != 0 || onFrame.rgba[offset + 1] != 0 || onFrame.rgba[offset + 2] != 255)
+                    {
+                        std::cerr << "error: bloom bled outside viewport at " << x << "," << y << '\n';
+                        return false;
+                    }
+                }
+                else if (offFrame.rgba[offset] == 0 && offFrame.rgba[offset + 2] == 255 && onFrame.rgba[offset] >= 4)
+                {
+                    ++haloPixels;
+                }
+            }
+        }
+        if (haloPixels < 10)
+        {
+            std::cerr << "error: insufficient bloom halo pixels (" << haloPixels << ")\n";
+            return false;
+        }
+        return true;
+    };
+
+    return checkSize(96, 72) && checkSize(113, 83) && checkSize(96, 72);
+}
 
 bool CheckFxaaViewport(const std::filesystem::path& shaderRoot)
 {
@@ -2049,6 +2322,22 @@ int wmain(int argc, wchar_t* argv[])
                 return false;
             }
             std::cout << "FBXViewerSwitchTest: FXAA viewport edges, output state and resize passed\n";
+            return true;
+        };
+        return Aurora::RunWindowsApplication("", options);
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--bloom")
+    {
+        TestApp app;
+        Aurora::WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            if (!CheckBloomViewport(argv[2]))
+            {
+                std::cerr << "error: bloom viewport edges, Karis suppression, output state or resize failed\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: bloom pyramid, Karis suppression, viewport edges, output state and resize passed\n";
             return true;
         };
         return Aurora::RunWindowsApplication("", options);

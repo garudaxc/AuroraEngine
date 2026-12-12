@@ -21,6 +21,7 @@ struct AndroidImGuiTouchState
     bool active = false;
     bool downSinceLastFrame = false;
     bool pendingRelease = false;
+    bool holdPosForRelease = false;
     int32 pointerId = -1;
     ImVec2 pos{-FLT_MAX, -FLT_MAX};
 };
@@ -57,6 +58,7 @@ void ImGuiAndroid_HandleTouch(const TouchEvent& event)
             g_touch.active = true;
             g_touch.downSinceLastFrame = true;
             g_touch.pendingRelease = false;
+            g_touch.holdPosForRelease = false;
         }
         break;
 
@@ -68,7 +70,6 @@ void ImGuiAndroid_HandleTouch(const TouchEvent& event)
         break;
 
     case TouchEvent::TouchUp:
-    case TouchEvent::TouchCancel:
         if (g_touch.active && event.PointerId == g_touch.pointerId)
         {
             g_touch.pos = ImVec2(event.xPos, event.yPos);
@@ -80,7 +81,20 @@ void ImGuiAndroid_HandleTouch(const TouchEvent& event)
             {
                 g_touch.active = false;
                 g_touch.pointerId = -1;
+                g_touch.holdPosForRelease = true;
             }
+        }
+        break;
+
+    case TouchEvent::TouchCancel:
+        if (g_touch.active && event.PointerId == g_touch.pointerId)
+        {
+            g_touch.active = false;
+            g_touch.downSinceLastFrame = false;
+            g_touch.pendingRelease = false;
+            g_touch.holdPosForRelease = false;
+            g_touch.pointerId = -1;
+            g_touch.pos = ImVec2(-FLT_MAX, -FLT_MAX);
         }
         break;
     }
@@ -98,6 +112,13 @@ void ImGuiAndroid_NewFrame(float dt, float width, float height)
         io.MousePos = g_touch.pos;
         io.MouseDown[0] = true;
     }
+    else if (g_touch.holdPosForRelease)
+    {
+        // Keep the release position valid for one frame so ImGui click-release widgets fire.
+        io.MousePos = g_touch.pos;
+        io.MouseDown[0] = false;
+        g_touch.holdPosForRelease = false;
+    }
     else
     {
         io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
@@ -110,6 +131,7 @@ void ImGuiAndroid_NewFrame(float dt, float width, float height)
         g_touch.pendingRelease = false;
         g_touch.active = false;
         g_touch.pointerId = -1;
+        g_touch.holdPosForRelease = true;
     }
 }
 

@@ -41,7 +41,7 @@ New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
 
 ### Vulkan 着色器编译与打包
 
-启用 Vulkan 的构建需要 Windows x64、CMake 3.19 或更新版本，以及包含 DXC、SPIRV-Tools 和 SPIRV-Reflect 源码的 LunarG Vulkan SDK。将 `VULKAN_SDK` 指向 SDK 根目录。目标规范为 Vulkan 1.1 / SPIR-V 1.3。D3D11 与 Vulkan 共用 `dev/data/shader/dx11` 下的全部 13 个 HLSL 着色器清单，构建时将 SPIR-V 产物放在 EXE 旁的 `fbxviewer.vulkan` 目录；运行 `--publish-shaders` 还会通过 `ShaderPackVulkan` 生成单文件 `fbxviewer.vulkan.shaderpack`。
+启用 Vulkan 的构建需要 Windows x64、CMake 3.19 或更新版本，以及包含 DXC、SPIRV-Tools 和 SPIRV-Reflect 源码的 LunarG Vulkan SDK。将 `VULKAN_SDK` 指向 SDK 根目录。目标规范为 Vulkan 1.1 / SPIR-V 1.3。D3D11 与 Vulkan 共用 `dev/data/shader/dx11` 下的全部 16 个 HLSL 着色器清单，构建时将 SPIR-V 产物放在 EXE 旁的 `fbxviewer.vulkan` 目录；运行 `--publish-shaders` 还会通过 `ShaderPackVulkan` 生成单文件 `fbxviewer.vulkan.shaderpack`。
 
 ```powershell
 .\build_fbxviewer.bat --vulkan
@@ -178,9 +178,9 @@ Viewer 启动时根据暖色主光、冷色补光和轮廓光生成工作室天�
 
 仍读取漫反射立方贴图的 HDR Shader 包需要用新版源码重新打包。
 
-天空、灰模、Lit 和 PBR 先写入线性 `RGBA16F`，再由全屏 Pass 按 EV 调整曝光，执行 Reinhard 色调映射和 sRGB 编码。Unlit、顶点色和调试叠加层直接绘制到显示缓冲。自定义材质可把清单的 `pass` 设为 `ForwardHDR`，并输出线性 RGB 和 `1.0` alpha。旧 Shader 包可继续使用原有的 `Forward` 路径。
+天空、灰模、Lit 和 PBR 先写入线性 `RGBA16F`，在线性空间通过渐进式降采样/上采样生成 HDR Bloom（支持 13-tap Karis 防闪烁滤波、软阈值和能量守恒散射），再由全屏 Pass 按 EV 调整曝光并合成 Bloom，随后执行 ACES Filmic 色调映射和 sRGB 编码。Unlit、顶点色和调试叠加层直接绘制到显示缓冲。自定义材质可把清单的 `pass` 设为 `ForwardHDR`，并输出线性 RGB 和 `1.0` alpha。
 
-交互窗口在 `Environment` 中设置 `Exposure` 或关闭 `Studio sky`。关闭背景时，材质仍采样环境光。`Directional light` 的线性 RGB 和强度可填入大于 `1` 的数值。命令行使用 `--exposure <EV>` 和 `--sky on|off`，曝光范围为 `-8` 到 `+8`。
+交互窗口在 `Environment` 中设置 `Exposure`、开关 `Studio sky` 或调节关键 Bloom 参数（`Bloom intensity`、`Bloom threshold`、`Bloom scatter`），侧栏顶部的 `Bloom` 复选框和 `fbxviewer.Bloom` CVar 控制开关。命令行使用 `--exposure <EV>`、`--sky on|off` 与 `--bloom on|off`，曝光范围为 `-8` 到 `+8`。
 
 ```powershell
 & $viewer --render $model --mode material --exposure -1 --output .\tools\out\fbx\studio.png

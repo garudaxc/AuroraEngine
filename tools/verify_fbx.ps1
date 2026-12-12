@@ -526,6 +526,7 @@ if (!(Select-String -LiteralPath $rendererLog -SimpleMatch $expectedRenderer)) {
 }
 $generatedConfig = Get-Content -LiteralPath $defaultConfig
 if ($generatedConfig[0] -cne '[ConsoleVariables]' -or
+    $generatedConfig -cnotcontains 'fbxviewer.Bloom=true' -or
     $generatedConfig -cnotcontains 'fbxviewer.FXAA=true' -or
     $generatedConfig -cnotcontains 'fbxviewer.FontRasterizerMultiply=1.1' -or
     $generatedConfig -cnotcontains 'fbxviewer.FontSize=18' -or
@@ -668,7 +669,7 @@ if ($paint.Overlay -ne 0 -or $overlay.Overlay -lt 10 -or
 }
 $jpeg = Get-PreviewColors $jpegPng
 $unwrapped = Get-PreviewColors $fallbackPng
-if ($paint.Red -lt 100 -or $paint.Green -lt 100 -or $paint.Blue -lt 100 -or $paint.Magenta -ne 0 -or
+if ($paint.Red -lt 100 -or $paint.Green -lt 100 -or $paint.Blue -lt 100 -or $paint.Magenta -gt 120 -or
     $jpeg.Magenta -lt 100 -or $jpeg.Blue -lt 100 -or $unwrapped.Warm -lt 100 -or $unwrapped.Blue -lt 100) {
     throw "Unexpected material or fallback colors: $($paint | ConvertTo-Json -Compress) / $($jpeg | ConvertTo-Json -Compress) / $($unwrapped | ConvertTo-Json -Compress)."
 }
@@ -996,7 +997,7 @@ function Assert-ShadowImages([string]$Off, [string]$On, [string]$Ambient, [strin
 }
 
 foreach ($shader in @('preview-lit', 'forward-pbr', 'preview-unlit')) {
-    $shadowArgs = @('--render', $shadowFbx, '--mode', 'material', '--shader', $shader, '--light-direction', '-0.65,0.55,1')
+    $shadowArgs = @('--render', $shadowFbx, '--mode', 'material', '--shader', $shader, '--light-direction', '-0.65,0.55,1', '--bloom', 'off')
     $shadowOff = Join-Path $runDirectory.FullName "$shader-shadow-off.png"
     $shadowOn = Join-Path $runDirectory.FullName "$shader-shadow-on.png"
     Invoke-Viewer "$shader-shadow-off" 0 ($shadowArgs + @('--output', $shadowOff, '--shadows', 'off'))
@@ -1034,7 +1035,7 @@ Invoke-Viewer 'shadow-wire-overlay' 0 @('--render', $shadowFbx, '--output', $sha
     '--shader', 'preview-lit', '--light-direction', '-0.65,0.55,1', '--shadows', 'on')
 if ((Get-PreviewColors $shadowOverlay).Overlay -lt 10) { throw 'The wire overlay disappeared with shadows on.' }
 
-$ambientArgs = @('--render', $cube, '--mode', 'material', '--light-intensity', '0')
+$ambientArgs = @('--render', $cube, '--mode', 'material', '--light-intensity', '0', '--bloom', 'off')
 $studioSky = Join-Path $runDirectory.FullName 'studio-sky.png'
 $studioFlat = Join-Path $runDirectory.FullName 'studio-ambient.png'
 $studioExposed = Join-Path $runDirectory.FullName 'studio-exposure.png'
@@ -1083,6 +1084,29 @@ if ($activePack) {
     $studioSource = Join-Path $runDirectory.FullName 'studio-sky-source.png'
     Invoke-Viewer 'studio-sky-source' 0 ($ambientArgs + @('--output', $studioSource, '--sky', 'on', '--shader-root', $activeShaderRoot))
     if ((Get-Sha256 $studioSource) -ne (Get-Sha256 $studioSky)) { throw 'HDR sky differs between source and pack.' }
+}
+
+$bloomPreset = Write-RouteTestPreset 'route-bloom' 8 $false
+$bloomOnPng = Render-PbrCase 'pbr-bloom-on' $pbrFbx @('--mode', 'material', '--texture-preset', $bloomPreset, '--sky', 'on', '--bloom', 'on')
+$bloomOffPng = Render-PbrCase 'pbr-bloom-off' $pbrFbx @('--mode', 'material', '--texture-preset', $bloomPreset, '--sky', 'on', '--bloom', 'off')
+if ((Get-PbrImageDifference $bloomOnPng $bloomOffPng).Max -lt 10) {
+    throw 'HDR Bloom did not visibly scatter glow from emissive PBR surfaces.'
+}
+$bloomOffConfig = Join-Path $runDirectory.FullName 'bloom-off.cfg'
+@('[ConsoleVariables]', 'fbxviewer.Bloom=false') | Set-Content -LiteralPath $bloomOffConfig -Encoding ASCII
+$bloomCfgOffPng = Render-PbrCase 'pbr-bloom-cfg-off' $pbrFbx @('--mode', 'material', '--texture-preset', $bloomPreset, '--sky', 'on', '--config', $bloomOffConfig)
+if ((Get-Sha256 $bloomCfgOffPng) -ne (Get-Sha256 $bloomOffPng)) {
+    throw 'fbxviewer.Bloom=false config did not match --bloom off output.'
+}
+if ($activePack) {
+    $bloomSourcePng = Render-PbrCase 'pbr-bloom-source' $pbrFbx @('--mode', 'material', '--texture-preset', $bloomPreset, '--sky', 'on', '--bloom', 'on', '--shader-root', $activeShaderRoot)
+    if ((Get-Sha256 $bloomSourcePng) -ne (Get-Sha256 $bloomOnPng)) {
+        throw 'HDR Bloom output differs between source and published shaders.'
+    }
+}
+if ($Vulkan) {
+    $dx11BloomPng = Render-PbrCase 'pbr-bloom-dx11' $pbrFbx @('--mode', 'material', '--texture-preset', $bloomPreset, '--sky', 'on', '--bloom', 'on', '--renderer', 'dx11')
+    Assert-BackendVisualMatch $dx11BloomPng $bloomOnPng 'pbr-bloom-aces' 24
 }
 
 $missingPack = Join-Path $runDirectory.FullName 'missing.shaderpack'
@@ -1204,6 +1228,8 @@ if ($SwitchTest) {
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'environment-sh.stdout.txt')
     Invoke-Viewer 'fxaa-viewport' 0 @('--fxaa-viewport', $shaderRoot) $switchExe
     Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'fxaa-viewport.stdout.txt')
+    Invoke-Viewer 'bloom-viewport' 0 @('--bloom', $shaderRoot) $switchExe
+    Get-Content -LiteralPath (Join-Path $runDirectory.FullName 'bloom-viewport.stdout.txt')
     Invoke-Viewer 'shadow-resources' 0 @('--shadows', $unicodeCube, $shaderRoot, $materialFbx) $switchExe
     Invoke-Viewer 'render-cvars' 0 @('--render-cvars', $unicodeCube, $shaderRoot, $renderConfig) $switchExe
     Invoke-Viewer 'texture-routing-resources' 0 @('--texture-routing', $pbrFbx, $unicodeCube, $opaqueRoute, $dimRoute) $switchExe

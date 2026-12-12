@@ -2,6 +2,7 @@
 
 #include "Shader/ShaderAsset.h"
 #include "Math/Matrix.h"
+#include "Render/BloomPass.h"
 
 #include <functional>
 #include <memory>
@@ -26,10 +27,12 @@ public:
 
     // Uses the active viewport and a single-sample UNORM output without hardware sRGB encoding.
     // Width and height cover the full output and depth buffer. The caller clears depth before drawing.
-    // The opaque callback writes linear RGB and alpha 1. Uncovered pixels retain the output color.
-    // Exposure is specified in EV from -8 to +8.
+    // The opaque callback writes linear RGB and alpha 1. Uncovered pixels retain the output color
+    // unless bloom halo spills outside the silhouette. Exposure is specified in EV from -8 to +8.
     bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
         const std::function<void()>& drawOpaque, std::string& error);
+    bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
+        const BloomSettings& bloom, const std::function<void()>& drawOpaque, std::string& error);
 
 private:
     struct Resources;

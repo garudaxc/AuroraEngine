@@ -42,17 +42,17 @@ void PrintUsage(std::ostream& out) {
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
         << "      [--config <path.cfg>] (preview and render; defaults to FBXViewer.cfg beside the executable)\n"
-        << "      FXAA defaults to on. Set fbxviewer.FXAA=false in the config to disable it.\n"
+        << "      FXAA and Bloom default to on. Set fbxviewer.FXAA=false or fbxviewer.Bloom=false in the config to disable them.\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
         << "      [--renderer dx11|vulkan] (overrides the build's default renderer for this run)\n"
         << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
         << "      [--texture-preset <preset.json>] (repeatable in interactive preview)\n"
         << "      [--light-direction <x,y,z>] [--light-color <r,g,b>] [--light-intensity <value>] [--shadows on|off]\n"
-        << "      [--sky on|off] [--exposure <-8 to 8 EV>]\n"
+        << "      [--sky on|off] [--exposure <-8 to 8 EV>] [--bloom on|off]\n"
         << "\n"
         << "3D view: left drag rotates the model, right drag orbits, Ctrl+left drag rotates the light, middle drag pans.\n"
         << "Wheel zooms. F/B/T/D/L/R align the view and reset model rotation. Home fits, Tab toggles wireframe.\n"
-        << "Ctrl+O or drop to open. Drop a texture preset JSON to load it. F fits the UV view.\n"
+        << "Ctrl+O or drop an FBX to open. F fits the UV view.\n"
         << "Shadows default to on in the window and off for --render.\n"
         << "The default render mode is solid. Screenshots are 1280 x 720 PNG.\n";
 }
@@ -203,6 +203,10 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (value != L"on" && value != L"off")
                 return {Operation::Invalid, "expected --sky on|off"};
             shaders.showSky = value == L"on";
+        } else if (!inspect && option == L"--bloom") {
+            if (shaders.bloomOverride.has_value() || (value != L"on" && value != L"off"))
+                return {Operation::Invalid, "expected one --bloom on|off option"};
+            shaders.bloomOverride = value == L"on";
         } else if (!inspect && option == L"--light-direction") {
             if (!ParseVector(value, shaders.lightDirection))
                 return {Operation::Invalid, "expected x,y,z after --light-direction"};

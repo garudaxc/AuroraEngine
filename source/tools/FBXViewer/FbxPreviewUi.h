@@ -19,15 +19,7 @@ namespace FbxViewer
 {
 
 bool PreviewFxaaEnabledAtStartup();
-
-struct TextureTarget
-{
-    std::size_t node;
-    std::size_t slot;
-    MaterialMap map;
-    ImVec2 min;
-    ImVec2 max;
-};
+bool PreviewBloomEnabledAtStartup();
 
 struct PreviewUiState
 {
@@ -46,16 +38,19 @@ struct PreviewUiState
     ImVec2 uvCanvasSize{};
     std::unordered_map<std::uint32_t, std::size_t> uvChoices;
     bool resetTreeScroll = false;
-    bool collapsibleSidebar = false;
+    bool collapsibleSidebar = true;
     bool sidebarCollapsed = false;
     std::array<float, 4> menuButtonRect{};
     std::vector<std::pair<std::string, std::filesystem::path>> sampleModels;
     std::string error;
     std::string checkerError;
-    std::string textureError;
-    std::size_t textureErrorNode = 0;
-    std::size_t textureErrorSlot = 0;
-    std::vector<TextureTarget> textureTargets;
+
+    bool PointInMenuButton(float x, float y, float padding = 0.0f) const
+    {
+        return menuButtonRect[2] > menuButtonRect[0] && menuButtonRect[3] > menuButtonRect[1] &&
+               x >= menuButtonRect[0] - padding && x <= menuButtonRect[2] + padding &&
+               y >= menuButtonRect[1] - padding && y <= menuButtonRect[3] + padding;
+    }
 };
 
 struct PreviewUiActions
@@ -87,26 +82,29 @@ public:
         const Aurora::Vector3f& lightDirection, const Aurora::GizmoViewport& viewport,
         bool showSkeleton, float consoleHeight) const;
 
-    std::optional<TextureTarget> HitTestTextureTarget(const PreviewUiState& state, float x, float y) const;
-
 private:
+    void DrawCollapsedToggle(PreviewUiState& state) const;
     void DrawInspector(int width, Aurora::uint height, PreviewSession& session, PreviewStyle& style,
         PreviewShaders& settings, const PreviewRenderer& renderer, bool& shadowsEnabled,
         PreviewUiState& state, PreviewUiActions& actions);
-    void DrawAnimationInspector(const PreviewModel* model, PreviewSession& session,
+    void DrawInspectorHeader(PreviewSession& session, const PreviewRenderer& renderer,
+        PreviewUiState& state, PreviewUiActions& actions) const;
+    void DrawSceneTab(const PreviewModel* model, PreviewSession& session, const PreviewStyle& style,
+        PreviewUiState& state) const;
+    void DrawNodeProperties(const PreviewModel& model, std::size_t index, const PreviewStyle& style,
+        PreviewUiState& state) const;
+    void DrawNodeUv(const SceneNode& node, PreviewUiState& state) const;
+    void DrawNodeMaterialsReadOnly(const PreviewModel& model, std::size_t index) const;
+    void DrawRenderTab(PreviewSession& session, PreviewStyle& style, PreviewShaders& settings,
+        const PreviewRenderer& renderer, bool& shadowsEnabled, PreviewUiState& state,
+        PreviewUiActions& actions) const;
+    void DrawAnimationTab(const PreviewModel* model, PreviewSession& session,
         const PreviewRenderer& renderer) const;
     void DrawPlaybackControls(int sidebar, Aurora::uint width, Aurora::uint top, Aurora::uint height,
         PreviewSession& session, PreviewUiState& state) const;
-    void DrawModelInspector(const PreviewModel& model, PreviewSession& session, const PreviewStyle& style,
-        const PreviewRenderer& renderer, PreviewUiState& state);
-    void DrawNodeUv(const SceneNode& node, PreviewUiState& state);
-    void DrawTextureTarget(std::size_t node, std::size_t slot, MaterialMap map, const char* label,
-        const TextureReference& texture, PreviewUiState& state);
-    void DrawNodeMaterials(const PreviewModel& model, std::size_t index, PreviewSession& session, const PreviewStyle& style,
-        const PreviewRenderer& renderer, PreviewUiState& state);
     void DrawUvView(int sidebar, Aurora::uint width, Aurora::uint height, const PreviewSession& session,
-        PreviewUiState& state);
-    void DrawUvCanvas(const UvSet& set, PreviewUiState& state);
+        PreviewUiState& state) const;
+    void DrawUvCanvas(const UvSet& set, PreviewUiState& state) const;
 
     float dpiScale_ = 0.0f;
     float fontPixels_ = 0.0f;

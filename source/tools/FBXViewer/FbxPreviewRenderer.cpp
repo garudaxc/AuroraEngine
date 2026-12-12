@@ -720,7 +720,7 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera&
                 opaque = [&] { DrawModel(session, *model, frame, *surface, request, errorOut); };
             std::string error;
             if (!hdrScene_.Draw(request.width, request.height, showSky ? &clipToSky : nullptr,
-                    request.settings.exposureEv, opaque, error))
+                    request.settings.exposureEv, request.settings.bloom, opaque, error))
                 ReportDrawFailure(error, errorOut);
         }
         if (surface && !hdrSurface)

@@ -1,16 +1,12 @@
 #include "FbxPreviewUi.h"
+#include "FbxPreviewUiTheme.h"
 
 #include "Core/CmdSystem.h"
 #include "Render/Gui.h"
-#include "imgui/imgui_internal.h"
-
-#if defined(_WIN32)
-#include <Windows.h>
-#endif
 
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
+#include <cstdio>
 #include <set>
 #include <string_view>
 
@@ -29,6 +25,8 @@ struct PreviewCVars
         "FBXViewer UI font rasterizer coverage multiplier. Applies on the next frame."};
     CVar<bool> fxaa{"fbxviewer.FXAA", true, CVarFlags::Application,
         "Enable FXAA in the 3D preview and PNG output. Read at startup."};
+    CVar<bool> bloom{"fbxviewer.Bloom", true, CVarFlags::Application,
+        "Enable HDR bloom in the 3D preview and PNG output. Read at startup."};
 };
 
 const PreviewCVars& GetPreviewCVars()
@@ -37,66 +35,17 @@ const PreviewCVars& GetPreviewCVars()
     return variables;
 }
 
-void LoadInspectorFont(float pixelSize, float coverage)
-{
-    auto& io = ImGui::GetIO();
-    io.FontDefault = nullptr;
-    io.Fonts->Clear();
-    ImFontConfig config;
-    config.SizePixels = pixelSize;
-    config.RasterizerMultiply = coverage;
-#if defined(_WIN32)
-    const auto count = GetWindowsDirectoryW(nullptr, 0);
-    if (count)
-    {
-        std::wstring windows(count, L'\0');
-        const auto written = GetWindowsDirectoryW(windows.data(), count);
-        if (written && written < count)
-        {
-            windows.resize(written);
-            const auto fonts = std::filesystem::path(windows) / L"Fonts";
-            for (const auto* name : {L"msyh.ttc", L"simsun.ttc"})
-            {
-                const auto path = fonts / name;
-                std::error_code error;
-                if (std::filesystem::is_regular_file(path, error) &&
-                    io.Fonts->AddFontFromFileTTF(path.u8string().c_str(), pixelSize, &config,
-                        io.Fonts->GetGlyphRangesChineseSimplifiedCommon()))
-                    return;
-            }
-        }
-    }
-#elif defined(__ANDROID__)
-    for (const char* fontPath : {"/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf"})
-    {
-        std::error_code error;
-        if (std::filesystem::is_regular_file(fontPath, error) &&
-            io.Fonts->AddFontFromFileTTF(fontPath, pixelSize, &config, io.Fonts->GetGlyphRangesDefault()))
-            return;
-    }
-#endif
-    config.OversampleH = config.OversampleV = 1;
-    config.PixelSnapH = true;
-    io.Fonts->AddFontDefault(&config);
-}
-
 const char* NodeName(const SceneNode& node)
 {
     return node.name.empty() ? "(unnamed)" : node.name.c_str();
 }
 
-void DrawBoundsSize(const std::array<double, 3>& min, const std::array<double, 3>& max)
-{
-    const auto size = BoundsSize(min, max);
-    ImGui::TextWrapped("Bounds (m): X %.5g / Y %.5g / Z %.5g", size[0], size[1], size[2]);
-}
-
 void DrawDirectionAvailability(const char* label, const CornerDirections& directions, std::size_t cornerCount)
 {
     if (directions.validCount == 0)
-        ImGui::TextWrapped("%s: missing", label);
+        UiKit::PropertyText(label, "missing");
     else if (directions.validCount < cornerCount)
-        ImGui::TextWrapped("%s: missing on %zu of %zu corners", label, cornerCount - directions.validCount, cornerCount);
+        UiKit::PropertyText(label, "missing %zu / %zu", cornerCount - directions.validCount, cornerCount);
 }
 
 void DrawReferenceGizmos(ImDrawList& draw, const GizmoViewport& viewport, const Matrix4f& view,
@@ -176,6 +125,17 @@ void DrawSkeleton(const PreviewModel& model, const PreviewSession& session, cons
     }
 }
 
+void RightAlignSmallButton(const char* label)
+{
+    const float buttonWidth = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float nextX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetStyle().ItemSpacing.x;
+    const float maxX = ImGui::GetWindowContentRegionMax().x;
+    if (nextX + buttonWidth <= maxX)
+        ImGui::SameLine(maxX - buttonWidth);
+    else
+        ImGui::SameLine();
+}
+
 } // namespace
 
 void RegisterPreviewCVars()
@@ -186,6 +146,11 @@ void RegisterPreviewCVars()
 bool PreviewFxaaEnabledAtStartup()
 {
     return GetPreviewCVars().fxaa.Get();
+}
+
+bool PreviewBloomEnabledAtStartup()
+{
+    return GetPreviewCVars().bloom.Get();
 }
 
 std::size_t ChosenUvIndex(const PreviewUiState& state, const SceneNode& node)
@@ -215,9 +180,7 @@ void PreviewUi::UpdateDisplayScale(float dpiScale)
     if (std::abs(clampedScale - dpiScale_) >= 1e-4f)
     {
         dpiScale_ = clampedScale;
-        auto& style = ImGui::GetStyle();
-        style = ImGuiStyle{};
-        style.ScaleAllSizes(DpiScale());
+        ApplyPreviewTheme(ImGui::GetStyle(), DpiScale());
     }
     InvalidateGuiDeviceObjects();
     LoadInspectorFont(pixels, coverage);
@@ -230,7 +193,7 @@ int PreviewUi::SidebarWidth(uint viewportWidth, float dpiScale, bool collapsed) 
     if (collapsed || viewportWidth == 0)
         return 0;
     const float scale = dpiScale > 0.0f ? dpiScale : 1.0f;
-    const int preferredWidth = static_cast<int>(std::lround(320.0f * scale));
+    const int preferredWidth = static_cast<int>(std::lround(336.0f * scale));
     return (std::min)(preferredWidth, static_cast<int>(viewportWidth) * 2 / 5);
 }
 
@@ -253,20 +216,7 @@ PreviewUiActions PreviewUi::DrawFrame(uint width, uint height, float dpiScale, P
     state.menuButtonRect = {};
     if (state.collapsibleSidebar && state.sidebarCollapsed)
     {
-        const float margin = 12.0f * DpiScale();
-        ImGui::SetNextWindowPos(ImVec2(margin, margin), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.75f);
-        constexpr ImGuiWindowFlags menuFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
-        if (ImGui::Begin("FBX menu toggle", nullptr, menuFlags))
-        {
-            if (ImGui::Button("Inspector"))
-                state.sidebarCollapsed = false;
-            const ImVec2 wMin = ImGui::GetWindowPos();
-            const ImVec2 wSize = ImGui::GetWindowSize();
-            state.menuButtonRect = {wMin.x, wMin.y, wMin.x + wSize.x, wMin.y + wSize.y};
-        }
-        ImGui::End();
+        DrawCollapsedToggle(state);
     }
     else
     {
@@ -304,180 +254,60 @@ void PreviewUi::DrawViewportOverlays(const PreviewModel& model, const PreviewSes
         draw.PopClipRect();
 }
 
-std::optional<TextureTarget> PreviewUi::HitTestTextureTarget(const PreviewUiState& state, float x, float y) const
+void PreviewUi::DrawCollapsedToggle(PreviewUiState& state) const
 {
-    const auto target = std::find_if(state.textureTargets.begin(), state.textureTargets.end(), [&](const auto& item)
+    const float scale = DpiScale();
+    const float margin = 12.0f * scale;
+    ImGui::SetNextWindowPos(ImVec2(margin, margin), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.88f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * scale, 6.0f * scale));
+    constexpr ImGuiWindowFlags menuFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::Begin("FBX menu toggle", nullptr, menuFlags))
     {
-        return x >= item.min.x && x < item.max.x &&
-            y >= item.min.y && y < item.max.y;
-    });
-    if (target == state.textureTargets.end())
-        return std::nullopt;
-    return *target;
+        if (ImGui::Button("Inspector"))
+            state.sidebarCollapsed = false;
+        const ImVec2 wMin = ImGui::GetWindowPos();
+        const ImVec2 wSize = ImGui::GetWindowSize();
+        state.menuButtonRect = {wMin.x, wMin.y, wMin.x + wSize.x, wMin.y + wSize.y};
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(2);
 }
 
 void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, PreviewStyle& style,
     PreviewShaders& settings, const PreviewRenderer& renderer, bool& shadowsEnabled,
     PreviewUiState& state, PreviewUiActions& actions)
 {
-    state.textureTargets.clear();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(static_cast<float>(width), static_cast<float>(height)));
     constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse;
     if (ImGui::Begin("FBX inspector", nullptr, flags))
     {
-        if (ImGui::Button("Open FBX..."))
-            actions.openDialog = true;
-        if (!state.animationTab)
-        {
-            ImGui::SameLine();
-            if (ImGui::Checkbox("UV Space", &state.uvView))
-            {
-                actions.endDrag = true;
-                state.fitUv = true;
-            }
-        }
-        if (state.collapsibleSidebar)
-        {
-            ImGui::SameLine();
-            if (ImGui::Button("Hide"))
-                state.sidebarCollapsed = true;
-        }
-        if (!state.sampleModels.empty())
-        {
-            const auto* currentModel = session.Model();
-            const char* currentLabel = "Select sample...";
-            for (const auto& sample : state.sampleModels)
-            {
-                if (currentModel && currentModel->path == sample.second)
-                {
-                    currentLabel = sample.first.c_str();
-                    break;
-                }
-            }
-            if (ImGui::BeginCombo("Sample", currentLabel))
-            {
-                for (const auto& sample : state.sampleModels)
-                {
-                    const bool selected = currentModel && currentModel->path == sample.second;
-                    if (ImGui::Selectable(sample.first.c_str(), selected))
-                        actions.openSamplePath = sample.second;
-                }
-                ImGui::EndCombo();
-            }
-        }
-        {
-            const char* surfaces[] = {"Material", "Solid", "UV Checker", "Vertex Color"};
-            int surface = static_cast<int>(style.surface);
-            if (ImGui::Combo("Surface", &surface, surfaces, IM_ARRAYSIZE(surfaces)))
-            {
-                style.surface = static_cast<SurfaceMode>(surface);
-                state.checkerError.clear();
-            }
-            if (!state.uvView)
-            {
-                ImGui::Checkbox("FXAA", &settings.fxaa);
-                if (settings.fxaa && !renderer.FxaaError().empty())
-                    ImGui::TextWrapped("FXAA unavailable. See GaEngine.log.");
-                if (style.surface == SurfaceMode::Material && settings.materialShader.empty())
-                {
-                    int preset = renderer.MaterialPreset();
-                    if (ImGui::Combo("Material preset", &preset, MaterialPresetNames, IM_ARRAYSIZE(MaterialPresetNames)))
-                        actions.materialPreset = preset;
-                }
-                if (style.surface == SurfaceMode::Material && renderer.SupportsNormalMaps())
-                    ImGui::Checkbox("Normal maps", &state.normalMapsEnabled);
-                if (style.surface == SurfaceMode::Material && renderer.SupportsRoutedTextures())
-                {
-                    const auto current = session.SelectedRoutePreset();
-                    if (ImGui::BeginCombo("Texture routing", session.RoutePresetName(current)))
-                    {
-                        for (std::size_t i = 0; i < session.RoutePresetCount(); ++i)
-                        {
-                            ImGui::PushID(static_cast<int>(i));
-                            if (ImGui::Selectable(session.RoutePresetName(i), i == current))
-                                session.SelectRoutePreset(i);
-                            ImGui::PopID();
-                        }
-                        ImGui::EndCombo();
-                    }
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Drop a texture preset JSON to load it.");
-                    if (session.RoutingInProgress())
-                        ImGui::TextUnformatted("Generating routed textures...");
-                    if (!session.RouteError().empty())
-                        ImGui::TextWrapped("%s", session.RouteError().c_str());
-                }
-                if (renderer.HasHdrScene() && ImGui::CollapsingHeader("Environment"))
-                {
-                    ImGui::Checkbox("Studio sky", &settings.showSky);
-                    ImGui::SliderFloat("Exposure", &settings.exposureEv, -8.0f, 8.0f, "%.1f EV");
-                    settings.exposureEv = std::clamp(settings.exposureEv, -8.0f, 8.0f);
-                }
-                if (ImGui::CollapsingHeader("Directional light"))
-                {
-                    ImGui::DragFloat3("Direction", settings.lightDirection.data(), 0.02f, -1.0f, 1.0f);
-                    ImGui::ColorEdit3("Light color", settings.lightColor.data(),
-                        ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-                    for (auto& channel : settings.lightColor)
-                        channel = (std::max)(0.0f, channel);
-                    auto intensity = settings.lightIntensity.value_or(1.0f);
-                    if (ImGui::DragFloat("Intensity", &intensity, 0.02f, 0.0f, 64.0f, "%.2f") && std::isfinite(intensity))
-                        settings.lightIntensity = (std::max)(0.0f, intensity);
-                    ImGui::Checkbox("Shadows", &shadowsEnabled);
-                    if (shadowsEnabled && !renderer.ShadowError().empty())
-                        ImGui::TextWrapped("Shadows unavailable. See GaEngine.log.");
-                }
-            }
-            if (renderer.SupportsWireframe())
-            {
-                const char* wireframes[] = {"Off", "Overlay", "Only"};
-                int wireframe = static_cast<int>(style.wireframe);
-                if (ImGui::Combo("Wireframe", &wireframe, wireframes, IM_ARRAYSIZE(wireframes)))
-                    actions.wireframe = static_cast<WireframeMode>(wireframe);
-            }
-            else
-            {
-                ImGui::TextDisabled("Wireframe: unsupported on GPU");
-            }
-        }
-        if (!state.uvView && session.Model())
-        {
-            if (!session.Model()->skeleton.empty() && ImGui::Checkbox("Skeleton", &state.showSkeleton))
-                state.fitSkeleton = state.showSkeleton;
-            ImGui::Checkbox("Vertex normals", &state.showNormals);
-            ImGui::Checkbox("Tangent space", &state.showTangentSpace);
-            if (state.showTangentSpace)
-                ImGui::TextWrapped("N blue / T red / B green");
-        }
-        if (!state.error.empty())
-        {
-            ImGui::PushTextWrapPos();
-            ImGui::TextColored(ImVec4(1.0f, 0.51f, 0.42f, 1.0f), "%s", state.error.c_str());
-            ImGui::PopTextWrapPos();
-        }
-        if (!state.checkerError.empty())
-            ImGui::TextWrapped("Checker UV update failed: %s", state.checkerError.c_str());
-        if (!state.uvView && (state.showNormals || state.showTangentSpace) && !renderer.DirectionError().empty())
-            ImGui::TextWrapped("%s", renderer.DirectionError().c_str());
+        DrawInspectorHeader(session, renderer, state, actions);
+
         const auto* model = session.Model();
         state.animationTab = false;
-        if (ImGui::BeginTabBar("FBX inspector pages"))
+        if (ImGui::BeginTabBar("FBX inspector pages", ImGuiTabBarFlags_NoTooltip))
         {
-            if (ImGui::BeginTabItem("Model"))
+            if (ImGui::BeginTabItem("Scene"))
             {
-                if (model)
-                    DrawModelInspector(*model, session, style, renderer, state);
-                else
-                    ImGui::TextWrapped("Open an FBX file or drop it onto this window.");
+                DrawSceneTab(model, session, style, state);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Animations"))
+            if (ImGui::BeginTabItem("Render"))
+            {
+                DrawRenderTab(session, style, settings, renderer, shadowsEnabled, state, actions);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Animation"))
             {
                 state.animationTab = true;
                 state.uvView = false;
-                DrawAnimationInspector(model, session, renderer);
+                DrawAnimationTab(model, session, renderer);
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
@@ -486,32 +316,526 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
     ImGui::End();
 }
 
-void PreviewUi::DrawAnimationInspector(const PreviewModel* model, PreviewSession& session,
-    const PreviewRenderer& renderer) const
+void PreviewUi::DrawInspectorHeader(PreviewSession& session, const PreviewRenderer& renderer,
+    PreviewUiState& state, PreviewUiActions& actions) const
+{
+    if (ImGui::Button("Open FBX..."))
+        actions.openDialog = true;
+
+    if (!state.animationTab)
+    {
+        ImGui::SameLine();
+        if (UiKit::ToggleButton("UV Space", state.uvView))
+        {
+            state.uvView = !state.uvView;
+            actions.endDrag = true;
+            state.fitUv = true;
+        }
+    }
+
+    if (state.collapsibleSidebar)
+    {
+        RightAlignSmallButton("Hide");
+        if (ImGui::Button("Hide"))
+            state.sidebarCollapsed = true;
+    }
+
+    const auto* currentModel = session.Model();
+    if (!state.sampleModels.empty())
+    {
+        const char* currentLabel = "Select sample...";
+        for (const auto& sample : state.sampleModels)
+        {
+            if (currentModel && currentModel->path == sample.second)
+            {
+                currentLabel = sample.first.c_str();
+                break;
+            }
+        }
+        UiKit::BeginPropertyGrid("header_sample", 0.30f);
+        UiKit::BeginControlRow("Sample");
+        if (ImGui::BeginCombo("##Sample", currentLabel))
+        {
+            for (const auto& sample : state.sampleModels)
+            {
+                const bool selected = currentModel && currentModel->path == sample.second;
+                if (ImGui::Selectable(sample.first.c_str(), selected))
+                    actions.openSamplePath = sample.second;
+            }
+            ImGui::EndCombo();
+        }
+        UiKit::EndControlRow();
+        UiKit::EndPropertyGrid();
+    }
+
+    if (currentModel)
+    {
+        const auto filename = currentModel->path.filename().u8string();
+        ImGui::TextWrapped("%s", filename.c_str());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", currentModel->path.u8string().c_str());
+        ImGui::TextDisabled("%zu tris | %zu meshes | %zu nodes",
+            currentModel->scene.indices.size() / 3,
+            currentModel->scene.meshCount,
+            currentModel->scene.nodes.size());
+    }
+    else
+    {
+        ImGui::TextDisabled("No model loaded");
+    }
+
+    if (!state.error.empty())
+        UiKit::DrawStatusBanner(state.error.c_str(), UiKit::StatusKind::Error, DpiScale());
+    if (!state.checkerError.empty())
+    {
+        const std::string msg = "Checker UV update failed: " + state.checkerError;
+        UiKit::DrawStatusBanner(msg.c_str(), UiKit::StatusKind::Error, DpiScale());
+    }
+    if (!state.uvView && (state.showNormals || state.showTangentSpace) && !renderer.DirectionError().empty())
+        UiKit::DrawStatusBanner(renderer.DirectionError().c_str(), UiKit::StatusKind::Error, DpiScale());
+
+    ImGui::Separator();
+}
+
+void PreviewUi::DrawSceneTab(const PreviewModel* model, PreviewSession& session, const PreviewStyle& style,
+    PreviewUiState& state) const
 {
     if (!model)
     {
-        ImGui::TextWrapped("Open an FBX model to find compatible clips beside it and in animations/.");
+        ImGui::Spacing();
+        UiKit::DrawStatusBanner("Open an FBX file or drop it onto this window.", UiKit::StatusKind::Info, DpiScale());
+        return;
+    }
+
+    if (UiKit::BeginSection("Model Overview", true))
+    {
+        const auto size = BoundsSize(model->scene.boundsMin, model->scene.boundsMax);
+        UiKit::BeginPropertyGrid("model_overview", 0.40f);
+        UiKit::PropertyText("Meshes", "%zu (inst: %zu)", model->scene.meshCount, model->scene.meshInstanceCount);
+        UiKit::PropertyText("Triangles", "%zu", model->scene.indices.size() / 3);
+        UiKit::PropertyText("Vertices", "%zu", model->scene.sourceVertexCount);
+        UiKit::PropertyText("UV sets", "%zu", model->scene.uvSetCount);
+        UiKit::PropertyText("Bounds (m)", "%.4g x %.4g x %.4g", size[0], size[1], size[2]);
+        UiKit::EndPropertyGrid();
+    }
+
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Hierarchy");
+    if (session.selectedNode)
+    {
+        RightAlignSmallButton("Clear");
+        if (ImGui::SmallButton("Clear"))
+            session.selectedNode.reset();
+    }
+
+    const auto previousNode = session.selectedNode;
+    ImGui::PushID(model);
+    const float availY = ImGui::GetContentRegionAvail().y;
+    const float treeHeight = (std::max)(60.0f * DpiScale(), (std::min)(availY * 0.42f, 240.0f * DpiScale()));
+    if (ImGui::BeginChild("nodes", ImVec2(0, treeHeight), true))
+    {
+        if (std::exchange(state.resetTreeScroll, false))
+            ImGui::SetScrollY(0);
+        for (const auto root : model->roots)
+            DrawNode(*model, root, session.selectedNode);
+    }
+    ImGui::EndChild();
+    ImGui::PopID();
+    if (previousNode != session.selectedNode)
+        state.fitUv = true;
+
+    if (ImGui::BeginChild("selection_props", ImVec2(0, 0), false))
+    {
+        if (const auto index = SelectedNodeIndex(*model, session))
+            DrawNodeProperties(*model, *index, style, state);
+        else
+        {
+            ImGui::Spacing();
+            ImGui::TextDisabled("Select a node to view its properties.");
+        }
+    }
+    ImGui::EndChild();
+}
+
+void PreviewUi::DrawNodeProperties(const PreviewModel& model, std::size_t index, const PreviewStyle& style,
+    PreviewUiState& state) const
+{
+    const auto& node = model.scene.nodes[index];
+    if (UiKit::BeginSection("Node", true))
+    {
+        const char* parentName = node.parent
+            ? NodeName(model.scene.nodes[model.nodeIndices.at(*node.parent)]) : "(root)";
+        const char* mesh = !node.meshId ? "(none)" : node.meshName.empty() ? "(unnamed)" : node.meshName.c_str();
+
+        UiKit::BeginPropertyGrid("node_props", 0.40f);
+        UiKit::PropertyText("Name", "%s", NodeName(node));
+        UiKit::PropertyText("Parent", "%s", parentName);
+        UiKit::PropertyText("Mesh", "%s", mesh);
+        UiKit::PropertyText("Triangles", "%zu", node.triangleCount);
+        if (node.meshId)
+        {
+            UiKit::PropertyText("Vertices", "%zu", node.sourceVertexCount);
+            UiKit::PropertyText("UV sets", "%zu", node.uvSets.size());
+            if (node.triangleCount)
+            {
+                const auto size = BoundsSize(node.boundsMin, node.boundsMax);
+                UiKit::PropertyText("Bounds (m)", "%.4g x %.4g x %.4g", size[0], size[1], size[2]);
+            }
+            else
+            {
+                UiKit::PropertyText("Bounds (m)", "no triangles");
+            }
+        }
+        if (style.surface == SurfaceMode::VertexColor && style.wireframe != WireframeMode::Only && node.triangleCount)
+            UiKit::PropertyText("Colors", "%zu / %zu", node.validColorCount, node.triangleCount * 3);
+        UiKit::EndPropertyGrid();
+    }
+
+    DrawNodeUv(node, state);
+    DrawNodeMaterialsReadOnly(model, index);
+}
+
+void PreviewUi::DrawNodeUv(const SceneNode& node, PreviewUiState& state) const
+{
+    if (node.uvSets.empty() && !node.meshId)
+        return;
+
+    if (!UiKit::BeginSection("UV", true))
+        return;
+
+    if (node.uvSets.empty())
+    {
+        ImGui::TextDisabled("No UV sets.");
+        if (!state.uvView && state.showTangentSpace && node.triangleCount)
+            ImGui::TextDisabled("Tangent / bitangent: missing");
+        return;
+    }
+
+    const auto choice = ChosenUvIndex(state, node);
+    const auto label = [](const UvSet& set) { return set.name.empty() ? "(unnamed)" : set.name.c_str(); };
+
+    UiKit::BeginPropertyGrid("node_uv", 0.40f);
+    UiKit::BeginControlRow("UV set");
+    if (ImGui::BeginCombo("##UV set", label(node.uvSets[choice])))
+    {
+        for (std::size_t i = 0; i < node.uvSets.size(); ++i)
+        {
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(label(node.uvSets[i]), i == choice))
+            {
+                state.uvChoices[node.id] = i;
+                state.fitUv = true;
+            }
+            if (i == choice)
+                ImGui::SetItemDefaultFocus();
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    UiKit::EndControlRow();
+
+    const auto& set = node.uvSets[ChosenUvIndex(state, node)];
+    if (set.validCount != set.corners.size())
+        UiKit::PropertyText("Valid", "%zu / %zu", set.validCount, set.corners.size());
+    if (set.validCount)
+    {
+        UiKit::PropertyText("U range", "%.4g .. %.4g", set.min[0], set.max[0]);
+        UiKit::PropertyText("V range", "%.4g .. %.4g", set.min[1], set.max[1]);
+    }
+    if (!state.uvView && state.showTangentSpace && node.triangleCount)
+    {
+        DrawDirectionAvailability("Tangent", set.tangents, set.corners.size());
+        DrawDirectionAvailability("Bitangent", set.bitangents, set.corners.size());
+    }
+    UiKit::EndPropertyGrid();
+}
+
+void PreviewUi::DrawNodeMaterialsReadOnly(const PreviewModel& model, std::size_t index) const
+{
+    const auto& node = model.scene.nodes[index];
+    std::size_t assignedCount = 0;
+    for (const auto& matSlot : node.materialSlots)
+    {
+        if (matSlot)
+            ++assignedCount;
+    }
+    if (assignedCount == 0)
+        return;
+
+    char sectionTitle[64];
+    std::snprintf(sectionTitle, sizeof(sectionTitle), "Materials (%zu)", assignedCount);
+    if (!UiKit::BeginSection(sectionTitle, false))
+        return;
+
+    const float scale = DpiScale();
+    ImGui::PushID(static_cast<int>(node.id));
+    for (std::size_t slot = 0; slot < node.materialSlots.size(); ++slot)
+    {
+        if (!node.materialSlots[slot])
+            continue;
+        const auto& material = model.scene.materials[*node.materialSlots[slot]];
+        ImGui::PushID(static_cast<int>(slot));
+        if (ImGui::TreeNodeEx("slot", ImGuiTreeNodeFlags_SpanAvailWidth, "[%zu] %s", slot,
+                material.name.empty() ? "(unnamed)" : material.name.c_str()))
+        {
+            std::set<std::string_view> uvIssues;
+            bool hasUv0 = false;
+            bool baseFallback = false;
+            bool assigned = false;
+            const auto& ranges = model.scene.ranges;
+            const auto first = std::lower_bound(ranges.begin(), ranges.end(), index,
+                [](const DrawRange& range, std::size_t nodeIdx) { return range.node < nodeIdx; });
+            for (auto range = first; range != ranges.end() && range->node == index; ++range)
+            {
+                if (range->materialSlot != slot)
+                    continue;
+                assigned = true;
+                baseFallback |= !range->materialUv || !material.texture.image;
+                hasUv0 |= range->materialUv.has_value();
+                if (range->uvIssue)
+                    uvIssues.emplace(range->uvIssue);
+            }
+
+            const float swatch = ImGui::GetFrameHeight();
+            ImGui::ColorButton("##base_swatch",
+                ImVec4(material.color[0], material.color[1], material.color[2], 1.0f),
+                ImGuiColorEditFlags_NoPicker | ImGuiColorEditFlags_NoDragDrop, ImVec2(swatch, swatch));
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("Base %.3f, %.3f, %.3f", material.color[0], material.color[1], material.color[2]);
+
+            bool anyTexture = false;
+            UiKit::BeginPropertyGrid("mat_ro", 0.38f);
+            const auto showTex = [&](const char* label, const TextureReference& tex)
+            {
+                if (std::string_view(tex.status) == "none")
+                    return;
+                anyTexture = true;
+                const std::string display = !tex.original.empty()
+                    ? tex.original
+                    : tex.resolved.filename().u8string();
+                UiKit::PropertyText(label, "%s (%s)",
+                    display.empty() ? "(embedded)" : display.c_str(), tex.status);
+            };
+            showTex("Base map", material.texture);
+            showTex("Normal map", material.normalMap);
+            showTex("Metallic", material.metallic.texture);
+            showTex("Roughness", material.roughness.texture);
+            if (hasUv0 && !node.uvSets.empty())
+            {
+                const auto& name = node.uvSets.front().name;
+                UiKit::PropertyText("UV0", "%s", name.empty() ? "(unnamed)" : name.c_str());
+            }
+            UiKit::EndPropertyGrid();
+
+            if (!anyTexture)
+                ImGui::TextDisabled("No textures assigned.");
+            for (const auto issue : uvIssues)
+            {
+                const std::string msg = std::string("UV0 issue: ") + issue.data();
+                UiKit::DrawStatusBanner(msg.c_str(), UiKit::StatusKind::Warning, scale);
+            }
+            if (assigned && baseFallback && std::string_view(material.texture.status) != "none")
+                ImGui::TextDisabled("Affected faces fall back to base color.");
+            if (!assigned)
+                ImGui::TextDisabled("No triangles use this slot.");
+
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+}
+
+void PreviewUi::DrawRenderTab(PreviewSession& session, PreviewStyle& style, PreviewShaders& settings,
+    const PreviewRenderer& renderer, bool& shadowsEnabled, PreviewUiState& state,
+    PreviewUiActions& actions) const
+{
+    if (ImGui::BeginChild("RenderScroll", ImVec2(0, 0), false))
+    {
+        if (UiKit::BeginSection("Viewport & Shading", true))
+        {
+            UiKit::BeginPropertyGrid("render_shading", 0.40f);
+            UiKit::BeginControlRow("Surface");
+            const char* surfaces[] = {"Material", "Solid", "UV Checker", "Vertex Color"};
+            int surface = static_cast<int>(style.surface);
+            if (ImGui::Combo("##Surface", &surface, surfaces, IM_ARRAYSIZE(surfaces)))
+            {
+                style.surface = static_cast<SurfaceMode>(surface);
+                state.checkerError.clear();
+            }
+            UiKit::EndControlRow();
+
+            if (!state.uvView && style.surface == SurfaceMode::Material && settings.materialShader.empty())
+            {
+                UiKit::BeginControlRow("Shading");
+                int preset = renderer.MaterialPreset();
+                if (ImGui::Combo("##MaterialPreset", &preset, MaterialPresetNames, IM_ARRAYSIZE(MaterialPresetNames)))
+                    actions.materialPreset = preset;
+                UiKit::EndControlRow();
+            }
+
+            UiKit::BeginControlRow("Wireframe");
+            if (renderer.SupportsWireframe())
+            {
+                const char* wireframes[] = {"Off", "Overlay", "Only"};
+                int wireframe = static_cast<int>(style.wireframe);
+                if (ImGui::Combo("##Wireframe", &wireframe, wireframes, IM_ARRAYSIZE(wireframes)))
+                    actions.wireframe = static_cast<WireframeMode>(wireframe);
+            }
+            else
+            {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("Unsupported on GPU");
+            }
+            UiKit::EndControlRow();
+            UiKit::EndPropertyGrid();
+
+            if (!state.uvView && style.surface == SurfaceMode::Material && renderer.SupportsNormalMaps())
+                ImGui::Checkbox("Normal maps", &state.normalMapsEnabled);
+        }
+
+        if (state.uvView)
+        {
+            ImGui::Spacing();
+            UiKit::DrawStatusBanner("3D lighting, overlays, and post-processing apply when UV Space is off.",
+                UiKit::StatusKind::Info, DpiScale());
+        }
+        else
+        {
+            if (const auto* model = session.Model())
+            {
+                if (UiKit::BeginSection("Debug Overlays", true))
+                {
+                    if (!model->skeleton.empty() && ImGui::Checkbox("Skeleton", &state.showSkeleton))
+                        state.fitSkeleton = state.showSkeleton;
+                    ImGui::Checkbox("Vertex normals", &state.showNormals);
+                    ImGui::Checkbox("Tangent space", &state.showTangentSpace);
+                    if (state.showTangentSpace)
+                    {
+                        ImGui::Indent();
+                        ImGui::TextColored(ImVec4(0.45f, 0.72f, 1.00f, 1.0f), "N");
+                        ImGui::SameLine(0.0f, 4.0f * DpiScale());
+                        ImGui::TextDisabled("Normal");
+                        ImGui::SameLine();
+                        ImGui::TextColored(ImVec4(1.00f, 0.45f, 0.45f, 1.0f), "T");
+                        ImGui::SameLine(0.0f, 4.0f * DpiScale());
+                        ImGui::TextDisabled("Tangent");
+                        ImGui::SameLine();
+                        ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.55f, 1.0f), "B");
+                        ImGui::SameLine(0.0f, 4.0f * DpiScale());
+                        ImGui::TextDisabled("Bitangent");
+                        ImGui::Unindent();
+                    }
+                }
+            }
+
+            if (UiKit::BeginSection("Directional Light", true))
+            {
+                UiKit::BeginPropertyGrid("render_light", 0.40f);
+                UiKit::BeginControlRow("Direction");
+                ImGui::DragFloat3("##LightDirection", settings.lightDirection.data(), 0.02f, -1.0f, 1.0f);
+                UiKit::EndControlRow();
+
+                UiKit::BeginControlRow("Color");
+                ImGui::ColorEdit3("##LightColor", settings.lightColor.data(),
+                    ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+                for (auto& channel : settings.lightColor)
+                    channel = (std::max)(0.0f, channel);
+                UiKit::EndControlRow();
+
+                UiKit::BeginControlRow("Intensity");
+                auto intensity = settings.lightIntensity.value_or(1.0f);
+                if (ImGui::DragFloat("##LightIntensity", &intensity, 0.02f, 0.0f, 64.0f, "%.2f") && std::isfinite(intensity))
+                    settings.lightIntensity = (std::max)(0.0f, intensity);
+                UiKit::EndControlRow();
+                UiKit::EndPropertyGrid();
+
+                ImGui::Checkbox("Shadows", &shadowsEnabled);
+                if (shadowsEnabled && !renderer.ShadowError().empty())
+                    UiKit::DrawStatusBanner("Shadows unavailable. See GaEngine.log.",
+                        UiKit::StatusKind::Warning, DpiScale());
+            }
+
+            if (UiKit::BeginSection("Environment & Post-FX", true))
+            {
+                if (renderer.HasHdrScene())
+                {
+                    ImGui::Checkbox("Studio sky", &settings.showSky);
+                    UiKit::BeginPropertyGrid("render_env", 0.40f);
+                    UiKit::BeginControlRow("Exposure");
+                    ImGui::SliderFloat("##Exposure", &settings.exposureEv, -8.0f, 8.0f, "%.1f EV");
+                    settings.exposureEv = std::clamp(settings.exposureEv, -8.0f, 8.0f);
+                    UiKit::EndControlRow();
+                    UiKit::EndPropertyGrid();
+                }
+
+                ImGui::Checkbox("FXAA", &settings.fxaa);
+                if (settings.fxaa && !renderer.FxaaError().empty())
+                    UiKit::DrawStatusBanner("FXAA unavailable. See GaEngine.log.",
+                        UiKit::StatusKind::Warning, DpiScale());
+
+                if (renderer.HasHdrScene())
+                {
+                    ImGui::Checkbox("Bloom", &settings.bloom.enabled);
+                    if (settings.bloom.enabled)
+                    {
+                        ImGui::Indent();
+                        UiKit::BeginPropertyGrid("render_bloom", 0.40f);
+                        UiKit::BeginControlRow("Intensity");
+                        ImGui::SliderFloat("##BloomIntensity", &settings.bloom.intensity, 0.0f, 2.0f, "%.2f");
+                        settings.bloom.intensity = std::clamp(settings.bloom.intensity, 0.0f, 16.0f);
+                        UiKit::EndControlRow();
+
+                        UiKit::BeginControlRow("Threshold");
+                        ImGui::SliderFloat("##BloomThreshold", &settings.bloom.threshold, 0.0f, 8.0f, "%.2f");
+                        settings.bloom.threshold = (std::max)(0.0f, settings.bloom.threshold);
+                        UiKit::EndControlRow();
+
+                        UiKit::BeginControlRow("Scatter");
+                        ImGui::SliderFloat("##BloomScatter", &settings.bloom.scatter, 0.05f, 0.95f, "%.2f");
+                        settings.bloom.scatter = std::clamp(settings.bloom.scatter, 0.05f, 0.95f);
+                        UiKit::EndControlRow();
+                        UiKit::EndPropertyGrid();
+                        ImGui::Unindent();
+                    }
+                }
+            }
+        }
+    }
+    ImGui::EndChild();
+}
+
+void PreviewUi::DrawAnimationTab(const PreviewModel* model, PreviewSession& session,
+    const PreviewRenderer& renderer) const
+{
+    const float scale = DpiScale();
+    if (!model)
+    {
+        ImGui::Spacing();
+        UiKit::DrawStatusBanner("Open an FBX model to find compatible clips beside it and in animations/.",
+            UiKit::StatusKind::Info, scale);
         return;
     }
     if (!model->scene.rig)
     {
-        ImGui::TextWrapped("This model has no supported skin binding.");
+        ImGui::Spacing();
+        UiKit::DrawStatusBanner("This model has no supported skin binding.", UiKit::StatusKind::Info, scale);
         for (const auto& warning : model->scene.warnings)
-            ImGui::TextWrapped("%s", warning.c_str());
+            UiKit::DrawStatusBanner(warning.c_str(), UiKit::StatusKind::Warning, scale);
         return;
     }
     const auto& catalog = session.Animations();
     if (!catalog.error.empty())
-        ImGui::TextWrapped("%s", catalog.error.c_str());
+        UiKit::DrawStatusBanner(catalog.error.c_str(), UiKit::StatusKind::Error, scale);
     if (session.ScanningAnimations())
-        ImGui::TextUnformatted("Scanning for FBX animations...");
+        UiKit::DrawStatusBanner("Scanning for FBX animations...", UiKit::StatusKind::Info, scale);
     else if (catalog.clips.empty())
-        ImGui::TextWrapped("No compatible FBX animation clips found.");
+        UiKit::DrawStatusBanner("No compatible FBX animation clips found.", UiKit::StatusKind::Info, scale);
     if (catalog.clips.empty())
         return;
 
-    const float listHeight = (std::max)(65.0f * DpiScale(), ImGui::GetContentRegionAvail().y * 0.52f);
+    const float listHeight = (std::max)(80.0f * scale, ImGui::GetContentRegionAvail().y * 0.54f);
     if (ImGui::BeginChild("Animation list", ImVec2(0, listHeight), true))
     {
         for (std::size_t i = 0; i < catalog.clips.size(); ++i)
@@ -533,22 +857,26 @@ void PreviewUi::DrawAnimationInspector(const PreviewModel* model, PreviewSession
         }
     }
     ImGui::EndChild();
+
     if (const auto selected = session.SelectedAnimation())
     {
         const auto& clip = catalog.clips[*selected];
-        ImGui::Separator();
-        ImGui::TextWrapped("%s", clip.name.empty() ? "(unnamed)" : clip.name.c_str());
-        ImGui::TextWrapped("Source: %s", clip.file.filename().u8string().c_str());
-        ImGui::Text("Stack: %zu", clip.stack + 1);
+        ImGui::Spacing();
+        UiKit::BeginPropertyGrid("anim_meta", 0.34f);
+        UiKit::PropertyText("Clip", "%s", clip.name.empty() ? "(unnamed)" : clip.name.c_str());
+        UiKit::PropertyText("Source", "%s", clip.file.filename().u8string().c_str());
+        UiKit::PropertyText("Stack", "%zu", clip.stack + 1);
         const auto duration = session.AnimationReady() ? session.AnimationDuration() : clip.duration;
-        ImGui::Text("Duration: %.3f s", duration);
-        ImGui::Text("Time: %.3f s", session.AnimationTime());
+        UiKit::PropertyText("Duration", "%.3f s", duration);
+        UiKit::PropertyText("Time", "%.3f s", session.AnimationTime());
+        UiKit::EndPropertyGrid();
+
         if (session.LoadingAnimation())
-            ImGui::TextUnformatted("Loading animation...");
+            UiKit::DrawStatusBanner("Loading animation...", UiKit::StatusKind::Info, scale);
         if (!session.AnimationError().empty())
-            ImGui::TextWrapped("%s", session.AnimationError().c_str());
+            UiKit::DrawStatusBanner(session.AnimationError().c_str(), UiKit::StatusKind::Error, scale);
         if (!renderer.SkinningError().empty())
-            ImGui::TextWrapped("%s", renderer.SkinningError().c_str());
+            UiKit::DrawStatusBanner(renderer.SkinningError().c_str(), UiKit::StatusKind::Error, scale);
     }
 }
 
@@ -562,21 +890,18 @@ void PreviewUi::DrawPlaybackControls(int sidebar, uint width, uint top, uint hei
     if (ImGui::Begin("Animation playback", nullptr, flags))
     {
         const bool ready = session.AnimationReady();
-        ImGui::PushItemFlag(ImGuiItemFlags_Disabled, !ready);
-        if (!ready)
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
-        if (ImGui::Button(session.AnimationPlaying() ? "Pause" : "Play") && ready)
-            session.TogglePlayback();
-        ImGui::SameLine();
-        if (ImGui::Button("Play from start") && ready)
-            session.RestartAnimation();
-        ImGui::SameLine();
-        auto loop = session.AnimationLoop();
-        if (ImGui::Checkbox("Loop", &loop) && ready)
-            session.SetAnimationLoop(loop);
-        if (!ready)
-            ImGui::PopStyleVar();
-        ImGui::PopItemFlag();
+        {
+            UiKit::DisabledScope disabled(!ready);
+            if (ImGui::Button(session.AnimationPlaying() ? "Pause" : "Play") && ready)
+                session.TogglePlayback();
+            ImGui::SameLine();
+            if (ImGui::Button("Restart") && ready)
+                session.RestartAnimation();
+            ImGui::SameLine();
+            auto loop = session.AnimationLoop();
+            if (ImGui::Checkbox("Loop", &loop) && ready)
+                session.SetAnimationLoop(loop);
+        }
 
         auto time = session.AnimationTime();
         const auto duration = session.AnimationDuration();
@@ -589,267 +914,17 @@ void PreviewUi::DrawPlaybackControls(int sidebar, uint width, uint top, uint hei
 
         constexpr double start = 0.0;
         const bool seekable = ready && duration > start;
-        ImGui::PushItemFlag(ImGuiItemFlags_Disabled, !seekable);
+        UiKit::DisabledScope seekDisabled(!seekable);
         ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::SliderScalar("##Animation time", ImGuiDataType_Double, &time, &start, &duration, "") && seekable)
             session.SeekAnimation(time);
         state.scrubbingAnimation = seekable && ImGui::IsItemActive();
-        ImGui::PopItemFlag();
     }
     ImGui::End();
 }
 
-void PreviewUi::DrawModelInspector(const PreviewModel& model, PreviewSession& session, const PreviewStyle& style,
-    const PreviewRenderer& renderer, PreviewUiState& state)
-{
-    const auto filename = model.path.filename().u8string();
-    ImGui::TextWrapped("%s", filename.c_str());
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", model.path.u8string().c_str());
-    ImGui::Text("Meshes: %zu   Instances: %zu", model.scene.meshCount, model.scene.meshInstanceCount);
-    ImGui::Text("Triangles: %zu", model.scene.indices.size() / 3);
-    ImGui::Text("Source vertices: %zu   UV sets: %zu", model.scene.sourceVertexCount, model.scene.uvSetCount);
-    DrawBoundsSize(model.scene.boundsMin, model.scene.boundsMax);
-    ImGui::Separator();
-    const auto previousNode = session.selectedNode;
-    ImGui::TextUnformatted("Nodes");
-    if (session.selectedNode)
-    {
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Clear selection"))
-            session.selectedNode.reset();
-    }
-    ImGui::PushID(&model);
-    const float treeHeight = (std::max)(50.0f * DpiScale(), ImGui::GetContentRegionAvail().y * 0.4f);
-    if (ImGui::BeginChild("nodes", ImVec2(0, treeHeight), true))
-    {
-        if (std::exchange(state.resetTreeScroll, false))
-            ImGui::SetScrollY(0);
-        for (const auto root : model.roots)
-            DrawNode(model, root, session.selectedNode);
-    }
-    ImGui::EndChild();
-    ImGui::PopID();
-    if (previousNode != session.selectedNode)
-        state.fitUv = true;
-
-    if (const auto index = SelectedNodeIndex(model, session))
-    {
-        const auto& node = model.scene.nodes[*index];
-        ImGui::TextWrapped("Node: %s", NodeName(node));
-        const char* parentName = node.parent
-            ? NodeName(model.scene.nodes[model.nodeIndices.at(*node.parent)]) : "(root)";
-        ImGui::TextWrapped("Parent: %s", parentName);
-        const char* mesh = !node.meshId ? "(none)" : node.meshName.empty() ? "(unnamed)" : node.meshName.c_str();
-        ImGui::TextWrapped("Mesh: %s", mesh);
-        ImGui::Text("Triangles: %zu", node.triangleCount);
-        if (node.meshId)
-        {
-            ImGui::Text("Source vertices: %zu   UV sets: %zu", node.sourceVertexCount, node.uvSets.size());
-            if (node.triangleCount)
-                DrawBoundsSize(node.boundsMin, node.boundsMax);
-            else
-                ImGui::TextUnformatted("Bounds: no triangles");
-        }
-        DrawNodeUv(node, state);
-        if (style.surface == SurfaceMode::VertexColor && style.wireframe != WireframeMode::Only && node.triangleCount)
-            ImGui::Text("Vertex colors: %zu / %zu corners", node.validColorCount, node.triangleCount * 3);
-        DrawNodeMaterials(model, *index, session, style, renderer, state);
-    }
-    else
-        ImGui::TextUnformatted("Select a node to view its properties.");
-}
-
-void PreviewUi::DrawNodeUv(const SceneNode& node, PreviewUiState& state)
-{
-    if (node.uvSets.empty())
-    {
-        if (node.meshId)
-        {
-            ImGui::TextUnformatted("No UV sets.");
-            if (!state.uvView && state.showTangentSpace && node.triangleCount)
-                ImGui::TextUnformatted("Tangent and bitangent: missing");
-        }
-        return;
-    }
-    const auto choice = ChosenUvIndex(state, node);
-    const auto label = [](const UvSet& set) { return set.name.empty() ? "(unnamed)" : set.name.c_str(); };
-    if (ImGui::BeginCombo("UV set", label(node.uvSets[choice])))
-    {
-        for (std::size_t i = 0; i < node.uvSets.size(); ++i)
-        {
-            ImGui::PushID(static_cast<int>(i));
-            if (ImGui::Selectable(label(node.uvSets[i]), i == choice))
-            {
-                state.uvChoices[node.id] = i;
-                state.fitUv = true;
-            }
-            if (i == choice)
-                ImGui::SetItemDefaultFocus();
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    const auto& set = node.uvSets[ChosenUvIndex(state, node)];
-    if (set.validCount != set.corners.size())
-        ImGui::TextWrapped("UV corners: %zu / %zu valid", set.validCount, set.corners.size());
-    if (set.validCount)
-        ImGui::TextWrapped("U %.4g to %.4g, V %.4g to %.4g", set.min[0], set.max[0], set.min[1], set.max[1]);
-    if (!state.uvView && state.showTangentSpace && node.triangleCount)
-    {
-        DrawDirectionAvailability("Tangent", set.tangents, set.corners.size());
-        DrawDirectionAvailability("Bitangent", set.bitangents, set.corners.size());
-    }
-}
-
-void PreviewUi::DrawTextureTarget(std::size_t node, std::size_t slot, MaterialMap map, const char* label,
-    const TextureReference& texture, PreviewUiState& state)
-{
-    ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()));
-    if (ImGui::IsItemVisible())
-    {
-        auto* draw = ImGui::GetWindowDrawList();
-        const auto min = ImGui::GetItemRectMin();
-        const auto max = ImGui::GetItemRectMax();
-        const auto clipMin = draw->GetClipRectMin();
-        const auto clipMax = draw->GetClipRectMax();
-        state.textureTargets.push_back({node, slot, map,
-            {(std::max)(min.x, clipMin.x), (std::max)(min.y, clipMin.y)},
-            {(std::min)(max.x, clipMax.x), (std::min)(max.y, clipMax.y)}});
-        const auto& style = ImGui::GetStyle();
-        draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), style.FrameRounding);
-        draw->AddRect(min, max, ImGui::GetColorU32(ImGuiCol_Border), style.FrameRounding);
-        draw->AddText(ImVec2(min.x + style.FramePadding.x, min.y + style.FramePadding.y),
-            ImGui::GetColorU32(ImGuiCol_Text), label);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("PNG, JPEG or TGA");
-    }
-    if (map != MaterialMap::BaseColor && !texture.original.empty())
-        ImGui::TextWrapped("%s (%s)", texture.original.c_str(), texture.status);
-}
-
-void PreviewUi::DrawNodeMaterials(const PreviewModel& model, std::size_t index, PreviewSession& session, const PreviewStyle& style,
-    const PreviewRenderer& renderer, PreviewUiState& state)
-{
-    const auto& node = model.scene.nodes[index];
-    if (node.materialSlots.empty())
-        return;
-    ImGui::Separator();
-    ImGui::Text("Material slots (%zu)", node.materialSlots.size());
-    ImGui::PushID(static_cast<int>(node.id));
-    for (std::size_t slot = 0; slot < node.materialSlots.size(); ++slot)
-    {
-        if (!node.materialSlots[slot])
-            continue;
-        const auto& material = model.scene.materials[*node.materialSlots[slot]];
-        ImGui::PushID(static_cast<int>(slot));
-        if (ImGui::TreeNode("slot", "%zu  %s", slot, material.name.empty() ? "(unnamed)" : material.name.c_str()))
-        {
-            const auto& texture = material.texture;
-            const auto& normalMap = material.normalMap;
-            std::set<std::string_view> uvIssues;
-            bool hasUv0 = false;
-            bool baseFallback = false;
-            bool assigned = false;
-            const PreviewRoutedDraw* routed = nullptr;
-            const auto& ranges = model.scene.ranges;
-            const auto first = std::lower_bound(ranges.begin(), ranges.end(), index,
-                [](const DrawRange& range, std::size_t nodeIdx) { return range.node < nodeIdx; });
-            for (auto range = first; range != ranges.end() && range->node == index; ++range)
-            {
-                if (range->materialSlot != slot)
-                    continue;
-                assigned = true;
-                const auto drawIndex = static_cast<std::size_t>(range - ranges.begin());
-                if (!routed && drawIndex < model.routedDraws.size())
-                    routed = &model.routedDraws[drawIndex];
-                baseFallback |= !range->materialUv || !texture.image;
-                hasUv0 |= range->materialUv.has_value();
-                if (range->uvIssue)
-                    uvIssues.emplace(range->uvIssue);
-            }
-            if (const auto* preset = session.ActiveRoutePreset(); preset && renderer.SupportsRoutedTextures())
-            {
-                const RouteSlot target{index, slot};
-                auto values = session.RouteValues(target);
-                bool changed = false;
-                for (std::size_t i = 0; i < values.size(); ++i)
-                {
-                    const auto& parameter = preset->parameters[i];
-                    auto& value = values[i];
-                    if (parameter.min < parameter.max)
-                        changed |= ImGui::DragScalarN(parameter.name.c_str(), ImGuiDataType_Float, value.components.data(),
-                            static_cast<int>(value.type), (parameter.max - parameter.min) / 200.0f,
-                            &parameter.min, &parameter.max, "%.3f");
-                }
-                if (changed)
-                    session.SetRouteValues(target, std::move(values));
-                if (!preset->parameters.empty() && ImGui::Button("Reset route parameters"))
-                    session.ResetRouteValues(target);
-                if (routed && !routed->sources.empty())
-                    ImGui::TextWrapped("%s", routed->sources.c_str());
-                if (routed && !routed->diagnostic.empty())
-                    ImGui::TextWrapped("%s", routed->diagnostic.c_str());
-            }
-            ImGui::Text("Base color %.3f  %.3f  %.3f", material.color[0], material.color[1], material.color[2]);
-            DrawTextureTarget(index, slot, MaterialMap::BaseColor, "Drop base-color map", texture, state);
-            DrawTextureTarget(index, slot, MaterialMap::Normal, "Drop normal map", normalMap, state);
-            if (std::string_view(normalMap.status) != "none")
-            {
-                if (!normalMap.image && normalMap.original.empty())
-                    ImGui::TextWrapped("Normal map unavailable (%s).", normalMap.status);
-                else if (normalMap.image)
-                {
-                    if (state.uvView || style.surface != SurfaceMode::Material)
-                        ImGui::TextWrapped("Open the 3D material view to preview the normal map.");
-                    else if (style.wireframe == WireframeMode::Only)
-                        ImGui::TextWrapped("Set Wireframe to Off or Overlay to preview the normal map.");
-                    else if (!renderer.SupportsNormalMaps())
-                        ImGui::TextWrapped("Use a PBR shader to preview the normal map.");
-                    else if (!state.normalMapsEnabled)
-                        ImGui::TextWrapped("Normal maps are turned off.");
-                }
-            }
-            DrawTextureTarget(index, slot, MaterialMap::Metallic, "Drop metallic map", material.metallic.texture, state);
-            DrawTextureTarget(index, slot, MaterialMap::Roughness, "Drop roughness map", material.roughness.texture, state);
-            if (!renderer.HasPbrMaps())
-                ImGui::TextWrapped("Normal, metallic and roughness maps use PBR.");
-            if (!state.textureError.empty() && state.textureErrorNode == index && state.textureErrorSlot == slot)
-            {
-                ImGui::PushTextWrapPos();
-                ImGui::TextColored(ImVec4(1.0f, 0.51f, 0.42f, 1.0f), "%s", state.textureError.c_str());
-                ImGui::PopTextWrapPos();
-            }
-            if (hasUv0)
-            {
-                const auto& name = node.uvSets.front().name;
-                ImGui::TextWrapped("Material UV0 (%s).", name.empty() ? "unnamed" : name.c_str());
-            }
-            for (const auto issue : uvIssues)
-                ImGui::TextWrapped("UV0 issue: %s", issue.data());
-            if (std::string_view(texture.status) == "none")
-                ImGui::TextUnformatted("No base-color texture.");
-            else
-            {
-                ImGui::TextWrapped("Texture: %s (%s)", texture.original.c_str(), texture.status);
-                if (!texture.resolved.empty())
-                    ImGui::TextWrapped("Found: %s", texture.resolved.u8string().c_str());
-                for (const auto& path : texture.attempted)
-                    ImGui::TextWrapped("Tried: %s", path.u8string().c_str());
-                if (assigned && baseFallback)
-                    ImGui::TextWrapped("Affected faces use the base color.");
-            }
-            if (!assigned)
-                ImGui::TextUnformatted("No triangles use this slot.");
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-    }
-    ImGui::PopID();
-}
-
 void PreviewUi::DrawUvView(int sidebar, uint width, uint height, const PreviewSession& session,
-    PreviewUiState& state)
+    PreviewUiState& state) const
 {
     ImGui::SetNextWindowPos(ImVec2(static_cast<float>(sidebar), 0));
     ImGui::SetNextWindowSize(ImVec2(static_cast<float>(width - sidebar), static_cast<float>(height)));
@@ -861,30 +936,36 @@ void PreviewUi::DrawUvView(int sidebar, uint width, uint height, const PreviewSe
         const auto* model = session.Model();
         const auto index = model ? SelectedNodeIndex(*model, session) : std::nullopt;
         if (!index)
-            ImGui::TextUnformatted("Select a mesh node with UVs.");
+        {
+            UiKit::DrawStatusBanner("Select a mesh node with UVs.", UiKit::StatusKind::Info, DpiScale());
+        }
         else
         {
             const auto& node = model->scene.nodes[*index];
             if (node.uvSets.empty())
-                ImGui::TextWrapped("%s has no UV sets.", NodeName(node));
+            {
+                const std::string msg = std::string(NodeName(node)) + " has no UV sets.";
+                UiKit::DrawStatusBanner(msg.c_str(), UiKit::StatusKind::Info, DpiScale());
+            }
             else
             {
                 const auto& set = node.uvSets[ChosenUvIndex(state, node)];
                 if (ImGui::Button("Fit UV"))
                     state.fitUv = true;
                 ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextWrapped("%s / %s", NodeName(node), set.name.empty() ? "(unnamed)" : set.name.c_str());
                 if (set.validCount)
                     DrawUvCanvas(set, state);
                 else
-                    ImGui::TextUnformatted("This UV set has no valid coordinates.");
+                    UiKit::DrawStatusBanner("This UV set has no valid coordinates.", UiKit::StatusKind::Info, DpiScale());
             }
         }
     }
     ImGui::End();
 }
 
-void PreviewUi::DrawUvCanvas(const UvSet& set, PreviewUiState& state)
+void PreviewUi::DrawUvCanvas(const UvSet& set, PreviewUiState& state) const
 {
     const auto size = ImGui::GetContentRegionAvail();
     const float dpiScale = DpiScale();

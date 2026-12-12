@@ -44,8 +44,6 @@ public:
     void Shutdown();
 
     void QueueOpenModel(std::filesystem::path path);
-    void QueueRoutePreset(std::filesystem::path path);
-    void QueueMaterialTexture(std::size_t node, std::size_t slot, MaterialMap map, std::filesystem::path path);
     bool OpenModelNow(const std::filesystem::path& path);
 
     void Update(float seconds);
@@ -60,6 +58,10 @@ public:
 
     bool CanStartViewportInput() const;
     bool PointInViewport(float x, float y) const { return viewport_.Contains(x, y); }
+    bool PointOverUiOverlay(float x, float y, float padding = 0.0f) const
+    {
+        return uiState_.PointInMenuButton(x, y, padding);
+    }
     const ViewportRect& Viewport() const { return viewport_; }
 
     bool ShaderDrawFailed() const { return renderer_.ShaderDrawFailed(); }
@@ -76,14 +78,6 @@ public:
     const Aurora::ConsoleOverlay& Console() const { return console_; }
 
 private:
-    struct TextureDrop
-    {
-        std::size_t node;
-        std::size_t slot;
-        MaterialMap map;
-        std::filesystem::path path;
-    };
-
     std::optional<std::size_t> SelectedNodeIndex(const PreviewModel& model) const;
 
     bool interactive_ = true;
@@ -92,8 +86,6 @@ private:
     ViewportRect viewport_{};
     std::filesystem::path pendingPath_;
     std::optional<Scene> initialScene_;
-    std::filesystem::path pendingRoute_;
-    std::optional<TextureDrop> pendingTexture_;
     PreviewSession session_;
     PreviewRenderer renderer_;
     PreviewUi ui_;

@@ -5,6 +5,7 @@
 #include "Math/MathFunction.h"
 #include "Math/Matrix.h"
 #include "Math/Quaternion.h"
+#include "Render/BloomPass.h"
 #include "Render/RenderState.h"
 #include "Render/Renderer.h"
 #include "Render/ShadowRender.h"
@@ -634,6 +635,68 @@ void TestUtilProcessPathName()
     Config::Finalize();
 }
 
+void TestBloomSettingsAndMipChain()
+{
+    using namespace Aurora;
+
+    BloomSettings defaults;
+    GA_CHECK(defaults.IsActive());
+
+    BloomSettings disabled = defaults;
+    disabled.enabled = false;
+    GA_CHECK(!disabled.IsActive());
+
+    BloomSettings zeroIntensity = defaults;
+    zeroIntensity.intensity = 0.0f;
+    GA_CHECK(!zeroIntensity.IsActive());
+
+    BloomSettings dirty;
+    dirty.threshold = -2.0f;
+    dirty.softKnee = 3.0f;
+    dirty.intensity = std::numeric_limits<float>::quiet_NaN();
+    dirty.scatter = 2.5f;
+    dirty.filterRadius = 0.1f;
+    dirty.clampMax = std::numeric_limits<float>::infinity();
+    dirty.maxMipCount = 99u;
+    dirty.tint = Vector3f(-1.0f, std::numeric_limits<float>::quiet_NaN(), 20.0f);
+    const BloomSettings clean = dirty.Sanitized();
+    GA_CHECK(clean.threshold == 0.0f);
+    GA_CHECK(clean.softKnee == 1.0f);
+    GA_CHECK(std::abs(clean.intensity - 0.25f) < 1e-6f);
+    GA_CHECK(std::abs(clean.scatter - 0.95f) < 1e-6f);
+    GA_CHECK(std::abs(clean.filterRadius - 0.5f) < 1e-6f);
+    GA_CHECK(std::abs(clean.clampMax - 64.0f) < 1e-6f);
+    GA_CHECK(clean.maxMipCount == BloomPass::MaxPyramidMips);
+    GA_CHECK(clean.tint.x == 0.0f && std::abs(clean.tint.y - 1.0f) < 1e-6f && std::abs(clean.tint.z - 16.0f) < 1e-6f);
+
+    const auto hd = BloomPass::ComputeMipSizes(1280, 720, 6);
+    GA_CHECK(hd.size() == 6);
+    GA_CHECK((hd[0] == std::pair<unsigned, unsigned>{640, 360}));
+    GA_CHECK((hd[5] == std::pair<unsigned, unsigned>{20, 11}));
+
+    const auto fhd = BloomPass::ComputeMipSizes(1920, 1080, 6);
+    GA_CHECK(fhd.size() == 6);
+    GA_CHECK((fhd[0] == std::pair<unsigned, unsigned>{960, 540}));
+    GA_CHECK((fhd[5] == std::pair<unsigned, unsigned>{30, 16}));
+
+    const auto odd = BloomPass::ComputeMipSizes(113, 83, 6);
+    GA_CHECK(odd.size() == 5);
+    GA_CHECK((odd[0] == std::pair<unsigned, unsigned>{56, 41}));
+    GA_CHECK((odd[4] == std::pair<unsigned, unsigned>{3, 2}));
+
+    const auto tiny3 = BloomPass::ComputeMipSizes(3, 3, 6);
+    GA_CHECK(tiny3.size() == 1);
+    GA_CHECK((tiny3[0] == std::pair<unsigned, unsigned>{1, 1}));
+
+    const auto tiny1 = BloomPass::ComputeMipSizes(1, 1, 6);
+    GA_CHECK(tiny1.size() == 1);
+    GA_CHECK((tiny1[0] == std::pair<unsigned, unsigned>{1, 1}));
+
+    GA_CHECK(BloomPass::ComputeMipSizes(0, 100, 6).empty());
+    GA_CHECK(BloomPass::ComputeMipSizes(100, 0, 6).empty());
+    GA_CHECK(BloomPass::ComputeMipSizes(100, 100, 0).empty());
+}
+
 void TestFileSystemCommon()
 {
     const auto tempPath = std::filesystem::temp_directory_path() /
@@ -669,6 +732,7 @@ int main()
     TestPlatformThreadAndLock();
     TestUtilProcessPathName();
     TestFileSystemCommon();
+    TestBloomSettingsAndMipChain();
 #if defined(GA_HAS_FBXVIEWER_CORE)
     TestTextureChannelScript();
     TestFbxTextureRouting();

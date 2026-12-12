@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FbxScene.h"
+#include "Render/BloomPass.h"
 #include "Render/Renderer.h"
 
 #include <array>
@@ -39,6 +40,8 @@ struct PreviewShaders
     float exposureEv = 0.0f;
     bool showSky = true;
     bool fxaa = true;
+    Aurora::BloomSettings bloom{};
+    std::optional<bool> bloomOverride;
     std::optional<bool> shadows;
 
     bool ShadowsEnabled(bool interactive) const { return shadows.value_or(interactive); }

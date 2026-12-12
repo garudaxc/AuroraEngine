@@ -17,6 +17,7 @@ PreviewController::PreviewController()
     : session_(true)
 {
     settings_.fxaa = PreviewFxaaEnabledAtStartup();
+    settings_.bloom.enabled = PreviewBloomEnabledAtStartup();
 }
 
 bool PreviewController::Initialize(bool interactive, PreviewStyle style, PreviewShaders shaders,
@@ -26,6 +27,7 @@ bool PreviewController::Initialize(bool interactive, PreviewStyle style, Preview
     style_ = style;
     settings_ = std::move(shaders);
     settings_.fxaa = PreviewFxaaEnabledAtStartup();
+    settings_.bloom.enabled = settings_.bloomOverride.value_or(PreviewBloomEnabledAtStartup());
     initialScene_ = std::move(initialScene);
     pendingPath_ = std::move(initialPath);
 
@@ -95,20 +97,8 @@ void PreviewController::QueueOpenModel(std::filesystem::path path)
     pendingPath_ = std::move(path);
 }
 
-void PreviewController::QueueRoutePreset(std::filesystem::path path)
-{
-    pendingRoute_ = std::move(path);
-}
-
-void PreviewController::QueueMaterialTexture(std::size_t node, std::size_t slot, MaterialMap map,
-    std::filesystem::path path)
-{
-    pendingTexture_ = TextureDrop{node, slot, map, std::move(path)};
-}
-
 bool PreviewController::OpenModelNow(const std::filesystem::path& path)
 {
-    pendingTexture_.reset();
     if (!session_.OpenModel(path, uiState_.error))
     {
         uiState_.error = path.filename().u8string() + ": " + uiState_.error;
@@ -123,7 +113,6 @@ bool PreviewController::OpenModelNow(const std::filesystem::path& path)
     uiState_.fitUv = true;
     uiState_.fitSkeleton = uiState_.showSkeleton;
     uiState_.checkerError.clear();
-    uiState_.textureError.clear();
     renderer_.ResetModelState();
     return true;
 }
@@ -132,18 +121,6 @@ void PreviewController::Update(float seconds)
 {
     if (!pendingPath_.empty())
         OpenModelNow(std::exchange(pendingPath_, {}));
-    if (!pendingRoute_.empty())
-        session_.LoadRoutePreset(std::exchange(pendingRoute_, {}), uiState_.error);
-    if (pendingTexture_)
-    {
-        const auto drop = std::exchange(pendingTexture_, std::nullopt);
-        uiState_.textureErrorNode = drop->node;
-        uiState_.textureErrorSlot = drop->slot;
-        if (session_.SetMaterialTexture(drop->node, drop->slot, drop->map, drop->path, uiState_.textureError))
-            uiState_.error.clear();
-        else
-            uiState_.textureError = drop->path.filename().u8string() + ": " + uiState_.textureError;
-    }
     session_.UpdateAnimation(uiState_.scrubbingAnimation ? 0.0 : seconds);
     session_.UpdateTextureRoutes();
 }
