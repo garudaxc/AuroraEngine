@@ -76,11 +76,7 @@ function(ga_add_viewer_vulkan_shaders shader_root)
         endif()
     endforeach()
 
-    set(viewer_dir "${CMAKE_CURRENT_BINARY_DIR}")
-    if(CMAKE_CONFIGURATION_TYPES)
-        string(APPEND viewer_dir "/$<CONFIG>")
-    endif()
-    set(shader_dir "${viewer_dir}/fbxviewer.vulkan")
+    set(shader_dir "${viewerArtifactDir}/fbxviewer.vulkan")
     add_custom_target(FBXViewerVulkanShaders
         COMMAND ${CMAKE_COMMAND} -E make_directory "${shader_dir}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${shader_manifests} ${spirv_files} "${shader_dir}"

@@ -239,9 +239,14 @@ bool RendererDx11::Present()
     const HRESULT hr = SwapChain->Present(1, 0);
     if (FAILED(hr))
     {
+        ++presentation_.skipped;
         GLog->Error("DX11 Present failed: 0x%08lX (device status 0x%08lX)", hr, D3D11Device->GetDeviceRemovedReason());
         return false;
     }
+    if (hr == S_OK)
+        ++presentation_.queued;
+    else
+        ++presentation_.skipped;
     return true;
 }
 
@@ -388,11 +393,116 @@ bool RendererDx11::ExecuteShaderDraw(const RenderOperator& op, const GPUShaderOb
     const auto& dxShader = static_cast<const GPUShaderObjectDX11&>(vertexShader);
     if (dxShader.Bytecode.empty())
         return false;
+    if (op.InstanceBuffer)
+    {
+        const auto* instances = AsGPUBufferDX11(op.InstanceBuffer);
+        const UINT stride = op.mVertexFactory->GetStride();
+        if (!instances || !instances->IsCurrentDevice() || !stride ||
+            !(instances->GetDesc().bindFlags & GPU_BUFFER_BIND_VERTEX) ||
+            uint64(op.FirstInstance) + op.InstanceCount > instances->GetDesc().byteSize / stride ||
+            op.IndexCount <= 0 || op.BaseVertexIndex < 0 || op.PrimType != RenderOperator::PT_TRIANGLESTRIP)
+            return false;
+        if (!op.InstanceCount)
+            return true;
+        auto* layout = GetOrCreateVertexLayout(op.mVertexFactory->mVertexLayouts, &dxShader.Bytecode, true);
+        if (!layout)
+            return false;
+        ID3D11Buffer* buffer = instances->Buffer();
+        constexpr UINT offset = 0;
+        ImmediateContext->IASetInputLayout(layout);
+        ImmediateContext->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+        ImmediateContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ImmediateContext->DrawInstanced(op.IndexCount, op.InstanceCount, op.BaseVertexIndex, op.FirstInstance);
+        return true;
+    }
     auto* layout = GetOrCreateVertexLayout(op.mVertexFactory->mVertexLayouts, &dxShader.Bytecode);
     if (!layout)
         return false;
     ExecuteOperator(op, layout);
     return true;
+}
+
+void RendererDx11::MarkFrameStage(uint32 stage)
+{
+    if (!ImmediateContext || stage > 3)
+        return;
+    auto& sample = frameQueries_[frameQuery_];
+    if (!stage)
+    {
+        if (sample.pending)
+            return;
+        if (!sample.disjoint)
+        {
+            FrameQueries queries;
+            D3D11_QUERY_DESC query{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+            if (FAILED(D3D11Device->CreateQuery(&query, queries.disjoint.GetAddressOf())))
+                return;
+            query.Query = D3D11_QUERY_TIMESTAMP;
+            for (auto& stamp : queries.stamps)
+                if (FAILED(D3D11Device->CreateQuery(&query, stamp.GetAddressOf())))
+                    return;
+            sample = std::move(queries);
+        }
+        ImmediateContext->Begin(sample.disjoint.Get());
+        timingActive_ = true;
+    }
+    if (!timingActive_)
+        return;
+    ImmediateContext->End(sample.stamps[stage].Get());
+    if (stage == 3)
+    {
+        ImmediateContext->End(sample.disjoint.Get());
+        sample.pending = true;
+        timingActive_ = false;
+        frameQuery_ = (frameQuery_ + 1) % frameQueries_.size();
+    }
+}
+
+bool RendererDx11::GetFrameStageTimes(std::array<double, 3>& times)
+{
+    if (!ImmediateContext)
+        return false;
+    bool valid = false;
+    for (size_t i = 0; i < frameQueries_.size(); ++i)
+    {
+        auto& sample = frameQueries_[(frameQuery_ + i) % frameQueries_.size()];
+        if (!sample.pending)
+            continue;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT frequency{};
+        if (ImmediateContext->GetData(sample.disjoint.Get(), &frequency, sizeof(frequency),
+            D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+            continue;
+        std::array<UINT64, 4> ticks{};
+        bool ready = true;
+        for (size_t s = 0; s < ticks.size(); ++s)
+            ready &= ImmediateContext->GetData(sample.stamps[s].Get(), &ticks[s], sizeof(ticks[s]),
+                D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+        if (!ready)
+            continue;
+        sample.pending = false;
+        if (!frequency.Disjoint && frequency.Frequency)
+        {
+            valid = true;
+            for (size_t s = 0; s < times.size(); ++s)
+                times[s] = (ticks[s + 1] - ticks[s]) * 1000.0 / frequency.Frequency;
+        }
+    }
+    return valid;
+}
+
+bool RendererDx11::FinishFrame()
+{
+    if (!ImmediateContext || !D3D11Device)
+        return false;
+    D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+    Microsoft::WRL::ComPtr<ID3D11Query> complete;
+    if (FAILED(D3D11Device->CreateQuery(&desc, complete.GetAddressOf())))
+        return false;
+    ImmediateContext->End(complete.Get());
+    HRESULT status;
+    while ((status = ImmediateContext->GetData(complete.Get(), nullptr, 0, 0)) == S_FALSE)
+        SwitchToThread();
+    return status == S_OK;
 }
 
 bool RendererDx11::BeginRenderPass(const RenderPassDesc& desc)
@@ -558,6 +668,10 @@ void RendererDx11::ExecuteOperator(const RenderOperator& op, ID3D11InputLayout* 
 
 void RendererDx11::Shutdown()
 {
+    presentation_ = {};
+    frameQueries_ = {};
+    frameQuery_ = 0;
+    timingActive_ = false;
     if (!D3D11Device)
         return;
 

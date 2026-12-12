@@ -4,7 +4,29 @@
 
 在仓库根目录执行以下命令。需要 Visual Studio 的 C++ 桌面工具、Windows SDK，以及 PATH 中的 CMake 和 Ninja。脚本会初始化 MSVC x64 环境。
 
-`build_engine.bat` 直接运行会打开菜单，可构建 Debug 版 OpenGLTest、Release 版 FBXViewer、着色器发布包或 FBXViewer 验证程序。FBXViewer 相关选项可继续选择 DX11 或 Vulkan。`build_fbxviewer.bat` 直接进入 FBXViewer 菜单。
+运行 `build.bat` 打开项目构建菜单。按模块对应的字母勾选或取消，按 `A` 全选或清空，按 `B` 确认开始。接着按 `D` 或 `R` 选择 Debug 或 Release，再按 `D` 或 `V` 选择 DX11 或 Vulkan。选择 Vulkan 时也会编译 DX11 后端。每一步只需按一个键，无需回车。编译成功或失败后，按任意键退出。
+
+| 按键 | 模块 | 产物 |
+|---|---|---|
+| E | Engine | 引擎静态库及其依赖库 |
+| O | OpenGLTest | OpenGL 示例 |
+| F | FBXViewer | FBX 查看器和对应后端的着色器包 |
+| P | ParticleViewer | 粒子示例的完整发布目录 |
+| T | TextureGen | 程序化纹理着色器包 |
+| S | ShaderTools | 对应后端的着色器打包工具 |
+| U | Tests | 单元测试和 GPU 验证程序 |
+
+自动化构建可直接传入模块名，使用 `-Modules All` 可以构建全部模块。此模式完成后直接返回退出码。
+
+```powershell
+.\build.bat
+.\build.bat -Modules "FBXViewer,ParticleViewer" -Config Release -Backend Vulkan
+.\build.bat -Modules "Engine,Tests" -Config Debug -Backend DX11
+```
+
+各模块的可执行文件、库、着色器包和运行资源发布到 `Binaries/Windows/<后端>/<配置>/<模块>`。例如上述 Vulkan Release 命令会生成 `Binaries/Windows/Vulkan/Release/ParticleViewer/ParticleViewer.exe`。增量编译缓存位于 `intermediate/windows`，CTest 也从相应构建目录运行。两个示例的源码位于 [FBXViewer](source/sample/FBXViewer) 和 [ParticleViewer](source/sample/ParticleViewer)。
+
+`build_engine.bat` 和 `build_fbxviewer.bat` 的命令行参数和已有发布路径仍可使用。通过旧菜单构建时，同样会等待按键退出。
 
 ```powershell
 .\build_engine.bat --debug
@@ -13,7 +35,7 @@ Push-Location .\Binaries
 Pop-Location
 ```
 
-Windows 的构建中间文件位于 `intermediate/windows/Debug` 和 `intermediate/windows/Release`。clangd 使用 Debug 构建生成的 `compile_commands.json`。
+clangd 使用 `intermediate/windows/Debug` 下的 `compile_commands.json`。
 
 Windows MSVC Release 使用 `/O1 /GL` 和 `/LTCG` 优化二进制体积，并通过 `/MD` 动态链接 C/C++ 运行库。运行发布产物的机器需安装相应架构的 Microsoft Visual C++ Redistributable。
 

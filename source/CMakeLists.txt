@@ -228,19 +228,24 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
 
     add_library(ga_fbxviewer_core STATIC
         ${GA_FBXVIEWER_CORE_SOURCES}
-        tools/FBXViewer/FbxPreviewIpc.cpp
+        sample/FBXViewer/FbxPreviewIpc.cpp
     )
-    target_include_directories(ga_fbxviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools/FBXViewer)
+    target_include_directories(ga_fbxviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sample/FBXViewer)
     target_compile_options(ga_fbxviewer_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
     target_link_libraries(ga_fbxviewer_core PUBLIC engine ufbx)
 
     add_executable(FBXViewer
-        tools/FBXViewer/FBXViewer.cpp
-        tools/FBXViewer/FbxPreview.cpp
-        tools/FBXViewer/FbxPreviewPlatformWin.cpp
+        sample/FBXViewer/FBXViewer.cpp
+        sample/FBXViewer/FbxPreview.cpp
+        sample/FBXViewer/FbxPreviewPlatformWin.cpp
     )
     target_compile_features(FBXViewer PRIVATE cxx_std_17)
     target_compile_options(FBXViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    # Viewer samples share shader assets. Building a pack does not compile the FBXViewer executable.
+    set(viewerArtifactDir "${CMAKE_CURRENT_BINARY_DIR}")
+    if(CMAKE_CONFIGURATION_TYPES)
+        string(APPEND viewerArtifactDir "/$<CONFIG>")
+    endif()
     set(fbxShaderRoot "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11")
     target_compile_definitions(FBXViewer PRIVATE "GA_FBX_SHADER_ROOT=L\"${fbxShaderRoot}\"")
     target_link_libraries(FBXViewer PRIVATE ga_fbxviewer_core winmm ole32 shell32 windowscodecs)
@@ -249,20 +254,21 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
         ga_add_viewer_vulkan_shaders("${fbxShaderRoot}")
     endif()
 
-    add_custom_target(FBXViewerPublish DEPENDS FBXViewer)
+    add_custom_target(ViewerShaderPacks)
+    add_custom_target(FBXViewerPublish DEPENDS FBXViewer ViewerShaderPacks)
     if(USE_DX11)
         add_executable(ShaderPackDX11 tools/ShaderPackDX11.cpp)
         target_compile_options(ShaderPackDX11 PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
         target_link_libraries(ShaderPackDX11 PRIVATE engine dxguid)
 
         add_custom_target(FBXViewerPublishDX11
-            COMMAND ShaderPackDX11 "${fbxShaderRoot}" "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.shaderpack"
-            DEPENDS FBXViewer ShaderPackDX11
+            COMMAND ShaderPackDX11 "${fbxShaderRoot}" "${viewerArtifactDir}/fbxviewer.shaderpack"
+            DEPENDS ShaderPackDX11
             COMMENT "Publishing FBXViewer DX11 shaders"
             VERBATIM)
-        add_dependencies(FBXViewerPublish FBXViewerPublishDX11)
+        add_dependencies(ViewerShaderPacks FBXViewerPublishDX11)
 
-        add_executable(FBXViewerSwitchTest tools/FBXViewer/FbxPreviewSwitchTest.cpp)
+        add_executable(FBXViewerSwitchTest sample/FBXViewer/FbxPreviewSwitchTest.cpp)
         target_compile_options(FBXViewerSwitchTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
         target_link_libraries(FBXViewerSwitchTest PRIVATE ga_fbxviewer_core winmm)
     endif()
@@ -272,15 +278,16 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
         target_link_libraries(ShaderPackVulkan PRIVATE engine)
 
         add_custom_target(FBXViewerPublishVulkan
-            COMMAND ShaderPackVulkan "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan" "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan.shaderpack"
-            DEPENDS FBXViewer FBXViewerVulkanShaders ShaderPackVulkan
+            COMMAND ShaderPackVulkan "${viewerArtifactDir}/fbxviewer.vulkan" "${viewerArtifactDir}/fbxviewer.vulkan.shaderpack"
+            DEPENDS FBXViewerVulkanShaders ShaderPackVulkan
             COMMENT "Publishing FBXViewer Vulkan shaders"
             VERBATIM)
-        add_dependencies(FBXViewerPublish FBXViewerPublishVulkan)
+        add_dependencies(ViewerShaderPacks FBXViewerPublishVulkan)
     endif()
 endif()
 
 include(cmake/TextureGen.cmake)
+include(cmake/ParticleViewer.cmake)
 
 add_executable(GaUnitTests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp)
 target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)

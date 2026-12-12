@@ -251,10 +251,11 @@ struct ShaderVulkan final : GPUShaderObject
 struct VertexInput
 {
     uint32 stride = 0;
+    bool perInstance = false;
     std::vector<VkVertexInputAttributeDescription> fields;
     bool operator==(const VertexInput& rhs) const
     {
-        return stride == rhs.stride && fields.size() == rhs.fields.size() &&
+        return stride == rhs.stride && perInstance == rhs.perInstance && fields.size() == rhs.fields.size() &&
             std::equal(fields.begin(), fields.end(), rhs.fields.begin(), [](const auto& a, const auto& b) {
                 return a.location == b.location && a.format == b.format && a.offset == b.offset;
             });
@@ -269,7 +270,7 @@ VertexInput DescribeVertex(const CVertexFactory& factory, const ShaderVulkan& sh
         VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
         VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16_UINT, VK_FORMAT_R32_UINT,
     };
-    VertexInput result{factory.GetStride(), {}};
+    VertexInput result{factory.GetStride(), false, {}};
     uint32 offset = 0;
     for (const auto& item : factory.mVertexLayouts)
     {
@@ -426,6 +427,7 @@ public:
     uint64 GetDeviceGeneration() const override { return generation_; }
     bool SupportsCompute() const override { return supportsCompute_; }
     bool Present() override;
+    PresentationStats GetPresentationStats() const override { return presentation_; }
     bool ResizeFrameBuffer(uint width, uint height) override;
     void Clear(int, const Color&, float, uint8) override;
     void GetFrameBufferSize(uint& width, uint& height) override { width = extent_.width; height = extent_.height; }
@@ -461,6 +463,9 @@ public:
     std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) override;
     bool DispatchTextures(const TextureDispatch*, size_t, double*) override;
     bool DispatchCompute(const ComputeDispatchDesc&) override;
+    void MarkFrameStage(uint32 stage) override;
+    bool GetFrameStageTimes(std::array<double, 3>& times) override;
+    bool FinishFrame() override;
     CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry*, CVertexFactory*) override;
     std::unique_ptr<CGPUGeometryBuffer> CreateGeometryBuffer(const CGeometry*, CVertexFactory*,
         const GeometryBufferDesc&) override;
@@ -533,7 +538,7 @@ private:
     void EndOutputPass();
     void ClearOutput(int mask, const Color&, float);
     void Submit(VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE);
-    Pipeline& PreparePipeline(const CVertexFactory&, const ShaderVulkan&, RenderOperator::EPrimitiveType);
+    Pipeline& PreparePipeline(const CVertexFactory&, const ShaderVulkan&, RenderOperator::EPrimitiveType, bool perInstance);
     Pipeline& PrepareComputePipeline(const ShaderVulkan&);
     void CreatePipelineLayout(Pipeline&, const std::vector<VkDescriptorSetLayoutBinding>&);
     VkDescriptorSet AllocateDrawSet(VkDescriptorSetLayout);
@@ -577,7 +582,11 @@ private:
     bool failed_ = false;
     bool extendedStorage_ = false;
     uint32 timestampBits_ = 0;
+    PresentationStats presentation_;
     double timestampPeriod_ = 0;
+    VkQueryPool frameStamps_ = VK_NULL_HANDLE;
+    bool frameTiming_ = false;
+    bool frameTimingReady_ = false;
     uint64 generation_ = 0, shaderSerial_ = 0;
     OutputState output_;
     std::vector<OutputState> outputStack_;
@@ -854,6 +863,7 @@ RenderDeviceVulkan::~RenderDeviceVulkan()
         mainDepth_.reset();
         for (const auto& entry : renderPasses_) vkDestroyRenderPass(device_, entry.second, nullptr);
         renderPasses_.clear();
+        if (frameStamps_) vkDestroyQueryPool(device_, frameStamps_, nullptr);
         if (fence_) vkDestroyFence(device_, fence_, nullptr);
         if (commands_) vkDestroyCommandPool(device_, commands_, nullptr);
     }
@@ -1654,7 +1664,11 @@ std::unique_ptr<GPUBuffer> RenderDeviceVulkan::CreateBuffer(const GPUBufferDesc&
             if (desc.usage == GPUBufferUsage::Immutable && !initial)
                 return {};
             if (!usage) return {};
-            result->storage = AllocateBuffer(desc.byteSize, usage, HostMemory);
+            if (desc.deviceLocal && (initial || desc.usage != GPUBufferUsage::Default))
+                return {};
+            result->storage = AllocateBuffer(desc.byteSize,
+                usage | (desc.deviceLocal ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0),
+                desc.deviceLocal ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : HostMemory);
             if (initial) std::memcpy(result->storage->mapped, initial, desc.byteSize);
         }
         return result;
@@ -1673,7 +1687,7 @@ bool RenderDeviceVulkan::UpdateBuffer(GPUBuffer& buffer, const void* bytes, size
         return false;
     if (!native->uniformBytes.empty())
         std::memcpy(native->uniformBytes.data(), bytes, size);
-    else if (native->storage && native->storage->device == device_ &&
+    else if (native->storage && native->storage->mapped && native->storage->device == device_ &&
         (native->GetDesc().usage == GPUBufferUsage::Dynamic || native->GetDesc().usage == GPUBufferUsage::Default))
         std::memcpy(native->storage->mapped, bytes, size);
     else
@@ -1687,6 +1701,35 @@ bool RenderDeviceVulkan::ReadBuffer(const GPUBuffer& buffer, void* destination, 
     if (failed_ || !native || !native->storage || native->storage->device != device_ ||
         !destination || !size || size > native->GetDesc().byteSize)
         return false;
+    if (native->GetDesc().deviceLocal)
+    {
+        if (!FinishFrame())
+            return false;
+        try
+        {
+            auto staging = AllocateBuffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, HostMemory);
+            Upload([&](VkCommandBuffer command) {
+                VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+                const VkBufferCopy copy{0, 0, size};
+                vkCmdCopyBuffer(command, native->storage->buffer, staging->buffer, 1, &copy);
+                barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                    0, 1, &barrier, 0, nullptr, 0, nullptr);
+            });
+            std::memcpy(destination, staging->mapped, size);
+            return true;
+        }
+        catch (const std::exception& e)
+        {
+            GLog->Error("Vulkan buffer readback: %s", e.what());
+            return false;
+        }
+    }
     std::memcpy(destination, native->storage->mapped, size);
     return true;
 }
@@ -1983,6 +2026,76 @@ bool RenderDeviceVulkan::DispatchTextures(const TextureDispatch* passes, size_t 
     }
 }
 
+void RenderDeviceVulkan::MarkFrameStage(uint32 stage)
+{
+    if (failed_ || !timestampBits_ || stage > 3)
+        return;
+    try
+    {
+        if (!stage)
+        {
+            if (!frameStamps_)
+            {
+                VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                info.queryCount = 4;
+                Check(vkCreateQueryPool(device_, &info, nullptr, &frameStamps_), "create frame timestamps");
+            }
+            BeginFrame();
+            EndOutputPass();
+            vkCmdResetQueryPool(frame_, frameStamps_, 0, 4);
+            frameTimingReady_ = false;
+            frameTiming_ = true;
+        }
+        if (frameTiming_)
+        {
+            vkCmdWriteTimestamp(frame_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frameStamps_, stage);
+            if (stage == 3)
+            {
+                frameTimingReady_ = true;
+                frameTiming_ = false;
+            }
+        }
+    }
+    catch (const std::exception& e)
+    {
+        GLog->Error("Vulkan timestamp: %s", e.what());
+    }
+}
+
+bool RenderDeviceVulkan::GetFrameStageTimes(std::array<double, 3>& times)
+{
+    if (!frameTimingReady_ || recording_)
+        return false;
+    std::array<uint64, 4> stamps{};
+    if (vkGetQueryPoolResults(device_, frameStamps_, 0, 4, sizeof(stamps), stamps.data(),
+        sizeof(uint64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return false;
+    frameTimingReady_ = false;
+    const uint64 mask = timestampBits_ < 64 ? (uint64{1} << timestampBits_) - 1 : ~uint64{0};
+    for (size_t i = 0; i < times.size(); ++i)
+        times[i] = double((stamps[i + 1] - stamps[i]) & mask) * timestampPeriod_ / 1.0e6;
+    return true;
+}
+
+bool RenderDeviceVulkan::FinishFrame()
+{
+    if (failed_ || !outputStack_.empty())
+        return false;
+    try
+    {
+        EndOutputPass();
+        if (recording_)
+            Submit();
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        GLog->Error("Vulkan frame completion: %s", e.what());
+        return false;
+    }
+}
+
 bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
 {
     const auto* shader = dynamic_cast<const ShaderVulkan*>(desc.shader);
@@ -1993,13 +2106,18 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
         return false;
     try
     {
-        if (recording_)
+        if (desc.recordInFrame)
+        {
+            BeginFrame();
+            EndOutputPass();
+        }
+        else if (recording_)
         {
             EndOutputPass();
             Submit();
         }
         const auto& pipeline = PrepareComputePipeline(*shader);
-        if (!computePool_)
+        if (!desc.recordInFrame && !computePool_)
         {
             constexpr VkDescriptorPoolSize sizes[]{
                 {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 32}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 160},
@@ -2010,7 +2128,7 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
             pool.pPoolSizes = sizes;
             Check(vkCreateDescriptorPool(device_, &pool, nullptr, &computePool_), "create Vulkan compute descriptor pool");
         }
-        else
+        else if (!desc.recordInFrame)
             Check(vkResetDescriptorPool(device_, computePool_, 0), "reset Vulkan compute descriptor pool");
 
         VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -2018,7 +2136,10 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
         allocation.descriptorSetCount = 1;
         allocation.pSetLayouts = &pipeline.set;
         VkDescriptorSet set = VK_NULL_HANDLE;
-        Check(vkAllocateDescriptorSets(device_, &allocation, &set), "allocate Vulkan compute descriptors");
+        if (desc.recordInFrame)
+            set = AllocateDrawSet(pipeline.set);
+        else
+            Check(vkAllocateDescriptorSets(device_, &allocation, &set), "allocate Vulkan compute descriptors");
 
         size_t uniformIndex = 0;
         std::vector<VkDescriptorBufferInfo> buffers;
@@ -2048,19 +2169,24 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
             {
                 if (native->uniformBytes.empty() || native->uniformBytes.size() > maxUniformRange_)
                     return false;
-                if (uniformIndex >= computeUniforms_.size())
-                    computeUniforms_.push_back(AllocateBuffer((std::max)(VkDeviceSize{256},
-                        static_cast<VkDeviceSize>(native->uniformBytes.size())),
-                        VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HostMemory));
-                auto& uniform = computeUniforms_[uniformIndex];
-                // Reallocate if an existing pooled uniform slot is smaller than the current block.
-                VkMemoryRequirements req{};
-                vkGetBufferMemoryRequirements(device_, uniform->buffer, &req);
-                if (req.size < native->uniformBytes.size())
-                    uniform = AllocateBuffer(native->uniformBytes.size(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HostMemory);
-                std::memcpy(uniform->mapped, native->uniformBytes.data(), native->uniformBytes.size());
-                buffers.push_back({uniform->buffer, 0, native->uniformBytes.size()});
-                ++uniformIndex;
+                if (desc.recordInFrame)
+                    buffers.push_back(Snapshot(*native));
+                else
+                {
+                    if (uniformIndex >= computeUniforms_.size())
+                        computeUniforms_.push_back(AllocateBuffer((std::max)(VkDeviceSize{256},
+                            static_cast<VkDeviceSize>(native->uniformBytes.size())),
+                            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HostMemory));
+                    auto& uniform = computeUniforms_[uniformIndex];
+                    // Reallocate if an existing pooled uniform slot is smaller than the current block.
+                    VkMemoryRequirements req{};
+                    vkGetBufferMemoryRequirements(device_, uniform->buffer, &req);
+                    if (req.size < native->uniformBytes.size())
+                        uniform = AllocateBuffer(native->uniformBytes.size(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HostMemory);
+                    std::memcpy(uniform->mapped, native->uniformBytes.data(), native->uniformBytes.size());
+                    buffers.push_back({uniform->buffer, 0, native->uniformBytes.size()});
+                    ++uniformIndex;
+                }
             }
             else
             {
@@ -2078,7 +2204,15 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
             writes.push_back(write);
         }
         vkUpdateDescriptorSets(device_, static_cast<uint32>(writes.size()), writes.data(), 0, nullptr);
-        Upload([&](VkCommandBuffer command) {
+        const auto record = [&](VkCommandBuffer command) {
+            if (desc.recordInFrame)
+            {
+                VkMemoryBarrier reuse{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                reuse.srcAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+                reuse.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &reuse, 0, nullptr, 0, nullptr);
+            }
             vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.handle);
             vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, 0, 1, &set, 0, nullptr);
             vkCmdDispatch(command, desc.groupCountX, desc.groupCountY, desc.groupCountZ);
@@ -2089,7 +2223,11 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
                 VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-        });
+        };
+        if (desc.recordInFrame)
+            record(frame_);
+        else
+            Upload(record);
         return true;
     }
     catch (const std::exception& e)
@@ -2100,9 +2238,10 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
 }
 
 Pipeline& RenderDeviceVulkan::PreparePipeline(const CVertexFactory& factory, const ShaderVulkan& vertex,
-    RenderOperator::EPrimitiveType topology)
+    RenderOperator::EPrimitiveType topology, bool perInstance)
 {
     auto attributes = DescribeVertex(factory, vertex);
+    attributes.perInstance = perInstance;
     const uint64 pixelSerial = pixel_ ? pixel_->serial : 0;
     const VkFormat colorFormat = output_.color ? output_.color->storage->format : VK_FORMAT_UNDEFINED;
     const VkFormat depthFormat = output_.depth ? output_.depth->storage->format : VK_FORMAT_UNDEFINED;
@@ -2145,7 +2284,8 @@ Pipeline& RenderDeviceVulkan::PreparePipeline(const CVertexFactory& factory, con
     }
     CreatePipelineLayout(*result, bindings);
 
-    const VkVertexInputBindingDescription stream{0, result->input.stride, VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputBindingDescription stream{0, result->input.stride,
+        perInstance ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX};
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     input.vertexBindingDescriptionCount = 1;
     input.pVertexBindingDescriptions = &stream;
@@ -2246,7 +2386,7 @@ VkDescriptorSet RenderDeviceVulkan::AllocateDrawSet(VkDescriptorSetLayout layout
         {
             constexpr VkDescriptorPoolSize sizes[]{
                 {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1536}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2048},
-                {VK_DESCRIPTOR_TYPE_SAMPLER, 512},
+                {VK_DESCRIPTOR_TYPE_SAMPLER, 512}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048},
             };
             VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             pool.maxSets = 256;
@@ -2391,9 +2531,21 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
         op.IndexCount <= 0 || !view.extent.width || !view.extent.height)
         return false;
     const auto* geometry = dynamic_cast<const GeometryVulkan*>(op.GeometryBuffer);
-    if (!geometry || !geometry->vertices)
+    const auto* instances = dynamic_cast<const BufferVulkan*>(op.InstanceBuffer);
+    if (op.InstanceBuffer)
+    {
+        const auto stride = op.mVertexFactory->GetStride();
+        if (!instances || !instances->storage || instances->storage->device != device_ ||
+            !(instances->GetDesc().bindFlags & GPU_BUFFER_BIND_VERTEX) || !stride ||
+            uint64(op.FirstInstance) + op.InstanceCount > instances->GetDesc().byteSize / stride ||
+            op.BaseVertexIndex < 0 || op.PrimType != RenderOperator::PT_TRIANGLESTRIP)
+            return false;
+        if (!op.InstanceCount)
+            return true;
+    }
+    else if (!geometry || !geometry->vertices)
         return false;
-    if (geometry->indices)
+    else if (geometry->indices)
     {
         if (op.StartIndex > geometry->indexCount ||
             static_cast<uint32>(op.IndexCount) > geometry->indexCount - op.StartIndex)
@@ -2408,7 +2560,7 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
     try
     {
         BeginOutputPass();
-        const auto& pipeline = PreparePipeline(*op.mVertexFactory, *vertex_, op.PrimType);
+        const auto& pipeline = PreparePipeline(*op.mVertexFactory, *vertex_, op.PrimType, instances != nullptr);
         vkCmdBindPipeline(frame_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
         BindDrawDescriptors(pipeline);
         // A negative height preserves D3D's framebuffer orientation.
@@ -2425,10 +2577,13 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
             {static_cast<uint32>(right - x), static_cast<uint32>(bottom - y)}};
         vkCmdSetScissor(frame_, 0, 1, &scissor);
         vkCmdSetBlendConstants(frame_, output_.blendFactor.Ptr());
-        const auto vertex = static_cast<const BufferVulkan&>(*geometry->vertices).storage->buffer;
+        const auto vertex = instances ? instances->storage->buffer :
+            static_cast<const BufferVulkan&>(*geometry->vertices).storage->buffer;
         const VkDeviceSize start = 0;
         vkCmdBindVertexBuffers(frame_, 0, 1, &vertex, &start);
-        if (geometry->indices)
+        if (instances)
+            vkCmdDraw(frame_, op.IndexCount, op.InstanceCount, static_cast<uint32>(op.BaseVertexIndex), op.FirstInstance);
+        else if (geometry->indices)
         {
             const auto index = static_cast<const BufferVulkan&>(*geometry->indices).storage->buffer;
             vkCmdBindIndexBuffer(frame_, index, 0, geometry->indexType);
@@ -2594,6 +2749,7 @@ bool RenderDeviceVulkan::Present()
         if (!swapchain_) CreateSwapchain();
         if (!swapchain_)
         {
+            ++presentation_.skipped;
             Submit();
             return true;
         }
@@ -2603,11 +2759,13 @@ bool RenderDeviceVulkan::Present()
             imageAvailable_, VK_NULL_HANDLE, &index);
         if (acquire == VK_TIMEOUT || acquire == VK_NOT_READY)
         {
+            ++presentation_.skipped;
             Submit();
             return true;
         }
         if (acquire == VK_ERROR_OUT_OF_DATE_KHR)
         {
+            ++presentation_.skipped;
             Submit();
             Check(vkDeviceWaitIdle(device_), "wait before Vulkan swapchain replacement");
             DestroySwapchain();
@@ -2635,6 +2793,10 @@ bool RenderDeviceVulkan::Present()
         present.pSwapchains = &swapchain_;
         present.pImageIndices = &index;
         const auto status = vkQueuePresentKHR(queue_, &present);
+        if (status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR)
+            ++presentation_.queued;
+        else
+            ++presentation_.skipped;
         const bool suboptimalRebuild = !swapchainSuboptimalOk_ &&
             (status == VK_SUBOPTIMAL_KHR || acquire == VK_SUBOPTIMAL_KHR);
         if (status == VK_ERROR_OUT_OF_DATE_KHR || suboptimalRebuild)

@@ -61,14 +61,14 @@ set(GA_GL_COMMON_SOURCES
 )
 
 set(GA_FBXVIEWER_CORE_SOURCES
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/TextureChannelScript.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxTextureRouting.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxAnimation.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxScene.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewView.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewSession.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewRenderer.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewUiTheme.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewUi.cpp
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewController.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/TextureChannelScript.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxTextureRouting.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxAnimation.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxScene.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxPreviewView.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxPreviewSession.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxPreviewRenderer.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxPreviewUiTheme.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxPreviewUi.cpp
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/FbxPreviewController.cpp
 )

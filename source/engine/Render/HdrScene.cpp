@@ -52,6 +52,11 @@ HdrScene::~HdrScene() = default;
 
 bool HdrScene::Create(IShaderAssetLibrary& assets, Texture& skyCube, std::string& error)
 {
+    return Create(assets, &skyCube, error);
+}
+
+bool HdrScene::Create(IShaderAssetLibrary& assets, Texture* skyCube, std::string& error)
+{
     error.clear();
     const uint64 generation = GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0;
     if (!GRenderDevice || generation == 0)
@@ -81,7 +86,7 @@ bool HdrScene::Create(IShaderAssetLibrary& assets, Texture& skyCube, std::string
     next->bloomColor = next->tonemap.program.FindShaderResource(ShaderValueType::Texture2D, "BloomColor");
     const auto bloomSampler = next->tonemap.program.FindShaderResource(ShaderValueType::Sampler, "BloomSampler");
     if (!next->sky.view.Set(next->clipToSky, Matrix4f::IDENTITY) ||
-        !next->sky.material.SetTexture(radiance, &skyCube) ||
+        !next->sky.material.SetTexture(radiance, skyCube) ||
         !next->sky.material.SetSampler(sampler, &StudioEnvironment::Sampler) ||
         !next->tonemap.view.Set(next->exposure, 0.0f) ||
         !next->tonemap.view.Set(next->bloomIntensity, 0.0f) ||

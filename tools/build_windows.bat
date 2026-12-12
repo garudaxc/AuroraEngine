@@ -9,12 +9,19 @@ set "GA_RUNTIME_OPTION="
 set "GA_OUTPUT_DIR="
 set "GA_OUTPUT_FILES="
 set "GA_USE_VULKAN=OFF"
+set "GA_TEST_OPTION="
 if /i "%~3"=="vulkan" (
     set "GA_USE_VULKAN=ON"
     set "GA_BUILD_DIR=%GA_ROOT%\intermediate\windows\Vulkan\%GA_CONFIG%"
 )
 
-if /i "%GA_CONFIG%"=="Debug" (
+if /i "%~2"=="modules" (
+    if /i not "%GA_CONFIG%"=="Debug" if /i not "%GA_CONFIG%"=="Release" exit /b 2
+    if "%~4"=="" exit /b 2
+    set "GA_TARGETS=%~4"
+    set "GA_TEST_OPTION=-DBUILD_TESTING=ON"
+    if /i "%GA_CONFIG%"=="Release" set "GA_RUNTIME_OPTION=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
+) else if /i "%GA_CONFIG%"=="Debug" (
     set "GA_TARGETS=OpenGLTest"
     set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries"
     set "GA_OUTPUT_FILES=OpenGLTest.exe"
@@ -22,6 +29,8 @@ if /i "%GA_CONFIG%"=="Debug" (
     set "GA_RUNTIME_OPTION=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
     if /i "%~2"=="verify" (
         set "GA_TARGETS=FBXViewerSwitchTest"
+        set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Tests"
+        set "GA_OUTPUT_FILES=FBXViewerSwitchTest.exe"
     ) else if /i "%~2"=="publish" (
         set "GA_TARGETS=FBXViewerPublish"
         set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Publish"
@@ -36,6 +45,7 @@ if /i "%GA_CONFIG%"=="Debug" (
 )
 if "%GA_USE_VULKAN%"=="ON" if defined GA_OUTPUT_DIR (
     set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\%GA_CONFIG%"
+    if /i "%~2"=="verify" set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\Tests"
     if /i "%~2"=="publish" (
         set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\Publish"
         set "GA_OUTPUT_FILES=%GA_OUTPUT_FILES% fbxviewer.vulkan.shaderpack"
@@ -84,7 +94,7 @@ if "%GA_MENU_INDEX%"=="0" exit /b 2
 if %GA_MENU_INDEX% gtr 5 exit /b 2
 if "%GA_MENU_INDEX%"=="4" exit /b 0
 if "%GA_MENU_INDEX%"=="5" (
-    call "%~f0" Debug
+    call :menu_build Debug
     exit /b
 )
 set "GA_MENU_ACTION=viewer"
@@ -98,18 +108,25 @@ choice /n /c DVQ /m "Default RHI [DVQ]: "
 if errorlevel 4 exit /b 2
 if errorlevel 3 exit /b 0
 if errorlevel 2 (
-    call "%~f0" Release %GA_MENU_ACTION% vulkan
+    call :menu_build Release %GA_MENU_ACTION% vulkan
     exit /b
 )
 if errorlevel 1 (
-    call "%~f0" Release %GA_MENU_ACTION%
+    call :menu_build Release %GA_MENU_ACTION%
     exit /b
 )
 exit /b 2
 
+:menu_build
+call "%GA_ROOT%\tools\build_windows.bat" %*
+set "GA_MENU_RESULT=%errorlevel%"
+echo(
+pause
+exit /b %GA_MENU_RESULT%
+
 :build
 rem Embed compiler debug records in objects so Ninja does not need the PDB server.
-cmake -S "%GA_ROOT%\source" -B "%GA_BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=%GA_CONFIG% -DUSE_DX11=ON -DUSE_VULKAN=%GA_USE_VULKAN% %GA_RUNTIME_OPTION% ^
+cmake -S "%GA_ROOT%\source" -B "%GA_BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=%GA_CONFIG% -DUSE_DX11=ON -DUSE_VULKAN=%GA_USE_VULKAN% %GA_RUNTIME_OPTION% %GA_TEST_OPTION% ^
     "-DCMAKE_C_FLAGS_DEBUG=/Z7 /Ob0 /Od /RTC1" "-DCMAKE_CXX_FLAGS_DEBUG=/Z7 /Ob0 /Od /RTC1"
 if errorlevel 1 exit /b %errorlevel%
 cmake --build "%GA_BUILD_DIR%" --target %GA_TARGETS%

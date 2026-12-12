@@ -36,6 +36,7 @@ struct GPUBufferDesc
     GPUBufferUsage usage = GPUBufferUsage::Immutable;
     std::uint32_t bindFlags = GPU_BUFFER_BIND_NONE;
     GPUBufferViewType viewType = GPUBufferViewType::None;
+    bool deviceLocal = false;
 };
 
 struct GeometryBufferDesc

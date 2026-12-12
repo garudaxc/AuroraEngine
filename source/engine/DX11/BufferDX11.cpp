@@ -27,6 +27,7 @@ struct VertexLayoutInfo
     vector<VertexLayoutItem> items;
     ComPtr<ID3D11InputLayout> layout;
     vector<uint8_t> signature;
+    bool perInstance;
 };
 
 vector<GeometryBufferInfo> GeometryBufferInfos_;
@@ -466,11 +467,11 @@ std::unique_ptr<CGPUGeometryBuffer> RendererDx11::CreateGeometryBuffer(const CGe
 }
 
 ID3D11InputLayout* RendererDx11::GetOrCreateVertexLayout(const vector<VertexLayoutItem>& items,
-    const vector<uint8_t>* bytecode)
+    const vector<uint8_t>* bytecode, bool perInstance)
 {
     for (const auto& cached : VertexLayouts_)
     {
-        if ((bytecode ? cached.signature == *bytecode : cached.signature.empty()) &&
+        if (cached.perInstance == perInstance && (bytecode ? cached.signature == *bytecode : cached.signature.empty()) &&
             std::equal(cached.items.begin(), cached.items.end(), items.begin(), items.end(),
             [](const VertexLayoutItem& a, const VertexLayoutItem& b)
             {
@@ -488,7 +489,8 @@ ID3D11InputLayout* RendererDx11::GetOrCreateVertexLayout(const vector<VertexLayo
         desc.SemanticIndex = item.usageIndex;
         desc.Format = MapDX11VertexElemType(static_cast<Vertex::ElemType>(item.type));
         desc.AlignedByteOffset = D3D11_APPEND_ALIGNED_ELEMENT;
-        desc.InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
+        desc.InputSlotClass = perInstance ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
+        desc.InstanceDataStepRate = perInstance ? 1 : 0;
         elements.push_back(desc);
     }
 
@@ -506,7 +508,7 @@ ID3D11InputLayout* RendererDx11::GetOrCreateVertexLayout(const vector<VertexLayo
         return nullptr;
     }
 
-    VertexLayouts_.push_back({items, std::move(layout), bytecode ? *bytecode : vector<uint8_t>{}});
+    VertexLayouts_.push_back({items, std::move(layout), bytecode ? *bytecode : vector<uint8_t>{}, perInstance});
     return VertexLayouts_.back().layout.Get();
 }
 

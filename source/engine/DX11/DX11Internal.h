@@ -174,7 +174,7 @@ public:
     bool SetSampler(Handle binding, const SamplerDesc* desc) override;
 
     ID3D11InputLayout* GetOrCreateVertexLayout(const vector<VertexLayoutItem>& layoutItems,
-        const vector<uint8_t>* bytecode = nullptr);
+        const vector<uint8_t>* bytecode = nullptr, bool perInstance = false);
     void ExecuteOperator(const RenderOperator& op, ID3D11InputLayout* layout);
 
     Handle CreateVertexBufferHandle(const void* data, int32 size);
@@ -209,6 +209,10 @@ public:
     void BindConstantBuffer(ShaderStage stage, uint32 slot, const GPUBuffer* buffer) override;
     void BindShaderTexture(ShaderStage stage, uint32 slot, Texture* texture) override;
     bool SetShaderSampler(ShaderStage stage, uint32 slot, const SamplerDesc* desc) override;
+    void MarkFrameStage(uint32 stage) override;
+    bool GetFrameStageTimes(std::array<double, 3>& times) override;
+    bool FinishFrame() override;
+
     bool PrepareShaderLayout(const CVertexFactory& factory, const GPUShaderObject& vertexShader) override;
     bool ExecuteShaderDraw(const RenderOperator& op, const GPUShaderObject& vertexShader) override;
     std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) override;
@@ -216,8 +220,20 @@ public:
     bool DispatchCompute(const ComputeDispatchDesc& desc) override;
     bool ReadTexture2D(const Texture& texture, void* destination, size_t byteSize) override;
     RenderOutputStateSnapshot CaptureOutputState() const override;
+    PresentationStats GetPresentationStats() const override { return presentation_; }
 
 private:
+    PresentationStats presentation_;
+    struct FrameQueries
+    {
+        Microsoft::WRL::ComPtr<ID3D11Query> disjoint;
+        std::array<Microsoft::WRL::ComPtr<ID3D11Query>, 4> stamps;
+        bool pending = false;
+    };
+    std::array<FrameQueries, 6> frameQueries_;
+    std::size_t frameQuery_ = 0;
+    bool timingActive_ = false;
+
     struct SavedRenderPassState
     {
         std::array<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;

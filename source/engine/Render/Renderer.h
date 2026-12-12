@@ -6,6 +6,7 @@
 #include "Resource/Texture.h"
 #include "Render/GPUBuffer.h"
 #include "Render/RenderState.h"
+#include <array>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -59,6 +60,10 @@ namespace Aurora
             mVertexFactory = InVertexFactory;
         }
 
+
+        const GPUBuffer* InstanceBuffer = nullptr;
+        uint32 InstanceCount = 0;
+        uint32 FirstInstance = 0;
 
         Material* pMaterial = nullptr;
         MaterialInstance* pMtlInst = nullptr;
@@ -171,6 +176,8 @@ namespace Aurora
         uint32 groupCountX = 0;
         uint32 groupCountY = 0;
         uint32 groupCountZ = 0;
+        // Record before the render pass. The caller keeps the resources alive through submission.
+        bool recordInFrame = false;
     };
 
     // Each image pass reads up to three SRVs and writes one distinct UAV.
@@ -198,6 +205,12 @@ namespace Aurora
     };
 
     
+
+    struct PresentationStats
+    {
+        uint64 queued = 0;
+        uint64 skipped = 0;
+    };
 
     class IRenderDevice
     {
@@ -241,6 +254,10 @@ namespace Aurora
 
         virtual void Clear(int clearMask, const Color& clearColor = Color::BLUE, float fDepth = 1.0f, uint8 nStencil = 0) = 0;
         virtual bool Present() = 0;
+        virtual PresentationStats GetPresentationStats() const { return {}; }
+        virtual void MarkFrameStage(uint32) {}
+        virtual bool GetFrameStageTimes(std::array<double, 3>&) { return false; }
+        virtual bool FinishFrame() { return false; }
         virtual bool ResizeFrameBuffer(uint width, uint height) { return false; }
         virtual void PrepareForShutdown() noexcept {}
         virtual void Shutdown() {}

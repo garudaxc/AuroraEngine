@@ -1,0 +1,228 @@
+[CmdletBinding()]
+param(
+    [string]$Modules,
+    [ValidateSet('Debug', 'Release')]
+    [string]$Config = 'Release',
+    [ValidateSet('DX11', 'Vulkan')]
+    [string]$Backend = 'DX11',
+    [switch]$Help
+)
+
+$ErrorActionPreference = 'Stop'
+
+$moduleTargets = [ordered]@{
+    Engine = @('engine')
+    OpenGLTest = @('OpenGLTest')
+    FBXViewer = @('FBXViewerPublish')
+    ParticleViewer = @('ParticleViewerPublish')
+    TextureGen = @('TextureGenPublish')
+    ShaderTools = @('ShaderPackDX11')
+    Tests = @('GaUnitTests', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer')
+}
+$moduleNames = @($moduleTargets.Keys)
+$moduleKeys = [ordered]@{
+    E = 'Engine'
+    O = 'OpenGLTest'
+    F = 'FBXViewer'
+    P = 'ParticleViewer'
+    T = 'TextureGen'
+    S = 'ShaderTools'
+    U = 'Tests'
+}
+
+if ($Help) {
+    Write-Host 'Usage: build.bat [-Modules "Engine,FBXViewer" | -Modules All] [-Config Debug|Release] [-Backend DX11|Vulkan]'
+    Write-Host "Modules: $($moduleNames -join ', ')"
+    exit 0
+}
+
+function Read-BuildKey {
+    if (![Console]::IsInputRedirected) {
+        return [Console]::ReadKey($true).KeyChar
+    }
+
+    $character = [Console]::In.Read()
+    if ($character -eq -1) { return $null }
+    return [char]$character
+}
+
+function Select-BuildKey {
+    param([string]$Prompt, [string]$Keys)
+
+    Write-Host "$Prompt [$Keys] " -NoNewline
+    while ($true) {
+        $character = Read-BuildKey
+        if ($null -eq $character) {
+            Write-Host ''
+            return 'Q'
+        }
+        $key = ([string]$character).ToUpperInvariant()
+        if ($Keys.Contains($key)) {
+            Write-Host $key
+            return $key
+        }
+    }
+}
+
+function Select-BuildModules {
+    $selected = @()
+    while ($true) {
+        Write-Host ''
+        Write-Host 'GaEngine Windows build'
+        foreach ($key in $moduleKeys.Keys) {
+            $module = $moduleKeys[$key]
+            $mark = if ($module -in $selected) { 'x' } else { ' ' }
+            Write-Host "  [$mark] $key  $module"
+        }
+        Write-Host '  A  Toggle all'
+        Write-Host '  B  Build selected'
+        Write-Host '  Q  Quit'
+
+        $key = Select-BuildKey 'Select' 'EOFPTSUABQ'
+        if ($key -eq 'Q') { return }
+        if ($key -eq 'B') {
+            if ($selected.Count) { return $selected }
+            Write-Host 'Select at least one module first.'
+        } elseif ($key -eq 'A') {
+            $selected = @(if ($selected.Count -ne $moduleNames.Count) { $moduleNames })
+        } else {
+            $module = $moduleKeys[$key]
+            if ($module -in $selected) {
+                $selected = @($selected | Where-Object { $_ -ne $module })
+            } else {
+                $selected += $module
+            }
+        }
+    }
+}
+
+function Resolve-BuildModules {
+    param([string]$Selection)
+
+    if ($Selection.Trim() -in @('A', 'All')) { return $moduleNames }
+    foreach ($token in ($Selection.Trim() -split '[,\s]+')) {
+        $index = 0
+        if ([int]::TryParse($token, [ref]$index) -and $index -ge 1 -and $index -le $moduleNames.Count) {
+            $moduleNames[$index - 1]
+        } elseif ($moduleTargets.Contains($token)) {
+            $moduleNames -eq $token
+        } else {
+            throw "Unknown module '$token'. Choose from $($moduleNames -join ', '), or All."
+        }
+    }
+}
+
+function Publish-BuildModules {
+    param([string]$BuildDirectory, [string]$Binaries, [string[]]$SelectedModules,
+        [string]$Configuration, [string]$RenderBackend)
+
+    $packs = @('fbxviewer.shaderpack')
+    $texturePacks = @('texturegen.shaderpack')
+    if ($RenderBackend -eq 'Vulkan') {
+        $packs += 'fbxviewer.vulkan.shaderpack'
+        $texturePacks += 'texturegen.vulkan.shaderpack'
+    }
+
+    foreach ($module in $SelectedModules) {
+        $artifactDirectory = $BuildDirectory
+        $artifacts = switch ($module) {
+            'Engine' {
+                'engine.lib', 'ga_core_common.lib', 'ga_thirdparty.lib', 'ga_opengl.lib', 'ga_dx11.lib'
+                if ($RenderBackend -eq 'Vulkan') { 'ga_vulkan.lib' }
+            }
+            'OpenGLTest' { 'OpenGLTest.exe' }
+            'FBXViewer' { 'FBXViewer.exe'; $packs }
+            'ParticleViewer' {
+                $artifactDirectory = Join-Path $BuildDirectory 'particleviewer-publish'
+                'ParticleViewer.exe', 'particle-clouds.json'
+                $packs
+                $texturePacks
+            }
+            'TextureGen' {
+                $artifactDirectory = Join-Path $BuildDirectory "texturegen-assets\$Configuration"
+                $texturePacks
+            }
+            'ShaderTools' {
+                'ShaderPackDX11.exe'
+                if ($RenderBackend -eq 'Vulkan') { 'ShaderPackVulkan.exe' }
+            }
+            'Tests' {
+                'GaUnitTests.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleViewer.exe', 'particle-clouds.json'
+                $packs
+                $texturePacks
+                if ($RenderBackend -eq 'Vulkan') { 'fbxviewer.vulkan', 'vulkan-rhi-test' }
+            }
+        }
+
+        $destination = Join-Path $Binaries "Windows\$RenderBackend\$Configuration\$module"
+        New-Item -ItemType Directory -Path $destination -Force | Out-Null
+        foreach ($artifact in $artifacts) {
+            Copy-Item -LiteralPath (Join-Path $artifactDirectory $artifact) -Destination $destination -Recurse -Force
+            if ([IO.Path]::GetExtension($artifact) -eq '.exe') {
+                $symbols = Join-Path $BuildDirectory ([IO.Path]::ChangeExtension($artifact, 'pdb'))
+                if (Test-Path -LiteralPath $symbols -PathType Leaf) {
+                    Copy-Item -LiteralPath $symbols -Destination $destination -Force
+                }
+            }
+        }
+        Write-Host "$module -> $destination"
+    }
+}
+
+$interactiveBuild = !$PSBoundParameters.ContainsKey('Modules')
+if ($interactiveBuild) {
+    $selectedModules = @(Select-BuildModules)
+    if (!$selectedModules.Count) { exit 0 }
+    if (!$PSBoundParameters.ContainsKey('Config')) {
+        $key = Select-BuildKey 'Configuration (D = Debug, R = Release, Q = Quit)' 'DRQ'
+        if ($key -eq 'Q') { exit 0 }
+        $Config = if ($key -eq 'D') { 'Debug' } else { 'Release' }
+    }
+    if (!$PSBoundParameters.ContainsKey('Backend')) {
+        $key = Select-BuildKey 'Backend (D = DX11, V = Vulkan + DX11, Q = Quit)' 'DVQ'
+        if ($key -eq 'Q') { exit 0 }
+        $Backend = if ($key -eq 'D') { 'DX11' } else { 'Vulkan' }
+    }
+} else {
+    try {
+        $selectedModules = @(Resolve-BuildModules $Modules | Select-Object -Unique)
+    } catch {
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 2
+    }
+}
+
+# Normalize casing so menu and CLI requests use the same Ninja cache.
+$Config = @('Debug', 'Release') -eq $Config
+$Backend = @('DX11', 'Vulkan') -eq $Backend
+$targets = foreach ($name in $selectedModules) {
+    $moduleTargets[$name]
+    if ($name -eq 'ShaderTools' -and $Backend -eq 'Vulkan') { 'ShaderPackVulkan' }
+}
+$targetList = ($targets | Select-Object -Unique) -join ' '
+$repo = Split-Path -Parent $PSScriptRoot
+$buildRoot = Join-Path $repo 'intermediate\windows'
+if ($Backend -eq 'Vulkan') { $buildRoot = Join-Path $buildRoot 'Vulkan' }
+
+$result = 1
+try {
+    Write-Host "Building $($selectedModules -join ', ') ($Config, $Backend)"
+    & (Join-Path $PSScriptRoot 'build_windows.bat') $Config modules $Backend $targetList
+    $result = $LASTEXITCODE
+    if ($result -eq 0) {
+        Publish-BuildModules -BuildDirectory (Join-Path $buildRoot $Config) -Binaries (Join-Path $repo 'Binaries') `
+            -SelectedModules $selectedModules -Configuration $Config -RenderBackend $Backend
+    } else {
+        [Console]::Error.WriteLine("Build failed (exit $result).")
+    }
+} catch {
+    $result = 1
+    [Console]::Error.WriteLine($_.Exception.Message)
+} finally {
+    if ($interactiveBuild) {
+        Write-Host ''
+        Write-Host 'Press any key to exit...'
+        $null = Read-BuildKey
+    }
+}
+exit $result

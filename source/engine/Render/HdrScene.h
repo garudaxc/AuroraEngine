@@ -22,6 +22,7 @@ public:
     ~HdrScene();
     // Keep the sky texture alive while this pass is in use.
     bool Create(IShaderAssetLibrary& assets, Texture& sky, std::string& error);
+    bool Create(IShaderAssetLibrary& assets, Texture* sky, std::string& error);
     void Reset();
     explicit operator bool() const { return resources_ != nullptr; }
 

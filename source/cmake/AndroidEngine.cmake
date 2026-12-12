@@ -116,7 +116,7 @@ add_library(ga_fbxviewer_core STATIC
 )
 set_target_properties(ga_fbxviewer_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(ga_fbxviewer_core PUBLIC
-    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer
 )
 target_link_libraries(ga_fbxviewer_core PUBLIC
     gaengine_core
