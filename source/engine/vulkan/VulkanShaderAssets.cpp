@@ -1,8 +1,11 @@
 #include "vulkan/VulkanShaderAssets.h"
 #include "vulkan/VulkanShaderReflection.h"
 #include "Resource/FileSystem.h"
+#if !defined(GA_PLATFORM_ANDROID)
 #include "Resource/PakFile.h"
+#endif
 #include "Shader/ShaderManifest.h"
+#include "System/Platform.h"
 #include "tinygltf/json.hpp"
 #include "spirv_reflect.h"
 
@@ -370,32 +373,79 @@ VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, Shade
 struct VulkanShaderAssets::Storage
 {
     fs::path path;
+    bool fromAssetFs = false;
+    std::string assetRoot;
     std::map<std::string, ShaderManifest> manifest;
     json indexed;
+#if !defined(GA_PLATFORM_ANDROID)
     std::unique_ptr<PakReader> archive;
+#endif
     std::map<std::string, std::shared_ptr<const ShaderAsset>> loaded;
 };
 
 VulkanShaderAssets::VulkanShaderAssets() = default;
 VulkanShaderAssets::~VulkanShaderAssets() = default;
 
+namespace
+{
+std::vector<uint8_t> ReadAssetBytes(const std::string& path, size_t maxBytes)
+{
+    if (GFileSys == nullptr)
+        throw Error("GFileSys is null");
+    FilePtr file(GFileSys->OpenFile(path, true));
+    if (!file)
+        throw Error("cannot open asset: " + path);
+    const size_t size = file->Size();
+    if (size == 0 || size > maxBytes || size > static_cast<size_t>((std::numeric_limits<int>::max)()))
+        throw Error("invalid asset size: " + path);
+    std::vector<uint8_t> bytes(size);
+    if (!file->Read(bytes.data(), static_cast<int>(size)))
+        throw Error("short asset read: " + path);
+    return bytes;
+}
+} // namespace
+
 bool VulkanShaderAssets::OpenDirectory(const fs::path& root, std::string& error)
 {
     try
     {
         auto next = std::make_unique<Storage>();
-        next->path = fs::canonical(root);
-        for (const auto& entry : fs::recursive_directory_iterator(next->path))
+        std::error_code ec;
+        if (fs::exists(root, ec) && fs::is_directory(root, ec))
         {
-            if (!entry.is_regular_file() || entry.path().extension() != L".shader")
-                continue;
-            auto manifest = ReadShaderManifest(entry.path());
-            const auto id = manifest.id;
-            if (!next->manifest.emplace(id, std::move(manifest)).second)
-                throw Error("duplicate Shader ID '" + id + "': " + entry.path().u8string());
+            next->path = fs::canonical(root);
+            for (const auto& entry : fs::recursive_directory_iterator(next->path))
+            {
+                if (!entry.is_regular_file() || entry.path().extension() != ".shader")
+                    continue;
+                auto manifest = ReadShaderManifest(entry.path());
+                const auto id = manifest.id;
+                if (!next->manifest.emplace(id, std::move(manifest)).second)
+                    throw Error("duplicate Shader ID '" + id + "': " + entry.path().u8string());
+            }
+        }
+        else if (GPlatform != nullptr && GFileSys != nullptr)
+        {
+            std::string assetRoot = root.u8string();
+            std::replace(assetRoot.begin(), assetRoot.end(), '\\', '/');
+            while (!assetRoot.empty() && assetRoot.back() == '/')
+                assetRoot.pop_back();
+            const Array<String> files = GPlatform->ListFile(assetRoot, "*.shader");
+            for (const auto& name : files)
+            {
+                const std::string full = assetRoot.empty() ? name : (assetRoot + "/" + name);
+                const auto bytes = ReadAssetBytes(full, MaxEntrySize);
+                auto manifest = ParseShaderManifest(bytes, fs::u8path(full));
+                const auto id = manifest.id;
+                if (!next->manifest.emplace(id, std::move(manifest)).second)
+                    throw Error("duplicate Shader ID '" + id + "': " + full);
+            }
+            next->fromAssetFs = true;
+            next->assetRoot = std::move(assetRoot);
+            next->path = fs::u8path(next->assetRoot);
         }
         if (next->manifest.empty())
-            throw Error("no .shader manifests under " + next->path.u8string());
+            throw Error("no .shader manifests under " + root.u8string());
         storage_ = std::move(next);
         error.clear();
         return true;
@@ -409,6 +459,11 @@ bool VulkanShaderAssets::OpenDirectory(const fs::path& root, std::string& error)
 
 bool VulkanShaderAssets::OpenPack(const fs::path& path, std::string& error)
 {
+#if defined(GA_PLATFORM_ANDROID)
+    (void)path;
+    error = "Vulkan Shader pack (.pak) is not enabled in lightweight Android build.";
+    return false;
+#else
     try
     {
         auto next = std::make_unique<Storage>();
@@ -429,11 +484,16 @@ bool VulkanShaderAssets::OpenPack(const fs::path& path, std::string& error)
         error = path.u8string() + " (Vulkan): " + e.what();
         return false;
     }
+#endif
 }
 
 bool VulkanShaderAssets::Contains(const std::string& id) const
 {
+#if defined(GA_PLATFORM_ANDROID)
+    return storage_ && storage_->manifest.count(id) != 0;
+#else
     return storage_ && (storage_->archive ? storage_->indexed.contains(id) : storage_->manifest.count(id) != 0);
+#endif
 }
 
 std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& id, std::string& error)
@@ -447,6 +507,7 @@ std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& i
 
         auto asset = std::make_shared<ShaderAsset>();
         asset->id = id;
+#if !defined(GA_PLATFORM_ANDROID)
         if (storage_->archive)
         {
             if (!storage_->indexed.contains(id))
@@ -466,6 +527,7 @@ std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& i
             }
         }
         else
+#endif
         {
             const auto found = storage_->manifest.find(id);
             if (found == storage_->manifest.end())
@@ -476,7 +538,17 @@ std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& i
             const auto dir = manifest.path.parent_path();
             const auto load = [&](ShaderStageBinary& binary, ShaderStage stage, const char* suffix,
                                   const ShaderStageSource& source) -> VulkanShaderReflection {
-                binary.bytecode = FileSystem::ReadLocalBytes(dir / (id + suffix), MaxEntrySize);
+                if (storage_->fromAssetFs)
+                {
+                    const std::string spvPath = storage_->assetRoot.empty()
+                        ? (id + suffix)
+                        : (storage_->assetRoot + "/" + id + suffix);
+                    binary.bytecode = ReadAssetBytes(spvPath, MaxEntrySize);
+                }
+                else
+                {
+                    binary.bytecode = FileSystem::ReadLocalBytes(dir / (id + suffix), MaxEntrySize);
+                }
                 auto refl = ReflectVulkanShader(binary.bytecode.data(), binary.bytecode.size(), stage, &binary);
                 if (refl.entry != source.entry)
                     throw Error("SPIR-V entry point does not match the shader manifest");
@@ -510,6 +582,7 @@ std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& i
     }
 }
 
+#if !defined(GA_PLATFORM_ANDROID)
 bool PublishShaderPackVulkan(const fs::path& root, const fs::path& output, std::string& error)
 {
     VulkanShaderAssets sources;
@@ -567,5 +640,6 @@ bool PublishShaderPackVulkan(const fs::path& root, const fs::path& output, std::
         return false;
     }
 }
+#endif
 
 } // namespace Aurora

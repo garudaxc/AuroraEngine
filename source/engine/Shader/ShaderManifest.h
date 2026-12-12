@@ -2,8 +2,10 @@
 
 #include "Shader/ShaderAsset.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <vector>
 
 namespace Aurora
 {
@@ -27,6 +29,7 @@ struct ShaderManifest
 
 bool IsShaderAssetId(const std::string& id);
 void ValidateShaderAssetIdentity(const std::string& id, const std::string& pass);
+ShaderManifest ParseShaderManifest(const std::vector<uint8_t>& bytes, const std::filesystem::path& virtualPath);
 ShaderManifest ReadShaderManifest(const std::filesystem::path& path);
 
 } // namespace Aurora

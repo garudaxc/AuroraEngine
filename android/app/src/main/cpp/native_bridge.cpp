@@ -1,23 +1,22 @@
-﻿#include "AndroidOpenGLTestApp.h"
+﻿#include "AndroidFbxViewerApp.h"
+#include "AndroidFileSystem.h"
+#include "AndroidHost.h"
+#include "Core/Log.h"
+#include "Scene/Input.h"
 
 #include <android/asset_manager_jni.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
-#include <GLES3/gl31.h>
 #include <jni.h>
 #include <string>
-
-#include "AndroidFileSystem.h"
-#include "AndroidHost.h"
-#include "Core/Log.h"
-#include "OpenGLContextEGL.h"
-#include "Render/Renderer.h"
-#include "Scene/Input.h"
 
 namespace
 {
 
+JavaVM* g_javaVm = nullptr;
+jobject g_activityGlobalRef = nullptr;
 jobject g_assetManagerGlobalRef = nullptr;
+jmethodID g_openPickerMethod = nullptr;
 
 std::string JStringToStdString(JNIEnv* env, jstring jstr)
 {
@@ -35,124 +34,92 @@ std::string JStringToStdString(JNIEnv* env, jstring jstr)
     return result;
 }
 
-void CleanupSurfaceResources()
+void RequestAndroidOpenFbxDialog()
 {
-    Aurora::OpenGLContextEGL& ctx = Aurora::OpenGLContextEGL::Instance();
-    if (ctx.valid())
+    if (g_javaVm == nullptr || g_activityGlobalRef == nullptr || g_openPickerMethod == nullptr)
     {
-        ctx.makeCurrent();
-        Aurora::AndroidOpenGLTest_Shutdown();
+        return;
     }
-    Aurora::GRenderDevice = nullptr;
-    ctx.destroy();
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint status = g_javaVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED)
+    {
+        if (g_javaVm->AttachCurrentThread(&env, nullptr) != JNI_OK)
+        {
+            return;
+        }
+        attached = true;
+    }
+    else if (status != JNI_OK || env == nullptr)
+    {
+        return;
+    }
+
+    env->CallVoidMethod(g_activityGlobalRef, g_openPickerMethod);
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+    }
+
+    if (attached)
+    {
+        g_javaVm->DetachCurrentThread();
+    }
 }
 
 Aurora::AndroidHostCallbacks BuildHostCallbacks()
 {
     Aurora::AndroidHostCallbacks cb;
     cb.onSurfaceCreated = [](Aurora::CScreenAndroid* screen, ANativeWindow* window) -> bool {
-        CleanupSurfaceResources();
-
-        Aurora::OpenGLContextEGL& ctx = Aurora::OpenGLContextEGL::Instance();
-        if (!ctx.create(window))
-        {
-            if (Aurora::GLog != nullptr)
-            {
-                Aurora::GLog->Error("OpenGLContextEGL::create failed");
-            }
-            return false;
-        }
-
-        const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
-        if (Aurora::GLog != nullptr)
-        {
-            Aurora::GLog->Info("GL: %s", version ? version : "(null)");
-        }
-
-        const int vw = ctx.width();
-        const int vh = ctx.height();
-        if (vw > 0 && vh > 0)
-        {
-            glViewport(0, 0, vw, vh);
-        }
-
-        screen->mScreenSize = Aurora::RectSize(vw, vh);
-        Aurora::IRenderDevice::CreateDevice(Aurora::RendererType::OpenGL, screen);
-
-        if (!Aurora::AndroidOpenGLTest_Init(screen))
-        {
-            if (Aurora::GLog != nullptr)
-            {
-                Aurora::GLog->Error("AndroidOpenGLTest_Init failed");
-            }
-        }
-        return true;
+        return FbxViewer::AndroidFbxViewerApp::Instance().OnSurfaceCreated(screen, window);
     };
-
     cb.onSurfaceChanged = [](Aurora::CScreenAndroid* screen, ANativeWindow* window, int width, int height) {
-        Aurora::OpenGLContextEGL& ctx = Aurora::OpenGLContextEGL::Instance();
-        if (!ctx.valid())
-        {
-            ANativeWindow_release(window);
-            return;
-        }
-        if (!ctx.resizeWindowSurface(window, width, height))
-        {
-            if (Aurora::GLog != nullptr)
-            {
-                Aurora::GLog->Error("nativeSurfaceChanged: resizeWindowSurface failed");
-            }
-            return;
-        }
-
-        glViewport(0, 0, width, height);
-        screen->mScreenSize = Aurora::RectSize(width, height);
-        Aurora::AndroidOpenGLTest_OnResizeFrameBuffer(width, height);
-        if (Aurora::GLog != nullptr)
-        {
-            Aurora::GLog->Info("EGL surface resized %dx%d", width, height);
-        }
+        FbxViewer::AndroidFbxViewerApp::Instance().OnSurfaceChanged(screen, window, width, height);
     };
-
-    cb.onSurfaceDestroyed = [](Aurora::CScreenAndroid*) {
-        CleanupSurfaceResources();
+    cb.onSurfaceDestroyed = [](Aurora::CScreenAndroid* screen) {
+        FbxViewer::AndroidFbxViewerApp::Instance().OnSurfaceDestroyed(screen);
     };
-
     cb.onFrame = [](float dt) {
-        Aurora::OpenGLContextEGL& ctx = Aurora::OpenGLContextEGL::Instance();
-        if (!ctx.valid())
-        {
-            return;
-        }
-
-        if (Aurora::IRenderDevice::Initialized())
-        {
-            Aurora::AndroidOpenGLTest_OnUpdate(dt);
-            Aurora::AndroidOpenGLTest_OnRender();
-            Aurora::GRenderDevice->Present();
-        }
-        else if (!ctx.swapBuffers())
-        {
-            if (Aurora::GLog != nullptr)
-            {
-                Aurora::GLog->Error("eglSwapBuffers failed");
-            }
-        }
+        FbxViewer::AndroidFbxViewerApp::Instance().OnFrame(dt);
     };
-
     return cb;
 }
 
 }  // namespace
 
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*)
+{
+    g_javaVm = vm;
+    return JNI_VERSION_1_6;
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnCreate(JNIEnv* env,
-                                                                                    jobject,
+                                                                                    jobject activity,
                                                                                     jobject assetManager,
                                                                                     jstring internalDataPath,
                                                                                     jstring cachePath,
                                                                                     jfloat density,
                                                                                     jint dpi)
 {
+    if (g_activityGlobalRef != nullptr)
+    {
+        env->DeleteGlobalRef(g_activityGlobalRef);
+        g_activityGlobalRef = nullptr;
+    }
+    if (activity != nullptr)
+    {
+        g_activityGlobalRef = env->NewGlobalRef(activity);
+        jclass cls = env->GetObjectClass(g_activityGlobalRef);
+        g_openPickerMethod = cls != nullptr
+            ? env->GetMethodID(cls, "openFbxFilePicker", "()V")
+            : nullptr;
+        if (cls != nullptr)
+        {
+            env->DeleteLocalRef(cls);
+        }
+    }
+
     if (g_assetManagerGlobalRef != nullptr)
     {
         env->DeleteGlobalRef(g_assetManagerGlobalRef);
@@ -169,6 +136,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnCre
     const std::string internalStr = JStringToStdString(env, internalDataPath);
     const std::string cacheStr = JStringToStdString(env, cachePath);
 
+    FbxViewer::AndroidFbxViewerApp::Instance().SetOpenFilePickerCallback(&RequestAndroidOpenFbxDialog);
+
     Aurora::AndroidHost& host = Aurora::AndroidHost::Instance();
     host.SetCallbacks(BuildHostCallbacks());
     host.OnAppCreate(nativeMgr, internalStr, cacheStr, static_cast<float>(density), static_cast<Aurora::int32>(dpi));
@@ -178,7 +147,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnDes
 {
     Aurora::AndroidHost::Instance().OnAppDestroy();
     Aurora::SetAndroidAssetManager(nullptr);
+    FbxViewer::AndroidFbxViewerApp::Instance().SetOpenFilePickerCallback(nullptr);
 
+    g_openPickerMethod = nullptr;
+    if (g_activityGlobalRef != nullptr)
+    {
+        env->DeleteGlobalRef(g_activityGlobalRef);
+        g_activityGlobalRef = nullptr;
+    }
     if (g_assetManagerGlobalRef != nullptr)
     {
         env->DeleteGlobalRef(g_assetManagerGlobalRef);
@@ -250,4 +226,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnTou
     ev.xPos = static_cast<float>(x);
     ev.yPos = static_cast<float>(y);
     Aurora::AndroidHost::Instance().OnTouch(ev);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOpenModel(JNIEnv* env,
+                                                                                     jobject,
+                                                                                     jstring localPath)
+{
+    const std::string path = JStringToStdString(env, localPath);
+    if (!path.empty())
+    {
+        FbxViewer::AndroidFbxViewerApp::Instance().RequestOpenModel(path);
+    }
 }

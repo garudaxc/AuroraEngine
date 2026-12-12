@@ -1,9 +1,12 @@
 #include "FbxPreviewUi.h"
 
 #include "Core/CmdSystem.h"
-#include "PlatformWin.h"
 #include "Render/Gui.h"
 #include "imgui/imgui_internal.h"
+
+#if defined(_WIN32)
+#include <Windows.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -42,6 +45,7 @@ void LoadInspectorFont(float pixelSize, float coverage)
     ImFontConfig config;
     config.SizePixels = pixelSize;
     config.RasterizerMultiply = coverage;
+#if defined(_WIN32)
     const auto count = GetWindowsDirectoryW(nullptr, 0);
     if (count)
     {
@@ -62,6 +66,15 @@ void LoadInspectorFont(float pixelSize, float coverage)
             }
         }
     }
+#elif defined(__ANDROID__)
+    for (const char* fontPath : {"/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf"})
+    {
+        std::error_code error;
+        if (std::filesystem::is_regular_file(fontPath, error) &&
+            io.Fonts->AddFontFromFileTTF(fontPath, pixelSize, &config, io.Fonts->GetGlyphRangesDefault()))
+            return;
+    }
+#endif
     config.OversampleH = config.OversampleV = 1;
     config.PixelSnapH = true;
     io.Fonts->AddFontDefault(&config);
@@ -181,17 +194,27 @@ std::size_t ChosenUvIndex(const PreviewUiState& state, const SceneNode& node)
     return choice == state.uvChoices.end() ? 0 : choice->second;
 }
 
-void PreviewUi::UpdateDisplayScale(HWND window)
+void PreviewUi::Reset()
 {
-    const UINT dpi = GetWindowDpi(window);
+    dpiScale_ = 0.0f;
+    fontPixels_ = 0.0f;
+    fontCoverage_ = 0.0f;
+}
+
+void PreviewUi::UpdateDisplayScale(float dpiScale)
+{
+    const float clampedScale = dpiScale > 0.0f ? dpiScale : 1.0f;
     const auto& variables = GetPreviewCVars();
-    const float pixels = std::round(variables.fontSize.Get() * dpi / USER_DEFAULT_SCREEN_DPI);
+    float pixels = std::round(variables.fontSize.Get() * clampedScale);
+#if defined(__ANDROID__)
+    pixels = std::clamp(pixels, 16.0f, 40.0f);
+#endif
     const float coverage = variables.fontCoverage.Get();
-    if (dpi == dpi_ && pixels == fontPixels_ && coverage == fontCoverage_)
+    if (std::abs(clampedScale - dpiScale_) < 1e-4f && pixels == fontPixels_ && coverage == fontCoverage_)
         return;
-    if (dpi != dpi_)
+    if (std::abs(clampedScale - dpiScale_) >= 1e-4f)
     {
-        dpi_ = dpi;
+        dpiScale_ = clampedScale;
         auto& style = ImGui::GetStyle();
         style = ImGuiStyle{};
         style.ScaleAllSizes(DpiScale());
@@ -202,26 +225,53 @@ void PreviewUi::UpdateDisplayScale(HWND window)
     fontCoverage_ = coverage;
 }
 
-int PreviewUi::SidebarWidth(HWND window) const
+int PreviewUi::SidebarWidth(uint viewportWidth, float dpiScale, bool collapsed) const
 {
-    RECT client{};
-    GetClientRect(window, &client);
-    const long preferredWidth = MulDiv(320, GetWindowDpi(window), USER_DEFAULT_SCREEN_DPI);
-    return (std::min)(preferredWidth, (client.right - client.left) * 2 / 5);
+    if (collapsed || viewportWidth == 0)
+        return 0;
+    const float scale = dpiScale > 0.0f ? dpiScale : 1.0f;
+    const int preferredWidth = static_cast<int>(std::lround(320.0f * scale));
+    return (std::min)(preferredWidth, static_cast<int>(viewportWidth) * 2 / 5);
 }
 
-PreviewUiActions PreviewUi::DrawFrame(HWND window, uint width, uint height, PreviewSession& session,
+PreviewUiActions PreviewUi::DrawFrame(uint width, uint height, float dpiScale, PreviewSession& session,
     PreviewStyle& style, PreviewShaders& settings, const PreviewRenderer& renderer, bool& shadowsEnabled,
     PreviewUiState& state, int& outSidebar, uint& outViewHeight)
 {
     PreviewUiActions actions;
-    outSidebar = SidebarWidth(window);
+#if defined(__ANDROID__)
+    const float effectiveScale = std::clamp(dpiScale, 1.0f, 2.25f);
+#else
+    const float effectiveScale = dpiScale > 0.0f ? dpiScale : 1.0f;
+#endif
+    outSidebar = SidebarWidth(width, effectiveScale, state.collapsibleSidebar && state.sidebarCollapsed);
     outViewHeight = height;
     state.scrubbingAnimation = false;
 
-    UpdateDisplayScale(window);
+    UpdateDisplayScale(effectiveScale);
     GuiNewFrame();
-    DrawInspector(outSidebar, height, session, style, settings, renderer, shadowsEnabled, state, actions);
+    state.menuButtonRect = {};
+    if (state.collapsibleSidebar && state.sidebarCollapsed)
+    {
+        const float margin = 12.0f * DpiScale();
+        ImGui::SetNextWindowPos(ImVec2(margin, margin), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.75f);
+        constexpr ImGuiWindowFlags menuFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+        if (ImGui::Begin("FBX menu toggle", nullptr, menuFlags))
+        {
+            if (ImGui::Button("Inspector"))
+                state.sidebarCollapsed = false;
+            const ImVec2 wMin = ImGui::GetWindowPos();
+            const ImVec2 wSize = ImGui::GetWindowSize();
+            state.menuButtonRect = {wMin.x, wMin.y, wMin.x + wSize.x, wMin.y + wSize.y};
+        }
+        ImGui::End();
+    }
+    else
+    {
+        DrawInspector(outSidebar, height, session, style, settings, renderer, shadowsEnabled, state, actions);
+    }
     if (state.animationTab && width > static_cast<uint>(outSidebar) && height > 0)
     {
         const auto toolbarHeight = static_cast<uint>(std::ceil(2.0f * ImGui::GetFrameHeightWithSpacing() +
@@ -254,12 +304,12 @@ void PreviewUi::DrawViewportOverlays(const PreviewModel& model, const PreviewSes
         draw.PopClipRect();
 }
 
-std::optional<TextureTarget> PreviewUi::HitTestTextureTarget(const PreviewUiState& state, POINT point) const
+std::optional<TextureTarget> PreviewUi::HitTestTextureTarget(const PreviewUiState& state, float x, float y) const
 {
     const auto target = std::find_if(state.textureTargets.begin(), state.textureTargets.end(), [&](const auto& item)
     {
-        return point.x >= item.min.x && point.x < item.max.x &&
-            point.y >= item.min.y && point.y < item.max.y;
+        return x >= item.min.x && x < item.max.x &&
+            y >= item.min.y && y < item.max.y;
     });
     if (target == state.textureTargets.end())
         return std::nullopt;
@@ -286,6 +336,35 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
             {
                 actions.endDrag = true;
                 state.fitUv = true;
+            }
+        }
+        if (state.collapsibleSidebar)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Hide"))
+                state.sidebarCollapsed = true;
+        }
+        if (!state.sampleModels.empty())
+        {
+            const auto* currentModel = session.Model();
+            const char* currentLabel = "Select sample...";
+            for (const auto& sample : state.sampleModels)
+            {
+                if (currentModel && currentModel->path == sample.second)
+                {
+                    currentLabel = sample.first.c_str();
+                    break;
+                }
+            }
+            if (ImGui::BeginCombo("Sample", currentLabel))
+            {
+                for (const auto& sample : state.sampleModels)
+                {
+                    const bool selected = currentModel && currentModel->path == sample.second;
+                    if (ImGui::Selectable(sample.first.c_str(), selected))
+                        actions.openSamplePath = sample.second;
+                }
+                ImGui::EndCombo();
             }
         }
         {
@@ -351,10 +430,17 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
                         ImGui::TextWrapped("Shadows unavailable. See GaEngine.log.");
                 }
             }
-            const char* wireframes[] = {"Off", "Overlay", "Only"};
-            int wireframe = static_cast<int>(style.wireframe);
-            if (ImGui::Combo("Wireframe", &wireframe, wireframes, IM_ARRAYSIZE(wireframes)))
-                actions.wireframe = static_cast<WireframeMode>(wireframe);
+            if (renderer.SupportsWireframe())
+            {
+                const char* wireframes[] = {"Off", "Overlay", "Only"};
+                int wireframe = static_cast<int>(style.wireframe);
+                if (ImGui::Combo("Wireframe", &wireframe, wireframes, IM_ARRAYSIZE(wireframes)))
+                    actions.wireframe = static_cast<WireframeMode>(wireframe);
+            }
+            else
+            {
+                ImGui::TextDisabled("Wireframe: unsupported on GPU");
+            }
         }
         if (!state.uvView && session.Model())
         {

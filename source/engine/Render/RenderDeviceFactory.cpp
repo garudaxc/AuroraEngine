@@ -6,7 +6,7 @@
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/ShaderAssetsDX11.h"
 #endif
-#if defined(_WIN32) && defined(USE_VULKAN)
+#if defined(USE_VULKAN)
 #include "vulkan/VulkanRenderer.h"
 #include "vulkan/VulkanShaderAssets.h"
 #endif
@@ -16,7 +16,7 @@ namespace Aurora
 
 RendererType IRenderDevice::GetDefaultType()
 {
-#if defined(_WIN32) && defined(USE_VULKAN)
+#if defined(USE_VULKAN)
     return RendererType::Vulkan;
 #elif defined(_WIN32) && defined(USE_DX11)
     return RendererType::DirectX11;
@@ -38,7 +38,7 @@ bool ReadRenderFrame(FramePixels& frame)
     if (IRenderDevice::GetActiveType() == RendererType::DirectX11)
         return ReadDx11Frame(frame);
 #endif
-#if defined(_WIN32) && defined(USE_VULKAN)
+#if defined(USE_VULKAN)
     if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
         return ReadVulkanFrame(frame);
 #endif
@@ -57,7 +57,7 @@ std::unique_ptr<IShaderAssetLibrary> OpenShaderAssets(const std::filesystem::pat
         return {};
     }
 #endif
-#if defined(_WIN32) && defined(USE_VULKAN)
+#if defined(USE_VULKAN)
     if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
     {
         auto assets = std::make_unique<VulkanShaderAssets>();
@@ -69,8 +69,6 @@ std::unique_ptr<IShaderAssetLibrary> OpenShaderAssets(const std::filesystem::pat
     error = "The active renderer does not support this shader asset source.";
     return {};
 }
-
-#if defined(_WIN32)
 
 namespace
 {
@@ -85,6 +83,8 @@ const char* RendererName(RendererType type)
     return "Unknown";
 }
 }
+
+#if defined(_WIN32)
 
 bool CreateOpenGLDevice(CScreen* InScreen);
 
@@ -126,18 +126,29 @@ IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScree
 
 #elif defined(__ANDROID__)
 
-bool CreateOpenGLESDevice(CScreen* InScreen);
+#if defined(USE_VULKAN)
+IRenderDevice* CreateVulkanDevice(CScreen* screen);
+#endif
 
 IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScreen)
 {
-    if (InType != RendererType::OpenGL)
+    IRenderDevice* device = nullptr;
+    if (InType == RendererType::Vulkan)
     {
-        GLog->Error("CreateDevice: Android build only supports RendererType::OpenGL.");
-        return GRenderDevice;
+#if defined(USE_VULKAN)
+        device = CreateVulkanDevice(InScreen);
+#else
+        GLog->Error("CreateDevice: Vulkan requested on Android without USE_VULKAN.");
+#endif
+    }
+    else
+    {
+        GLog->Error("CreateDevice: Android build only supports RendererType::Vulkan (GLES is disabled in build).");
     }
 
-    CreateOpenGLESDevice(InScreen);
-    return GRenderDevice;
+    if (device)
+        GLog->Info("Active RHI: %s", RendererName(GActiveRendererType));
+    return device;
 }
 
 #else

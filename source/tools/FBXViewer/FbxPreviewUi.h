@@ -6,13 +6,13 @@
 #include "Render/GizmoDraw.h"
 #include "imgui.h"
 
-#include <Windows.h>
-
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace FbxViewer
@@ -46,6 +46,10 @@ struct PreviewUiState
     ImVec2 uvCanvasSize{};
     std::unordered_map<std::uint32_t, std::size_t> uvChoices;
     bool resetTreeScroll = false;
+    bool collapsibleSidebar = false;
+    bool sidebarCollapsed = false;
+    std::array<float, 4> menuButtonRect{};
+    std::vector<std::pair<std::string, std::filesystem::path>> sampleModels;
     std::string error;
     std::string checkerError;
     std::string textureError;
@@ -60,6 +64,7 @@ struct PreviewUiActions
     bool endDrag = false;
     std::optional<WireframeMode> wireframe;
     std::optional<int> materialPreset;
+    std::optional<std::filesystem::path> openSamplePath;
 };
 
 std::size_t ChosenUvIndex(const PreviewUiState& state, const SceneNode& node);
@@ -67,12 +72,12 @@ std::size_t ChosenUvIndex(const PreviewUiState& state, const SceneNode& node);
 class PreviewUi
 {
 public:
-    float DpiScale() const { return static_cast<float>(dpi_) / USER_DEFAULT_SCREEN_DPI; }
-    Aurora::uint CurrentDpi() const { return dpi_; }
-    void UpdateDisplayScale(HWND window);
-    int SidebarWidth(HWND window) const;
+    float DpiScale() const { return dpiScale_ > 0.0f ? dpiScale_ : 1.0f; }
+    void Reset();
+    void UpdateDisplayScale(float dpiScale);
+    int SidebarWidth(Aurora::uint viewportWidth, float dpiScale, bool collapsed) const;
 
-    PreviewUiActions DrawFrame(HWND window, Aurora::uint width, Aurora::uint height,
+    PreviewUiActions DrawFrame(Aurora::uint width, Aurora::uint height, float dpiScale,
         PreviewSession& session, PreviewStyle& style, PreviewShaders& settings,
         const PreviewRenderer& renderer, bool& shadowsEnabled, PreviewUiState& state,
         int& outSidebar, Aurora::uint& outViewHeight);
@@ -82,7 +87,7 @@ public:
         const Aurora::Vector3f& lightDirection, const Aurora::GizmoViewport& viewport,
         bool showSkeleton, float consoleHeight) const;
 
-    std::optional<TextureTarget> HitTestTextureTarget(const PreviewUiState& state, POINT point) const;
+    std::optional<TextureTarget> HitTestTextureTarget(const PreviewUiState& state, float x, float y) const;
 
 private:
     void DrawInspector(int width, Aurora::uint height, PreviewSession& session, PreviewStyle& style,
@@ -103,7 +108,7 @@ private:
         PreviewUiState& state);
     void DrawUvCanvas(const UvSet& set, PreviewUiState& state);
 
-    UINT dpi_ = 0;
+    float dpiScale_ = 0.0f;
     float fontPixels_ = 0.0f;
     float fontCoverage_ = 0.0f;
 };

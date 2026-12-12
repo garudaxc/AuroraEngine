@@ -16,8 +16,6 @@
 #include "Shader/ShaderAsset.h"
 #include "Shader/ShaderProgram.h"
 
-#include <Windows.h>
-
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -119,6 +117,7 @@ public:
         std::string& errorOut);
 
     bool HasHdrScene() const { return static_cast<bool>(hdrScene_); }
+    bool SupportsWireframe() const { return supportsWireframe_; }
     bool SupportsNormalMaps() const { return currentMaterial_ && currentMaterial_->SupportsNormalMaps(); }
     bool HasPbrMaps() const { return currentMaterial_ && (currentMaterial_->SupportsRoutedTextures() || currentMaterial_->pbrMaps); }
     bool SupportsRoutedTextures() const { return currentMaterial_ && currentMaterial_->SupportsRoutedTextures(); }
@@ -174,6 +173,7 @@ private:
     PreviewProgram* checkerMaterial_ = nullptr;
     PreviewProgram* directions_ = nullptr;
     bool shaderDrawFailed_ = false;
+    bool supportsWireframe_ = true;
     int materialPreset_ = 2;
     Aurora::CVertexFactory directionFactory_;
     std::unique_ptr<Aurora::CGPUGeometryBuffer> directionGeometry_;
@@ -181,7 +181,5 @@ private:
     Aurora::int32 directionCount_ = 0;
     std::string directionError_;
 };
-
-HRESULT SavePreviewPng(Aurora::FramePixels& image, const std::filesystem::path& output);
 
 } // namespace FbxViewer

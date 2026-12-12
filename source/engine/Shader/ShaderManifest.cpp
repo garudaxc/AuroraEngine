@@ -24,18 +24,18 @@ void ValidateShaderAssetIdentity(const std::string& id, const std::string& pass)
         throw std::runtime_error("unknown pass '" + pass + "'");
 }
 
-ShaderManifest ReadShaderManifest(const std::filesystem::path& path)
+ShaderManifest ParseShaderManifest(const std::vector<uint8_t>& bytes, const std::filesystem::path& virtualPath)
 {
     try
     {
-        const auto source = nlohmann::json::parse(FileSystem::ReadLocalBytes(path, 16 * 1024 * 1024));
+        const auto source = nlohmann::json::parse(bytes);
         const auto stage = [&](const char* key) {
             const auto& item = source.at(key);
             return ShaderStageSource{
-                path.parent_path() / std::filesystem::u8path(item.at("file").get<std::string>()),
+                virtualPath.parent_path() / std::filesystem::u8path(item.at("file").get<std::string>()),
                 item.value("entry", std::string("Main"))};
         };
-        ShaderManifest result{source.at("id"), source.at("pass"), path, {}, {}, {}, {}};
+        ShaderManifest result{source.at("id"), source.at("pass"), virtualPath, {}, {}, {}, {}};
         ValidateShaderAssetIdentity(result.id, result.pass);
         if (result.pass == ComputePass)
         {
@@ -57,8 +57,13 @@ ShaderManifest ReadShaderManifest(const std::filesystem::path& path)
     }
     catch (const std::exception& e)
     {
-        throw std::runtime_error(path.u8string() + ": " + e.what());
+        throw std::runtime_error(virtualPath.u8string() + ": " + e.what());
     }
+}
+
+ShaderManifest ReadShaderManifest(const std::filesystem::path& path)
+{
+    return ParseShaderManifest(FileSystem::ReadLocalBytes(path, 16 * 1024 * 1024), path);
 }
 
 } // namespace Aurora

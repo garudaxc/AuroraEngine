@@ -4,9 +4,6 @@
 #include "Render/Renderer.h"
 #include "Scene/CGeometry.h"
 
-#include <wincodec.h>
-#include <wrl/client.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -20,7 +17,6 @@ namespace
 {
 
 using namespace Aurora;
-using Microsoft::WRL::ComPtr;
 
 constexpr RasterizerDesc SolidRasterizer{true, CullMode::Back, FillMode::Solid};
 constexpr RasterizerDesc WireRasterizer{true, CullMode::Back, FillMode::WireFrame};
@@ -38,23 +34,6 @@ struct DirectionVertex
 static_assert(sizeof(DirectionVertex) == 7 * sizeof(float));
 
 } // namespace
-
-std::filesystem::path ExecutableDirectory()
-{
-    std::wstring path(MAX_PATH, L'\0');
-    for (;;)
-    {
-        const auto size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (!size)
-            return {};
-        if (size < path.size())
-        {
-            path.resize(size);
-            return std::filesystem::path(path).parent_path();
-        }
-        path.resize(path.size() * 2);
-    }
-}
 
 bool PreviewProgram::Create(const std::shared_ptr<const ShaderAsset>& asset, const char* pass,
     const CVertexFactory& factory, const StudioEnvironment& environment, std::string& error)
@@ -193,18 +172,16 @@ void PreviewProgram::SetSurface(const Vector4f& color, float displayPattern, Tex
 bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& style, bool interactive,
     const CVertexFactory& meshFactory, std::string& error)
 {
-    const auto directory = ExecutableDirectory();
-    const bool isVulkan = IRenderDevice::GetActiveType() == RendererType::Vulkan;
-    const auto adjacent = directory.empty() ? std::filesystem::path{} :
-        directory / (isVulkan ? L"fbxviewer.vulkan.shaderpack" : L"fbxviewer.shaderpack");
-    const auto pack = !settings.pack.empty() ? settings.pack :
-        (settings.sourceRoot.empty() && std::filesystem::exists(adjacent) ? adjacent : std::filesystem::path{});
-    const auto root = !settings.sourceRoot.empty() ? settings.sourceRoot :
-        (isVulkan ? (directory.empty() ? std::filesystem::path(L"fbxviewer.vulkan") : directory / L"fbxviewer.vulkan")
-                  : std::filesystem::path(GA_FBX_SHADER_ROOT));
-    assets_ = OpenShaderAssets(root, pack, error);
+    std::filesystem::path root = settings.sourceRoot;
+    if (root.empty() && settings.pack.empty() && IRenderDevice::GetActiveType() == RendererType::Vulkan)
+    {
+        root = "fbxviewer.vulkan";
+    }
+    assets_ = OpenShaderAssets(root, settings.pack, error);
     if (!assets_)
     {
+        if (GLog)
+            GLog->Error("PreviewRenderer::Initialize OpenShaderAssets failed: %s", error.c_str());
         std::cerr << "error: " << error << '\n';
         return false;
     }
@@ -213,6 +190,8 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
     {
         if (!environment_.Create(error) || !hdrScene_.Create(*assets_, *environment_.Radiance(), error))
         {
+            if (GLog)
+                GLog->Error("PreviewRenderer::Initialize HdrScene failed: %s", error.c_str());
             std::cerr << "error: " << error << '\n';
             return false;
         }
@@ -222,14 +201,24 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
     skinningShader_ = assets_->Load(SkinningPass::ShaderId, error);
     if (!skinningShader_)
     {
+        if (GLog)
+            GLog->Error("PreviewRenderer::Initialize skinning shader failed: %s", error.c_str());
         std::cerr << "error: " << error << '\n';
         return false;
     }
 
     solid_ = LoadProgram("preview-solid", "Forward", meshFactory, error);
-    if (!solid_ || !GRenderDevice->SetRasterizerState(WireRasterizer) ||
-        !GRenderDevice->SetRasterizerState(SolidRasterizer))
+    if (!solid_ || !GRenderDevice->SetRasterizerState(SolidRasterizer))
         return false;
+
+    supportsWireframe_ = GRenderDevice->SetRasterizerState(WireRasterizer);
+    if (!GRenderDevice->SetRasterizerState(SolidRasterizer))
+        return false;
+    if (!supportsWireframe_ && !interactive && style.wireframe != WireframeMode::Off)
+    {
+        error = "Wireframe rendering is not supported by this GPU.";
+        return false;
+    }
 
     if (interactive || style.surface == SurfaceMode::VertexColor)
     {
@@ -237,11 +226,17 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
         if (!vertexColor_)
             return false;
     }
-    if (interactive || style.wireframe == WireframeMode::Overlay)
+    if (supportsWireframe_ && (interactive || style.wireframe == WireframeMode::Overlay))
     {
         wireOverlay_ = LoadProgram("preview-wire-overlay", "Overlay", meshFactory, error);
         if (!wireOverlay_ || !GRenderDevice->SetRasterizerState(WireOverlayRasterizer))
-            return false;
+        {
+            supportsWireframe_ = false;
+            wireOverlay_ = nullptr;
+            if (!interactive)
+                return false;
+        }
+        GRenderDevice->SetRasterizerState(SolidRasterizer);
     }
     if (interactive || style.surface == SurfaceMode::Material || style.surface == SurfaceMode::Checker)
     {
@@ -259,6 +254,7 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
     }
     if (interactive)
     {
+        directionFactory_ = {};
         directionFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_POSITION, 0});
         directionFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT4, Aurora::Vertex::USAGE_COLOR, 0});
         directionFactory_.mStride = sizeof(DirectionVertex);
@@ -273,8 +269,14 @@ void PreviewRenderer::Shutdown()
 {
     ClearDirections();
     skinningPass_.Reset();
+    skinningShader_.reset();
     shadowPass_.Reset();
+    shadowCaster_.reset();
+    maskedShadowCaster_.reset();
+    shadowAssetLoadAttempted_ = false;
+    shadowAssetLoadError_.clear();
     flatNormal_.reset();
+    flatNormalGeneration_ = 0;
     programs_.clear();
     postProcess_.Reset();
     fxaaDeviceGeneration_ = 0;
@@ -288,6 +290,10 @@ void PreviewRenderer::Shutdown()
     currentMaterial_ = nullptr;
     checkerMaterial_ = nullptr;
     directions_ = nullptr;
+    shaderDrawFailed_ = false;
+    supportsWireframe_ = true;
+    directionFactory_ = {};
+    directionError_.clear();
 }
 
 bool PreviewRenderer::SelectMaterialPreset(int preset, const CVertexFactory& meshFactory, std::string& error)
@@ -439,7 +445,7 @@ DirectionalShadowFrame PreviewRenderer::RenderShadows(const PreviewSession& sess
 
 PreviewProgram& PreviewRenderer::SurfaceProgram(const PreviewStyle& style, bool interactive) const
 {
-    if (style.wireframe == WireframeMode::Only)
+    if (supportsWireframe_ && style.wireframe == WireframeMode::Only)
         return *solid_;
     if (style.surface == SurfaceMode::Solid)
         return *solid_;
@@ -452,7 +458,7 @@ PreviewProgram& PreviewRenderer::SurfaceProgram(const PreviewStyle& style, bool 
 void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewModel& model, const PreviewDrawView& view,
     PreviewProgram& shader, const PreviewRenderRequest& request, std::string& errorOut)
 {
-    const bool wireOnly = request.style.wireframe == WireframeMode::Only;
+    const bool wireOnly = supportsWireframe_ && request.style.wireframe == WireframeMode::Only;
     GRenderDevice->SetRasterizerState(wireOnly ? WireRasterizer : SolidRasterizer);
     if (wireOnly || request.style.surface == SurfaceMode::Solid || request.style.surface == SurfaceMode::VertexColor)
     {
@@ -722,7 +728,7 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera&
     };
     if (!request.settings.fxaa || !DrawWithFxaa(request, drawScene))
         drawScene();
-    if (model && request.style.wireframe == WireframeMode::Overlay)
+    if (model && supportsWireframe_ && wireOverlay_ && request.style.wireframe == WireframeMode::Overlay)
     {
         GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
         wireOverlay_->SetView(frame, request.settings);
@@ -732,53 +738,6 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera&
         DrawDirections(*model, frame, request, errorOut);
 
     return PreviewFrameResult{true, view, frame};
-}
-
-HRESULT SavePreviewPng(FramePixels& image, const std::filesystem::path& output)
-{
-    const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(init) && init != RPC_E_CHANGED_MODE)
-        return init;
-    struct ComScope
-    {
-        HRESULT result;
-        ~ComScope() { if (SUCCEEDED(result)) CoUninitialize(); }
-    } com{init};
-
-    ComPtr<IWICImagingFactory> factory;
-    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(factory.GetAddressOf()));
-    if (FAILED(hr)) return hr;
-    ComPtr<IWICStream> stream;
-    hr = factory->CreateStream(stream.GetAddressOf());
-    if (FAILED(hr)) return hr;
-    hr = stream->InitializeFromFilename(output.c_str(), GENERIC_WRITE);
-    if (FAILED(hr)) return hr;
-
-    ComPtr<IWICBitmapEncoder> encoder;
-    hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.GetAddressOf());
-    if (FAILED(hr)) return hr;
-    hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
-    if (FAILED(hr)) return hr;
-    ComPtr<IWICBitmapFrameEncode> frame;
-    hr = encoder->CreateNewFrame(frame.GetAddressOf(), nullptr);
-    if (FAILED(hr)) return hr;
-    hr = frame->Initialize(nullptr);
-    if (FAILED(hr)) return hr;
-    hr = frame->SetSize(image.width, image.height);
-    if (FAILED(hr)) return hr;
-    WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
-    hr = frame->SetPixelFormat(&format);
-    if (FAILED(hr)) return hr;
-    if (format != GUID_WICPixelFormat32bppBGRA) return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
-
-    for (std::size_t i = 0; i < image.rgba.size(); i += 4)
-        std::swap(image.rgba[i], image.rgba[i + 2]);
-    hr = frame->WritePixels(image.height, image.width * 4, static_cast<UINT>(image.rgba.size()), image.rgba.data());
-    if (FAILED(hr)) return hr;
-    hr = frame->Commit();
-    if (FAILED(hr)) return hr;
-    return encoder->Commit();
 }
 
 } // namespace FbxViewer

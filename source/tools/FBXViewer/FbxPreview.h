@@ -3,8 +3,17 @@
 #include "FbxScene.h"
 #include "Render/Renderer.h"
 
+#include <array>
+#include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
+
+namespace Aurora
+{
+struct FramePixels;
+}
 
 namespace FbxViewer
 {
@@ -36,11 +45,15 @@ struct PreviewShaders
 };
 
 void RegisterPreviewCVars();
+
+#if defined(_WIN32)
 std::filesystem::path ExecutableDirectory();
+bool SavePreviewPng(Aurora::FramePixels& image, const std::filesystem::path& output, std::string& error);
 int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, Aurora::RendererType renderer,
     std::optional<Scene> scene = {},
     std::wstring_view pipeName = {});
 int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
     PreviewShaders shaders, Aurora::RendererType renderer, const std::filesystem::path& output);
+#endif
 
 } // namespace FbxViewer

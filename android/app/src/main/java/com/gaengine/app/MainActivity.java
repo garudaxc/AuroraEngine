@@ -1,7 +1,10 @@
 package com.gaengine.app;
 
 import android.content.res.AssetManager;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.util.DisplayMetrics;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -9,7 +12,13 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.widget.FrameLayout;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 
 public class MainActivity extends AppCompatActivity implements SurfaceHolder.Callback2 {
 
@@ -23,6 +32,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private static final int TOUCH_CANCEL = 3;
 
     private SurfaceView surfaceView;
+    private ActivityResultLauncher<String[]> openDocumentLauncher;
 
     private native void nativeOnCreate(
             AssetManager assetManager,
@@ -45,9 +55,15 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private native void nativeOnTouch(int action, int pointerId, float x, float y);
 
+    private native void nativeOpenModel(String localPath);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        openDocumentLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocument(),
+                this::handlePickedDocument);
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
         nativeOnCreate(
@@ -66,6 +82,58 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+    }
+
+    public void openFbxFilePicker() {
+        runOnUiThread(() -> {
+            if (openDocumentLauncher != null) {
+                openDocumentLauncher.launch(new String[]{"*/*"});
+            }
+        });
+    }
+
+    private void handlePickedDocument(Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        new Thread(() -> {
+            String fileName = queryDisplayName(uri);
+            if (fileName == null || fileName.isEmpty()) {
+                fileName = "picked.fbx";
+            }
+            File outDir = new File(getCacheDir(), "opened");
+            if (!outDir.exists() && !outDir.mkdirs()) {
+                return;
+            }
+            File dest = new File(outDir, new File(fileName).getName());
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(dest)) {
+                if (in == null) {
+                    return;
+                }
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, read);
+                }
+                out.flush();
+                nativeOpenModel(dest.getAbsolutePath());
+            } catch (Exception ignored) {
+            }
+        }).start();
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    return cursor.getString(idx);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     @Override

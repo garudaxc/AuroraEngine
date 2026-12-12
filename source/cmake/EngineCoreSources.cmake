@@ -21,9 +21,11 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/core/Timer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Camera.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Mesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/CGeometry.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Transform.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderManifest.cpp
@@ -35,11 +37,14 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileSystemCommon.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileReplacement.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/Texture.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Thread.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/ConsoleOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DirectionalShadow.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/FullscreenDraw.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
@@ -47,9 +52,21 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/StudioEnvironment.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/OpenGL/OpenGLShaderLibrary.cpp
 )
 
 set(GA_GL_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/OpenGL/GLRenderDeviceBase.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/OpenGL/OpenGLShaderLibrary.cpp
+)
+
+set(GA_FBXVIEWER_CORE_SOURCES
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/TextureChannelScript.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxTextureRouting.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxAnimation.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxScene.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewView.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewSession.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewRenderer.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewUi.cpp
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer/FbxPreviewController.cpp
 )

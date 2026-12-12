@@ -1,8 +1,10 @@
 #include "TextureChannelScript.h"
 
 #include <algorithm>
-#include <charconv>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <utility>
 
 namespace FbxViewer::ChannelScript
@@ -91,10 +93,24 @@ public:
         }
         else if (IsDigit(first) || (first == '.' && start + 1 < source_.size() && IsDigit(source_[start + 1])))
         {
-            const auto* begin = source_.data() + start;
-            const auto parsed = std::from_chars(begin, source_.data() + source_.size(), token.number);
-            token.kind = parsed.ec == std::errc{} && std::isfinite(token.number) ? TokenKind::Number : TokenKind::Invalid;
-            position_ += std::max<std::size_t>(1, static_cast<std::size_t>(parsed.ptr - begin));
+            char buffer[65]{};
+            const std::size_t maxLen = (std::min)(source_.size() - start, sizeof(buffer) - 1);
+            std::size_t copyLen = 0;
+            while (copyLen < maxLen)
+            {
+                const char ch = source_[start + copyLen];
+                if (ch == 'x' || ch == 'X')
+                    break;
+                buffer[copyLen++] = ch;
+            }
+            buffer[copyLen] = '\0';
+            char* endPtr = nullptr;
+            errno = 0;
+            const float value = std::strtof(buffer, &endPtr);
+            const bool ok = endPtr != buffer && errno != ERANGE && std::isfinite(value);
+            token.number = ok ? value : 0.0f;
+            token.kind = ok ? TokenKind::Number : TokenKind::Invalid;
+            position_ += std::max<std::size_t>(1, static_cast<std::size_t>(endPtr - buffer));
         }
         else
         {

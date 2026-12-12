@@ -1,10 +1,10 @@
 #include "FbxTextureRouting.h"
 
-#include <DirectXPackedVector.h>
 #include "tinygltf/json.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <stdexcept>
 
@@ -163,6 +163,34 @@ Value LegacyOutput(const TextureRouteDraw& draw, std::size_t slot, const Value& 
     }
 }
 
+std::uint16_t FloatToHalf(float value)
+{
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const std::uint32_t sign = (bits >> 16) & 0x8000u;
+    const std::uint32_t absBits = bits & 0x7fffffffu;
+    if (absBits >= 0x47800000u)
+    {
+        if (absBits > 0x7f800000u)
+            return static_cast<std::uint16_t>(sign | 0x7e00u | ((absBits >> 13) & 0x01ffu));
+        return static_cast<std::uint16_t>(sign | 0x7c00u);
+    }
+    if (absBits < 0x38800000u)
+    {
+        if (absBits < 0x33000000u)
+            return static_cast<std::uint16_t>(sign);
+        const std::uint32_t exp = (absBits >> 23) & 0xffu;
+        const std::uint32_t mant = 0x00800000u | (absBits & 0x007fffffu);
+        const std::uint32_t shift = 113u - exp;
+        const std::uint32_t halfMant = mant >> shift;
+        const std::uint32_t roundBit = (mant >> (shift - 1u)) & 1u;
+        const std::uint32_t sticky = (mant & ((1u << (shift - 1u)) - 1u)) != 0u ? 1u : 0u;
+        return static_cast<std::uint16_t>(sign | (halfMant + (roundBit & (sticky | (halfMant & 1u)))));
+    }
+    const std::uint32_t rounded = absBits + 0x00000fffu + ((absBits >> 13) & 1u);
+    return static_cast<std::uint16_t>(sign | ((rounded - 0x38000000u) >> 13));
+}
+
 void WritePixel(RoutedPixels& output, std::size_t pixel, const Value& value)
 {
     auto* destination = output.pixels.data() + pixel * output.channels;
@@ -171,10 +199,10 @@ void WritePixel(RoutedPixels& output, std::size_t pixel, const Value& value)
     {
         const float v = width == 1 ? std::clamp(value.components[i], 0.0f, 1.0f)
             : std::clamp(value.components[i], -65504.0f, 65504.0f);
-        destination[i] = DirectX::PackedVector::XMConvertFloatToHalf(v);
+        destination[i] = FloatToHalf(v);
     }
     if (width == 3)
-        destination[3] = DirectX::PackedVector::XMConvertFloatToHalf(1.0f);
+        destination[3] = FloatToHalf(1.0f);
 }
 
 std::vector<std::filesystem::path> TextureCandidates(const std::filesystem::path& path)

@@ -1,12 +1,33 @@
-# GaEngine：Android NDK 静态库（拆分系统抽象层 ga_platform_android 与引擎核心/GLES 静态库 gaengine_core）。
+# GaEngine：Android NDK 构建配置（Vulkan 1.1 RHI + 系统抽象层 + 跨平台 FBXViewer）。
+#
+# 说明：Android 构建链路已移除 GLES/EGL（OpenGLContextEGL.cpp / GLESRenderDeviceAndroid.cpp），
+# 改为接入 Vulkan 1.1 RHI（RendererVulkan.cpp / VulkanShaderAssets.cpp）。原 GLES 源码仍保留在仓库中作为参考。
 
 include("${CMAKE_CURRENT_LIST_DIR}/EngineCoreSources.cmake")
 
 message(STATUS "GaEngine AndroidEngine.cmake: GAENGINE_SOURCE_DIR=${GAENGINE_SOURCE_DIR}")
 
+set(_ga_vulkan_sdk_raw "")
+if(DEFINED GA_VULKAN_SDK AND NOT "${GA_VULKAN_SDK}" STREQUAL "")
+    set(_ga_vulkan_sdk_raw "${GA_VULKAN_SDK}")
+elseif(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+    set(_ga_vulkan_sdk_raw "$ENV{VULKAN_SDK}")
+endif()
+
+if("${_ga_vulkan_sdk_raw}" STREQUAL "")
+    message(FATAL_ERROR "Android Vulkan build requires VULKAN_SDK (or -DGA_VULKAN_SDK=...) pointing to LunarG Vulkan SDK (for Source/SPIRV-Reflect).")
+endif()
+file(TO_CMAKE_PATH "${_ga_vulkan_sdk_raw}" ga_vulkan_sdk)
+set(ga_spirv_reflect "${ga_vulkan_sdk}/Source/SPIRV-Reflect")
+if(NOT EXISTS "${ga_spirv_reflect}/spirv_reflect.c")
+    message(FATAL_ERROR "Vulkan SDK SPIRV-Reflect sources not found under: ${ga_spirv_reflect}")
+endif()
+
 find_library(android-log-lib log)
-find_library(android-glesv3-lib GLESv3)
-find_library(android-egl-lib EGL)
+find_library(android-vulkan-lib vulkan)
+if(NOT android-vulkan-lib)
+    message(FATAL_ERROR "NDK Vulkan library (libvulkan.so) not found; ensure ANDROID_PLATFORM >= android-24.")
+endif()
 
 # Shared Android build configuration
 add_library(ga_android_build_config INTERFACE)
@@ -16,9 +37,33 @@ target_include_directories(ga_android_build_config INTERFACE
     ${GAENGINE_SOURCE_DIR}/ThirdParty
     ${GAENGINE_SOURCE_DIR}/ThirdParty/tinygltf
     ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/vulkan
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx
     ${GAENGINE_SOURCE_DIR}/platform/android
 )
-target_compile_definitions(ga_android_build_config INTERFACE GA_PLATFORM_ANDROID=1)
+target_compile_definitions(ga_android_build_config INTERFACE
+    GA_PLATFORM_ANDROID=1
+    USE_VULKAN=1
+    VK_USE_PLATFORM_ANDROID_KHR=1
+)
+
+# Android third-party libraries (TinyXml, stb_image, ufbx, ImGui + Vulkan, ImGuizmo, SPIRV-Reflect)
+add_library(ga_android_thirdparty STATIC
+    ${GA_TINYXML_SOURCES}
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/stb/stb_image.c
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx/ufbx.c
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui_draw.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui_widgets.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/vulkan/imgui_impl_vulkan.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/ImGuizmo/ImGuizmo.cpp
+    "${ga_spirv_reflect}/spirv_reflect.c"
+)
+set_target_properties(ga_android_thirdparty PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(ga_android_thirdparty PRIVATE "${ga_spirv_reflect}")
+target_compile_options(ga_android_thirdparty PRIVATE -w)
+target_link_libraries(ga_android_thirdparty PUBLIC ga_android_build_config)
 
 # Non-RHI Android system abstraction layer
 add_library(ga_platform_android STATIC
@@ -33,23 +78,46 @@ add_library(ga_platform_android STATIC
 set_target_properties(ga_platform_android PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(ga_platform_android PUBLIC
     ga_android_build_config
+    ga_android_thirdparty
     ${android-log-lib}
     android
 )
 
-# Core cross-platform engine + GLES/EGL backend
+# Vulkan 1.1 RHI backend
+add_library(ga_vulkan STATIC
+    ${GAENGINE_SOURCE_DIR}/engine/vulkan/RendererVulkan.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/vulkan/VulkanShaderAssets.cpp
+)
+set_target_properties(ga_vulkan PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(ga_vulkan PRIVATE "${ga_spirv_reflect}")
+target_link_libraries(ga_vulkan PUBLIC
+    ga_android_build_config
+    ga_android_thirdparty
+    ga_platform_android
+    ${android-vulkan-lib}
+)
+
+# Core cross-platform engine
 add_library(gaengine_core STATIC
-    ${GAENGINE_SOURCE_DIR}/platform/android/OpenGLContextEGL.cpp
-    ${GAENGINE_SOURCE_DIR}/platform/android/GLESRenderDeviceAndroid.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/AndroidEngineGlobals.cpp
-    ${GA_GL_COMMON_SOURCES}
     ${GA_CORE_COMMON_SOURCES}
-    ${GA_TINYXML_SOURCES}
 )
 set_target_properties(gaengine_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(gaengine_core PUBLIC
     ga_android_build_config
+    ga_android_thirdparty
     ga_platform_android
-    ${android-glesv3-lib}
-    ${android-egl-lib}
+    ga_vulkan
+)
+
+# Cross-platform FBXViewer core
+add_library(ga_fbxviewer_core STATIC
+    ${GA_FBXVIEWER_CORE_SOURCES}
+)
+set_target_properties(ga_fbxviewer_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(ga_fbxviewer_core PUBLIC
+    ${GAENGINE_SOURCE_DIR}/tools/FBXViewer
+)
+target_link_libraries(ga_fbxviewer_core PUBLIC
+    gaengine_core
 )

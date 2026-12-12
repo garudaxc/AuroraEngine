@@ -177,8 +177,6 @@ set(GA_ENGINE_RUNTIME_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/Platform.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/umconverter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/vmquery.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/ConsoleOverlay.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/HelperDraw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/OcclusionQuery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/SimpleRendering.cpp
@@ -187,11 +185,8 @@ set(GA_ENGINE_RUNTIME_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/PakFile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/ResourceManager.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/Texture.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Camera.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Primitive.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Transform.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Shader/ShaderEffect.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Shader/framework/lexer.cpp
 )
@@ -233,12 +228,7 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
     target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
 
     add_library(ga_fbxviewer_core STATIC
-        tools/FBXViewer/TextureChannelScript.cpp
-        tools/FBXViewer/FbxTextureRouting.cpp
-        tools/FBXViewer/FbxAnimation.cpp
-        tools/FBXViewer/FbxScene.cpp
-        tools/FBXViewer/FbxPreviewView.cpp
-        tools/FBXViewer/FbxPreviewSession.cpp
+        ${GA_FBXVIEWER_CORE_SOURCES}
         tools/FBXViewer/FbxPreviewIpc.cpp
     )
     target_include_directories(ga_fbxviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools/FBXViewer)
@@ -248,8 +238,7 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
     add_executable(FBXViewer
         tools/FBXViewer/FBXViewer.cpp
         tools/FBXViewer/FbxPreview.cpp
-        tools/FBXViewer/FbxPreviewRenderer.cpp
-        tools/FBXViewer/FbxPreviewUi.cpp
+        tools/FBXViewer/FbxPreviewPlatformWin.cpp
     )
     target_compile_features(FBXViewer PRIVATE cxx_std_17)
     target_compile_options(FBXViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)

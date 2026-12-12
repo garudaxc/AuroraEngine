@@ -2,13 +2,18 @@
 #include "vulkan/VulkanShaderReflection.h"
 #include "Core/EngineCVars.h"
 #include "Core/Log.h"
-#include "PlatformWin.h"
 #include "Render/Renderer.h"
 #include "Resource/FileSystem.h"
 #include "stb/stb_image.h"
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
+#if defined(_WIN32)
+#include "PlatformWin.h"
 #include "imgui_impl_win32.h"
+#elif defined(__ANDROID__)
+#include "AndroidHost.h"
+#include "GuiAndroid.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -479,7 +484,7 @@ public:
     }
     bool ExecuteShaderDraw(const RenderOperator&, const GPUShaderObject&) override;
     bool Capture(FramePixels& frame);
-    bool EnableGui(HWND window);
+    bool EnableGui(CScreen* screen);
     void GuiStartFrame();
     void GuiDraw();
     void GuiEnd();
@@ -545,6 +550,7 @@ private:
     uint32 family_ = 0;
     bool supportsCompute_ = false;
     bool supportsFillModeNonSolid_ = false;
+    bool swapchainSuboptimalOk_ = false;
     uint32 maxStorageRange_ = 0;
     std::array<uint32, 3> maxComputeGroups_{};
     VkExtent2D maxTargetExtent_{};
@@ -598,7 +604,11 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "GaEngine";
     app.apiVersion = VK_API_VERSION_1_1;
+#if defined(_WIN32)
     std::vector<const char*> instanceExtensions{VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+#elif defined(__ANDROID__)
+    std::vector<const char*> instanceExtensions{VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+#endif
     std::vector<const char*> instanceLayers;
     bool enableDebugMessenger = false;
     if (VulkanValidationLayerEnabled())
@@ -665,10 +675,20 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
             lifetime_->messenger = debugMessenger_;
         }
     }
+#if defined(_WIN32)
     VkWin32SurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
     surface.hinstance = GetModuleHandleW(nullptr);
     surface.hwnd = GetHWNDFromScreen(&screen);
     Check(vkCreateWin32SurfaceKHR(instance_, &surface, nullptr, &surface_), "vkCreateWin32SurfaceKHR");
+#elif defined(__ANDROID__)
+    auto* androidScreen = static_cast<CScreenAndroid*>(&screen);
+    ANativeWindow* nativeWindow = androidScreen ? androidScreen->GetNativeWindow() : nullptr;
+    if (!nativeWindow)
+        throw std::runtime_error("Android ANativeWindow is null");
+    VkAndroidSurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    surface.window = nativeWindow;
+    Check(vkCreateAndroidSurfaceKHR(instance_, &surface, nullptr, &surface_), "vkCreateAndroidSurfaceKHR");
+#endif
     SelectDevice();
 
     const float priority = 1.0f;
@@ -2325,6 +2345,21 @@ void RenderDeviceVulkan::CreateSwapchain()
     info.imageArrayLayers = 1;
     info.imageUsage = swapUsage;
     info.preTransform = capabilities.currentTransform;
+    swapchainSuboptimalOk_ = false;
+#if defined(__ANDROID__)
+    if ((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) &&
+        capabilities.currentTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+    {
+        info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        swapchainSuboptimalOk_ = true;
+    }
+    if (GLog)
+    {
+        GLog->Info("Vulkan swapchain: %ux%u fmt=%d currentTransform=0x%x preTransform=0x%x",
+            swapExtent_.width, swapExtent_.height, static_cast<int>(info.imageFormat),
+            static_cast<unsigned>(capabilities.currentTransform), static_cast<unsigned>(info.preTransform));
+    }
+#endif
     constexpr VkCompositeAlphaFlagBitsKHR alphaModes[]{VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
         VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR};
@@ -2408,12 +2443,14 @@ bool RenderDeviceVulkan::Present()
         present.pSwapchains = &swapchain_;
         present.pImageIndices = &index;
         const auto status = vkQueuePresentKHR(queue_, &present);
-        if (status == VK_ERROR_OUT_OF_DATE_KHR || status == VK_SUBOPTIMAL_KHR || acquire == VK_SUBOPTIMAL_KHR)
+        const bool suboptimalRebuild = !swapchainSuboptimalOk_ &&
+            (status == VK_SUBOPTIMAL_KHR || acquire == VK_SUBOPTIMAL_KHR);
+        if (status == VK_ERROR_OUT_OF_DATE_KHR || suboptimalRebuild)
         {
             Check(vkDeviceWaitIdle(device_), "wait before Vulkan swapchain replacement");
             DestroySwapchain();
         }
-        else
+        else if (status != VK_SUBOPTIMAL_KHR)
             Check(status, "vkQueuePresentKHR");
         return true;
     }
@@ -2465,7 +2502,7 @@ bool RenderDeviceVulkan::Capture(FramePixels& frame)
     }
 }
 
-bool RenderDeviceVulkan::EnableGui(HWND window)
+bool RenderDeviceVulkan::EnableGui(CScreen* screen)
 {
     try
     {
@@ -2478,8 +2515,13 @@ bool RenderDeviceVulkan::EnableGui(HWND window)
         Check(vkCreateDescriptorPool(device_, &pool, nullptr, &guiPool_), "create Vulkan GUI descriptor pool");
         IMGUI_CHECKVERSION();
         gui_ = ImGui::CreateContext();
-        if (!ImGui_ImplWin32_Init(window))
+#if defined(_WIN32)
+        if (!ImGui_ImplWin32_Init(GetHWNDFromScreen(screen)))
             throw std::runtime_error("ImGui Win32 initialization failed");
+#elif defined(__ANDROID__)
+        if (!ImGuiAndroid_Init(screen))
+            throw std::runtime_error("ImGui Android initialization failed");
+#endif
         return true;
     }
     catch (const std::exception& e)
@@ -2536,9 +2578,13 @@ void RenderDeviceVulkan::GuiStartFrame()
         // Complete this UI frame so the caller can exit through the normal Present failure path.
         io.Fonts->Build();
     }
+#if defined(_WIN32)
     ImGui_ImplWin32_NewFrame();
     io.DisplaySize = ImVec2(static_cast<float>(extent_.width), static_cast<float>(extent_.height));
     io.DisplayFramebufferScale = ImVec2(1, 1);
+#elif defined(__ANDROID__)
+    ImGuiAndroid_NewFrame(1.0f / 60.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height));
+#endif
     ImGui::NewFrame();
 }
 
@@ -2571,7 +2617,11 @@ void RenderDeviceVulkan::GuiEnd()
         const auto& io = ImGui::GetIO();
         if (guiRendererReady_) ImGui_ImplVulkan_Shutdown();
         guiRendererReady_ = false;
+#if defined(_WIN32)
         if (io.BackendPlatformName) ImGui_ImplWin32_Shutdown();
+#elif defined(__ANDROID__)
+        if (io.BackendPlatformName) ImGuiAndroid_Shutdown();
+#endif
         ImGui::DestroyContext(gui_);
         if (previous != gui_)
             ImGui::SetCurrentContext(previous);
@@ -2606,7 +2656,7 @@ IRenderDevice* CreateVulkanDevice(CScreen* screen)
 }
 
 bool ReadVulkanFrame(FramePixels& frame) { return VulkanDevice().Capture(frame); }
-bool EnableVulkanGui(CScreen* screen) { return VulkanDevice().EnableGui(GetHWNDFromScreen(screen)); }
+bool EnableVulkanGui(CScreen* screen) { return VulkanDevice().EnableGui(screen); }
 void VulkanGuiNewFrame() { VulkanDevice().GuiStartFrame(); }
 void VulkanGuiRender() { VulkanDevice().GuiDraw(); }
 void VulkanGuiCleanup() { VulkanDevice().GuiEnd(); }
