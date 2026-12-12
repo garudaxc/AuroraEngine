@@ -24,6 +24,7 @@ public:
         HALHandle = view_.Get();
     }
 
+    ComPtr<ID3D11UnorderedAccessView> writable;
 private:
     ComPtr<ID3D11ShaderResourceView> view_;
 };
@@ -81,6 +82,124 @@ uint BytesPerPixelDX11(DXGI_FORMAT format, Surface::Format engineFormat)
 }
 
 } // namespace
+
+std::unique_ptr<Texture> RendererDx11::CreateComputeTexture(const Texture::Desc& desc)
+{
+    if (!SupportsCompute() || !desc.nWidth || !desc.nHeight || desc.nDepth != 1 || desc.nMipLevels != 1 ||
+        desc.nUsage != Surface::USAGE_DEFAULT || desc.bDynamic || desc.bMultiSample ||
+        (desc.nFormat != Surface::FMT_R8G8B8A8 && desc.nFormat != Surface::FMT_A16B16G16R16F &&
+            desc.nFormat != Surface::FMT_R16F))
+        return {};
+
+    D3D11_TEXTURE2D_DESC native{};
+    native.Width = desc.nWidth;
+    native.Height = desc.nHeight;
+    native.MipLevels = native.ArraySize = native.SampleDesc.Count = 1;
+    native.Format = FormatEngineToD3D(desc.nFormat);
+    native.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    ComPtr<ID3D11Texture2D> image;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(D3D11Device->CreateTexture2D(&native, nullptr, &image)) ||
+        FAILED(D3D11Device->CreateShaderResourceView(image.Get(), nullptr, &view)))
+        return {};
+    auto result = std::make_unique<SampledTextureDx11>(desc, Texture::TP_2D, std::move(view));
+    if (FAILED(D3D11Device->CreateUnorderedAccessView(image.Get(), nullptr, &result->writable)))
+        return {};
+    return result;
+}
+
+namespace
+{
+// Only active for explicit profiling. End the disjoint interval even on a bad binding.
+struct TextureTimer
+{
+    ComPtr<ID3D11Query> frequency, start, stop;
+    double* elapsed = nullptr;
+    explicit TextureTimer(double* ms)
+    {
+        if (!ms) return;
+        D3D11_QUERY_DESC interval{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        D3D11_QUERY_DESC stamp{D3D11_QUERY_TIMESTAMP, 0};
+        if (FAILED(D3D11Device->CreateQuery(&interval, &frequency)) ||
+            FAILED(D3D11Device->CreateQuery(&stamp, &start)) || FAILED(D3D11Device->CreateQuery(&stamp, &stop)))
+            return;
+        ImmediateContext->Begin(frequency.Get());
+        ImmediateContext->End(start.Get());
+        elapsed = ms;
+    }
+    ~TextureTimer()
+    {
+        if (!elapsed) return;
+        ImmediateContext->End(stop.Get());
+        ImmediateContext->End(frequency.Get());
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+        UINT64 a = 0, b = 0;
+        const auto deadline = GetTickCount64() + 5000;
+        HRESULT status;
+        while ((status = ImmediateContext->GetData(frequency.Get(), &clock, sizeof(clock), 0)) == S_FALSE)
+        {
+            if (GetTickCount64() >= deadline) return;
+            SwitchToThread();
+        }
+        if (status == S_OK && !clock.Disjoint && clock.Frequency &&
+            ImmediateContext->GetData(start.Get(), &a, sizeof(a), 0) == S_OK &&
+            ImmediateContext->GetData(stop.Get(), &b, sizeof(b), 0) == S_OK)
+            *elapsed = double(b - a) * 1000.0 / double(clock.Frequency);
+    }
+};
+} // namespace
+
+bool RendererDx11::DispatchTextures(const TextureDispatch* passes, size_t count, double* elapsed)
+{
+    if (!passes || !count || !ImmediateContext || !SupportsCompute())
+        return false;
+    TextureTimer timer(elapsed);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto& pass = passes[i];
+        const auto* shader = dynamic_cast<const GPUShaderObjectDX11*>(pass.shader);
+        const auto* output = dynamic_cast<const SampledTextureDx11*>(pass.output);
+        const auto* constants = dynamic_cast<const GPUBufferDX11*>(pass.constants);
+        if (!shader || !shader->ComputeShader || !output || !output->writable ||
+            !constants || !constants->IsCurrentDevice() || !pass.groupsX || !pass.groupsY)
+            return false;
+
+        ComPtr<ID3D11Device> owner;
+        output->writable->GetDevice(&owner);
+        if (owner.Get() != D3D11Device)
+            return false;
+        ID3D11ShaderResourceView* inputs[3]{};
+        for (size_t j = 0; j < 3; ++j)
+        {
+            const auto* input = pass.inputs[j];
+            if (!input || input == output || input->GetType() != Texture::TP_2D || !input->HALHandle)
+                return false;
+            inputs[j] = static_cast<ID3D11ShaderResourceView*>(input->HALHandle);
+            inputs[j]->GetDevice(owner.ReleaseAndGetAddressOf());
+            if (owner.Get() != D3D11Device)
+                return false;
+        }
+        if (!SetShaderSampler(ShaderStage::Compute, 0, &pass.sampler))
+            return false;
+        auto* cb = constants->Buffer();
+        auto* uav = output->writable.Get();
+        ImmediateContext->CSSetShader(shader->ComputeShader, nullptr, 0);
+        ImmediateContext->CSSetConstantBuffers(0, 1, &cb);
+        ImmediateContext->CSSetShaderResources(0, 3, inputs);
+        ImmediateContext->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+        ImmediateContext->Dispatch(pass.groupsX, pass.groupsY, 1);
+        ID3D11ShaderResourceView* empty[3]{};
+        uav = nullptr;
+        cb = nullptr;
+        ID3D11SamplerState* sampler = nullptr;
+        ImmediateContext->CSSetShaderResources(0, 3, empty);
+        ImmediateContext->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+        ImmediateContext->CSSetConstantBuffers(0, 1, &cb);
+        ImmediateContext->CSSetSamplers(0, 1, &sampler);
+        ImmediateContext->CSSetShader(nullptr, nullptr, 0);
+    }
+    return true;
+}
 
 std::unique_ptr<Texture> RendererDx11::CreateTexture2D(const Texture::Desc& desc, const Texture::InitialData& data)
 {

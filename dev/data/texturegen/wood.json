@@ -1,0 +1,12 @@
+{
+  "nodes": {
+    "bands": {"op": "Stripes", "x": 44},
+    "knots": {"op": "FBM", "frequency": 3, "octaves": 6, "gain": 0.38, "offset": 0},
+    "grain": {"op": "Warp", "source": "bands", "field": "knots", "x": 0.18, "y": 0},
+    "fibers": {"op": "Transform", "source": "knots", "sx": 24, "sy": 1},
+    "structure": {"op": "Blend", "base": "grain", "layer": "fibers", "mode": "mix", "strength": 0.5},
+    "toned": {"op": "Blend", "base": "structure", "layer": "knots", "strength": 0.47},
+    "wood": {"op": "GradientMap", "source": "toned", "colors": ["#170d08", "#542713", "#bd7738", "#ffe0a1"]}
+  },
+  "output": "wood"
+}

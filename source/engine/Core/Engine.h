@@ -43,7 +43,6 @@ namespace Aurora
         Engine();
         std::optional<RendererType> ParseRendererOverride(const String& cmd);
 
-        IRenderDevice* m_pRenderer;
         std::unique_ptr<Timer> m_pTimer;
         std::unique_ptr<ResourceManager> m_pResourceManager;
 
@@ -56,7 +55,8 @@ namespace Aurora
 
     inline IRenderDevice* Engine::GetRenderer()
     {
-        return m_pRenderer;
+        // A device recreation can replace the renderer while the engine is alive.
+        return GRenderDevice;
     }
 
     inline Timer* Engine::GetTimer()

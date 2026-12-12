@@ -1,0 +1,9 @@
+{
+  "nodes": {
+    "f": {"op": "FBM", "frequency": 4, "octaves": 7, "gain": 0.58, "offset": 0},
+    "v": {"op": "Voronoi", "frequency": 13},
+    "texture": {"op": "Blend", "base": "f", "layer": "v", "mode": "mix", "strength": 0.24},
+    "puffs": {"op": "Levels", "source": "texture", "low": 0.36, "high": 0.68, "exponent": 1.4}
+  },
+  "output": "puffs"
+}

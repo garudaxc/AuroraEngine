@@ -19,6 +19,10 @@ Windows MSVC Release 使用 `/O1 /GL` 和 `/LTCG` 优化二进制体积，并通
 拖动窗口边缘，随后最小化并恢复，确认三角形仍可见。关闭窗口后，构建和运行期间的 DX11 错误可分别在构建输出和启动目录下的 `GaEngine.log` 中查看。
 安装 Windows 的 Graphics Tools 可在 Debug 构建中启用 DX11 调试层，存活对象报告会输出到调试器。
 
+## 程序化纹理
+
+[TextureGen 使用说明和 12 份配方](dev/data/texturegen/README.md) 展示如何用 C++ 或 JSON 描述一张纹理，在 DX11 或 Vulkan 上通过预编译的 Compute Shader 按需生成。构建目标为 `TextureGenPublish`，验证目标为 `TextureGenTest`。
+
 ## Windows FBXViewer
 
 DX11 构建的 `FBXViewer` 支持模型与骨骼动画预览。启用 Vulkan 的构建默认使用 Vulkan，现已完整支持 `FBXViewer` 的全部渲染与交互能力（Unlit / Lit / Forward PBR、HDR 工作室天空与色调映射、方向光与遮罩阴影、FXAA、GPU Compute 骨骼蒙皮、线框叠加、脚本化 PBR 纹理路由、法线/切线空间方向线与完整面板），也可通过 `--renderer dx11` 以 DX11 启动。引擎在设备创建成功后将实际后端写入启动目录下 `GaEngine.log` 的 `Active RHI` 行。ufbx 和 ImGuizmo 随仓库提供，可离线构建。

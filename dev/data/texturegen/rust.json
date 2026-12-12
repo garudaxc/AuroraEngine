@@ -1,0 +1,10 @@
+{
+  "nodes": {
+    "base": {"op": "Input", "slot": "metal"},
+    "mask": {"op": "FBM", "frequency": 6, "octaves": 7, "gain": 0.63, "offset": 0},
+    "oxide": {"op": "Levels", "source": "mask", "low": 0.41, "high": 0.62, "exponent": 1},
+    "rust": {"op": "GradientMap", "source": "oxide", "colors": ["#391c14", "#79351b", "#d58243", "#602b1b"]},
+    "result": {"op": "Blend", "base": "base", "layer": "rust", "mask": "oxide"}
+  },
+  "output": "result"
+}

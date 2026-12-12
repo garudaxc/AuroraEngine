@@ -1,0 +1,11 @@
+{
+  "nodes": {
+    "rise": {"op": "Gradient", "vertical": true},
+    "noise": {"op": "FBM", "frequency": 11, "octaves": 7, "gain": 0.53, "offset": 0},
+    "vertical": {"op": "Transform", "source": "noise", "sx": 1, "sy": 0.46},
+    "flame": {"op": "Warp", "source": "rise", "field": "vertical", "x": 0, "y": 1.15},
+    "heat": {"op": "Levels", "source": "flame", "low": 0.22, "high": 1, "exponent": 1},
+    "color": {"op": "GradientMap", "source": "heat", "colors": ["#060309", "#a41206", "#ff7b03", "#fff3a2"]}
+  },
+  "output": "color"
+}

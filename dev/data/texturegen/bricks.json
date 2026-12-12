@@ -1,0 +1,10 @@
+{
+  "nodes": {
+    "tiles": {"op": "Tile", "columns": 5, "rows": 10, "gap": 0.045},
+    "clay": {"op": "FBM", "frequency": 38, "octaves": 5, "gain": 0.78, "offset": 0},
+    "ragged": {"op": "Warp", "source": "tiles", "field": "clay", "x": 0.009, "y": 0.012},
+    "dirt": {"op": "Blend", "base": "ragged", "layer": "clay", "mode": "multiply", "strength": 0.56},
+    "walls": {"op": "GradientMap", "source": "dirt", "colors": ["#ccc2ae", "#653530", "#a94f32", "#ce8150"]}
+  },
+  "output": "walls"
+}

@@ -1,0 +1,11 @@
+{
+  "nodes": {
+    "haze": {"op": "FBM", "frequency": 4, "octaves": 7, "gain": 0.67, "offset": 0},
+    "nebula": {"op": "GradientMap", "source": "haze", "colors": ["#030518", "#12112d", "#27486c", "#7abec6"]},
+    "distant": {"op": "Scatter", "frequency": 115, "radius": 0.17, "stretch": 1, "angle": 0, "offset": 0},
+    "near": {"op": "Scatter", "frequency": 32, "radius": 0.12, "stretch": 1, "angle": 0, "offset": 17},
+    "points": {"op": "Blend", "base": "distant", "layer": "near", "mode": "add", "strength": 1},
+    "sky": {"op": "Blend", "base": "nebula", "layer": "points", "mode": "add", "strength": 1}
+  },
+  "output": "sky"
+}

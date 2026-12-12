@@ -211,6 +211,8 @@ public:
     bool SetShaderSampler(ShaderStage stage, uint32 slot, const SamplerDesc* desc) override;
     bool PrepareShaderLayout(const CVertexFactory& factory, const GPUShaderObject& vertexShader) override;
     bool ExecuteShaderDraw(const RenderOperator& op, const GPUShaderObject& vertexShader) override;
+    std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) override;
+    bool DispatchTextures(const TextureDispatch*, size_t, double*) override;
     bool DispatchCompute(const ComputeDispatchDesc& desc) override;
     bool ReadTexture2D(const Texture& texture, void* destination, size_t byteSize) override;
     RenderOutputStateSnapshot CaptureOutputState() const override;

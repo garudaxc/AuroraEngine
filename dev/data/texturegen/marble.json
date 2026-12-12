@@ -1,0 +1,17 @@
+{
+  "nodes": {
+    "cloud": {"op": "FBM", "frequency": 3, "octaves": 8, "gain": 0.48, "offset": 0},
+    "stripes": {"op": "Stripes", "x": 3, "y": 2},
+    "veins": {"op": "Warp", "source": "stripes", "field": "cloud", "x": 0.84, "y": -0.1},
+    "mineral": {"op": "Blend", "base": "veins", "layer": "cloud", "mode": "mix", "strength": 0.13},
+    "stone": {"op": "GradientMap", "source": "narrow", "colors": ["#e3e8e7", "#bcc9cb", "#65828d", "#203441"]},
+    "grain": {"op": "FBM", "frequency": 96, "octaves": 3, "gain": 0.52, "offset": 0},
+    "narrow": {"op": "Levels", "source": "mineral", "low": 0.15, "high": 1, "exponent": 6},
+    "hairline": {"op": "Stripes", "x": 7, "y": 4},
+    "flow": {"op": "Warp", "source": "hairline", "field": "cloud", "x": 0.84, "y": -0.13},
+    "vein": {"op": "Levels", "source": "flow", "low": 0.02, "high": 1, "exponent": 0.12},
+    "veined": {"op": "Multiply", "base": "stone", "layer": "vein", "strength": 0.36},
+    "finish": {"op": "Multiply", "base": "veined", "layer": "grain", "strength": 0.1}
+  },
+  "output": "finish"
+}

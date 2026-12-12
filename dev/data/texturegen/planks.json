@@ -1,0 +1,10 @@
+{
+  "nodes": {
+    "boards": {"op": "Tile", "columns": 2, "rows": 14, "gap": 0.021},
+    "grain": {"op": "FBM", "frequency": 12, "octaves": 6, "gain": 0.64, "offset": 0},
+    "fibers": {"op": "Transform", "source": "grain", "sx": 1, "sy": 16},
+    "pattern": {"op": "Blend", "base": "boards", "layer": "fibers", "mode": "multiply", "strength": 0.67},
+    "color": {"op": "GradientMap", "source": "pattern", "colors": ["#291d14", "#885534", "#d59963", "#f9cf99"]}
+  },
+  "output": "color"
+}

@@ -28,6 +28,7 @@ enum class ShaderResourceKind
     ByteAddressBuffer,
     RWByteAddressBuffer,
     RWStructuredBuffer,
+    RWTexture2D,
 };
 
 struct ShaderField

@@ -190,7 +190,7 @@ void ValidateLayout(const ShaderAsset& asset)
                 (isComputeStage && (resource.kind == ShaderResourceKind::StructuredBuffer ||
                     resource.kind == ShaderResourceKind::ByteAddressBuffer));
             const bool isUav = isComputeStage && (resource.kind == ShaderResourceKind::RWByteAddressBuffer ||
-                resource.kind == ShaderResourceKind::RWStructuredBuffer);
+                resource.kind == ShaderResourceKind::RWStructuredBuffer || resource.kind == ShaderResourceKind::RWTexture2D);
             if (isSrv && resource.slot < srvs.size() && !srvs[resource.slot])
                 srvs[resource.slot] = true;
             else if (isUav && resource.slot < uavs.size() && !uavs[resource.slot])
@@ -254,7 +254,7 @@ ShaderStageBinary DecodeStage(const json& meta, std::vector<uint8_t> bytecode)
     }
     for (const auto& entry : meta.at("resources"))
         stage.resources.push_back({entry.at(0), ReadIndex<ShaderResourceKind>(entry.at(1),
-            static_cast<uint32_t>(ShaderResourceKind::RWStructuredBuffer)),
+            static_cast<uint32_t>(ShaderResourceKind::RWTexture2D)),
             ReadIndex<uint32_t>(entry.at(2), 127)});
     return stage;
 }
@@ -286,14 +286,21 @@ VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, Shade
         const auto type = static_cast<VkDescriptorType>(resource.descriptor_type);
         uint32_t begin = stageBase;
         uint32_t slots = 32;
-        const bool writable = compute && type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && resource.binding >= 160;
+        const bool writable = compute && (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+            (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && resource.binding >= 160));
         bool isCube = false;
         if (compute && type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
         {
             begin = writable ? 160 : 32;
             slots = writable ? 32 : 128;
         }
-        else if (!compute && type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
+        else if (compute && type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+        {
+            begin = 160;
+            if (resource.image.dim != SpvDim2D || resource.image.arrayed || resource.image.ms)
+                throw Error("expected a single-sample 2D storage image");
+        }
+        else if (type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
         {
             begin += 32;
             slots = 128;
@@ -302,9 +309,9 @@ VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, Shade
                 throw Error("expected a single-sample 2D or Cube texture");
             isCube = resource.image.dim == SpvDimCube;
         }
-        else if (!compute && type == VK_DESCRIPTOR_TYPE_SAMPLER)
+        else if (type == VK_DESCRIPTOR_TYPE_SAMPLER)
         {
-            begin += 160;
+            begin += compute ? 192 : 160;
             slots = 16;
         }
         else if (type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
@@ -321,7 +328,9 @@ VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, Shade
         {
             auto kind = type == VK_DESCRIPTOR_TYPE_SAMPLER ? ShaderResourceKind::Sampler :
                 (isCube ? ShaderResourceKind::TextureCube : ShaderResourceKind::Texture);
-            if (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            if (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                kind = ShaderResourceKind::RWTexture2D;
+            else if (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
             {
                 const auto* typeName = resource.type_description ? resource.type_description->type_name : nullptr;
                 const std::string_view name = typeName ? typeName : "";

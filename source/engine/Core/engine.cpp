@@ -44,7 +44,6 @@ namespace Aurora
 
 	Engine::Engine():m_fps(60.f)
 	{
-		m_pRenderer = nullptr;
 	}
 
 	Engine::~Engine()
@@ -77,8 +76,7 @@ namespace Aurora
 
 		InitPlatform();
 
-		m_pRenderer = IRenderDevice::CreateDevice(*rendererOverride, InScreen);
-		if (!m_pRenderer)
+		if (!IRenderDevice::CreateDevice(*rendererOverride, InScreen))
 		{
 			GLog->Error("Engine initialization failed: renderer creation failed.");
 			return false;
@@ -114,10 +112,9 @@ namespace Aurora
 			m_pResourceManager.reset();
 		}
 
-		if (m_pRenderer)
+		if (GRenderDevice)
 		{
-			m_pRenderer->Shutdown();
-			m_pRenderer = nullptr;
+			GRenderDevice->Shutdown();
 			GRenderDevice = nullptr;
 		}
 
@@ -156,12 +153,12 @@ namespace Aurora
 		}
 
 		GuiRender();
-		return m_pRenderer->Present();
+		return GRenderDevice->Present();
 	}
 
 	bool Engine::ResizeFrameBuffer(uint width, uint height)
 	{
-		return m_pRenderer->ResizeFrameBuffer(width, height);
+		return GRenderDevice->ResizeFrameBuffer(width, height);
 	}
 
 	int Engine::IssuePickupTest(int x, int y, int windowSize)

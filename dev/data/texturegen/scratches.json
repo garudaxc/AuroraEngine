@@ -1,0 +1,10 @@
+{
+  "nodes": {
+    "marks": {"op": "Scatter", "frequency": 9, "radius": 0.021, "stretch": 37, "angle": 0.38, "offset": 0},
+    "fine": {"op": "Scatter", "frequency": 26, "radius": 0.04, "stretch": 16, "angle": 0.51, "offset": 33},
+    "scuff": {"op": "Blend", "base": "marks", "layer": "fine", "mode": "add", "strength": 0.6},
+    "uneven": {"op": "FBM", "frequency": 10, "octaves": 6, "gain": 0.52, "offset": 0},
+    "result": {"op": "Blend", "base": "scuff", "layer": "uneven", "mode": "multiply", "strength": 0.57}
+  },
+  "output": "result"
+}

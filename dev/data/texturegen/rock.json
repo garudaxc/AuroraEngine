@@ -1,0 +1,10 @@
+{
+  "nodes": {
+    "cracks": {"op": "Voronoi", "frequency": 7, "edges": true},
+    "noise": {"op": "FBM", "frequency": 8, "octaves": 7, "gain": 0.72, "offset": 0},
+    "rough": {"op": "Warp", "source": "cracks", "field": "noise", "x": 0.09, "y": 0.07},
+    "stone": {"op": "Blend", "base": "rough", "layer": "noise", "mode": "mix", "strength": 0.64},
+    "surface": {"op": "GradientMap", "source": "stone", "colors": ["#111316", "#494747", "#aca590", "#f6ebc9"]}
+  },
+  "output": "surface"
+}

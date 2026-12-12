@@ -1,0 +1,15 @@
+{
+  "nodes": {
+    "circle": {"op": "Shape", "shape": "ring", "radius": 0.3, "width": 0.032},
+    "wave": {"op": "FBM", "frequency": 6, "octaves": 6, "gain": 0.6, "offset": 0},
+    "a": {"op": "Warp", "source": "circle", "field": "wave", "x": 0.16, "y": 0.14},
+    "b": {"op": "Warp", "source": "circle", "field": "wave", "x": -0.13, "y": 0.22},
+    "arcs": {"op": "Blend", "base": "a", "layer": "b", "mode": "add", "strength": 0.72},
+    "glow": {"op": "Levels", "source": "arcs", "low": 0, "high": 1, "exponent": 0.73},
+    "plasma": {"op": "GradientMap", "source": "glow", "colors": ["#01010a", "#4801da", "#0c9be6", "#dcffff"]},
+    "halo": {"op": "Shape", "shape": "ring", "radius": 0.3, "width": 0.19},
+    "base": {"op": "GradientMap", "source": "halo", "colors": ["#07041c", "#120530", "#2c0656", "#3a0080"]},
+    "result": {"op": "Add", "base": "base", "layer": "plasma"}
+  },
+  "output": "result"
+}

@@ -316,7 +316,8 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
             {
                 GLog->Error("Application initialization failed.");
             }
-            engine->GetRenderer()->PrepareForShutdown();
+            if (auto* renderer = engine->GetRenderer())
+                renderer->PrepareForShutdown();
             app->OnShutdownApp();
         }
         else

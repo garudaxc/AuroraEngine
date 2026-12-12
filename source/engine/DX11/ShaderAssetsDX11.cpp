@@ -180,6 +180,8 @@ void Reflect(ShaderStageDX11& stage, StageKind kind, std::vector<SignatureField>
             stage.resources.push_back({binding.Name, ShaderResourceKindDX11::TextureCube, binding.BindPoint});
         else if (binding.Type == D3D_SIT_SAMPLER)
             stage.resources.push_back({binding.Name, ShaderResourceKindDX11::Sampler, binding.BindPoint});
+        else if (compute && binding.Type == D3D_SIT_UAV_RWTYPED && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D)
+            stage.resources.push_back({binding.Name, ShaderResourceKindDX11::RWTexture2D, binding.BindPoint});
         else if (compute && binding.Type == D3D_SIT_STRUCTURED)
             stage.resources.push_back({binding.Name, ShaderResourceKindDX11::StructuredBuffer, binding.BindPoint});
         else if (compute && binding.Type == D3D_SIT_BYTEADDRESS)
@@ -318,7 +320,7 @@ void ValidateLayout(const ShaderAssetDX11& asset)
                 (isComputeStage && (resource.kind == ShaderResourceKindDX11::StructuredBuffer ||
                     resource.kind == ShaderResourceKindDX11::ByteAddressBuffer));
             const bool isUav = isComputeStage && (resource.kind == ShaderResourceKindDX11::RWByteAddressBuffer ||
-                resource.kind == ShaderResourceKindDX11::RWStructuredBuffer);
+                resource.kind == ShaderResourceKindDX11::RWStructuredBuffer || resource.kind == ShaderResourceKindDX11::RWTexture2D);
             if (isSrv && resource.slot < srvs.size() && !srvs[resource.slot])
                 srvs[resource.slot] = true;
             else if (isUav && resource.slot < uavs.size() && !uavs[resource.slot])
@@ -382,7 +384,7 @@ ShaderStageDX11 DecodeStage(const json& meta, std::vector<uint8_t> bytecode)
     }
     for (const auto& entry : meta.at("resources"))
         stage.resources.push_back({entry.at(0), ReadIndex<ShaderResourceKindDX11>(entry.at(1),
-            static_cast<uint32_t>(ShaderResourceKindDX11::RWStructuredBuffer)),
+            static_cast<uint32_t>(ShaderResourceKindDX11::RWTexture2D)),
             ReadIndex<uint32_t>(entry.at(2), 127)});
     return stage;
 }

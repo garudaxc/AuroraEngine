@@ -366,8 +366,10 @@ ImageAccess TargetAccess(VkImageLayout layout)
     case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
         return {VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+    case VK_IMAGE_LAYOUT_GENERAL:
+        return {VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT};
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-        return {VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT};
+        return {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_READ_BIT};
     case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
         return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT};
     case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
@@ -456,6 +458,8 @@ public:
     std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void*) override;
     bool UpdateBuffer(GPUBuffer&, const void*, size_t) override;
     bool ReadBuffer(const GPUBuffer&, void*, size_t) override;
+    std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) override;
+    bool DispatchTextures(const TextureDispatch*, size_t, double*) override;
     bool DispatchCompute(const ComputeDispatchDesc&) override;
     CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry*, CVertexFactory*) override;
     std::unique_ptr<CGPUGeometryBuffer> CreateGeometryBuffer(const CGeometry*, CVertexFactory*,
@@ -571,6 +575,9 @@ private:
     Framebuffer* activeFramebuffer_ = nullptr;
     bool recording_ = false;
     bool failed_ = false;
+    bool extendedStorage_ = false;
+    uint32 timestampBits_ = 0;
+    double timestampPeriod_ = 0;
     uint64 generation_ = 0, shaderSerial_ = 0;
     OutputState output_;
     std::vector<OutputState> outputStack_;
@@ -697,7 +704,11 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     queue.queueCount = 1;
     queue.pQueuePriorities = &priority;
     const char* extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    VkPhysicalDeviceFeatures available{};
+    vkGetPhysicalDeviceFeatures(physical_, &available);
+    extendedStorage_ = available.shaderStorageImageExtendedFormats != VK_FALSE;
     VkPhysicalDeviceFeatures enabledFeatures{};
+    enabledFeatures.shaderStorageImageExtendedFormats = available.shaderStorageImageExtendedFormats;
     enabledFeatures.fillModeNonSolid = supportsFillModeNonSolid_ ? VK_TRUE : VK_FALSE;
     VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     device.queueCreateInfoCount = 1;
@@ -786,6 +797,8 @@ void RenderDeviceVulkan::SelectDevice()
         vkGetPhysicalDeviceFeatures(physical, &features);
         physical_ = physical;
         family_ = selected;
+        timestampBits_ = families[selected].timestampValidBits;
+        timestampPeriod_ = properties.limits.timestampPeriod;
         supportsCompute_ = (families[selected].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
         supportsFillModeNonSolid_ = features.fillModeNonSolid != VK_FALSE;
         uniformAlignment_ = (std::max)(VkDeviceSize{1}, properties.limits.minUniformBufferOffsetAlignment);
@@ -1399,7 +1412,7 @@ std::unique_ptr<Texture> RenderDeviceVulkan::CreateTexture2D(const Texture::Desc
             copy.imageExtent = {size.width, size.height, 1};
             vkCmdCopyBufferToImage(command, staging->buffer, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
             ImageBarrier(command, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
         });
         image->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1789,6 +1802,185 @@ Pipeline& RenderDeviceVulkan::PrepareComputePipeline(const ShaderVulkan& shader)
     Check(vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &result->handle),
         "vkCreateComputePipelines");
     return *computePipelines_.emplace(shader.serial, std::move(result)).first->second;
+}
+
+std::unique_ptr<Texture> RenderDeviceVulkan::CreateComputeTexture(const Texture::Desc& desc)
+{
+    if (!supportsCompute_ || failed_ || !desc.nWidth || !desc.nHeight || desc.nDepth != 1 ||
+        desc.nMipLevels != 1 || desc.bDynamic || desc.bMultiSample || desc.nUsage != Surface::USAGE_DEFAULT ||
+        (desc.nFormat != Surface::FMT_R8G8B8A8 && desc.nFormat != Surface::FMT_A16B16G16R16F &&
+            !(extendedStorage_ && desc.nFormat == Surface::FMT_R16F)))
+        return {};
+    const auto format = MapVulkanFormat(desc.nFormat);
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(physical_, format, &properties);
+    constexpr auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    if ((properties.optimalTilingFeatures & required) != required)
+        return {};
+    try
+    {
+        auto storage = AllocateImage({desc.nWidth, desc.nHeight}, format,
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+        return std::make_unique<TextureVulkan>(desc, Texture::TP_2D, std::move(storage));
+    }
+    catch (const std::exception& e)
+    {
+        GLog->Error("Vulkan compute texture: %s", e.what());
+        return {};
+    }
+}
+
+bool RenderDeviceVulkan::DispatchTextures(const TextureDispatch* passes, size_t count, double* elapsed)
+{
+    if (!passes || !count || count > 4096 || !supportsCompute_ || failed_ || !outputStack_.empty())
+        return false;
+    struct BatchPool
+    {
+        VkDevice device;
+        VkDescriptorPool handle = VK_NULL_HANDLE;
+        VkQueryPool queries = VK_NULL_HANDLE;
+        ~BatchPool()
+        {
+            if (queries) vkDestroyQueryPool(device, queries, nullptr);
+            if (handle) vkDestroyDescriptorPool(device, handle, nullptr);
+        }
+    } pool{device_};
+    struct Step
+    {
+        Pipeline* pipeline;
+        ImageStorage* output;
+        VkDescriptorSet set;
+    };
+    try
+    {
+        if (recording_)
+        {
+            EndOutputPass();
+            Submit();
+        }
+        const auto n = static_cast<uint32>(count);
+        const VkDescriptorPoolSize sizes[] = {
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3 * n},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, n}, {VK_DESCRIPTOR_TYPE_SAMPLER, n}};
+        VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        info.maxSets = n;
+        info.poolSizeCount = static_cast<uint32>(std::size(sizes));
+        info.pPoolSizes = sizes;
+        Check(vkCreateDescriptorPool(device_, &info, nullptr, &pool.handle), "texture pass descriptors");
+
+        std::vector<Step> steps(count);
+        if (elapsed && timestampBits_)
+        {
+            VkQueryPoolCreateInfo query{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            query.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            query.queryCount = 2;
+            Check(vkCreateQueryPool(device_, &query, nullptr, &pool.queries), "texture timestamps");
+        }
+        VkDeviceSize stride = 0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto* cb = dynamic_cast<const BufferVulkan*>(passes[i].constants);
+            if (!cb || cb->uniformBytes.empty() || cb->uniformBytes.size() > maxUniformRange_) return false;
+            stride = (std::max)(stride, VkDeviceSize(cb->uniformBytes.size()));
+        }
+        stride = (stride + uniformAlignment_ - 1) & ~(uniformAlignment_ - 1);
+        auto uniforms = AllocateBuffer(stride * count, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HostMemory);
+        // Prepare everything before changing tracked layouts. Each step needs a distinct
+        // descriptor set and constant snapshot until the batch has completed.
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto& step = steps[i];
+            const auto& pass = passes[i];
+            const auto* shader = dynamic_cast<const ShaderVulkan*>(pass.shader);
+            const auto* cb = dynamic_cast<const BufferVulkan*>(pass.constants);
+            const auto* target = dynamic_cast<const TextureVulkan*>(pass.output);
+            if (!shader || shader->device != device_ || shader->stage != ShaderStage::Compute ||
+                !target || target->storage->device != device_ || !(target->storage->usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
+                !cb || cb->uniformBytes.empty() || cb->uniformBytes.size() > maxUniformRange_ ||
+                !pass.groupsX || pass.groupsX > maxComputeGroups_[0] || !pass.groupsY || pass.groupsY > maxComputeGroups_[1])
+                return false;
+            step.output = target->storage.get();
+            step.pipeline = &PrepareComputePipeline(*shader);
+            VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            allocation.descriptorPool = pool.handle;
+            allocation.descriptorSetCount = 1;
+            allocation.pSetLayouts = &step.pipeline->set;
+            Check(vkAllocateDescriptorSets(device_, &allocation, &step.set), "texture pass set");
+            std::memcpy(static_cast<uint8*>(uniforms->mapped) + stride * i, cb->uniformBytes.data(), cb->uniformBytes.size());
+            VkDescriptorBufferInfo buffer{uniforms->buffer, stride * i, cb->uniformBytes.size()};
+            for (const auto& binding : shader->reflection.bindings)
+            {
+                VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                write.dstSet = step.set;
+                write.dstBinding = binding.binding;
+                write.descriptorCount = 1;
+                write.descriptorType = binding.type;
+                VkDescriptorImageInfo image{};
+                if (binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && binding.slot == 0)
+                    write.pBufferInfo = &buffer;
+                else if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && binding.slot == 0)
+                    image = {VK_NULL_HANDLE, step.output->view, VK_IMAGE_LAYOUT_GENERAL};
+                else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLER && binding.slot == 0)
+                    image.sampler = GetSampler(pass.sampler);
+                else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE && binding.slot < 3 && !binding.isCube)
+                {
+                    const auto* input = pass.inputs[binding.slot];
+                    if (!input || input == target || input->GetType() != Texture::TP_2D)
+                        return false;
+                    const ImageStorage* source = nullptr;
+                    if (auto* texture = dynamic_cast<const TextureVulkan*>(input))
+                        source = texture->storage.get();
+                    else if (auto* rt = dynamic_cast<const RenderTargetVulkan*>(input))
+                        source = rt->storage.get();
+                    if (!source || source->device != device_ || !(source->usage & VK_IMAGE_USAGE_SAMPLED_BIT))
+                        return false;
+                    if (source->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+                        std::none_of(steps.begin(), steps.begin() + i, [&](const Step& s) { return s.output == source; }))
+                        return false;
+                    image = {VK_NULL_HANDLE, source->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                }
+                else
+                    return false;
+                if (!write.pBufferInfo)
+                    write.pImageInfo = &image;
+                vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+            }
+        }
+        Upload([&](VkCommandBuffer command) {
+            if (pool.queries)
+            {
+                vkCmdResetQueryPool(command, pool.queries, 0, 2);
+                vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool.queries, 0);
+            }
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto& step = steps[i];
+                TransitionTarget(command, *step.output, VK_IMAGE_LAYOUT_GENERAL);
+                vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, step.pipeline->handle);
+                vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, step.pipeline->layout,
+                    0, 1, &step.set, 0, nullptr);
+                vkCmdDispatch(command, passes[i].groupsX, passes[i].groupsY, 1);
+                TransitionTarget(command, *step.output, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
+            if (pool.queries)
+                vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool.queries, 1);
+        });
+        uint64 stamps[2]{};
+        if (pool.queries && vkGetQueryPoolResults(device_, pool.queries, 0, 2, sizeof(stamps), stamps,
+                sizeof(uint64), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+        {
+            const auto mask = UINT64_MAX >> (64 - timestampBits_);
+            *elapsed = double((stamps[1] - stamps[0]) & mask) * timestampPeriod_ / 1.0e6;
+        }
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        GLog->Error("Vulkan texture batch: %s", e.what());
+        return false;
+    }
 }
 
 bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)

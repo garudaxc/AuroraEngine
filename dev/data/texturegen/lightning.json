@@ -1,0 +1,16 @@
+{
+  "nodes": {
+    "body": {"op": "Shape", "shape": "line", "radius": 0, "width": 0.012},
+    "fork": {"op": "Shape", "shape": "line", "radius": 0.04, "width": 0.005},
+    "plasma": {"op": "FBM", "frequency": 4, "octaves": 8, "gain": 0.6, "offset": 0},
+    "electric": {"op": "Warp", "source": "body", "field": "plasma", "x": 0.61, "y": 0},
+    "trails": {"op": "Warp", "source": "fork", "field": "plasma", "x": 0.76, "y": 0},
+    "bolts": {"op": "Blend", "base": "electric", "layer": "trails", "mode": "add", "strength": 0.5},
+    "color": {"op": "GradientMap", "source": "bolts", "colors": ["#080f27", "#1c55e0", "#88c7fe", "#ffffff"]},
+    "halo": {"op": "Shape", "shape": "line", "radius": 0, "width": 0.11},
+    "aura": {"op": "Warp", "source": "halo", "field": "plasma", "x": 0.61, "y": 0},
+    "bloom": {"op": "GradientMap", "source": "aura", "colors": ["#000000", "#010929", "#152e7e", "#4586bb"]},
+    "result": {"op": "Add", "base": "color", "layer": "bloom"}
+  },
+  "output": "result"
+}

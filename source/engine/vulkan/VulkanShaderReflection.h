@@ -41,7 +41,7 @@ struct VulkanShaderReflection
 };
 
 // Graphics assigns 0..255 to VS and 256..511 to PS. Compute uses a separate
-// pipeline, with b registers at 0, t registers at 32 and u registers at 160.
+// pipeline, with b registers at 0, t registers at 32 and u registers at 160, s registers at 192.
 VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, ShaderStage stage,
     ShaderStageBinary* layout = nullptr);
 

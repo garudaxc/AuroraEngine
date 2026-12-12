@@ -173,6 +173,18 @@ namespace Aurora
         uint32 groupCountZ = 0;
     };
 
+    // Each image pass reads up to three SRVs and writes one distinct UAV.
+    // All bindings remain alive through submission of the batch.
+    struct TextureDispatch
+    {
+        GPUShaderObject* shader = nullptr;
+        const GPUBuffer* constants = nullptr;
+        const Texture* inputs[3]{};
+        Texture* output = nullptr;
+        SamplerDesc sampler{};
+        uint32 groupsX = 0, groupsY = 0;
+    };
+
     struct RenderOutputStateSnapshot
     {
         uint64 handles[6]{};
@@ -298,6 +310,8 @@ namespace Aurora
         virtual bool SetShaderSampler(ShaderStage, uint32 /*slot*/, const SamplerDesc*) { return false; }
         virtual bool PrepareShaderLayout(const CVertexFactory&, const GPUShaderObject&) { return false; }
         virtual bool ExecuteShaderDraw(const RenderOperator&, const GPUShaderObject&) { return false; }
+        virtual std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) { return {}; }
+        virtual bool DispatchTextures(const TextureDispatch*, size_t, double*) { return false; }
         virtual bool DispatchCompute(const ComputeDispatchDesc&) { return false; }
         virtual bool ReadTexture2D(const Texture&, void*, size_t) { return false; }
         virtual RenderOutputStateSnapshot CaptureOutputState() const { return {}; }
