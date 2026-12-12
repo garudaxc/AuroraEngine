@@ -585,7 +585,7 @@ private:
     PresentationStats presentation_;
     double timestampPeriod_ = 0;
     VkQueryPool frameStamps_ = VK_NULL_HANDLE;
-    bool frameTiming_ = false;
+    uint32 frameTimingStage_ = 0;
     bool frameTimingReady_ = false;
     uint64 generation_ = 0, shaderSerial_ = 0;
     OutputState output_;
@@ -1113,6 +1113,8 @@ bool RenderDeviceVulkan::ResizeFrameBuffer(uint width, uint height)
         }
         Check(vkDeviceWaitIdle(device_), "wait for Vulkan resize");
         Check(vkResetCommandBuffer(frame_, 0), "discard Vulkan frame before resize");
+        frameTimingStage_ = 0;
+        frameTimingReady_ = false;
         DestroySwapchain();
         CreateTargets(width, height);
         return true;
@@ -1340,6 +1342,7 @@ void RenderDeviceVulkan::Submit(VkSemaphore wait, VkSemaphore signal)
 {
     Check(vkEndCommandBuffer(frame_), "vkEndCommandBuffer");
     recording_ = false;
+    frameTimingStage_ = 0;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.waitSemaphoreCount = wait ? 1u : 0u;
     submit.pWaitSemaphores = &wait;
@@ -2045,27 +2048,34 @@ void RenderDeviceVulkan::MarkFrameStage(uint32 stage)
             EndOutputPass();
             vkCmdResetQueryPool(frame_, frameStamps_, 0, 4);
             frameTimingReady_ = false;
-            frameTiming_ = true;
+            vkCmdWriteTimestamp(frame_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frameStamps_, 0);
+            frameTimingStage_ = 1;
+            return;
         }
-        if (frameTiming_)
+        if (!recording_ || stage != frameTimingStage_)
         {
-            vkCmdWriteTimestamp(frame_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frameStamps_, stage);
-            if (stage == 3)
-            {
-                frameTimingReady_ = true;
-                frameTiming_ = false;
-            }
+            frameTimingStage_ = 0;
+            return;
         }
+        vkCmdWriteTimestamp(frame_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frameStamps_, stage);
+        if (stage == 3)
+        {
+            frameTimingReady_ = true;
+            frameTimingStage_ = 0;
+        }
+        else
+            frameTimingStage_ = stage + 1;
     }
     catch (const std::exception& e)
     {
+        frameTimingStage_ = 0;
         GLog->Error("Vulkan timestamp: %s", e.what());
     }
 }
 
 bool RenderDeviceVulkan::GetFrameStageTimes(std::array<double, 3>& times)
 {
-    if (!frameTimingReady_ || recording_)
+    if (!frameStamps_ || !frameTimingReady_ || recording_)
         return false;
     std::array<uint64, 4> stamps{};
     if (vkGetQueryPoolResults(device_, frameStamps_, 0, 4, sizeof(stamps), stamps.data(),

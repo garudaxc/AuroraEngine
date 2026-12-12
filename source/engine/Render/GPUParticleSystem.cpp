@@ -28,7 +28,7 @@ bool GPUParticleSystem::Create(IRenderDevice& device, const ShaderAsset& simulat
     const auto bytes = uint64(capacity) * stateStride;
     const auto instanceBytes = uint64(capacity) * InstanceStride;
     const auto max = (std::numeric_limits<uint32>::max)();
-    if (!device.SupportsCompute() || !capacity || !stateStride || stateStride % 4 ||
+    if (&device != GRenderDevice || !device.SupportsCompute() || !capacity || !stateStride || stateStride % 4 ||
         !constantsSize || constantsSize % 16 || bytes > max || instanceBytes > max)
         return false;
 
@@ -84,6 +84,8 @@ uint64 GPUParticleSystem::AllocatedBytes() const
 bool ParticleRenderer::Create(IRenderDevice& device, const ShaderAsset& program)
 {
     static_assert(sizeof(ParticleCamera) == 96);
+    if (&device != GRenderDevice)
+        return false;
     ParticleRenderer next;
     next.device_ = &device;
     next.generation_ = device.GetDeviceGeneration();

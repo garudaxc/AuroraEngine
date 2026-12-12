@@ -429,6 +429,12 @@ void RendererDx11::MarkFrameStage(uint32 stage)
     auto& sample = frameQueries_[frameQuery_];
     if (!stage)
     {
+        if (timingStage_)
+        {
+            if (sample.disjoint)
+                ImmediateContext->End(sample.disjoint.Get());
+            timingStage_ = 0;
+        }
         if (sample.pending)
             return;
         if (!sample.disjoint)
@@ -444,18 +450,30 @@ void RendererDx11::MarkFrameStage(uint32 stage)
             sample = std::move(queries);
         }
         ImmediateContext->Begin(sample.disjoint.Get());
-        timingActive_ = true;
-    }
-    if (!timingActive_)
+        ImmediateContext->End(sample.stamps[0].Get());
+        timingStage_ = 1;
         return;
+    }
+    if (stage != timingStage_)
+    {
+        if (timingStage_)
+        {
+            if (sample.disjoint)
+                ImmediateContext->End(sample.disjoint.Get());
+            timingStage_ = 0;
+        }
+        return;
+    }
     ImmediateContext->End(sample.stamps[stage].Get());
     if (stage == 3)
     {
         ImmediateContext->End(sample.disjoint.Get());
         sample.pending = true;
-        timingActive_ = false;
+        timingStage_ = 0;
         frameQuery_ = (frameQuery_ + 1) % frameQueries_.size();
     }
+    else
+        timingStage_ = stage + 1;
 }
 
 bool RendererDx11::GetFrameStageTimes(std::array<double, 3>& times)
@@ -484,7 +502,8 @@ bool RendererDx11::GetFrameStageTimes(std::array<double, 3>& times)
         {
             valid = true;
             for (size_t s = 0; s < times.size(); ++s)
-                times[s] = (ticks[s + 1] - ticks[s]) * 1000.0 / frequency.Frequency;
+                times[s] = ticks[s + 1] >= ticks[s] ?
+                    (ticks[s + 1] - ticks[s]) * 1000.0 / frequency.Frequency : 0.0;
         }
     }
     return valid;
@@ -494,13 +513,15 @@ bool RendererDx11::FinishFrame()
 {
     if (!ImmediateContext || !D3D11Device)
         return false;
-    D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
-    Microsoft::WRL::ComPtr<ID3D11Query> complete;
-    if (FAILED(D3D11Device->CreateQuery(&desc, complete.GetAddressOf())))
-        return false;
-    ImmediateContext->End(complete.Get());
+    if (!frameEventQuery_)
+    {
+        D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+        if (FAILED(D3D11Device->CreateQuery(&desc, frameEventQuery_.GetAddressOf())))
+            return false;
+    }
+    ImmediateContext->End(frameEventQuery_.Get());
     HRESULT status;
-    while ((status = ImmediateContext->GetData(complete.Get(), nullptr, 0, 0)) == S_FALSE)
+    while ((status = ImmediateContext->GetData(frameEventQuery_.Get(), nullptr, 0, 0)) == S_FALSE)
         SwitchToThread();
     return status == S_OK;
 }
@@ -671,7 +692,8 @@ void RendererDx11::Shutdown()
     presentation_ = {};
     frameQueries_ = {};
     frameQuery_ = 0;
-    timingActive_ = false;
+    timingStage_ = 0;
+    frameEventQuery_.Reset();
     if (!D3D11Device)
         return;
 

@@ -232,7 +232,8 @@ private:
     };
     std::array<FrameQueries, 6> frameQueries_;
     std::size_t frameQuery_ = 0;
-    bool timingActive_ = false;
+    uint32 timingStage_ = 0;
+    Microsoft::WRL::ComPtr<ID3D11Query> frameEventQuery_;
 
     struct SavedRenderPassState
     {

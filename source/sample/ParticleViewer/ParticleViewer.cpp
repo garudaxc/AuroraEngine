@@ -10,6 +10,7 @@
 #include "PlatformWin.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -148,6 +149,8 @@ public:
             return false;
         if (options_.smoke && !Smoke())
             return false;
+        if (!options_.benchmark && options_.smoke && !options_.png.empty() && !Draw(true))
+            return false;
         bool success = true;
         if (options_.benchmark)
         {
@@ -252,6 +255,29 @@ private:
 
     bool Smoke()
     {
+        struct StateGuard
+        {
+            ParticleViewer& owner;
+            GalaxyParams params;
+            int count;
+            float opacity;
+            float gasRatio;
+            bool paused;
+            float frameDt;
+            float accumulator;
+            ~StateGuard()
+            {
+                owner.params_ = params;
+                owner.count_ = count;
+                owner.opacity_ = opacity;
+                owner.gasRatio_ = gasRatio;
+                owner.paused_ = paused;
+                owner.frameDt_ = frameDt;
+                owner.accumulator_ = accumulator;
+                owner.reset_ = true;
+            }
+        } guard{*this, params_, count_, opacity_, gasRatio_, paused_, frameDt_, accumulator_};
+
         count_ = 8193;
         opacity_ = 3.0f;
         gasRatio_ = 0.2f;
@@ -422,7 +448,8 @@ private:
                 render_.Draw(instances, params_.gasCount, params_.count - params_.gasCount, camera, nullptr, 1);
             device.MarkFrameStage(2);
         }, error);
-        device.MarkFrameStage(3);
+        if (post)
+            device.MarkFrameStage(3);
         return (drawn && post) || Fail(error.empty() ? "Particle draw failed." : error);
     }
 
@@ -449,9 +476,10 @@ private:
         ImGui::Begin("ParticleViewer");
         ImGui::Text("%s  |  %.1f FPS  |  %.2f ms", options_.Backend(),
             frameMs_ > 0 ? 1000 / frameMs_ : 0, frameMs_);
-        std::array<double, 3> gpu;
-        if (GRenderDevice->GetFrameStageTimes(gpu))
-            ImGui::Text("GPU ms  %.2f simulation  %.2f draw  %.2f post", gpu[0], gpu[1], gpu[2]);
+        if (GRenderDevice->GetFrameStageTimes(gpuTimes_))
+            hasGpuTimes_ = true;
+        if (hasGpuTimes_)
+            ImGui::Text("GPU ms  %.2f simulation  %.2f draw  %.2f post", gpuTimes_[0], gpuTimes_[1], gpuTimes_[2]);
         ImGui::Text("Queued %.1f FPS  |  Skipped %llu", presentedFps_, static_cast<unsigned long long>(skipped_));
         ImGui::Checkbox("Pause", &paused_);
         ImGui::SameLine();
@@ -497,9 +525,10 @@ private:
     float gasRatio_ = 0.2f, rate_ = 1, accumulator_ = 0, frameDt_ = 0, opacity_ = 1, exposure_ = 0.45f;
     float yaw_ = 0.35f, pitch_ = 0.89f, distance_ = 45;
     Vector3f focus_{0, 0, 0};
+    std::array<double, 3> gpuTimes_{};
     double frameMs_ = 0, presentationElapsed_ = 0, presentedFps_ = 0;
     uint64 presentedBefore_ = 0, skipped_ = 0;
-    bool paused_ = false, reset_ = true, appearanceChanged_ = false;
+    bool paused_ = false, reset_ = true, appearanceChanged_ = false, hasGpuTimes_ = false;
 };
 
 uint32 Unsigned(const std::wstring& value, uint32 low, uint32 high)

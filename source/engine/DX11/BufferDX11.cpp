@@ -232,6 +232,8 @@ std::unique_ptr<GPUBuffer> RendererDx11::CreateBuffer(const GPUBufferDesc& desc,
     }
     if (desc.usage == GPUBufferUsage::Immutable && !initialData)
         return {};
+    if (desc.deviceLocal && (initialData || desc.usage != GPUBufferUsage::Default))
+        return {};
     if ((desc.bindFlags & GPU_BUFFER_BIND_CONSTANT) && (desc.byteSize % 16) != 0)
         return {};
 
@@ -357,7 +359,7 @@ bool RendererDx11::UpdateBuffer(GPUBuffer& buffer, const void* data, size_t byte
 {
     auto* dxBuffer = AsGPUBufferDX11(&buffer);
     if (!ImmediateContext || !dxBuffer || !dxBuffer->IsCurrentDevice() || !dxBuffer->Buffer() ||
-        !data || byteSize != dxBuffer->GetDesc().byteSize)
+        dxBuffer->GetDesc().deviceLocal || !data || byteSize != dxBuffer->GetDesc().byteSize)
         return false;
 
     if (dxBuffer->GetDesc().usage == GPUBufferUsage::Dynamic)

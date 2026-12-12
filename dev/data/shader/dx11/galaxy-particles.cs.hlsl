@@ -71,22 +71,25 @@ void Main(uint3 threadId : SV_DispatchThreadID)
     else
     {
         p = previous[id];
-        if (gas && dot(p.position, p.position) < innerRadius * innerRadius)
-            p = Spawn(id, p.generation + 1, true);
-        float3 halfVelocity = p.velocity + 0.5 * dt * Acceleration(p.position);
-        if (gas)
+        if (dt > 0.0)
         {
-            // Smooth spatial variation keeps neighboring samples moving together.
-            float3 phase = p.position.zxy * 1.6 + time * float3(0.73, 0.37, 0.59);
-            // Scale turbulence by local gravity so outer orbits remain bound at the default setting.
-            float localGravity = gravity / max(dot(p.position, p.position), 1.0);
-            halfVelocity = (halfVelocity + dt * disturbance * localGravity * sin(phase)) / (1.0 + dt * drag);
+            if (gas && dot(p.position, p.position) < innerRadius * innerRadius)
+                p = Spawn(id, p.generation + 1, true);
+            float3 halfVelocity = p.velocity + 0.5 * dt * Acceleration(p.position);
+            if (gas)
+            {
+                // Smooth spatial variation keeps neighboring samples moving together.
+                float3 phase = p.position.zxy * 1.6 + time * float3(0.73, 0.37, 0.59);
+                // Scale turbulence by local gravity so outer orbits remain bound at the default setting.
+                float localGravity = gravity / max(dot(p.position, p.position), 1.0);
+                halfVelocity = (halfVelocity + dt * disturbance * localGravity * sin(phase)) / (1.0 + dt * drag);
+            }
+            p.position += dt * halfVelocity;
+            if (gas && dot(p.position, p.position) < innerRadius * innerRadius)
+                p = Spawn(id, p.generation + 1, true);
+            else
+                p.velocity = halfVelocity + 0.5 * dt * Acceleration(p.position);
         }
-        p.position += dt * halfVelocity;
-        if (gas && dot(p.position, p.position) < innerRadius * innerRadius)
-            p = Spawn(id, p.generation + 1, true);
-        else
-            p.velocity = halfVelocity + 0.5 * dt * Acceleration(p.position);
     }
     nextState[id] = p;
     float4 range = gas ? gasSizeAndLight : dustSizeAndLight;

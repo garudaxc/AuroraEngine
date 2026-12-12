@@ -20,6 +20,15 @@ $moduleTargets = [ordered]@{
     Tests = @('GaUnitTests', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer')
 }
 $moduleNames = @($moduleTargets.Keys)
+$moduleTags = @{
+    Engine = 'Engine'
+    OpenGLTest = 'GL'
+    FBXViewer = 'FBX'
+    ParticleViewer = 'Particle'
+    TextureGen = 'TexGen'
+    ShaderTools = 'Shader'
+    Tests = 'Tests'
+}
 $moduleKeys = [ordered]@{
     E = 'Engine'
     O = 'OpenGLTest'
@@ -118,6 +127,8 @@ function Publish-BuildModules {
 
     $packs = @('fbxviewer.shaderpack')
     $texturePacks = @('texturegen.shaderpack')
+    $backendTag = if ($RenderBackend -eq 'Vulkan') { 'vk' } else { 'dx11' }
+    $configTag = if ($Configuration -eq 'Debug') { 'debug' } else { 'release' }
     if ($RenderBackend -eq 'Vulkan') {
         $packs += 'fbxviewer.vulkan.shaderpack'
         $texturePacks += 'texturegen.vulkan.shaderpack'
@@ -154,7 +165,8 @@ function Publish-BuildModules {
             }
         }
 
-        $destination = Join-Path $Binaries "Windows\$RenderBackend\$Configuration\$module"
+        $directoryName = '{0}-{1}-{2}' -f $moduleTags[$module], $backendTag, $configTag
+        $destination = Join-Path $Binaries $directoryName
         New-Item -ItemType Directory -Path $destination -Force | Out-Null
         foreach ($artifact in $artifacts) {
             Copy-Item -LiteralPath (Join-Path $artifactDirectory $artifact) -Destination $destination -Recurse -Force
