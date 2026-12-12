@@ -24,13 +24,14 @@ enum class Operation { Help, Preview, Inspect, Render, Invalid };
 struct ParsedCommand {
     Operation operation;
     const char* diagnostic = nullptr;
-    PreviewStyle style{SurfaceMode::Solid};
+    std::optional<PreviewStyle> style;
     std::wstring_view input;
     std::wstring_view output;
     PreviewShaders shaders;
     std::wstring_view pipeName;
     std::filesystem::path config;
     std::vector<std::pair<std::string, std::string>> cvarOverrides;
+    std::optional<Aurora::RendererType> rendererOverride;
 };
 
 void PrintUsage(std::ostream& out) {
@@ -43,6 +44,7 @@ void PrintUsage(std::ostream& out) {
         << "      [--config <path.cfg>] (preview and render; defaults to FBXViewer.cfg beside the executable)\n"
         << "      FXAA defaults to on. Set fbxviewer.FXAA=false in the config to disable it.\n"
         << "      [--mode solid|wireframe|material|checker|vertex-color|material-wireframe]\n"
+        << "      [--renderer dx11|vulkan] (overrides the build's default renderer for this run)\n"
         << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
         << "      [--texture-preset <preset.json>] (repeatable in interactive preview)\n"
         << "      [--light-direction <x,y,z>] [--light-color <r,g,b>] [--light-intensity <value>] [--shadows on|off]\n"
@@ -52,7 +54,7 @@ void PrintUsage(std::ostream& out) {
         << "Wheel zooms. F/B/T/D/L/R align the view and reset model rotation. Home fits, Tab toggles wireframe.\n"
         << "Ctrl+O or drop to open. Drop a texture preset JSON to load it. F fits the UV view.\n"
         << "Shadows default to on in the window and off for --render.\n"
-        << "The default render mode is solid. Screenshots are 1280 x 720 PNG.\n";
+        << "The default render mode is solid on DX11 and material on Vulkan. Screenshots are 1280 x 720 PNG.\n";
 }
 
 bool IsPath(std::wstring_view argument) {
@@ -90,6 +92,14 @@ const char* ParseCVarOverride(std::wstring_view argument,
     return nullptr;
 }
 
+const char* RenderStyleError(Aurora::RendererType renderer, const std::optional<PreviewStyle>& style)
+{
+    if (renderer == Aurora::RendererType::Vulkan && style &&
+        (style->surface != SurfaceMode::Material || style->wireframe != WireframeMode::Off))
+        return "Vulkan rendering supports --mode material with preview-unlit";
+    return nullptr;
+}
+
 ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     if (argc < 2) {
         return {Operation::Preview};
@@ -122,6 +132,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     std::filesystem::path config;
     std::vector<std::pair<std::string, std::string>> cvarOverrides;
     std::optional<PreviewStyle> renderStyle;
+    std::optional<Aurora::RendererType> rendererOverride;
     PreviewShaders shaders;
     for (int i = optionsStart; i < argc; i += 2) {
         const std::wstring_view option = argv[i];
@@ -170,6 +181,13 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
                 renderStyle = PreviewStyle{SurfaceMode::Material, WireframeMode::Overlay};
             else
                 return {Operation::Invalid, "expected solid, wireframe, material, checker, vertex-color or material-wireframe after --mode"};
+        } else if (!inspect && option == L"--renderer") {
+            if (rendererOverride || value.empty())
+                return {Operation::Invalid, "expected one --renderer dx11 or vulkan"};
+            const auto backend = value;
+            if (backend != L"dx11" && backend != L"vulkan")
+                return {Operation::Invalid, "expected --renderer dx11 or vulkan"};
+            rendererOverride = backend == L"vulkan" ? Aurora::RendererType::Vulkan : Aurora::RendererType::DirectX11;
         } else if (!inspect && (option == L"--shader-root" || option == L"--shader-pack")) {
             if (!IsPath(value) || !shaders.sourceRoot.empty() || !shaders.pack.empty())
                 return {Operation::Invalid, "specify one Shader root or pack path"};
@@ -224,10 +242,12 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     if ((inspect || render) && outputPath.empty()) {
         return {Operation::Invalid, "missing required --output"};
     }
-    const PreviewStyle defaultStyle{shaders.materialShader.empty() ? SurfaceMode::Solid : SurfaceMode::Material};
+    const auto renderer = rendererOverride.value_or(Aurora::IRenderDevice::GetDefaultType());
+    if (const auto* error = RenderStyleError(renderer, renderStyle))
+        return {Operation::Invalid, error};
     return {inspect ? Operation::Inspect : (render ? Operation::Render : Operation::Preview), nullptr,
-        renderStyle.value_or(defaultStyle), inputPath, outputPath, std::move(shaders), pipeName,
-        std::move(config), std::move(cvarOverrides)};
+        renderStyle, inputPath, outputPath, std::move(shaders), pipeName,
+        std::move(config), std::move(cvarOverrides), rendererOverride};
 }
 
 const char* DescribeConfigIssue(Aurora::CVarConfigIssue issue)
@@ -428,8 +448,10 @@ int wmain(int argc, wchar_t* argv[]) {
         }
         if (command.operation != Operation::Inspect)
             ConfigurePreview(command);
+        const auto renderer = command.rendererOverride.value_or(Aurora::IRenderDevice::GetDefaultType());
+        const bool useVulkan = renderer == Aurora::RendererType::Vulkan;
         if (command.operation == Operation::Preview && input.empty()) {
-            return FbxViewer::RunPreview(input, std::move(command.shaders), {}, command.pipeName);
+            return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, {}, command.pipeName);
         }
 
         std::string importError;
@@ -447,9 +469,12 @@ int wmain(int argc, wchar_t* argv[]) {
             return 0;
         }
         if (command.operation == Operation::Preview) {
-            return FbxViewer::RunPreview(input, std::move(command.shaders), std::move(scene), command.pipeName);
+            return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, std::move(scene), command.pipeName);
         }
-        return FbxViewer::RenderPreview(input, std::move(*scene), command.style, std::move(command.shaders), output);
+        const PreviewStyle defaultStyle{command.shaders.materialShader.empty() && !useVulkan ?
+            SurfaceMode::Solid : SurfaceMode::Material};
+        return FbxViewer::RenderPreview(input, std::move(*scene), command.style.value_or(defaultStyle),
+            std::move(command.shaders), renderer, output);
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << '\n';
         return 3;

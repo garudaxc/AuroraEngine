@@ -28,7 +28,7 @@ public:
     ~ShaderAssetsDX11() override;
     bool OpenSources(const std::filesystem::path& root, std::string& error);
     bool OpenPack(const std::filesystem::path& path, std::string& error);
-    bool Contains(const std::string& id) const;
+    bool Contains(const std::string& id) const override;
     std::shared_ptr<const ShaderAsset> Load(const std::string& id, std::string& error) override;
 
 private:

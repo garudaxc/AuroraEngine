@@ -13,6 +13,10 @@
 #include "Render/PostProcess.h"
 #include "Resource/FileSystem.h"
 #include "Shader/Shader.h"
+#if defined(USE_VULKAN)
+#include "vulkan/VulkanRenderer.h"
+#include "vulkan/VulkanShaderAssets.h"
+#endif
 
 #include <d3dcompiler.h>
 #include <d3d11_1.h>
@@ -1056,12 +1060,9 @@ float4 Main() : SV_TARGET { return CheckTexture.SampleLevel(CheckSampler, float2
     return result;
 }
 
-bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& asset)
+std::unique_ptr<Aurora::CGPUGeometryBuffer> CreateUnlitTestTriangle(Aurora::CVertexFactory& factory)
 {
     using namespace Aurora;
-    if (!asset)
-        return true;
-    CVertexFactory factory;
     factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
     factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
     factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
@@ -1078,8 +1079,16 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
     std::memset(triangle.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), 0, 6 * sizeof(float));
     std::memset(triangle.AddStream(Vertex::USAGE_COLOR, Vertex::TYPE_FLOAT4), 0, 12 * sizeof(float));
     std::memcpy(triangle.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), indices, sizeof(indices));
-    const std::unique_ptr<CGPUGeometryBuffer> geometry(GRenderDevice->CreateGeometryBuffer(
-        &triangle, &factory, GeometryBufferDesc{true, false}));
+    return GRenderDevice->CreateGeometryBuffer(&triangle, &factory, GeometryBufferDesc{true, false});
+}
+
+bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& asset)
+{
+    using namespace Aurora;
+    if (!asset)
+        return true;
+    CVertexFactory factory;
+    const auto geometry = CreateUnlitTestTriangle(factory);
     ShaderProgramDX11 program;
     std::string error;
     if (!geometry || !program.Create(asset, error) || !program.Prepare(factory))
@@ -1145,6 +1154,63 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
     }
     return true;
 }
+
+#if defined(USE_VULKAN)
+bool CheckVulkanUnlit(const std::filesystem::path& root)
+{
+    using namespace Aurora;
+    CVertexFactory factory;
+    const auto geometry = CreateUnlitTestTriangle(factory);
+    VulkanShaderAssets shaders(root);
+    ShaderProgram program;
+    std::string error;
+    const auto asset = shaders.Load("preview-unlit", error);
+    if (!geometry || !asset || !program.Create(asset, error) || !program.Prepare(factory))
+    {
+        std::cerr << "error: Vulkan Unlit test setup failed: " << error << '\n';
+        return false;
+    }
+    auto view = program.MakeParameters(ShaderScope::View);
+    auto material = program.MakeParameters(ShaderScope::Material);
+    auto object = program.MakeParameters(ShaderScope::Draw);
+    const auto projection = program.Find(ShaderScope::View, "ViewProjection");
+    const auto world = program.Find(ShaderScope::Draw, "World");
+    const auto normal = program.Find(ShaderScope::Draw, "NormalTransform");
+    const auto color = program.Find(ShaderScope::Material, "BaseColor");
+    const auto pattern = program.Find(ShaderScope::Material, "DisplayPattern");
+    const auto texture = program.FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
+    const auto sampler = program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
+    const SamplerDesc point{TextureFilter::Point};
+    auto& device = *GRenderDevice;
+    Texture::Desc desc{};
+    desc.nWidth = desc.nHeight = desc.nDepth = desc.nMipLevels = 1;
+    desc.nFormat = Surface::FMT_R8G8B8A8_SRGB;
+    const uint8 redPixel[]{255, 0, 0, 255}, bluePixel[]{0, 0, 255, 255};
+    const auto red = device.CreateTexture2D(desc, {redPixel, sizeof(redPixel), sizeof(redPixel)});
+    const auto blue = device.CreateTexture2D(desc, {bluePixel, sizeof(bluePixel), sizeof(bluePixel)});
+    if (!red || !blue || !view.Set(projection, Matrix4f::IDENTITY) ||
+        !object.Set(normal, Matrix4f::IDENTITY) || !material.Set(color, Vector4f(1, 1, 1, 1)) ||
+        !material.Set(pattern, 1.0f) || !material.SetSampler(sampler, &point) ||
+        !device.SetRasterizerState({false, CullMode::None, FillMode::Solid}))
+        return false;
+
+    device.Clear(IRenderDevice::CLEAR_DEPTH_BUFFER | IRenderDevice::CLEAR_FRAME_BUFFER, Color::BLACK);
+    auto scale = Matrix4f::Scale({0.45f, 0.45f, 1.0f});
+    const RenderOperator draw(geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
+    const auto drawAt = [&](float location, Texture* image) {
+        return object.Set(world, scale * Matrix4f::Translate({location, 0, 0})) &&
+            material.SetTexture(texture, image) && program.Draw(draw, view, material, object);
+    };
+    FramePixels frame;
+    if (!drawAt(-0.5f, red.get()) || !drawAt(0.5f, blue.get()) || !ReadVulkanFrame(frame))
+        return false;
+    const auto check = [&](uint32 x, const uint8* expected) {
+        const auto index = (static_cast<size_t>(frame.height / 2) * frame.width + x) * 4;
+        return index + 4 <= frame.rgba.size() && std::equal(expected, expected + 4, frame.rgba.data() + index);
+    };
+    return check(frame.width / 4, redPixel) && check(frame.width * 3 / 4, bluePixel);
+}
+#endif
 
 bool CheckFxaaViewport(const std::filesystem::path& shaderRoot)
 {
@@ -1365,6 +1431,29 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
 
 int wmain(int argc, wchar_t* argv[])
 {
+#if defined(USE_VULKAN)
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--vulkan-unlit")
+    {
+        using namespace Aurora;
+        class VulkanTestApp final : public Application
+        {
+        public:
+            VulkanTestApp() : Application("FBXViewer Vulkan test") {}
+            bool OnInitApp() override { return true; }
+            RendererType GetPreferredRendererType() const override { return RendererType::Vulkan; }
+        } app;
+        WindowsApplicationOptions options;
+        options.width = 128;
+        options.height = 96;
+        options.captureFrame = [&]() {
+            const bool passed = CheckVulkanUnlit(argv[2]);
+            if (!passed)
+                std::cerr << "error: Vulkan draws did not preserve independent transforms and textures.\n";
+            return passed;
+        };
+        return RunWindowsApplication("", options);
+    }
+#endif
     if (argc == 5 && std::wstring_view(argv[1]) == L"--render-cvars")
     {
         using namespace Aurora;

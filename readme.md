@@ -4,8 +4,10 @@
 
 在仓库根目录执行以下命令。需要 Visual Studio 的 C++ 桌面工具、Windows SDK，以及 PATH 中的 CMake 和 Ninja。脚本会初始化 MSVC x64 环境。
 
+`build_engine.bat` 直接运行会打开菜单，可构建 Debug 引擎示例、Release FBXViewer、着色器发布包或 FBXViewer 验证程序。FBXViewer 相关选项可继续选择 DX11 或 Vulkan。`build_fbxviewer.bat` 直接进入 FBXViewer 菜单。
+
 ```powershell
-.\build_engine.bat
+.\build_engine.bat --debug
 .\Binaries\SampleDX11.exe
 ```
 
@@ -19,10 +21,10 @@ Windows MSVC Release 使用 `/O1 /GL` 和 `/LTCG` 优化二进制体积，并通
 
 ## Windows FBXViewer
 
-`FBXViewer` 是独立的 DX11 模型与骨骼动画预览工具。ufbx 和 ImGuizmo 随仓库提供，可离线构建。在仓库根目录运行：
+DX11 构建的 `FBXViewer` 支持模型与骨骼动画预览。启用 Vulkan 的构建默认使用 Vulkan，支持静态贴图 Unlit 预览，也可通过已有的 `--renderer dx11` 以 DX11 启动。引擎在设备创建成功后将实际后端写入启动目录下 `GaEngine.log` 的 `Active RHI` 行。ufbx 和 ImGuizmo 随仓库提供，可离线构建。
 
 ```powershell
-.\build_fbxviewer.bat
+.\build_fbxviewer.bat --dx11
 $viewer = '.\Binaries\FBXViewer\Release\FBXViewer.exe'
 $model = '.\tests\assets\fbx\material-uv.fbx'
 New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
@@ -36,6 +38,23 @@ New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
 & $viewer --render .\tests\assets\fbx\vertex-attributes.fbx --output .\tools\out\fbx\vertex-color.png --mode vertex-color
 .\tools\verify_fbx.ps1
 ```
+
+### Vulkan 静态贴图预览
+
+启用 Vulkan 的构建需要 Windows x64、CMake 3.19 或更新版本，以及包含 DXC、SPIRV-Tools 和 SPIRV-Reflect 源码的 LunarG Vulkan SDK。将 `VULKAN_SDK` 指向 SDK 根目录。首期目标为 Vulkan 1.1 / SPIR-V 1.3。D3D11 与 Vulkan 共用 `preview-unlit` 的 HLSL，构建时将 Vulkan 产物放在 EXE 旁的 `fbxviewer.vulkan` 目录。
+
+```powershell
+.\build_fbxviewer.bat --vulkan
+$viewer = '.\Binaries\FBXViewer\Vulkan\Release\FBXViewer.exe'
+$model = '.\tests\assets\fbx\material-uv.fbx'
+New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
+& $viewer $model
+& $viewer --render $model --mode material --output .\tools\out\fbx\unlit-vulkan.png
+& $viewer --render $model --renderer dx11 --mode material --shader preview-unlit --sky off --output .\tools\out\fbx\unlit-dx11.png
+.\tools\verify_fbx.ps1 -Viewer $viewer -Vulkan
+```
+
+预览颜色贴图时，请使用带有效 UV0 和颜色贴图的静态 FBX。仓库自带的测试模型会在验证脚本运行时配上测试贴图。复制 Vulkan Viewer 时，将 `fbxviewer.vulkan` 目录与 EXE 一起复制。运行需要提供 Vulkan 1.1 的显卡驱动。
 
 双击 EXE 可进入空窗口，再用「Open FBX…」、`Ctrl+O` 或拖放打开模型。新模型加载成功后会在同一窗口重新取景，打开失败时保留当前模型、相机和节点选择。
 打开带线性蒙皮的模型后，`Animations` 标签页会从模型同目录和 `animations/` 的直接子文件中列出完整匹配蒙皮骨架的 FBX 动画片段。选中片段可查看来源、时长和时间，再用视口底部的 `Play`、`Play from start` 和 `Loop` 控制播放。仓库中的 `tests/assets/fbx/animation/model.fbx` 可用于预览。
@@ -64,7 +83,7 @@ Viewer 默认使用 18 px 基准字号和 1.10 的字形覆盖率倍率。字号
 选中网格节点，在 `Material slots` 展开材质槽，把单张图片从资源管理器拖入对应的基础色、法线、金属度或粗糙度区域。TGA 支持未压缩和 RLE 压缩的 24/32 位真彩色与 8 位灰度图。图像加载后立即更新当前槽位的预览，重新打开模型时从 FBX 重新读取材质。法线、金属度和粗糙度贴图在 `PBR` 预设中生效。
 
 `--inspect` 无需创建窗口或 DX11 设备。它以右手 Z-up、米制坐标输出包围盒，并报告整模型和节点统计、命名 UV 集及其范围、顶点色与切线覆盖、每段三角面的材质槽和贴图诊断。`source_vertex_count` 是 FBX 控制点数。`vertex_count` 是按位置和法线去重后的预览顶点数。
-`--render` 使用同一绘制路径，由 DX11 读回 1280×720 PNG 后退出。省略 `--mode` 时使用灰模，棋盘模式按各网格的第一套 UV 绘制。两个命令都支持带空格和中文的路径。
+`--render` 使用同一绘制路径，由当前后端读回 1280×720 PNG 后退出。省略 `--mode` 时，普通 DX11 渲染使用灰模，Vulkan 使用材质模式。棋盘模式按各网格的第一套 UV 绘制。两个命令都支持带空格和中文的路径。
 
 命令返回 `0` 表示成功，`2` 表示参数错误，`3` 表示导入失败，`4` 表示预览启动或绘制失败，`5` 表示输出失败。运行日志写入启动目录的 `GaEngine.log`。
 验证脚本从独立工作目录启动程序，检查模型数据、贴图回退和各预览模式。传入 `-SwitchTest` 还会验证模型切换以及 DX11 设备重建。结果保存在 `tools/out/fbx`。

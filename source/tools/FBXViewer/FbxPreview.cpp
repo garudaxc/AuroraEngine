@@ -7,10 +7,10 @@
 
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
-#include "DX11/FrameReadbackDX11.h"
-#include "DX11/GuiDX11.h"
 #include "PlatformWin.h"
 #include "Render/ConsoleOverlay.h"
+#include "Render/FrameReadback.h"
+#include "Render/Gui.h"
 #include "Render/Renderer.h"
 #include "Scene/Camera.h"
 #include "Scene/Input.h"
@@ -92,10 +92,9 @@ class PreviewApp : public Application, public KeyEventListener
 {
 public:
     PreviewApp(std::filesystem::path input, bool interactive, PreviewStyle style, PreviewShaders shaders,
-        std::optional<Scene> initialScene)
+        RendererType renderer, std::optional<Scene> initialScene)
         : Application("FBXViewer"), pendingPath_(std::move(input)), initialScene_(std::move(initialScene)),
-          interactive_(interactive), style_(style), settings_(std::move(shaders)),
-          shadowsEnabled_(settings_.ShadowsEnabled(interactive_))
+          interactive_(interactive), style_(style), session_(renderer != RendererType::Vulkan), settings_(std::move(shaders))
     {
         settings_.fxaa = PreviewFxaaEnabledAtStartup();
     }
@@ -104,6 +103,7 @@ public:
 
     bool OnInitApp() override
     {
+        shadowsEnabled_ = IRenderDevice::GetActiveType() != RendererType::Vulkan && settings_.ShadowsEnabled(interactive_);
         if (!renderer_.Initialize(settings_, style_, interactive_, session_.VertexFactory(), uiState_.error))
             return false;
         for (const auto& preset : settings_.texturePresets)
@@ -135,7 +135,7 @@ public:
             return true;
 
         window_ = GetHWNDFromScreen(CPlatform::MainScreen);
-        if (!EnableDx11Gui(CPlatform::MainScreen))
+        if (!EnableGui(CPlatform::MainScreen))
             return false;
         ImGui::GetIO().IniFilename = nullptr;
         DragAcceptFiles(window_, TRUE);
@@ -553,6 +553,8 @@ private:
 
     void SetWireframe(WireframeMode mode)
     {
+        if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
+            return;
         if (mode != WireframeMode::Only)
             previousWireframe_ = mode;
         style_.wireframe = mode;
@@ -583,7 +585,7 @@ private:
     PreviewUiState uiState_;
     Camera camera_;
     PreviewShaders settings_;
-    bool shadowsEnabled_;
+    bool shadowsEnabled_ = false;
     ConsoleOverlay console_;
     std::bitset<256> consoleKeys_;
     std::optional<ConsoleCommand> modelCommand_;
@@ -591,12 +593,13 @@ private:
 
 } // namespace
 
-int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene,
-    std::wstring_view pipeName)
+int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, RendererType renderer,
+    std::optional<Scene> scene, std::wstring_view pipeName)
 {
-    PreviewApp app(input, true, {}, std::move(shaders), std::move(scene));
+    PreviewApp app(input, true, {}, std::move(shaders), renderer, std::move(scene));
     WindowsApplicationOptions options;
-    options.title = L"FBXViewer";
+    options.title = renderer == RendererType::Vulkan ? L"FBXViewer [Vulkan]" : L"FBXViewer";
+    options.rendererOverride = renderer;
     options.perMonitorDpi = true;
     NamedPipeOptions pipe;
     if (!pipeName.empty())
@@ -620,11 +623,13 @@ int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::
 }
 
 int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
-    PreviewShaders shaders, const std::filesystem::path& output)
+    PreviewShaders shaders, RendererType renderer, const std::filesystem::path& output)
 {
-    PreviewApp app(input, false, style, std::move(shaders), std::move(scene));
+    const auto* backend = renderer == RendererType::Vulkan ? "Vulkan" : "DX11";
+    PreviewApp app(input, false, style, std::move(shaders), renderer, std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
+    options.rendererOverride = renderer;
     constexpr int renderFailure = 4;
     constexpr int outputFailure = 5;
     int failure = renderFailure;
@@ -634,10 +639,10 @@ int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle 
     {
         if (app.ShaderDrawFailed())
             return false;
-        Dx11Frame frame;
-        if (!ReadDx11Frame(frame))
+        FramePixels frame;
+        if (!ReadRenderFrame(frame))
         {
-            std::cerr << "error: DX11 back buffer readback failed\n";
+            std::cerr << "error: " << backend << " frame readback failed\n";
             return false;
         }
         const HRESULT hr = SavePreviewPng(frame, output);
@@ -653,7 +658,7 @@ int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle 
     if (RunWindowsApplication("", options) == 0)
         return 0;
     if (failure == renderFailure)
-        std::cerr << "error: DX11 preview failed. See GaEngine.log for backend diagnostics.\n";
+        std::cerr << "error: " << backend << " preview failed. See GaEngine.log for backend diagnostics.\n";
     return failure;
 }
 

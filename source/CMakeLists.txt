@@ -67,8 +67,9 @@ if(USE_VULKAN)
     else()
         message("found vulkan sdk path " $ENV{VULKAN_SDK})
     endif()
-    target_compile_definitions(ga_build_config INTERFACE VK_USE_PLATFORM_WIN32_KHR VULKAN_HPP_NO_EXCEPTIONS)
-    target_include_directories(ga_build_config INTERFACE "$ENV{VULKAN_SDK}/Include")
+    file(TO_CMAKE_PATH "$ENV{VULKAN_SDK}" ga_vulkan_sdk)
+    target_compile_definitions(ga_build_config INTERFACE USE_VULKAN=1 VK_USE_PLATFORM_WIN32_KHR VULKAN_HPP_NO_EXCEPTIONS)
+    target_include_directories(ga_build_config INTERFACE "${ga_vulkan_sdk}/Include")
 endif()
 
 # Third-party bundled libraries
@@ -130,7 +131,6 @@ set(GA_OPENGL_SOURCES
     ${GA_GL_COMMON_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/OpenGLContextWGL.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/OpenGLRenderDevice.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/OpenGL/GuiOpenGLStub.cpp
 )
 source_group_by_dir(GA_OPENGL_SOURCES)
 add_library(ga_opengl STATIC ${GA_OPENGL_SOURCES})
@@ -155,16 +155,18 @@ endif()
 
 # Vulkan backend
 if(USE_VULKAN)
+    set(ga_spirv_reflect "${ga_vulkan_sdk}/Source/SPIRV-Reflect")
+    if(NOT EXISTS "${ga_spirv_reflect}/spirv_reflect.c")
+        message(FATAL_ERROR "Vulkan SDK SPIRV-Reflect sources are required under Source/SPIRV-Reflect.")
+    endif()
     set(GA_VULKAN_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/GuiWinVulkan.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/RendererVulkan.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/RenderStateVulkan.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/VulkanUtil.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/VulkanShaderAssets.cpp
     )
     source_group_by_dir(GA_VULKAN_SOURCES)
-    add_library(ga_vulkan STATIC ${GA_VULKAN_SOURCES})
-    target_link_directories(ga_vulkan PUBLIC "$ENV{VULKAN_SDK}/Lib")
-    target_link_libraries(ga_vulkan PUBLIC ga_build_config)
+    add_library(ga_vulkan STATIC ${GA_VULKAN_SOURCES} "${ga_spirv_reflect}/spirv_reflect.c")
+    target_include_directories(ga_vulkan PRIVATE "${ga_spirv_reflect}")
+    target_link_libraries(ga_vulkan PUBLIC ga_build_config "${ga_vulkan_sdk}/Lib/vulkan-1.lib")
 endif()
 
 # Umbrella runtime engine static library (preserves downstream link contract)
@@ -199,6 +201,7 @@ set(GA_ENGINE_RUNTIME_SOURCES
 if(WIN32)
     list(APPEND GA_ENGINE_RUNTIME_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/entry.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/GuiWin.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/Input.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/NamedPipe.cpp
     )
@@ -254,6 +257,10 @@ if(WIN32 AND USE_DX11)
     set(fbxShaderRoot "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11")
     target_compile_definitions(FBXViewer PRIVATE "GA_FBX_SHADER_ROOT=L\"${fbxShaderRoot}\"")
     target_link_libraries(FBXViewer PRIVATE ga_fbxviewer_core winmm ole32 shell32 windowscodecs)
+    if(USE_VULKAN)
+        include(cmake/FbxViewerVulkanShaders.cmake)
+        ga_add_viewer_vulkan_shaders("${fbxShaderRoot}")
+    endif()
 
     add_executable(ShaderPackDX11 tools/ShaderPackDX11.cpp)
     target_compile_options(ShaderPackDX11 PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
@@ -296,6 +303,13 @@ if(TARGET FBXViewerSwitchTest)
         COMMAND FBXViewerSwitchTest --viewport
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
     set_tests_properties(FBXViewerSwitchTest PROPERTIES LABELS "gpu")
+    if(TARGET FBXViewerVulkanShaders)
+        add_dependencies(FBXViewerSwitchTest FBXViewerVulkanShaders)
+        add_test(NAME FBXViewerVulkanUnlit
+            COMMAND FBXViewerSwitchTest --vulkan-unlit "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(FBXViewerVulkanUnlit PROPERTIES LABELS "gpu")
+    endif()
 endif()
 
 # CMake VS generator sets LinkLibraryDependencies=false; MSBuild may skip relinking EXEs

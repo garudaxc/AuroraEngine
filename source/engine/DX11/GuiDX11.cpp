@@ -1,7 +1,7 @@
 #include "DX11/GuiDX11.h"
 #include "DX11/DX11Internal.h"
-#include "Render/Gui.h"
 #include "Render/Renderer.h"
+#include "imgui.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
 #include "PlatformWin.h"
@@ -37,12 +37,7 @@ void InvalidateDx11GuiDeviceObjects()
         ImGui_ImplDX11_InvalidateDeviceObjects();
 }
 
-void GuiInit(CScreen*)
-{
-    // The viewer enables the GUI only for its interactive window.
-}
-
-void GuiNewFrame()
+void Dx11GuiNewFrame()
 {
     if (!context)
         return;
@@ -56,7 +51,7 @@ void GuiNewFrame()
     ImGui::NewFrame();
 }
 
-void GuiRender()
+void Dx11GuiRender()
 {
     if (!context)
         return;
@@ -64,7 +59,7 @@ void GuiRender()
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 }
 
-void GuiCleanup()
+void Dx11GuiCleanup()
 {
     if (!context)
         return;

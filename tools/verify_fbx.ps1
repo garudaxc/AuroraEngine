@@ -3,7 +3,8 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/fbx'),
     [string]$SwitchTest,
     [string]$ShaderPack,
-    [string]$ShaderPackTool
+    [string]$ShaderPackTool,
+    [switch]$Vulkan
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,6 +13,10 @@ $runDirectory = New-Item -ItemType Directory -Force -Path (Join-Path $OutputDire
 $exeDirectory = New-Item -ItemType Directory -Path (Join-Path $runDirectory.FullName 'portable')
 $exe = Join-Path $exeDirectory.FullName 'FBXViewer.exe'
 Copy-Item -LiteralPath $sourceExe -Destination $exe
+if ($Vulkan) {
+    $spirv = Join-Path (Split-Path -Parent $sourceExe) 'fbxviewer.vulkan'
+    Copy-Item -LiteralPath $spirv -Destination $exeDirectory.FullName -Recurse
+}
 $shaderRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../dev/data/shader/dx11')).Path
 $portablePack = Join-Path $exeDirectory.FullName 'fbxviewer.shaderpack'
 if ($ShaderPack) {
@@ -26,10 +31,13 @@ $unicodeCube = Join-Path $runDirectory.FullName "$unicodeName cube.fbx"
 Copy-Item -LiteralPath $cube -Destination $unicodeCube
 
 function Invoke-Viewer([string]$Name, [int]$ExpectedCode, [string[]]$Arguments, [string]$Executable = $exe,
-    [switch]$UseDefaultSky) {
+    [switch]$UseDefaultSky, [switch]$UseDefaultRenderer) {
     # Foreground and material comparisons use the flat background as a pixel mask.
     if (!$UseDefaultSky -and $Arguments[0] -eq '--render' -and $Arguments -notcontains '--sky') {
         $Arguments += @('--sky', 'off')
+    }
+    if ($Vulkan -and !$UseDefaultRenderer -and $Arguments[0] -eq '--render' -and $Arguments -notcontains '--renderer') {
+        $Arguments += @('--renderer', 'dx11')
     }
     $settings = @{
         FilePath = $Executable
@@ -171,6 +179,43 @@ function Get-PreviewColors([string]$Path) {
     }
 }
 
+function Assert-UnlitBackendMatch([string]$Dx11Path, [string]$VulkanPath) {
+    $dx11 = [Drawing.Bitmap]::new($Dx11Path)
+    $vk = [Drawing.Bitmap]::new($VulkanPath)
+    try {
+        if ($dx11.Width -ne 1280 -or $dx11.Height -ne 720 -or
+            $vk.Width -ne $dx11.Width -or $vk.Height -ne $dx11.Height) {
+            throw 'Unlit backend captures have unexpected dimensions.'
+        }
+        $background = $dx11.GetPixel(0, 0).ToArgb()
+        if ($vk.GetPixel(0, 0).ToArgb() -ne $background) {
+            throw 'Unlit backend captures disagree on the background color.'
+        }
+        $foreground = 0
+        $differing = 0
+        for ($y = 0; $y -lt $dx11.Height; $y += 4) {
+            for ($x = 0; $x -lt $dx11.Width; $x += 4) {
+                $a = $dx11.GetPixel($x, $y)
+                $b = $vk.GetPixel($x, $y)
+                if ($a.ToArgb() -eq $background -and $b.ToArgb() -eq $background) { continue }
+                ++$foreground
+                $difference = [Math]::Abs($a.R - $b.R) + [Math]::Abs($a.G - $b.G) + [Math]::Abs($a.B - $b.B)
+                if ($difference -gt 12) { ++$differing }
+            }
+        }
+        $colors = Get-PreviewColors $VulkanPath
+        # Allow differences at the model silhouette and filtered color boundaries.
+        if ($foreground -lt 100 -or $colors.Red -lt 30 -or $colors.Green -lt 30 -or
+            $differing -gt $foreground * 0.06) {
+            throw "Unlit backend captures disagree: $differing of $foreground foreground samples differ."
+        }
+    }
+    finally {
+        $dx11.Dispose()
+        $vk.Dispose()
+    }
+}
+
 function Write-TestFbx([string]$Name, [string]$Content) {
     $path = Join-Path $materialDirectory "$Name.fbx"
     [IO.File]::WriteAllText($path, $Content)
@@ -273,7 +318,6 @@ if ($materials.vertex_count -ne 6 -or ($node.material_slots -join ',') -ne '0,1'
     $texture.resolved_path -ne $preferred -or $texture.attempted_paths.Count -ne 1) {
     throw 'Unexpected face materials, UV sets or preferred Unicode texture path.'
 }
-
 $siblingFbx = Write-TestFbx 'sibling' ($materialTemplate.Replace('maps/paint.png', "absent/$textureName"))
 $fallback = (Read-TestInspection 'inspect-sibling' $siblingFbx).materials[0].base_color_texture
 if ($fallback.status -ne 'ready' -or $fallback.resolved_path -ne $sibling -or $fallback.attempted_paths.Count -ne 2) {
@@ -424,6 +468,10 @@ if (Test-Path -LiteralPath $defaultConfig) {
     throw 'Help, invalid arguments or inspection unexpectedly created a CVar configuration.'
 }
 Invoke-Viewer 'render-solid' 0 @('--render', $unicodeCube, '--output', $solidPng)
+$rendererLog = Join-Path $runDirectory.FullName 'GaEngine.log'
+if (!(Select-String -LiteralPath $rendererLog -SimpleMatch 'Active RHI: DirectX 11')) {
+    throw 'The engine did not report the DX11 renderer.'
+}
 $generatedConfig = Get-Content -LiteralPath $defaultConfig
 if ($generatedConfig[0] -cne '[ConsoleVariables]' -or
     $generatedConfig -cnotcontains 'fbxviewer.FXAA=true' -or
@@ -479,6 +527,24 @@ $checkerSolidPng = Join-Path $runDirectory.FullName 'checker-solid.png'
 $jpegPng = Join-Path $runDirectory.FullName 'jpeg.png'
 $fallbackPng = Join-Path $runDirectory.FullName 'fallback.png'
 Invoke-Viewer 'render-material' 0 @('--render', $materialFbx, '--output', $materialPng, '--mode', 'material')
+if ($Vulkan) {
+    $unlitConfig = Join-Path $runDirectory.FullName 'unlit.cfg'
+    @('[ConsoleVariables]', 'fbxviewer.FXAA=false') | Set-Content -LiteralPath $unlitConfig -Encoding ASCII
+    $materialArgs = @('--render', $materialFbx, '--mode', 'material', '--shader', 'preview-unlit',
+        '--config', $unlitConfig)
+    $dx11Unlit = Join-Path $runDirectory.FullName 'unlit-dx11.png'
+    $vulkanUnlit = Join-Path $runDirectory.FullName 'unlit-vulkan.png'
+    Invoke-Viewer 'unlit-vulkan-build-default' 0 ($materialArgs + @('--output', $vulkanUnlit)) -UseDefaultRenderer
+    if (!(Select-String -LiteralPath $rendererLog -SimpleMatch 'Active RHI: Vulkan')) {
+        throw 'The Vulkan build did not default to Vulkan or reported the wrong renderer.'
+    }
+    Invoke-Viewer 'unlit-dx11' 0 ($materialArgs + @('--renderer', 'dx11', '--output', $dx11Unlit))
+    if (!(Select-String -LiteralPath $rendererLog -SimpleMatch 'Active RHI: DirectX 11')) {
+        throw 'The explicit DX11 override reported the wrong renderer.'
+    }
+    Assert-UnlitBackendMatch $dx11Unlit $vulkanUnlit
+    Write-Output 'Vulkan Unlit smoke passed. Both backends agree on textured geometry and color.'
+}
 $changedUv0Fbx = Write-TestFbx 'changed-uv0' ($textureTemplate.Replace('.70,.65,.80,.65,.80,.74,.70,.74',
     '.10,.22,.32,.22,.32,.80,.10,.80'))
 foreach ($shader in @('preview-unlit', 'preview-lit', 'forward-pbr')) {

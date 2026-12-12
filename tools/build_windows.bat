@@ -1,11 +1,18 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 for %%I in ("%~dp0..") do set "GA_ROOT=%%~fI"
+if "%~1"=="" goto :menu
+if /i "%~1"=="--menu" goto :menu
 set "GA_CONFIG=%~1"
 set "GA_BUILD_DIR=%GA_ROOT%\intermediate\windows\%GA_CONFIG%"
 set "GA_RUNTIME_OPTION="
 set "GA_OUTPUT_DIR="
 set "GA_OUTPUT_FILES="
+set "GA_USE_VULKAN=OFF"
+if /i "%~3"=="vulkan" (
+    set "GA_USE_VULKAN=ON"
+    set "GA_BUILD_DIR=%GA_ROOT%\intermediate\windows\Vulkan\%GA_CONFIG%"
+)
 
 if /i "%GA_CONFIG%"=="Debug" (
     set "GA_TARGETS=SampleDX11 OpenGLTest ShaderSystemTest"
@@ -26,6 +33,10 @@ if /i "%GA_CONFIG%"=="Debug" (
     )
 ) else (
     exit /b 2
+)
+if "%GA_USE_VULKAN%"=="ON" if defined GA_OUTPUT_DIR (
+    set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\%GA_CONFIG%"
+    if /i "%~2"=="publish" set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\Publish"
 )
 
 call :setup_msvc
@@ -54,9 +65,48 @@ set "GA_BUILD_RESULT=%errorlevel%"
 chcp %GA_PREVIOUS_CODE_PAGE% >nul
 exit /b %GA_BUILD_RESULT%
 
+:menu
+echo(
+echo GaEngine build
+if /i not "%~2"=="viewer" echo   D  Engine samples ^(Debug, DX11 and OpenGL^)
+echo   V  FBXViewer ^(Release^)
+echo   P  FBXViewer and shader pack ^(Release^)
+echo   T  FBXViewer verification executable ^(Release^)
+echo   Q  Quit
+set "GA_MENU_KEYS=VPTQD"
+if /i "%~2"=="viewer" set "GA_MENU_KEYS=VPTQ"
+choice /n /c %GA_MENU_KEYS% /m "Target [%GA_MENU_KEYS%]: "
+set "GA_MENU_INDEX=%errorlevel%"
+if "%GA_MENU_INDEX%"=="0" exit /b 2
+if %GA_MENU_INDEX% gtr 5 exit /b 2
+if "%GA_MENU_INDEX%"=="4" exit /b 0
+if "%GA_MENU_INDEX%"=="5" (
+    call "%~f0" Debug
+    exit /b
+)
+set "GA_MENU_ACTION=viewer"
+if "%GA_MENU_INDEX%"=="2" set "GA_MENU_ACTION=publish"
+if "%GA_MENU_INDEX%"=="3" set "GA_MENU_ACTION=verify"
+echo(
+echo   D  DirectX 11
+echo   V  Vulkan ^(also builds DX11^)
+echo   Q  Quit
+choice /n /c DVQ /m "Default RHI [DVQ]: "
+if errorlevel 4 exit /b 2
+if errorlevel 3 exit /b 0
+if errorlevel 2 (
+    call "%~f0" Release %GA_MENU_ACTION% vulkan
+    exit /b
+)
+if errorlevel 1 (
+    call "%~f0" Release %GA_MENU_ACTION%
+    exit /b
+)
+exit /b 2
+
 :build
 rem Embed compiler debug records in objects so Ninja does not need the PDB server.
-cmake -S "%GA_ROOT%\source" -B "%GA_BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=%GA_CONFIG% -DUSE_DX11=ON -DUSE_VULKAN=OFF %GA_RUNTIME_OPTION% ^
+cmake -S "%GA_ROOT%\source" -B "%GA_BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=%GA_CONFIG% -DUSE_DX11=ON -DUSE_VULKAN=%GA_USE_VULKAN% %GA_RUNTIME_OPTION% ^
     "-DCMAKE_C_FLAGS_DEBUG=/Z7 /Ob0 /Od /RTC1" "-DCMAKE_CXX_FLAGS_DEBUG=/Z7 /Ob0 /Od /RTC1"
 if errorlevel 1 exit /b %errorlevel%
 cmake --build "%GA_BUILD_DIR%" --target %GA_TARGETS%
@@ -67,6 +117,10 @@ cmake -E make_directory "%GA_OUTPUT_DIR%"
 if errorlevel 1 exit /b %errorlevel%
 for %%I in (%GA_OUTPUT_FILES%) do (
     cmake -E copy_if_different "%GA_BUILD_DIR%\%%I" "%GA_OUTPUT_DIR%\%%I"
+    if errorlevel 1 exit /b 1
+)
+if "%GA_USE_VULKAN%"=="ON" (
+    cmake -E copy_directory "%GA_BUILD_DIR%\fbxviewer.vulkan" "%GA_OUTPUT_DIR%\fbxviewer.vulkan"
     if errorlevel 1 exit /b 1
 )
 echo Build outputs: "%GA_OUTPUT_DIR%"

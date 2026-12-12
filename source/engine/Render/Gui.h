@@ -17,6 +17,8 @@ void GuiCleanup();
 
 namespace Aurora
 {
+    bool EnableGui(class CScreen* InScreen);
+    void InvalidateGuiDeviceObjects();
     void GuiInit(class CScreen* InScreen);
     void GuiNewFrame();
     void GuiRender();

@@ -42,7 +42,7 @@ public:
 
     bool OnInitApp() override
     {
-        if (GActiveRendererType != RendererType::DirectX11)
+        if (IRenderDevice::GetActiveType() != RendererType::DirectX11)
         {
             GLog->Error("SampleDX11 requires the DirectX 11 renderer.");
             return false;

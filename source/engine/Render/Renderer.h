@@ -8,6 +8,7 @@
 #include "Render/RenderState.h"
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace Aurora
@@ -29,6 +30,7 @@ namespace Aurora
     {
         DirectX11,
         OpenGL,
+        Vulkan,
     };
 
     class RenderOperator
@@ -201,6 +203,8 @@ namespace Aurora
         static IRenderDevice* CreateDevice(RendererType InType, CScreen* InScreen);
 
         static bool Initialized();
+        static RendererType GetDefaultType();
+        static std::optional<RendererType> GetActiveType();
 
         virtual GPUShaderObject* CreateGPUShaderObject(const ShaderCode& code, BaseShader* InShader) = 0;
 
@@ -226,6 +230,7 @@ namespace Aurora
         virtual void Clear(int clearMask, const Color& clearColor = Color::BLUE, float fDepth = 1.0f, uint8 nStencil = 0) = 0;
         virtual bool Present() = 0;
         virtual bool ResizeFrameBuffer(uint width, uint height) { return false; }
+        virtual void PrepareForShutdown() noexcept {}
         virtual void Shutdown() {}
 
         virtual RenderTarget* GetFrameBuffer() = 0;

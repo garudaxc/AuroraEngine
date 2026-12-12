@@ -485,7 +485,7 @@ Aurora::Texture* PreviewModel::DataTexture(const TextureReference& reference, co
     return range.materialUv && reference.image ? dataTextures[*reference.image].get() : nullptr;
 }
 
-PreviewSession::PreviewSession()
+PreviewSession::PreviewSession(bool routeTextures) : routeTextures_(routeTextures)
 {
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_POSITION, 0});
     vertexFactory_.AddVertexLayout({Aurora::Vertex::TYPE_FLOAT3, Aurora::Vertex::USAGE_NORMAL, 0});
@@ -572,7 +572,7 @@ bool PreviewSession::ReplaceModel(const std::filesystem::path& path, Scene scene
     for (auto& image : next->scene.images)
         next->sourceImages.push_back({std::make_shared<TextureImage>(std::move(image)), ++sourceRevision_});
     next->scene.images.clear();
-    if (!UploadRoutes(cpuRouteCache_->Generate(MakeRouteRequest(*next)), next->routedDraws, error))
+    if (routeTextures_ && !UploadRoutes(cpuRouteCache_->Generate(MakeRouteRequest(*next)), next->routedDraws, error))
         return false;
     LimitImportedPixels(*next);
     auto uploaded = UploadGeometry(*next, next->scene.ranges, vertexFactory_, error);
@@ -1008,6 +1008,8 @@ bool PreviewSession::ApplyRouteResult(TextureRouteResult result, std::string& er
 
 void PreviewSession::UpdateTextureRoutes()
 {
+    if (!routeTextures_)
+        return;
     try
     {
         if (routeJob_.valid() && routeJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)

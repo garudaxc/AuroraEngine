@@ -3,18 +3,18 @@
 #include "FbxPreview.h"
 #include "FbxPreviewSession.h"
 
-#include "DX11/DirectionalShadowDX11.h"
-#include "DX11/FrameReadbackDX11.h"
-#include "DX11/HdrSceneDX11.h"
-#include "DX11/ShaderAssetsDX11.h"
-#include "DX11/ShaderProgramDX11.h"
-#include "DX11/SkinningPassDX11.h"
-#include "DX11/StudioEnvironmentDX11.h"
 #include "Math/Color.h"
 #include "Math/Matrix.h"
+#include "Render/DirectionalShadow.h"
+#include "Render/FrameReadback.h"
+#include "Render/HdrScene.h"
 #include "Render/PostProcess.h"
+#include "Render/SkinningPass.h"
+#include "Render/StudioEnvironment.h"
 #include "Scene/AABB.h"
 #include "Scene/Camera.h"
+#include "Shader/ShaderAsset.h"
+#include "Shader/ShaderProgram.h"
 
 #include <Windows.h>
 
@@ -43,23 +43,23 @@ struct PreviewDrawView
 
 struct PreviewProgram
 {
-    Aurora::ShaderProgramDX11 program;
-    Aurora::ShaderProgramDX11::Parameters view;
-    Aurora::ShaderProgramDX11::Parameters material;
-    Aurora::ShaderProgramDX11::Parameters object;
+    Aurora::ShaderProgram program;
+    Aurora::ShaderProgram::Parameters view;
+    Aurora::ShaderProgram::Parameters material;
+    Aurora::ShaderProgram::Parameters object;
     Aurora::Vector4f defaultColor{0.32f, 0.32f, 0.32f, 1.0f};
     float defaultMetallic = 0.0f;
     float defaultRoughness = 0.5f;
-    Aurora::ShaderProgramDX11::Parameter projection, direction, intensity, lightColor, baseColor, pattern, texture;
-    Aurora::ShaderProgramDX11::Parameter cameraPosition, metallic, roughness, pbrMaps, pbrChannels;
-    Aurora::ShaderProgramDX11::Parameter normalMap, metallicMap, roughnessMap;
-    Aurora::ShaderProgramDX11::Parameter opacityMap, emissiveMap, aoMap, alphaCutoff;
-    Aurora::ShaderProgramDX11::Parameter world, normalTransform;
-    Aurora::DirectionalShadowReceiverDX11 shadow;
+    Aurora::ShaderProgram::Parameter projection, direction, intensity, lightColor, baseColor, pattern, texture;
+    Aurora::ShaderProgram::Parameter cameraPosition, metallic, roughness, pbrMaps, pbrChannels;
+    Aurora::ShaderProgram::Parameter normalMap, metallicMap, roughnessMap;
+    Aurora::ShaderProgram::Parameter opacityMap, emissiveMap, aoMap, alphaCutoff;
+    Aurora::ShaderProgram::Parameter world, normalTransform;
+    Aurora::DirectionalShadowReceiver shadow;
     bool linearHdr = false;
 
-    bool Create(const std::shared_ptr<const Aurora::ShaderAssetDX11>& asset, const char* pass,
-        const Aurora::CVertexFactory& factory, const Aurora::StudioEnvironmentDX11& environment, std::string& error);
+    bool Create(const std::shared_ptr<const Aurora::ShaderAsset>& asset, const char* pass,
+        const Aurora::CVertexFactory& factory, const Aurora::StudioEnvironment& environment, std::string& error);
     void SetView(const PreviewDrawView& frame, const PreviewShaders& settings);
     bool SupportsRoutedTextures() const { return opacityMap && emissiveMap && alphaCutoff; }
     bool SupportsNormalMaps() const { return normalMap && (SupportsRoutedTextures() || pbrMaps); }
@@ -70,8 +70,8 @@ struct PreviewProgram
 
 private:
     template<class T>
-    static bool Assign(Aurora::ShaderProgramDX11::Parameters& params,
-        const Aurora::ShaderProgramDX11::Parameter& parameter, const T& value)
+    static bool Assign(Aurora::ShaderProgram::Parameters& params,
+        const Aurora::ShaderProgram::Parameter& parameter, const T& value)
     {
         return !parameter || params.Set(parameter, value);
     }
@@ -139,7 +139,7 @@ private:
     Aurora::RenderOperator ModelTriangles(const PreviewSession& session, const PreviewModel& model,
         std::size_t first, std::size_t count) const;
     void ExecuteSkinning(PreviewSession& session, const PreviewModel& model, bool interactive, std::string& errorOut);
-    Aurora::DirectionalShadowFrameDX11 RenderShadows(const PreviewSession& session, const PreviewModel& model,
+    Aurora::DirectionalShadowFrame RenderShadows(const PreviewSession& session, const PreviewModel& model,
         const PreviewDrawView& view, const PreviewShaders& settings, bool routed);
     PreviewProgram& SurfaceProgram(const PreviewStyle& style, bool interactive) const;
     void DrawModel(const PreviewSession& session, const PreviewModel& model, const PreviewDrawView& view,
@@ -149,18 +149,18 @@ private:
     void DrawDirections(const PreviewModel& model, const PreviewDrawView& view, const PreviewRenderRequest& request,
         std::string& errorOut);
 
-    Aurora::ShaderAssetsDX11 assets_;
-    Aurora::StudioEnvironmentDX11 environment_;
-    Aurora::HdrSceneDX11 hdrScene_;
+    std::unique_ptr<Aurora::IShaderAssetLibrary> assets_;
+    Aurora::StudioEnvironment environment_;
+    Aurora::HdrScene hdrScene_;
     Aurora::PostProcess postProcess_;
     Aurora::uint64 fxaaDeviceGeneration_ = 0;
     std::string fxaaError_;
-    Aurora::SkinningPassDX11 skinningPass_;
-    std::shared_ptr<const Aurora::ShaderAssetDX11> skinningShader_;
+    Aurora::SkinningPass skinningPass_;
+    std::shared_ptr<const Aurora::ShaderAsset> skinningShader_;
     std::string skinningError_;
-    Aurora::DirectionalShadowPassDX11 shadowPass_;
-    std::shared_ptr<const Aurora::ShaderAssetDX11> shadowCaster_;
-    std::shared_ptr<const Aurora::ShaderAssetDX11> maskedShadowCaster_;
+    Aurora::DirectionalShadowPass shadowPass_;
+    std::shared_ptr<const Aurora::ShaderAsset> shadowCaster_;
+    std::shared_ptr<const Aurora::ShaderAsset> maskedShadowCaster_;
     std::unique_ptr<Aurora::Texture> flatNormal_;
     std::uint64_t flatNormalGeneration_ = 0;
     bool shadowAssetLoadAttempted_ = false;
@@ -182,6 +182,6 @@ private:
     std::string directionError_;
 };
 
-HRESULT SavePreviewPng(Aurora::Dx11Frame& image, const std::filesystem::path& output);
+HRESULT SavePreviewPng(Aurora::FramePixels& image, const std::filesystem::path& output);
 
 } // namespace FbxViewer

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FbxScene.h"
+#include "Render/Renderer.h"
 
 #include <optional>
 #include <string_view>
@@ -36,9 +37,10 @@ struct PreviewShaders
 
 void RegisterPreviewCVars();
 std::filesystem::path ExecutableDirectory();
-int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, std::optional<Scene> scene = {},
+int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, Aurora::RendererType renderer,
+    std::optional<Scene> scene = {},
     std::wstring_view pipeName = {});
 int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
-    PreviewShaders shaders, const std::filesystem::path& output);
+    PreviewShaders shaders, Aurora::RendererType renderer, const std::filesystem::path& output);
 
 } // namespace FbxViewer

@@ -1,17 +1,11 @@
 #pragma once
 
-#include <cstdint>
-#include <vector>
+#include "Render/FrameReadback.h"
 
 namespace Aurora
 {
 
-struct Dx11Frame
-{
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    std::vector<std::uint8_t> rgba;
-};
+using Dx11Frame = FramePixels;
 
 // Capture the back buffer after drawing and before Present.
 bool ReadDx11Frame(Dx11Frame& frame);

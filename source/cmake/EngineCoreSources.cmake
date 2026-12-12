@@ -25,6 +25,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderManifest.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderProgram.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLexer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderParser.cpp

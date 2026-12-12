@@ -1,5 +1,6 @@
 #include "ShaderAssetsDX11.h"
 #include "Core/EngineCVars.h"
+#include "Shader/ShaderManifest.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -40,22 +41,6 @@ constexpr uint32_t MaxEntrySize = 16 * 1024 * 1024;
 std::runtime_error Error(const std::string& message)
 {
     return std::runtime_error(message);
-}
-
-bool ValidId(const std::string& id)
-{
-    return !id.empty() && id.size() <= 64 && std::all_of(id.begin(), id.end(), [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-    });
-}
-
-void ValidateIdentity(const std::string& id, const std::string& pass)
-{
-    if (!ValidId(id))
-        throw Error("invalid Shader ID '" + id + "'");
-    if (pass != "Forward" && pass != "Overlay" && pass != ShadowCasterPassDX11 &&
-        pass != HdrForwardPassDX11 && pass != FullscreenPassDX11 && pass != ComputePassDX11)
-        throw Error("unknown pass '" + pass + "'");
 }
 
 fs::path InsideRoot(const fs::path& root, const fs::path& path)
@@ -235,60 +220,7 @@ void Reflect(ShaderStageDX11& stage, StageKind kind, std::vector<SignatureField>
     }
 }
 
-struct StageSource
-{
-    fs::path path;
-    std::string entry;
-};
-
-struct Manifest
-{
-    std::string id;
-    std::string pass;
-    fs::path path;
-    std::optional<StageSource> vertex;
-    std::optional<StageSource> pixel;
-    std::optional<StageSource> compute;
-    std::map<std::string, std::vector<float>> defaults;
-};
-
-Manifest ReadManifest(const fs::path& path)
-{
-    try
-    {
-        const auto source = json::parse(FileSystem::ReadLocalBytes(path, MaxEntrySize));
-        const auto stage = [&](const char* key) {
-            const auto& item = source.at(key);
-            return StageSource{path.parent_path() / fs::u8path(item.at("file").get<std::string>()),
-                item.value("entry", std::string("Main"))};
-        };
-        Manifest result{source.at("id"), source.at("pass"), path, {}, {}, {}, {}};
-        ValidateIdentity(result.id, result.pass);
-        if (result.pass == ComputePassDX11)
-        {
-            if (source.contains("vertex") || source.contains("pixel") || source.contains("defaults"))
-                throw Error("Compute pass requires only a compute stage");
-            result.compute = stage("compute");
-        }
-        else
-        {
-            if (source.contains("compute"))
-                throw Error("graphics pass cannot declare a compute stage");
-            result.vertex = stage("vertex");
-            if (result.pass != ShadowCasterPassDX11 || source.contains("pixel"))
-                result.pixel = stage("pixel");
-            if (source.contains("defaults"))
-                result.defaults = source.at("defaults").get<decltype(result.defaults)>();
-        }
-        return result;
-    }
-    catch (const std::exception& e)
-    {
-        throw Error(path.u8string() + ": " + e.what());
-    }
-}
-
-ShaderStageDX11 Compile(const fs::path& root, const StageSource& source, StageKind kind,
+ShaderStageDX11 Compile(const fs::path& root, const ShaderStageSource& source, StageKind kind,
     std::vector<SignatureField>& signature, UINT flags)
 {
     const char* profile = kind == StageKind::Vertex ? "vs_4_0" :
@@ -335,7 +267,7 @@ void ValidateStageLink(const std::vector<SignatureField>& outputs, const std::ve
 
 void ValidateLayout(const ShaderAssetDX11& asset)
 {
-    ValidateIdentity(asset.id, asset.pass);
+    ValidateShaderAssetIdentity(asset.id, asset.pass);
     const bool computeOnly = asset.pass == ComputePassDX11;
     const bool pixelOptional = asset.pass == ShadowCasterPassDX11;
     if (computeOnly)
@@ -460,7 +392,7 @@ ShaderStageDX11 DecodeStage(const json& meta, std::vector<uint8_t> bytecode)
 struct ShaderAssetsDX11::Storage
 {
     fs::path path;
-    std::map<std::string, Manifest> manifest;
+    std::map<std::string, ShaderManifest> manifest;
     json indexed;
     std::unique_ptr<PakReader> archive;
     std::map<std::string, std::shared_ptr<const ShaderAssetDX11>> loaded;
@@ -488,7 +420,7 @@ bool ShaderAssetsDX11::OpenSources(const fs::path& root, std::string& error, boo
         {
             if (!entry.is_regular_file() || entry.path().extension() != L".shader")
                 continue;
-            auto manifest = ReadManifest(InsideRoot(next->path, entry.path()));
+            auto manifest = ReadShaderManifest(InsideRoot(next->path, entry.path()));
             const auto id = manifest.id;
             if (!next->manifest.emplace(id, std::move(manifest)).second)
                 throw Error("duplicate Shader ID '" + id + "': " + entry.path().u8string());
@@ -537,7 +469,7 @@ std::shared_ptr<const ShaderAssetDX11> ShaderAssetsDX11::Load(const std::string&
 {
     try
     {
-        if (!storage_ || !ValidId(id))
+        if (!storage_ || !IsShaderAssetId(id))
             throw Error("invalid Shader ID or unopened asset source");
         const auto cached = storage_->loaded.find(id);
         if (cached != storage_->loaded.end())

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "System/Platform.h"
+#include "Render/Renderer.h"
 #include <Windows.h>
 #include <functional>
 
@@ -23,6 +24,7 @@ struct WindowsApplicationOptions
     bool perMonitorDpi = false;
     // Consume keyboard or mouse messages after the GUI backend and before engine input dispatch.
     std::function<bool(UINT, WPARAM)> captureInput;
+    std::optional<RendererType> rendererOverride;
 };
 
 // A capture callback runs after drawing the first frame, before presenting it.

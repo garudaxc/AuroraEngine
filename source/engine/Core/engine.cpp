@@ -59,27 +59,25 @@ namespace Aurora
 	}
 
 	
-	bool Engine::Init(CScreen* InScreen)
+	bool Engine::Init(CScreen* InScreen, std::optional<RendererType> rendererOverride)
 	{
 		Config::Initialize();
 
 		GLog->Initialize();
 		mPlatformInitialized = true;
 
-		ParseCommandLine(mCommandLine);
-
-		if (!mRendererTypeFromCommandLine)
+		const auto commandLineRenderer = ParseRendererOverride(mCommandLine);
+		if (!rendererOverride)
+			rendererOverride = commandLineRenderer;
+		if (!rendererOverride)
 		{
-			Application* app = Aurora::Application::GetCurrentApplication();
-			if (app != nullptr)
-			{
-				mRendererType = app->GetPreferredRendererType();
-			}
+			const auto* app = Application::GetCurrentApplication();
+			rendererOverride = app ? app->GetPreferredRendererType() : IRenderDevice::GetDefaultType();
 		}
 
 		InitPlatform();
 
-		m_pRenderer = IRenderDevice::CreateDevice(mRendererType, InScreen);
+		m_pRenderer = IRenderDevice::CreateDevice(*rendererOverride, InScreen);
 		if (!m_pRenderer)
 		{
 			GLog->Error("Engine initialization failed: renderer creation failed.");
@@ -178,28 +176,23 @@ namespace Aurora
 		return -1;
 	}
 	
-	void Engine::ParseCommandLine(const String& cmd)
+	std::optional<RendererType> Engine::ParseRendererOverride(const String& cmd)
 	{
 		GLog->Info("command line : %s", cmd.c_str());
 
 		Array<String> tokens;
 		int numTokens = Util::SplitString(cmd, ' ', tokens);
+		std::optional<RendererType> renderer;
 		for (int Index = 0; Index < numTokens; ++Index)
 		{
 			if (tokens[Index] == "-renderer")
 			{
-				mRendererTypeFromCommandLine = true;
 				++Index;
-				RendererType type = DirectX11;
-				if (Index < numTokens && tokens[Index] == "opengl")
-				{
-					type = OpenGL;
-				}
-				mRendererType = type;
+				renderer = Index < numTokens && tokens[Index] == "opengl" ? OpenGL : DirectX11;
 			}
 		}
 
-		
+		return renderer;
 	}
 
 

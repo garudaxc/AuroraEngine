@@ -51,7 +51,7 @@ bool CreateOpenGLESDevice(CScreen*)
     GActiveRendererType = RendererType::OpenGL;
     if (GLog != nullptr)
     {
-        GLog->Info("CreateOpenGLESDevice: shared GLES device active");
+        GLog->Info("Active RHI: OpenGL ES");
     }
     return true;
 }

@@ -56,10 +56,10 @@ std::filesystem::path ExecutableDirectory()
     }
 }
 
-bool PreviewProgram::Create(const std::shared_ptr<const ShaderAssetDX11>& asset, const char* pass,
-    const CVertexFactory& factory, const StudioEnvironmentDX11& environment, std::string& error)
+bool PreviewProgram::Create(const std::shared_ptr<const ShaderAsset>& asset, const char* pass,
+    const CVertexFactory& factory, const StudioEnvironment& environment, std::string& error)
 {
-    linearHdr = asset->pass == HdrForwardPassDX11;
+    linearHdr = asset->pass == HdrForwardPass;
     if (asset->pass != pass && !(linearHdr && std::string_view(pass) == "Forward"))
     {
         error = asset->id + ": expected " + pass + " pass";
@@ -69,38 +69,38 @@ bool PreviewProgram::Create(const std::shared_ptr<const ShaderAssetDX11>& asset,
         return false;
     if (!program.Prepare(factory))
     {
-        error = asset->id + ": incompatible DX11 vertex input layout; use matching Shader sources or rebuild the Shader pack";
+        error = asset->id + ": incompatible vertex input layout; use matching Shader sources or rebuild the Shader pack";
         return false;
     }
-    view = program.MakeParameters(ShaderScopeDX11::View);
-    material = program.MakeParameters(ShaderScopeDX11::Material);
-    object = program.MakeParameters(ShaderScopeDX11::Draw);
+    view = program.MakeParameters(ShaderScope::View);
+    material = program.MakeParameters(ShaderScope::Material);
+    object = program.MakeParameters(ShaderScope::Draw);
     if (!environment.BindLighting(program, view, material, error))
     {
         error = asset->id + ": " + error;
         return false;
     }
-    projection = program.Find(ShaderScopeDX11::View, "ViewProjection");
-    direction = program.Find(ShaderScopeDX11::View, "LightDirection");
-    intensity = program.Find(ShaderScopeDX11::View, "LightIntensity");
-    lightColor = program.Find(ShaderScopeDX11::View, "LightColor");
-    cameraPosition = program.Find(ShaderScopeDX11::View, "CameraPosition");
-    world = program.Find(ShaderScopeDX11::Draw, "World");
-    normalTransform = program.Find(ShaderScopeDX11::Draw, "NormalTransform");
-    baseColor = program.Find(ShaderScopeDX11::Material, "BaseColor");
-    pattern = program.Find(ShaderScopeDX11::Material, "DisplayPattern");
+    projection = program.Find(ShaderScope::View, "ViewProjection");
+    direction = program.Find(ShaderScope::View, "LightDirection");
+    intensity = program.Find(ShaderScope::View, "LightIntensity");
+    lightColor = program.Find(ShaderScope::View, "LightColor");
+    cameraPosition = program.Find(ShaderScope::View, "CameraPosition");
+    world = program.Find(ShaderScope::Draw, "World");
+    normalTransform = program.Find(ShaderScope::Draw, "NormalTransform");
+    baseColor = program.Find(ShaderScope::Material, "BaseColor");
+    pattern = program.Find(ShaderScope::Material, "DisplayPattern");
     texture = program.FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
-    metallic = program.Find(ShaderScopeDX11::Material, "Metallic");
-    roughness = program.Find(ShaderScopeDX11::Material, "Roughness");
-    pbrMaps = program.Find(ShaderScopeDX11::Material, "PbrMaps");
-    pbrChannels = program.Find(ShaderScopeDX11::Material, "PbrChannels");
+    metallic = program.Find(ShaderScope::Material, "Metallic");
+    roughness = program.Find(ShaderScope::Material, "Roughness");
+    pbrMaps = program.Find(ShaderScope::Material, "PbrMaps");
+    pbrChannels = program.Find(ShaderScope::Material, "PbrChannels");
     normalMap = program.FindShaderResource(ShaderValueType::Texture2D, "NormalMap");
     metallicMap = program.FindShaderResource(ShaderValueType::Texture2D, "MetallicMap");
     roughnessMap = program.FindShaderResource(ShaderValueType::Texture2D, "RoughnessMap");
     opacityMap = program.FindShaderResource(ShaderValueType::Texture2D, "OpacityMap");
     emissiveMap = program.FindShaderResource(ShaderValueType::Texture2D, "EmissiveMap");
     aoMap = program.FindShaderResource(ShaderValueType::Texture2D, "AmbientOcclusionMap");
-    alphaCutoff = program.Find(ShaderScopeDX11::Material, "AlphaCutoff");
+    alphaCutoff = program.Find(ShaderScope::Material, "AlphaCutoff");
     if (const auto sampler = program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler"))
         material.SetSampler(sampler, &BaseColorSampler);
 
@@ -194,20 +194,40 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
     const CVertexFactory& meshFactory, std::string& error)
 {
     const auto directory = ExecutableDirectory();
+    if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
+    {
+        if (!settings.pack.empty() || !settings.texturePresets.empty() ||
+            (!settings.materialShader.empty() && settings.materialShader != "preview-unlit"))
+        {
+            error = "Vulkan preview supports preview-unlit SPIR-V assets and static base-color textures.";
+            std::cerr << "error: " << error << '\n';
+            return false;
+        }
+        settings.materialShader = "preview-unlit";
+        settings.fxaa = false;
+        settings.showSky = false;
+        materialPreset_ = 0;
+        const auto root = settings.sourceRoot.empty() ? directory / L"fbxviewer.vulkan" : settings.sourceRoot;
+        assets_ = OpenShaderAssets(root, {}, error);
+        if (!assets_)
+            return false;
+        currentMaterial_ = LoadProgram(settings.materialShader, "Forward", meshFactory, error);
+        return currentMaterial_ != nullptr;
+    }
     const auto adjacent = directory.empty() ? std::filesystem::path{} : directory / L"fbxviewer.shaderpack";
     const auto pack = !settings.pack.empty() ? settings.pack :
         (settings.sourceRoot.empty() && std::filesystem::exists(adjacent) ? adjacent : std::filesystem::path{});
     const auto root = settings.sourceRoot.empty() ? std::filesystem::path(GA_FBX_SHADER_ROOT) : settings.sourceRoot;
-    const auto shadersReady = pack.empty() ? assets_.OpenSources(root, error) : assets_.OpenPack(pack, error);
-    if (!shadersReady)
+    assets_ = OpenShaderAssets(root, pack, error);
+    if (!assets_)
     {
         std::cerr << "error: " << error << '\n';
         return false;
     }
     // A legacy Shader root or pack may predate both fullscreen passes.
-    if (assets_.Contains(HdrSceneDX11::SkyShaderId) || assets_.Contains(HdrSceneDX11::TonemapShaderId))
+    if (assets_->Contains(HdrScene::SkyShaderId) || assets_->Contains(HdrScene::TonemapShaderId))
     {
-        if (!environment_.Create(error) || !hdrScene_.Create(assets_, *environment_.Radiance(), error))
+        if (!environment_.Create(error) || !hdrScene_.Create(*assets_, *environment_.Radiance(), error))
         {
             std::cerr << "error: " << error << '\n';
             return false;
@@ -215,7 +235,7 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
         if (!settings.lightIntensity)
             settings.lightIntensity = 2.5f;
     }
-    skinningShader_ = assets_.Load(SkinningPassDX11::ShaderId, error);
+    skinningShader_ = assets_->Load(SkinningPass::ShaderId, error);
     if (!skinningShader_)
     {
         std::cerr << "error: " << error << '\n';
@@ -277,6 +297,7 @@ void PreviewRenderer::Shutdown()
     fxaaError_.clear();
     hdrScene_.Reset();
     environment_.Reset();
+    assets_.reset();
     solid_ = nullptr;
     vertexColor_ = nullptr;
     wireOverlay_ = nullptr;
@@ -317,9 +338,9 @@ PreviewProgram* PreviewRenderer::LoadProgram(const std::string& id, const char* 
     const auto cached = programs_.find(id);
     if (cached != programs_.end())
         return cached->second.get();
-    auto asset = assets_.Load(id, error);
+    auto asset = assets_->Load(id, error);
     auto program = std::make_unique<PreviewProgram>();
-    if (asset && asset->pass == HdrForwardPassDX11 && !hdrScene_)
+    if (asset && asset->pass == HdrForwardPass && !hdrScene_)
     {
         std::cerr << "error: " << id << " requires the studio-sky and tonemap Shader assets.\n";
         return nullptr;
@@ -347,7 +368,7 @@ void PreviewRenderer::ReportDrawFailure(const std::string& error, std::string& e
 void PreviewRenderer::DrawWith(PreviewProgram& shader, const RenderOperator& op, std::string& errorOut)
 {
     if (!shader.program.Draw(op, shader.view, shader.material, shader.object))
-        ReportDrawFailure("Could not submit a DX11 Shader draw.", errorOut);
+        ReportDrawFailure("Could not submit the Shader draw.", errorOut);
 }
 
 void PreviewRenderer::DrawTriangles(PreviewProgram& shader, const PreviewSession& session, const PreviewModel& model,
@@ -385,23 +406,23 @@ void PreviewRenderer::ExecuteSkinning(PreviewSession& session, const PreviewMode
         ReportDrawFailure(skinningError_, errorOut);
 }
 
-DirectionalShadowFrameDX11 PreviewRenderer::RenderShadows(const PreviewSession& session, const PreviewModel& model,
+DirectionalShadowFrame PreviewRenderer::RenderShadows(const PreviewSession& session, const PreviewModel& model,
     const PreviewDrawView& view, const PreviewShaders& settings, bool routed)
 {
     if (!shadowAssetLoadAttempted_)
     {
         shadowAssetLoadAttempted_ = true;
-        shadowCaster_ = assets_.Load(DirectionalShadowPassDX11::CasterShaderId, shadowAssetLoadError_);
+        shadowCaster_ = assets_->Load(DirectionalShadowPass::CasterShaderId, shadowAssetLoadError_);
     }
 
-    DirectionalShadowFrameDX11 frame;
+    DirectionalShadowFrame frame;
     std::string error;
     const bool masked = routed && std::any_of(model.routedDraws.begin(), model.routedDraws.end(),
         [](const PreviewRoutedDraw& draw) { return draw.cutoff > 0.0f; });
     if (masked)
     {
         if (!maskedShadowCaster_)
-            maskedShadowCaster_ = assets_.Load("directional-shadow-caster-mask", error);
+        maskedShadowCaster_ = assets_->Load("directional-shadow-caster-mask", error);
         if (maskedShadowCaster_)
         {
             std::vector<ShadowCasterDraw> casters;
@@ -460,7 +481,7 @@ void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewMode
     const bool routed = !checker && shader.SupportsRoutedTextures();
     const auto shadow = request.shadowsEnabled && shader.shadow
         ? RenderShadows(session, model, view, request.settings, routed)
-        : DirectionalShadowFrameDX11{};
+        : DirectionalShadowFrame{};
     shader.SetView(view, request.settings);
     shader.shadow.Apply(shader.view, shader.material, shadow);
     if (routed && !request.normalMapsEnabled &&
@@ -579,7 +600,7 @@ void PreviewRenderer::UploadDirections(const PreviewModel& model, std::size_t no
     if (directionGeometry_)
         directionCount_ = static_cast<int32>(vertices.size());
     else
-        directionError_ = "Could not upload the direction lines to DX11.";
+        directionError_ = "Could not upload the direction lines.";
 }
 
 void PreviewRenderer::DrawDirections(const PreviewModel& model, const PreviewDrawView& view,
@@ -628,7 +649,7 @@ bool PreviewRenderer::DrawWithFxaa(const PreviewRenderRequest& request, const st
         postProcess_.Reset();
         fxaaError_.clear();
         fxaaDeviceGeneration_ = generation;
-        postProcess_.Create(assets_, error);
+            postProcess_.Create(*assets_, error);
     }
 
     const PostProcess::Viewport viewport{static_cast<unsigned>(request.sidebar), 0,
@@ -723,13 +744,13 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera&
         wireOverlay_->SetView(frame, request.settings);
         DrawTriangles(*wireOverlay_, session, *model, 0, model->scene.indices.size(), errorOut);
     }
-    if (request.interactive && model)
+    if (request.interactive && model && IRenderDevice::GetActiveType() != RendererType::Vulkan)
         DrawDirections(*model, frame, request, errorOut);
 
     return PreviewFrameResult{true, view, frame};
 }
 
-HRESULT SavePreviewPng(Dx11Frame& image, const std::filesystem::path& output)
+HRESULT SavePreviewPng(FramePixels& image, const std::filesystem::path& output)
 {
     const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(init) && init != RPC_E_CHANGED_MODE)

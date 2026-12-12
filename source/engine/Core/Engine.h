@@ -2,6 +2,7 @@
 #include "Core/stdheader.h"
 #include "Render/Renderer.h"
 #include <memory>
+#include <optional>
 
 namespace Aurora
 {
@@ -20,7 +21,7 @@ namespace Aurora
         static Engine* Create();
 
         ~Engine();
-        bool Init(CScreen* InScreen);
+        bool Init(CScreen* InScreen, std::optional<RendererType> rendererOverride = {});
         void Destroy();
 
         IRenderDevice* GetRenderer();
@@ -36,12 +37,11 @@ namespace Aurora
 
         float GetFPS() const;
 
-        void ParseCommandLine(const String& cmd);
-
         String mCommandLine;
 
     private:
         Engine();
+        std::optional<RendererType> ParseRendererOverride(const String& cmd);
 
         IRenderDevice* m_pRenderer;
         std::unique_ptr<Timer> m_pTimer;
@@ -51,9 +51,6 @@ namespace Aurora
         float mFrameTime = 0.0f;
         uint mFrameCount = 0;
         bool mPlatformInitialized = false;
-
-        RendererType mRendererType = DirectX11;
-        bool mRendererTypeFromCommandLine = false;
 
     };
 

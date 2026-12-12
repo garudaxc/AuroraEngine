@@ -1,7 +1,6 @@
 #include "FbxPreviewUi.h"
 
 #include "Core/CmdSystem.h"
-#include "DX11/GuiDX11.h"
 #include "PlatformWin.h"
 #include "Render/Gui.h"
 #include "imgui/imgui_internal.h"
@@ -197,7 +196,7 @@ void PreviewUi::UpdateDisplayScale(HWND window)
         style = ImGuiStyle{};
         style.ScaleAllSizes(DpiScale());
     }
-    InvalidateDx11GuiDeviceObjects();
+    InvalidateGuiDeviceObjects();
     LoadInspectorFont(pixels, coverage);
     fontPixels_ = pixels;
     fontCoverage_ = coverage;
@@ -289,73 +288,78 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
                 state.fitUv = true;
             }
         }
-        const char* surfaces[] = {"Material", "Solid", "UV Checker", "Vertex Color"};
-        int surface = static_cast<int>(style.surface);
-        if (ImGui::Combo("Surface", &surface, surfaces, IM_ARRAYSIZE(surfaces)))
+        if (IRenderDevice::GetActiveType() == RendererType::Vulkan)
+            ImGui::TextUnformatted("Vulkan / Unlit");
+        else
         {
-            style.surface = static_cast<SurfaceMode>(surface);
-            state.checkerError.clear();
-        }
-        if (!state.uvView)
-        {
-            ImGui::Checkbox("FXAA", &settings.fxaa);
-            if (settings.fxaa && !renderer.FxaaError().empty())
-                ImGui::TextWrapped("FXAA unavailable. See GaEngine.log.");
-            if (style.surface == SurfaceMode::Material && settings.materialShader.empty())
+            const char* surfaces[] = {"Material", "Solid", "UV Checker", "Vertex Color"};
+            int surface = static_cast<int>(style.surface);
+            if (ImGui::Combo("Surface", &surface, surfaces, IM_ARRAYSIZE(surfaces)))
             {
-                int preset = renderer.MaterialPreset();
-                if (ImGui::Combo("Material preset", &preset, MaterialPresetNames, IM_ARRAYSIZE(MaterialPresetNames)))
-                    actions.materialPreset = preset;
+                style.surface = static_cast<SurfaceMode>(surface);
+                state.checkerError.clear();
             }
-            if (style.surface == SurfaceMode::Material && renderer.SupportsNormalMaps())
-                ImGui::Checkbox("Normal maps", &state.normalMapsEnabled);
-            if (style.surface == SurfaceMode::Material && renderer.SupportsRoutedTextures())
+            if (!state.uvView)
             {
-                const auto current = session.SelectedRoutePreset();
-                if (ImGui::BeginCombo("Texture routing", session.RoutePresetName(current)))
+                ImGui::Checkbox("FXAA", &settings.fxaa);
+                if (settings.fxaa && !renderer.FxaaError().empty())
+                    ImGui::TextWrapped("FXAA unavailable. See GaEngine.log.");
+                if (style.surface == SurfaceMode::Material && settings.materialShader.empty())
                 {
-                    for (std::size_t i = 0; i < session.RoutePresetCount(); ++i)
-                    {
-                        ImGui::PushID(static_cast<int>(i));
-                        if (ImGui::Selectable(session.RoutePresetName(i), i == current))
-                            session.SelectRoutePreset(i);
-                        ImGui::PopID();
-                    }
-                    ImGui::EndCombo();
+                    int preset = renderer.MaterialPreset();
+                    if (ImGui::Combo("Material preset", &preset, MaterialPresetNames, IM_ARRAYSIZE(MaterialPresetNames)))
+                        actions.materialPreset = preset;
                 }
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Drop a texture preset JSON to load it.");
-                if (session.RoutingInProgress())
-                    ImGui::TextUnformatted("Generating routed textures...");
-                if (!session.RouteError().empty())
-                    ImGui::TextWrapped("%s", session.RouteError().c_str());
+                if (style.surface == SurfaceMode::Material && renderer.SupportsNormalMaps())
+                    ImGui::Checkbox("Normal maps", &state.normalMapsEnabled);
+                if (style.surface == SurfaceMode::Material && renderer.SupportsRoutedTextures())
+                {
+                    const auto current = session.SelectedRoutePreset();
+                    if (ImGui::BeginCombo("Texture routing", session.RoutePresetName(current)))
+                    {
+                        for (std::size_t i = 0; i < session.RoutePresetCount(); ++i)
+                        {
+                            ImGui::PushID(static_cast<int>(i));
+                            if (ImGui::Selectable(session.RoutePresetName(i), i == current))
+                                session.SelectRoutePreset(i);
+                            ImGui::PopID();
+                        }
+                        ImGui::EndCombo();
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Drop a texture preset JSON to load it.");
+                    if (session.RoutingInProgress())
+                        ImGui::TextUnformatted("Generating routed textures...");
+                    if (!session.RouteError().empty())
+                        ImGui::TextWrapped("%s", session.RouteError().c_str());
+                }
+                if (renderer.HasHdrScene() && ImGui::CollapsingHeader("Environment"))
+                {
+                    ImGui::Checkbox("Studio sky", &settings.showSky);
+                    ImGui::SliderFloat("Exposure", &settings.exposureEv, -8.0f, 8.0f, "%.1f EV");
+                    settings.exposureEv = std::clamp(settings.exposureEv, -8.0f, 8.0f);
+                }
+                if (ImGui::CollapsingHeader("Directional light"))
+                {
+                    ImGui::DragFloat3("Direction", settings.lightDirection.data(), 0.02f, -1.0f, 1.0f);
+                    ImGui::ColorEdit3("Light color", settings.lightColor.data(),
+                        ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+                    for (auto& channel : settings.lightColor)
+                        channel = (std::max)(0.0f, channel);
+                    auto intensity = settings.lightIntensity.value_or(1.0f);
+                    if (ImGui::DragFloat("Intensity", &intensity, 0.02f, 0.0f, 64.0f, "%.2f") && std::isfinite(intensity))
+                        settings.lightIntensity = (std::max)(0.0f, intensity);
+                    ImGui::Checkbox("Shadows", &shadowsEnabled);
+                    if (shadowsEnabled && !renderer.ShadowError().empty())
+                        ImGui::TextWrapped("Shadows unavailable. See GaEngine.log.");
+                }
             }
-            if (renderer.HasHdrScene() && ImGui::CollapsingHeader("Environment"))
-            {
-                ImGui::Checkbox("Studio sky", &settings.showSky);
-                ImGui::SliderFloat("Exposure", &settings.exposureEv, -8.0f, 8.0f, "%.1f EV");
-                settings.exposureEv = std::clamp(settings.exposureEv, -8.0f, 8.0f);
-            }
-            if (ImGui::CollapsingHeader("Directional light"))
-            {
-                ImGui::DragFloat3("Direction", settings.lightDirection.data(), 0.02f, -1.0f, 1.0f);
-                ImGui::ColorEdit3("Light color", settings.lightColor.data(),
-                    ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-                for (auto& channel : settings.lightColor)
-                    channel = (std::max)(0.0f, channel);
-                auto intensity = settings.lightIntensity.value_or(1.0f);
-                if (ImGui::DragFloat("Intensity", &intensity, 0.02f, 0.0f, 64.0f, "%.2f") && std::isfinite(intensity))
-                    settings.lightIntensity = (std::max)(0.0f, intensity);
-                ImGui::Checkbox("Shadows", &shadowsEnabled);
-                if (shadowsEnabled && !renderer.ShadowError().empty())
-                    ImGui::TextWrapped("Shadows unavailable. See GaEngine.log.");
-            }
+            const char* wireframes[] = {"Off", "Overlay", "Only"};
+            int wireframe = static_cast<int>(style.wireframe);
+            if (ImGui::Combo("Wireframe", &wireframe, wireframes, IM_ARRAYSIZE(wireframes)))
+                actions.wireframe = static_cast<WireframeMode>(wireframe);
         }
-        const char* wireframes[] = {"Off", "Overlay", "Only"};
-        int wireframe = static_cast<int>(style.wireframe);
-        if (ImGui::Combo("Wireframe", &wireframe, wireframes, IM_ARRAYSIZE(wireframes)))
-            actions.wireframe = static_cast<WireframeMode>(wireframe);
-        if (!state.uvView && session.Model())
+        if (IRenderDevice::GetActiveType() != RendererType::Vulkan && !state.uvView && session.Model())
         {
             if (!session.Model()->skeleton.empty() && ImGui::Checkbox("Skeleton", &state.showSkeleton))
                 state.fitSkeleton = state.showSkeleton;

@@ -3,6 +3,7 @@
 #include "Shader/ShaderValue.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -73,7 +74,11 @@ class IShaderAssetLibrary
 {
 public:
     virtual ~IShaderAssetLibrary() = default;
+    virtual bool Contains(const std::string& id) const = 0;
     virtual std::shared_ptr<const ShaderAsset> Load(const std::string& id, std::string& error) = 0;
 };
+
+std::unique_ptr<IShaderAssetLibrary> OpenShaderAssets(const std::filesystem::path& root,
+    const std::filesystem::path& pack, std::string& error);
 
 } // namespace Aurora

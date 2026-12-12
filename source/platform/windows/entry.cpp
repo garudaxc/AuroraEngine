@@ -237,7 +237,8 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
             const int height = client.bottom - client.top;
             const RectSize previous = GMainScreen.GetSize();
             if (width > 0 && height > 0 && (width != previous.Width || height != previous.Height)
-                && GActiveRendererType == RendererType::DirectX11)
+                && (GActiveRendererType == RendererType::DirectX11 ||
+                    GActiveRendererType == RendererType::Vulkan))
             {
                 if (!engine.ResizeFrameBuffer(width, height))
                 {
@@ -285,7 +286,7 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
     engine->mCommandLine = commandLine;
 
     int result = EXIT_FAILURE;
-    if (engine->Init(&GMainScreen))
+    if (engine->Init(&GMainScreen, options.rendererOverride))
     {
         Application* app = Application::GetCurrentApplication();
         if (app)
@@ -315,6 +316,7 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
             {
                 GLog->Error("Application initialization failed.");
             }
+            engine->GetRenderer()->PrepareForShutdown();
             app->OnShutdownApp();
         }
         else

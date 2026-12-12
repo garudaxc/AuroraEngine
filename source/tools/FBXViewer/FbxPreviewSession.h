@@ -106,7 +106,7 @@ struct PreviewModel
 class PreviewSession
 {
 public:
-    PreviewSession();
+    explicit PreviewSession(bool routeTextures = true);
     bool OpenModel(const std::filesystem::path& path, std::string& error);
     bool ReplaceModel(const std::filesystem::path& path, Scene scene, std::string& error);
     bool SetMaterialTexture(std::size_t node, std::size_t slot, MaterialMap map,
@@ -117,7 +117,8 @@ public:
     void UpdateTextureRoutes();
     bool RoutingInProgress() const
     {
-        return model_ && (routeRequest_ != routeRevision_ || (routeJob_.valid() && routeJobRevision_ == routeRevision_));
+        return routeTextures_ && model_ &&
+            (routeRequest_ != routeRevision_ || (routeJob_.valid() && routeJobRevision_ == routeRevision_));
     }
     const std::string& RouteError() const { return routeError_; }
     std::size_t SelectedRoutePreset() const { return routePreset_; }
@@ -175,6 +176,7 @@ private:
         std::shared_ptr<Aurora::Texture> texture;
         std::uint64_t lastUse;
     };
+    bool routeTextures_;
     std::shared_ptr<TextureRouteCache> cpuRouteCache_ = std::make_shared<TextureRouteCache>();
     std::unordered_map<const RoutedPixels*, GpuRouteTexture> gpuRouteCache_;
     std::uint64_t routeDevice_ = 0, gpuRouteAge_ = 0, sourceRevision_ = 0;
