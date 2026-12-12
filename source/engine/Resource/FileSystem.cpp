@@ -16,82 +16,6 @@
 namespace Aurora
 {
 
-	string File::ReadAsString()
-	{
-		if (Size() == 0 || mBinary) {
-			return string();
-		}
-
-		string s(Size() + 1, '\0');
-		Read(&s[0], Size());
-
-		return s;
-	}
-
-	class FileLocal : public File
-	{
-	public:
-		FileLocal(FILE* pf, const string& pathname, bool Binary);
-		virtual ~FileLocal();
-
-		size_t	Size() const override;
-		bool	Read(void* data, int size) override;
-		void	Seek(size_t pos) override;
-		void	Close() override;
-
-		const string& Pathname() const override;
-
-	private:
-		FILE*	mPtr;
-		size_t	mSize;
-		string	mPathName;
-	};
-
-	FileLocal::FileLocal(FILE* pf, const string& pathname, bool Binary) :File(Binary), mPtr(pf), mPathName(pathname)
-	{
-		fseek(pf, 0, SEEK_END);
-		mSize = ftell(pf);
-		fseek(pf, 0, SEEK_SET);
-	}
-
-	FileLocal::~FileLocal()
-	{
-		if (mPtr != nullptr){
-			fclose(mPtr);
-			mPtr = nullptr;
-		}
-	}
-
-	const string& FileLocal::Pathname() const
-	{
-		return mPathName;
-	}
-
-	size_t	FileLocal::Size() const
-	{
-		return mSize;
-	}
-
-	bool FileLocal::Read(void* data, int size)
-	{
-		if (mPtr == nullptr || size < 0){
-			return false;
-		}
-		return size == 0 || fread(data, 1, static_cast<size_t>(size), mPtr) == static_cast<size_t>(size);
-	}
-
-	void FileLocal::Seek(size_t pos)
-	{
-		fseek(mPtr, pos, SEEK_SET);
-	}
-
-	void FileLocal::Close()
-	{
-		delete this;
-	}
-
-	
-
 	class FileInMemory : public File
 	{
 	public:
@@ -173,79 +97,6 @@ namespace Aurora
 
 
 //=========================================================
-
-
-	StringBuffer::StringBuffer(const string& pathName)
-	{
-		FilePtr file(GFileSys->OpenFile(pathName, false));
-		ReadFile(file.get());
-	}
-
-	StringBuffer::StringBuffer(File* file)
-	{
-		ReadFile(file);
-	}
-
-	StringBuffer::~StringBuffer()
-	{
-		delete []buffer_;
-	}
-
-	void StringBuffer::ReadFile(File* file)
-	{
-		if (file == nullptr) {
-			return;
-		}
-
-		size_ = (int32)file->Size() + 1;
-		buffer_ = new char[size_];
-		file->Read(buffer_, size_ - 1);
-		buffer_[size_ - 1] = '\0';
-	}
-	
-	String FileSystem::CombinePath(const String& InBasePath, const String& SubPath)
-	{
-		int Position = (int)InBasePath.find_last_not_of("\\/");
-		return  InBasePath.substr(0, Position + 1) + '/' + SubPath;		
-	}
-
-	FilePtr FileSystem::OpenLocalFile(const std::filesystem::path& path)
-	{
-	#if defined(_WIN32)
-		auto* stream = _wfopen(path.c_str(), L"rb");
-	#else
-		auto* stream = fopen(path.c_str(), "rb");
-	#endif
-		return stream ? FilePtr(new FileLocal(stream, path.u8string(), true)) : FilePtr{};
-	}
-
-	std::vector<uint8_t> FileSystem::ReadLocalBytes(const std::filesystem::path& path, size_t limit)
-	{
-		auto file = OpenLocalFile(path);
-		if (!file)
-			throw std::runtime_error("cannot open " + path.u8string());
-		const auto size = file->Size();
-		if (size > limit || size > static_cast<size_t>((std::numeric_limits<int>::max)()))
-			throw std::runtime_error("file exceeds read limit: " + path.u8string());
-		std::vector<uint8_t> bytes(size);
-		if (!file->Read(bytes.data(), static_cast<int>(size)))
-			throw std::runtime_error("short read: " + path.u8string());
-		return bytes;
-	}
-
-	char* StringBuffer::Ptr()
-	{
-		return buffer_;
-	}
-
-	const char* StringBuffer::Ptr() const
-	{
-		return buffer_;
-	}
-	
-	//========================================
-
-
 
 	class FileSystemLocal : public FileSystem
 	{
@@ -360,9 +211,8 @@ namespace Aurora
 		string name, fullname;
 		NormalizeName(fullname, name, Pathname);
 
-		FILE* pf = fopen(fullname.c_str(), Binary ? "rb" : "r");
-		if (pf != nullptr){
-			File* file = new FileLocal(pf, Pathname, Binary);
+		if (File* file = FileSystem::OpenLocalFileRaw(fullname, Binary))
+		{
 			return file;
 		}
 

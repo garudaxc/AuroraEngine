@@ -100,6 +100,9 @@ namespace Aurora
 		static CScreen*	MainScreen;
 
 		String GetWorkingPath() const;
+		String GetInternalDataPath() const;
+		String GetCachePath() const;
+		void SetAppPaths(const String& internalDataPath, const String& cachePath);
 		
 		bool IsFileExist(const String& pathName) const;
 

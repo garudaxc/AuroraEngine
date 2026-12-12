@@ -1,14 +1,19 @@
 #include "Animation/SkeletalAnimation.h"
 #include "Core/CVarConfig.h"
+#include "Core/Config.h"
+#include "Core/Timer.h"
 #include "Math/MathFunction.h"
 #include "Math/Matrix.h"
 #include "Math/Quaternion.h"
 #include "Render/RenderState.h"
 #include "Render/Renderer.h"
 #include "Render/ShadowRender.h"
+#include "Resource/FileSystem.h"
 #include "Scene/AABB.h"
 #include "Scene/TangentSpace.h"
 #include "Shader/ShaderAsset.h"
+#include "System/Platform.h"
+#include "System/Util.h"
 
 #if defined(GA_HAS_FBXVIEWER_CORE)
 #include "FbxPreviewIpc.h"
@@ -18,6 +23,7 @@
 #include <DirectXPackedVector.h>
 #endif
 
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
@@ -26,6 +32,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -549,6 +556,105 @@ void TestRhiDescriptorsAndShadowMath()
     GA_CHECK(asset.pass == std::string("ShadowCaster"));
 }
 
+void TestTimer()
+{
+    Timer timer;
+    timer.Reset();
+    GA_CHECK(!timer.IsStopped());
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const float t1 = timer.GetTime();
+    const float dt1 = timer.GetElapsedTime();
+    GA_CHECK(t1 > 0.0f && dt1 > 0.0f);
+
+    timer.Stop();
+    GA_CHECK(timer.IsStopped());
+    const float frozen = timer.GetTime();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    GA_CHECK(Near(timer.GetTime(), frozen, 1e-6f));
+    GA_CHECK(Near(timer.GetElapsedTime(), 0.0f, 1e-6f));
+
+    timer.Start();
+    GA_CHECK(!timer.IsStopped());
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    GA_CHECK(timer.GetTime() > frozen);
+}
+
+void TestPlatformThreadAndLock()
+{
+    ILock* lock = CreateThreadLock();
+    GA_CHECK(lock != nullptr);
+    {
+        LockObject outer(lock);
+        LockObject inner(lock);
+    }
+    lock->Release();
+
+    struct CounterTask : public ITask
+    {
+        std::atomic<int> count{0};
+        void Run(void* param) override
+        {
+            const int delta = param != nullptr ? *static_cast<const int*>(param) : 1;
+            count.fetch_add(delta);
+        }
+    };
+
+    int two = 2;
+    CounterTask autoTask;
+    IThread* autoThread = CreateThread(&autoTask, &two, true);
+    GA_CHECK(autoThread != nullptr);
+    autoThread->FinishAllTasks(5000);
+    GA_CHECK(autoTask.count.load() == 2);
+    GA_CHECK(autoThread->GetState() == TS_FINISHED);
+    autoThread->Release();
+
+    CounterTask queuedTask;
+    IThread* worker = CreateThread(nullptr, nullptr, false);
+    GA_CHECK(worker != nullptr);
+    for (int i = 0; i < 5; ++i)
+    {
+        worker->AddTask(&queuedTask, nullptr);
+    }
+    worker->FinishAllTasks(5000);
+    GA_CHECK(queuedTask.count.load() == 5);
+    GA_CHECK(worker->GetState() == TS_FINISHED);
+    worker->Release();
+}
+
+void TestUtilProcessPathName()
+{
+    Config::Initialize();
+    const String assetPath = Util::ProcessPathName("Asset:Model\\TestMesh.gltf");
+    const String expectedAsset = Config::Get()->GetAssetPath() + "Model/TestMesh.gltf";
+    GA_CHECK(assetPath == expectedAsset);
+
+    const String resPath = Util::ProcessPathName("Resource:Textures\\Diffuse_01.PNG");
+    const String expectedRes = Config::Get()->GetResourcePath() + "Textures/Diffuse_01.PNG";
+    GA_CHECK(resPath == expectedRes);
+    Config::Finalize();
+}
+
+void TestFileSystemCommon()
+{
+    const auto tempPath = std::filesystem::temp_directory_path() /
+        ("aurora-fs-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt");
+    {
+        std::ofstream out(tempPath, std::ios::binary);
+        out << "line1\r\nline2\r\n";
+    }
+    {
+        FilePtr file(FileSystem::OpenLocalFileRaw(tempPath.string(), false));
+        GA_CHECK(static_cast<bool>(file));
+        if (file)
+        {
+            const std::string text = file->ReadAsString();
+            GA_CHECK(text == "line1\nline2\n");
+        }
+    }
+    std::error_code ec;
+    std::filesystem::remove(tempPath, ec);
+}
+
 } // namespace
 
 int main()
@@ -559,6 +665,10 @@ int main()
     TestCVarConfig();
     TestConsoleCommands();
     TestRhiDescriptorsAndShadowMath();
+    TestTimer();
+    TestPlatformThreadAndLock();
+    TestUtilProcessPathName();
+    TestFileSystemCommon();
 #if defined(GA_HAS_FBXVIEWER_CORE)
     TestTextureChannelScript();
     TestFbxTextureRouting();

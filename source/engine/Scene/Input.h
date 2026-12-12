@@ -1,9 +1,9 @@
 #ifndef GAINPUT_H
 #define GAINPUT_H
-#include <windows.h>
 #include "Core/Engine.h"
 #include "Core/Types.h"
 #include <algorithm>
+#include <cstring>
 namespace Aurora
 {
 
@@ -189,19 +189,44 @@ struct KeyEvent
 	unsigned int	Code;
 };
 
+struct TouchEvent
+{
+	enum EventType : uint16
+	{
+		TouchDown = 0,
+		TouchMove,
+		TouchUp,
+		TouchCancel,
+	};
+
+	uint16	Type = TouchDown;
+	int32	PointerId = 0;
+	float	xPos = 0.0f;
+	float	yPos = 0.0f;
+};
+
 
 //-------------------------------------------------------------------------
 // interface of event receiver
 class MouseEventListener
 {
 public:
+	virtual ~MouseEventListener() = default;
 	virtual void OnMouseEvent(const MouseEvent& event) = 0;
 };
 
 class KeyEventListener
 {
 public:
+	virtual ~KeyEventListener() = default;
 	virtual void OnKeyEvent(const KeyEvent& event) = 0;
+};
+
+class TouchEventListener
+{
+public:
+	virtual ~TouchEventListener() = default;
+	virtual void OnTouchEvent(const TouchEvent& event) = 0;
 };
 
 
@@ -211,11 +236,12 @@ public:
 class EventDispatcher
 {
 public:
-	EventDispatcher()	{}
-	~EventDispatcher()	{}
+	EventDispatcher() = default;
+	virtual ~EventDispatcher() = default;
 	
 	inline void			AddMouseEventListener(MouseEventListener* pListener);
 	inline void			AddKeyEventListener(KeyEventListener* pListener);
+	inline void			AddTouchEventListener(TouchEventListener* pListener);
     void RemoveMouseEventListener(MouseEventListener* listener)
     {
         auto& listeners = m_MouseEventListeners;
@@ -226,14 +252,21 @@ public:
         auto& listeners = m_KeyEventListeners;
         listeners.erase(std::remove(listeners.begin(), listeners.end(), listener), listeners.end());
     }
+    void RemoveTouchEventListener(TouchEventListener* listener)
+    {
+        auto& listeners = m_TouchEventListeners;
+        listeners.erase(std::remove(listeners.begin(), listeners.end(), listener), listeners.end());
+    }
 protected:
 
 	inline void			DispatchMouseEvent(const MouseEvent& event);
 	inline void			DispatchKeyEvent(const KeyEvent& event);
+	inline void			DispatchTouchEvent(const TouchEvent& event);
 
 private:
 	std::vector<MouseEventListener*>	m_MouseEventListeners;
 	std::vector<KeyEventListener*>		m_KeyEventListeners;
+	std::vector<TouchEventListener*>	m_TouchEventListeners;
 };
 
 inline void EventDispatcher::AddMouseEventListener(MouseEventListener* pListener)
@@ -244,6 +277,11 @@ inline void EventDispatcher::AddMouseEventListener(MouseEventListener* pListener
 inline void EventDispatcher::AddKeyEventListener(KeyEventListener* pListener)
 {
 	m_KeyEventListeners.push_back(pListener);
+}
+
+inline void EventDispatcher::AddTouchEventListener(TouchEventListener* pListener)
+{
+	m_TouchEventListeners.push_back(pListener);
 }
 
 inline void EventDispatcher::DispatchMouseEvent(const MouseEvent& event)
@@ -261,6 +299,14 @@ inline void EventDispatcher::DispatchKeyEvent(const KeyEvent& event)
 		it != m_KeyEventListeners.end(); ++it)
 	{
 		(*it)->OnKeyEvent(event);
+	}
+}
+
+inline void EventDispatcher::DispatchTouchEvent(const TouchEvent& event)
+{
+	for (auto* listener : m_TouchEventListeners)
+	{
+		listener->OnTouchEvent(event);
 	}
 }
 

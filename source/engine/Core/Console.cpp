@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "Core/Console.h"
+#include <windows.h>
 
 namespace Aurora
 {
@@ -75,8 +76,9 @@ Console::~Console(void)
 {
 }
 
-void Console::Init(HWND hParentWnd)
+void Console::Init(void* nativeParentWnd)
 {
+	HWND hParentWnd = static_cast<HWND>(nativeParentWnd);
 	RECT rect;
 	static wchar_t *DEDCLASS = L"ConsoleWindow";
 	int swidth, sheight;

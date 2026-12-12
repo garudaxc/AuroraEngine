@@ -1,7 +1,7 @@
 #ifndef GATIMER_H
 #define GATIMER_H
 
-#include <windows.h>
+#include <cstdint>
 
 namespace Aurora
 {
@@ -20,17 +20,14 @@ public:
 	bool			IsStopped();
 
 private:
-    LONGLONG		GetAdjustedCurrentTime();
+	std::int64_t	GetAdjustedCurrentTimeNs() const;
 
-    LONGLONG		m_llQPFTicksPerSec;
-
-    LONGLONG		m_llStopTime;
-    LONGLONG		m_llLastElapsedTime;
-    LONGLONG		m_llBaseTime;
-
+	std::int64_t	m_nBaseTimeNs = 0;
+	std::int64_t	m_nLastElapsedTimeNs = 0;
+	std::int64_t	m_nStopTimeNs = 0;
+	bool			m_bStopped = false;
 };
 
-}
-
+}  // namespace Aurora
 
 #endif

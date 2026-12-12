@@ -56,7 +56,7 @@ if(MSVC)
 endif()
 if(WIN32)
     target_include_directories(ga_build_config INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows)
-    target_compile_definitions(ga_build_config INTERFACE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_definitions(ga_build_config INTERFACE WIN32_LEAN_AND_MEAN NOMINMAX GA_PLATFORM_WINDOWS=1)
 endif()
 if(USE_DX11)
     target_compile_definitions(ga_build_config INTERFACE USE_DX11=1)
@@ -171,16 +171,13 @@ endif()
 
 # Umbrella runtime engine static library (preserves downstream link contract)
 set(GA_ENGINE_RUNTIME_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/Console.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/engine.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/LogBackendWin.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/Timer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/core/Console.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/core/engine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/dirent.c
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/Platform.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/umconverter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/vmquery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/ConsoleOverlay.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/DeviceWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/HelperDraw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/OcclusionQuery.cpp
@@ -200,6 +197,8 @@ set(GA_ENGINE_RUNTIME_SOURCES
 )
 if(WIN32)
     list(APPEND GA_ENGINE_RUNTIME_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/DeviceWindowWin.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/LogBackendWin.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/entry.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/GuiWin.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/Input.cpp

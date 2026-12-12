@@ -1,15 +1,10 @@
 #include "Core/stdheader.h"
 #include <time.h>
 #include "Core/Application.h"
+#include "Core/Console.h"
 #if defined(_WIN32)
 #include <Windows.h>
-#include "Core/Console.h"
 #endif
-#if defined(__ANDROID__)
-#include "Core/Log.h"
-#endif
-
-
 
 namespace Aurora
 {
@@ -57,14 +52,7 @@ namespace Aurora
         {
             std::stringstream ss;
             ss << text << " : " << elepsed << std::endl;
-#if defined(_WIN32)
             Console::AppendText(ss.str().c_str());
-#elif defined(__ANDROID__)
-            if (GLog != nullptr)
-            {
-                GLog->Info("%s", ss.str().c_str());
-            }
-#endif
         }
 
         return elepsed;

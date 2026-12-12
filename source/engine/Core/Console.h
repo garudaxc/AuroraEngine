@@ -1,6 +1,8 @@
 #ifndef GACONSOLE_H
 #define GACONSOLE_H
-#include <windows.h>
+
+#include "Core/stdheader.h"
+
 namespace Aurora
 {
 
@@ -10,7 +12,7 @@ public:
 	Console(void);
 	~Console(void);
 
-	static void			Init(HWND hParentWnd);
+	static void			Init(void* nativeParentWnd);
 	static void			Destroy();
 	static void			AppendText(const char *pMsg);
 	static void			ShowWindow();
@@ -23,6 +25,6 @@ public:
 	static void			Test();
 };
 
-} // end of namespace
+}  // end of namespace
 
 #endif

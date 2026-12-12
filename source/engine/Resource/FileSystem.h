@@ -73,6 +73,7 @@ namespace Aurora
 		virtual ~FileSystem() = default;
 		static String CombinePath(const String& InBasePath, const String& SubPath);
 		static FilePtr OpenLocalFile(const std::filesystem::path& path);
+		static File* OpenLocalFileRaw(const string& pathname, bool binary = true);
 		static std::vector<uint8_t> ReadLocalBytes(const std::filesystem::path& path, size_t limit);
 		
 		virtual void	SetRootPath(const string& path, bool addPak) = 0;

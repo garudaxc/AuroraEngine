@@ -60,17 +60,21 @@ namespace Aurora
 	string Util::ProcessPathName(const string& pathName)
 	{
 		string tmp = pathName;
-		std::transform(tmp.begin(), tmp.end(), tmp.begin(),
-		               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		replace(tmp.begin(), tmp.end(), '\\', '/');
 
-		if (tmp.find("resource:") == 0)
+		string lowerPrefix = tmp.substr(0, std::min<size_t>(tmp.size(), 9));
+		std::transform(lowerPrefix.begin(), lowerPrefix.end(), lowerPrefix.begin(),
+		               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+		constexpr size_t kResourceLen = 9;  // strlen("resource:")
+		constexpr size_t kAssetLen = 6;     // strlen("asset:")
+		if (lowerPrefix.compare(0, kResourceLen, "resource:") == 0)
 		{
-			return Config::Get()->GetResourcePath() + (tmp.c_str() + strlen("resource:"));
+			return Config::Get()->GetResourcePath() + tmp.substr(kResourceLen);
 		}
-		else if (tmp.find("asset:") == 0)
+		if (lowerPrefix.compare(0, kAssetLen, "asset:") == 0)
 		{
-			return Config::Get()->GetAssetPath() + (tmp.c_str() + strlen("asset:"));
+			return Config::Get()->GetAssetPath() + tmp.substr(kAssetLen);
 		}
 
 		assert(0);

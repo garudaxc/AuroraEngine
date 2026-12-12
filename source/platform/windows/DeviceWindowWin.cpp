@@ -1,6 +1,6 @@
 #include "Core/stdheader.h"
-#include <windows.h>
-#include "Render/DeviceWindow.h"
+#include "DeviceWindowWin.h"
+
 namespace Aurora
 {
 
@@ -10,7 +10,7 @@ void DeviceWindowWinAPI::SetCapture()
 }
 
 void DeviceWindowWinAPI::ReleaseCapture()
-{ 
+{
 	::ReleaseCapture();
 }
 
@@ -20,7 +20,7 @@ void DeviceWindowWinAPI::HideCursor()
 }
 
 void DeviceWindowWinAPI::ShowCursor()
-{ 
+{
 	::ShowCursor(TRUE);
 }
 
@@ -28,16 +28,16 @@ void DeviceWindowWinAPI::GetWindowPos(int& xPos, int& yPos) const
 {
 	RECT rect;
 	::GetWindowRect(m_hWnd, &rect);
-	xPos = (int)rect.left;
-	yPos = (int)rect.top;
+	xPos = static_cast<int>(rect.left);
+	yPos = static_cast<int>(rect.top);
 }
 
 void DeviceWindowWinAPI::GetWindowSize(int& width, int& height) const
 {
 	RECT rect;
 	::GetClientRect(m_hWnd, &rect);
-	width = (int)rect.right;
-	height = (int)rect.bottom;
+	width = static_cast<int>(rect.right);
+	height = static_cast<int>(rect.bottom);
 }
 
 void DeviceWindowWinAPI::GetCursorPos(int& xPos, int& yPos) const
@@ -45,8 +45,8 @@ void DeviceWindowWinAPI::GetCursorPos(int& xPos, int& yPos) const
 	POINT pt;
 	::GetCursorPos(&pt);
 	::ScreenToClient(m_hWnd, &pt);
-	xPos = (uint)pt.x;
-	yPos = (uint)pt.y;
+	xPos = static_cast<int>(pt.x);
+	yPos = static_cast<int>(pt.y);
 }
 
 void DeviceWindowWinAPI::SetCursorPos(int xPos, int yPos) const
@@ -56,5 +56,4 @@ void DeviceWindowWinAPI::SetCursorPos(int xPos, int yPos) const
 	::SetCursorPos(pt.x, pt.y);
 }
 
-
-}// end of namespace
+}  // namespace Aurora

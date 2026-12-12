@@ -1,6 +1,7 @@
 #include "Core/stdheader.h"
 #include "Scene/Input.h"
-#include "Render/DeviceWindow.h"
+#include "DeviceWindowWin.h"
+#include <windows.h>
 #include <windowsx.h>
 
 #ifndef WM_MOUSEWHEEL

@@ -1,29 +1,60 @@
 # Prints JDK / Android SDK hints for the GaEngine android/ Gradle project.
-Write-Host "=== Environment ===" 
+$repoRoot = Split-Path $PSScriptRoot -Parent
+$localProps = Join-Path $repoRoot "android\local.properties"
+
+Write-Host "=== Environment ==="
 Write-Host "JAVA_HOME=$env:JAVA_HOME"
 Write-Host "ANDROID_SDK_ROOT=$env:ANDROID_SDK_ROOT"
 Write-Host "ANDROID_HOME=$env:ANDROID_HOME"
 
-Write-Host "`n=== Java (AGP 7.4.x needs 11+, AGP 8.x needs 17+) ==="
-$javaExe = $null
-if ($env:JAVA_HOME -and (Test-Path "$env:JAVA_HOME\bin\java.exe")) {
-    $javaExe = "$env:JAVA_HOME\bin\java.exe"
+Write-Host "`n=== Java (AGP 8.13.0 + Gradle 8.13 requires JDK 17+) ==="
+$javaCandidates = @()
+if ($env:JAVA_HOME) { $javaCandidates += (Join-Path $env:JAVA_HOME "bin\java.exe") }
+$javaCmd = Get-Command java -ErrorAction SilentlyContinue
+if ($javaCmd) { $javaCandidates += $javaCmd.Source }
+$javaCandidates += @(
+    "D:\Program Files\Android Studio\jbr\bin\java.exe",
+    "C:\Program Files\Android\Android Studio\jbr\bin\java.exe",
+    "D:\Program Files\Android\Android Studio\jbr\bin\java.exe"
+)
+$foundJava = $false
+foreach ($candidate in ($javaCandidates | Select-Object -Unique)) {
+    if ($candidate -and (Test-Path $candidate)) {
+        Write-Host "Found java: $candidate"
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & $candidate -version 2>&1 | ForEach-Object { "$_" }
+        $ErrorActionPreference = $prevEap
+        $foundJava = $true
+        break
+    }
 }
-if (-not $javaExe) {
-    $c = Get-Command java -ErrorAction SilentlyContinue
-    if ($c) { $javaExe = $c.Source }
-}
-if ($javaExe) {
-    & $javaExe -version 2>&1
-} else {
-    Write-Host "java.exe not found on PATH and JAVA_HOME\bin\java.exe missing."
+if (-not $foundJava) {
+    Write-Host "No valid java.exe found on PATH, JAVA_HOME, or default Android Studio JBR locations."
 }
 
-Write-Host "`n=== Android SDK (expected under sdk.dir or ANDROID_SDK_ROOT) ==="
-$sdk = $env:ANDROID_SDK_ROOT
-if (-not $sdk) { $sdk = $env:ANDROID_HOME }
+Write-Host "`n=== Android SDK ==="
+$sdk = $null
+if (Test-Path $localProps) {
+    $line = Get-Content $localProps | Where-Object { $_ -match '^\s*sdk\.dir\s*=' } | Select-Object -First 1
+    if ($line) {
+        $raw = ($line -replace '^\s*sdk\.dir\s*=\s*', '').Trim()
+        $parsed = $raw.Replace('\:', ':').Replace('\\', '\')
+        if (Test-Path $parsed) {
+            $sdk = $parsed
+            Write-Host "SDK root (from android/local.properties): $sdk"
+        }
+    }
+}
+if (-not $sdk) {
+    $envSdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $env:ANDROID_HOME }
+    if ($envSdk -and (Test-Path $envSdk)) {
+        $sdk = $envSdk
+        Write-Host "SDK root (from env): $sdk"
+    }
+}
+
 if ($sdk -and (Test-Path $sdk)) {
-    Write-Host "SDK root: $sdk"
     $plat = Join-Path $sdk "platforms"
     if (Test-Path $plat) {
         Write-Host "Installed platforms:" (Get-ChildItem $plat -Directory | ForEach-Object { $_.Name } | Sort-Object)
@@ -36,11 +67,7 @@ if ($sdk -and (Test-Path $sdk)) {
     if (Test-Path $cmake) {
         Write-Host "Installed CMake:" (Get-ChildItem $cmake -Directory | ForEach-Object { $_.Name } | Sort-Object)
     }
-    Write-Host "`napp/build.gradle.kts expects: AGP 7.4.2 + Gradle 7.6.4, compileSdk 34, ndkVersion 25.2.9519653, CMake 3.22.1, Java 11"
-    Write-Host "If your NDK folder name differs, change android { ndkVersion = ... }."
+    Write-Host "`napp/build.gradle.kts expects: AGP 8.13.0 + Gradle 8.13, compileSdk 34, ndkVersion 25.2.9519653, CMake 3.22.1, Java 17"
 } else {
-    Write-Host "No SDK path found. Set ANDROID_SDK_ROOT and run tools/write_android_local_properties.ps1"
+    Write-Host "No valid SDK path found. Configure android/local.properties or set ANDROID_SDK_ROOT."
 }
-
-Write-Host "`n=== Gradle JDK hint ==="
-Write-Host "If JAVA_HOME is 1.8, set JAVA_HOME to JDK 17+ or set org.gradle.java.home in android/gradle.properties"

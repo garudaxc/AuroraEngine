@@ -11,10 +11,6 @@
 #include <fstream>
 #include <vector>
 
-#if defined(__ANDROID__)
-#include <android/asset_manager.h>
-#endif
-
 #define TINYGLTF_NO_STB_IMAGE
 #define TINYGLTF_NO_STB_IMAGE_WRITE
 #define TINYGLTF_IMPLEMENTATION
@@ -22,15 +18,6 @@
 
 namespace Aurora
 {
-
-#if defined(__ANDROID__)
-static ::AAssetManager* g_GltfAAssetManager = nullptr;
-
-void SetGltfAndroidAssetManager(::AAssetManager* mgr)
-{
-    g_GltfAAssetManager = mgr;
-}
-#endif
 
 namespace
 {
@@ -40,20 +27,6 @@ static std::string NormalizeSlashes(std::string p)
     std::replace(p.begin(), p.end(), '\\', '/');
     return p;
 }
-
-#if defined(__ANDROID__)
-static std::string StripAssetsPrefixForAndroid(const std::string& pathIn)
-{
-    std::string path = NormalizeSlashes(pathIn);
-    const char kPrefix[] = "assets/";
-    if (path.size() >= sizeof(kPrefix) - 1 &&
-        std::strncmp(path.c_str(), kPrefix, sizeof(kPrefix) - 1) == 0)
-    {
-        return path.substr(sizeof(kPrefix) - 1);
-    }
-    return path;
-}
-#endif
 
 static bool ReadWholeFileStd(const std::string& filepath, std::vector<unsigned char>* out, std::string* err)
 {
@@ -90,49 +63,6 @@ static bool ReadWholeFileStd(const std::string& filepath, std::vector<unsigned c
 
 static bool AuroraReadWholeFile(std::vector<unsigned char>* out, std::string* err, const std::string& filepath)
 {
-#if defined(__ANDROID__)
-    if (g_GltfAAssetManager == nullptr)
-    {
-        if (err != nullptr)
-        {
-            *err += "AAssetManager not set (call nativeInitAssetManager)\n";
-        }
-        return false;
-    }
-    const std::string rel = StripAssetsPrefixForAndroid(filepath);
-    AAsset* asset =
-        AAssetManager_open(g_GltfAAssetManager, rel.c_str(), AASSET_MODE_STREAMING);
-    if (asset == nullptr)
-    {
-        if (err != nullptr)
-        {
-            *err += "AAssetManager_open failed: " + rel + "\n";
-        }
-        return false;
-    }
-    const off_t len = AAsset_getLength(asset);
-    if (len <= 0)
-    {
-        AAsset_close(asset);
-        if (err != nullptr)
-        {
-            *err += "invalid asset size: " + rel + "\n";
-        }
-        return false;
-    }
-    out->resize(static_cast<size_t>(len));
-    const int rd = AAsset_read(asset, out->data(), static_cast<size_t>(len));
-    AAsset_close(asset);
-    if (rd != len)
-    {
-        if (err != nullptr)
-        {
-            *err += "AAsset_read incomplete: " + rel + "\n";
-        }
-        return false;
-    }
-    return true;
-#else
     if (GFileSys != nullptr)
     {
         FilePtr file(GFileSys->OpenFile(filepath, true));
@@ -165,61 +95,20 @@ static bool AuroraReadWholeFile(std::vector<unsigned char>* out, std::string* er
         return true;
     }
     return ReadWholeFileStd(filepath, out, err);
-#endif
 }
 
 static bool AuroraFileExists(const std::string& abs_filename)
 {
-#if defined(__ANDROID__)
-    if (g_GltfAAssetManager == nullptr)
-    {
-        return false;
-    }
-    const std::string rel = StripAssetsPrefixForAndroid(abs_filename);
-    AAsset* asset =
-        AAssetManager_open(g_GltfAAssetManager, rel.c_str(), AASSET_MODE_STREAMING);
-    if (asset == nullptr)
-    {
-        return false;
-    }
-    AAsset_close(asset);
-    return true;
-#else
     if (GFileSys != nullptr && GFileSys->FileExist(abs_filename))
     {
         return true;
     }
     std::ifstream f(abs_filename.c_str());
     return f.good();
-#endif
 }
 
 static bool AuroraGetFileSizeInBytes(size_t* filesize_out, std::string* err, const std::string& filepath)
 {
-#if defined(__ANDROID__)
-    if (g_GltfAAssetManager == nullptr)
-    {
-        if (err != nullptr)
-        {
-            *err += "AAssetManager not set\n";
-        }
-        return false;
-    }
-    const std::string rel = StripAssetsPrefixForAndroid(filepath);
-    AAsset* asset =
-        AAssetManager_open(g_GltfAAssetManager, rel.c_str(), AASSET_MODE_STREAMING);
-    if (asset == nullptr)
-    {
-        if (err != nullptr)
-        {
-            *err += "open failed for size: " + rel + "\n";
-        }
-        return false;
-    }
-    *filesize_out = static_cast<size_t>(AAsset_getLength(asset));
-    AAsset_close(asset);
-    return true;
-#else
     if (GFileSys != nullptr && GFileSys->FileExist(filepath))
     {
         FilePtr file(GFileSys->OpenFile(filepath, true));
@@ -254,7 +143,6 @@ static bool AuroraGetFileSizeInBytes(size_t* filesize_out, std::string* err, con
     }
     *filesize_out = static_cast<size_t>(sz);
     return true;
-#endif
 }
 
 static bool AuroraWriteWholeFile(std::string* err, const std::string& /*filepath*/,

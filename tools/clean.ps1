@@ -69,7 +69,7 @@ function Remove-BuildItem([string]$RelativePath, [string[]]$GeneratedNames) {
 }
 
 @(
-    'intermediate\windows\Debug', 'intermediate\windows\Release'
+    'intermediate\windows\Debug', 'intermediate\windows\Release', 'intermediate\android'
     'android\.gradle', 'android\.cxx', 'android\.externalNativeBuild'
     'android\app\.cxx', 'android\app\.externalNativeBuild'
 ) | ForEach-Object { Remove-BuildItem $_ }
