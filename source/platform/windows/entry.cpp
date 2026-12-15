@@ -4,6 +4,7 @@
 #include "Core/CmdSystem.h"
 #include "Core/Log.h"
 #include "Core/Timer.h"
+#include "Scene/Input.h"
 #include "System/Platform.h"
 #include "PlatformWin.h"
 #include "imgui.h"
@@ -26,10 +27,98 @@ public:
     HWND MainHWnd = nullptr;
     bool Minimized = false;
     bool ResizePending = false;
+    bool RelativeMouseMode = false;
+    bool CursorHidden = false;
+    bool RawMouseRegistered = false;
     const WindowsApplicationOptions* Options = nullptr;
 };
 
 static CScreenWindows GMainScreen;
+
+static void UpdateClipCursorRect()
+{
+    if (!GMainScreen.RelativeMouseMode || !GMainScreen.MainHWnd)
+        return;
+    RECT rect{};
+    if (GetClientRect(GMainScreen.MainHWnd, &rect))
+    {
+        POINT tl{rect.left, rect.top};
+        POINT br{rect.right, rect.bottom};
+        ClientToScreen(GMainScreen.MainHWnd, &tl);
+        ClientToScreen(GMainScreen.MainHWnd, &br);
+        RECT clip{tl.x, tl.y, br.x, br.y};
+        ClipCursor(&clip);
+    }
+}
+
+static void ResetMouseCaptureAndGuiButtons(HWND hwnd)
+{
+    if (hwnd && ::GetCapture() == hwnd)
+        ::ReleaseCapture();
+    if (ImGui::GetCurrentContext())
+    {
+        auto& io = ImGui::GetIO();
+        for (bool& down : io.MouseDown)
+            down = false;
+        io.MouseWheel = 0.0f;
+        io.MouseWheelH = 0.0f;
+    }
+}
+
+void SetRelativeMouseMode(bool enabled)
+{
+    if (GMainScreen.RelativeMouseMode == enabled)
+        return;
+
+    HWND hwnd = GMainScreen.MainHWnd;
+    if (enabled)
+    {
+        if (!hwnd || GMainScreen.Minimized || GetForegroundWindow() != hwnd)
+            return;
+        if (!GMainScreen.RawMouseRegistered)
+        {
+            RAWINPUTDEVICE rid{};
+            rid.usUsagePage = 0x01;
+            rid.usUsage = 0x02;
+            rid.dwFlags = 0;
+            rid.hwndTarget = hwnd;
+            if (RegisterRawInputDevices(&rid, 1, sizeof(rid)))
+                GMainScreen.RawMouseRegistered = true;
+        }
+        GMainScreen.RelativeMouseMode = true;
+        UpdateClipCursorRect();
+        if (!GMainScreen.CursorHidden)
+        {
+            ::ShowCursor(FALSE);
+            GMainScreen.CursorHidden = true;
+        }
+        ResetMouseCaptureAndGuiButtons(hwnd);
+        if (ImGui::GetCurrentContext())
+        {
+            ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
+        }
+    }
+    else
+    {
+        GMainScreen.RelativeMouseMode = false;
+        ClipCursor(nullptr);
+        if (GMainScreen.CursorHidden)
+        {
+            ::ShowCursor(TRUE);
+            GMainScreen.CursorHidden = false;
+        }
+        ResetMouseCaptureAndGuiButtons(hwnd);
+        if (ImGui::GetCurrentContext())
+        {
+            ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+        }
+    }
+}
+
+bool IsRelativeMouseMode()
+{
+    return GMainScreen.RelativeMouseMode;
+}
 
 HWND GetHWNDFromScreen(CScreen* screen)
 {
@@ -82,18 +171,52 @@ static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM
     {
     case WM_CLOSE:
     case WM_DESTROY:
+        SetRelativeMouseMode(false);
         PostQuitMessage(0);
+        return 0;
+
+    case WM_KILLFOCUS:
+        SetRelativeMouseMode(false);
+        ResetMouseCaptureAndGuiButtons(window);
+        if (GEventDisPatcher)
+            GEventDisPatcher->NotifyFocusLost();
+        break;
+
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) == WA_INACTIVE)
+        {
+            SetRelativeMouseMode(false);
+            ResetMouseCaptureAndGuiButtons(window);
+            if (GEventDisPatcher)
+                GEventDisPatcher->NotifyFocusLost();
+        }
+        break;
+
+    case WM_CAPTURECHANGED:
+        if (reinterpret_cast<HWND>(lParam) != window && ImGui::GetCurrentContext())
+        {
+            for (bool& down : ImGui::GetIO().MouseDown)
+                down = false;
+        }
+        break;
+
+    case WM_MOVE:
+        if (GMainScreen.RelativeMouseMode)
+            UpdateClipCursorRect();
         return 0;
 
     case WM_SIZE:
         if (wParam == SIZE_MINIMIZED)
         {
             GMainScreen.Minimized = true;
+            SetRelativeMouseMode(false);
         }
         else if (wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED)
         {
             GMainScreen.Minimized = false;
             GMainScreen.ResizePending = true;
+            if (GMainScreen.RelativeMouseMode)
+                UpdateClipCursorRect();
         }
         return 0;
 
@@ -117,19 +240,38 @@ static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM
 
     if (IRenderDevice::Initialized())
     {
-        if (ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam))
+        if (message == WM_INPUT)
+        {
+            WindowsInputWndProc(window, message, wParam, lParam);
+            return 0;
+        }
+        if (GMainScreen.RelativeMouseMode &&
+            (message == WM_LBUTTONUP || message == WM_RBUTTONUP ||
+             message == WM_MBUTTONUP || message == WM_XBUTTONUP) &&
+            ::GetCapture() == window)
+        {
+            ::ReleaseCapture();
+        }
+        if (!GMainScreen.RelativeMouseMode && ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam))
         {
             return 1;
         }
-        if (ImGui::GetCurrentContext())
+        if (!GMainScreen.RelativeMouseMode && ImGui::GetCurrentContext())
         {
             const auto& io = ImGui::GetIO();
             const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
-            const bool keyboard = message >= WM_KEYFIRST && message <= WM_KEYLAST;
+            const bool keyboard = (message >= WM_KEYFIRST && message <= WM_KEYLAST);
             if ((mouse || keyboard) && GMainScreen.Options && GMainScreen.Options->captureInput &&
                 GMainScreen.Options->captureInput(message, wParam))
                 return 0;
             if ((mouse && io.WantCaptureMouse) || (keyboard && io.WantCaptureKeyboard))
+                return 0;
+        }
+        else if (GMainScreen.Options && GMainScreen.Options->captureInput)
+        {
+            const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
+            const bool keyboard = (message >= WM_KEYFIRST && message <= WM_KEYLAST);
+            if ((mouse || keyboard) && GMainScreen.Options->captureInput(message, wParam))
                 return 0;
         }
         WindowsInputWndProc(window, message, wParam, lParam);
@@ -327,6 +469,7 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
     }
 
     engine.reset();
+    SetRelativeMouseMode(false);
     GMainScreen.Options = nullptr;
     DestroyWindow(GMainScreen.MainHWnd);
     GMainScreen.MainHWnd = nullptr;

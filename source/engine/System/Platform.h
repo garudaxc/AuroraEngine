@@ -2,11 +2,13 @@
 
 
 #include "Core/stdheader.h"
+#include <filesystem>
 
 namespace Aurora
 {
 
 	void InitPlatform();
+	std::filesystem::path GetExecutableDirectory();
 
 	
 	class ILock

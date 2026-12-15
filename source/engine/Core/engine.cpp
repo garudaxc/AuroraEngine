@@ -185,7 +185,21 @@ namespace Aurora
 			if (tokens[Index] == "-renderer")
 			{
 				++Index;
-				renderer = Index < numTokens && tokens[Index] == "opengl" ? OpenGL : DirectX11;
+				if (Index < numTokens)
+				{
+					if (tokens[Index] == "opengl")
+						renderer = OpenGL;
+					else if (tokens[Index] == "vulkan")
+						renderer = Vulkan;
+					else if (tokens[Index] == "dx11")
+						renderer = DirectX11;
+					else
+						renderer = IRenderDevice::GetDefaultType();
+				}
+				else
+				{
+					renderer = IRenderDevice::GetDefaultType();
+				}
 			}
 		}
 

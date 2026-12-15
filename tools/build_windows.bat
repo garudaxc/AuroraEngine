@@ -8,9 +8,11 @@ set "GA_BUILD_DIR=%GA_ROOT%\intermediate\windows\%GA_CONFIG%"
 set "GA_RUNTIME_OPTION="
 set "GA_OUTPUT_DIR="
 set "GA_OUTPUT_FILES="
+set "GA_USE_DX11=ON"
 set "GA_USE_VULKAN=OFF"
 set "GA_TEST_OPTION="
 if /i "%~3"=="vulkan" (
+    set "GA_USE_DX11=OFF"
     set "GA_USE_VULKAN=ON"
     set "GA_BUILD_DIR=%GA_ROOT%\intermediate\windows\Vulkan\%GA_CONFIG%"
 )
@@ -48,7 +50,7 @@ if "%GA_USE_VULKAN%"=="ON" if defined GA_OUTPUT_DIR (
     if /i "%~2"=="verify" set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\Tests"
     if /i "%~2"=="publish" (
         set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries\FBXViewer\Vulkan\Publish"
-        set "GA_OUTPUT_FILES=%GA_OUTPUT_FILES% fbxviewer.vulkan.shaderpack"
+        set "GA_OUTPUT_FILES=FBXViewer.exe fbxviewer.vulkan.shaderpack"
     )
 )
 
@@ -102,7 +104,7 @@ if "%GA_MENU_INDEX%"=="2" set "GA_MENU_ACTION=publish"
 if "%GA_MENU_INDEX%"=="3" set "GA_MENU_ACTION=verify"
 echo(
 echo   D  DirectX 11
-echo   V  Vulkan ^(also builds DX11^)
+echo   V  Vulkan
 echo   Q  Quit
 choice /n /c DVQ /m "Default RHI [DVQ]: "
 if errorlevel 4 exit /b 2
@@ -126,7 +128,7 @@ exit /b %GA_MENU_RESULT%
 
 :build
 rem Embed compiler debug records in objects so Ninja does not need the PDB server.
-cmake -S "%GA_ROOT%\source" -B "%GA_BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=%GA_CONFIG% -DUSE_DX11=ON -DUSE_VULKAN=%GA_USE_VULKAN% %GA_RUNTIME_OPTION% %GA_TEST_OPTION% ^
+cmake -S "%GA_ROOT%\source" -B "%GA_BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=%GA_CONFIG% -DUSE_DX11=%GA_USE_DX11% -DUSE_VULKAN=%GA_USE_VULKAN% %GA_RUNTIME_OPTION% %GA_TEST_OPTION% ^
     "-DCMAKE_C_FLAGS_DEBUG=/Z7 /Ob0 /Od /RTC1" "-DCMAKE_CXX_FLAGS_DEBUG=/Z7 /Ob0 /Od /RTC1"
 if errorlevel 1 exit /b %errorlevel%
 cmake --build "%GA_BUILD_DIR%" --target %GA_TARGETS%

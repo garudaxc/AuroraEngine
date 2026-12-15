@@ -1,0 +1,66 @@
+if(WIN32 AND TARGET ViewerShaderPacks)
+    add_executable(CharacterSample
+        sample/CharacterSample/CharacterSample.cpp
+        sample/CharacterSample/CharacterController.cpp
+        sample/CharacterSample/CharacterLocomotion.cpp
+    )
+    target_compile_options(CharacterSample PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    target_include_directories(CharacterSample PRIVATE sample/CharacterSample)
+    target_link_libraries(CharacterSample PRIVATE engine winmm)
+
+    set(character_src_assets "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character")
+    set(character_runtime_assets "${viewerArtifactDir}/assets")
+
+    add_custom_target(CharacterSampleAssets
+        DEPENDS ViewerShaderPacks
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${character_src_assets}" "${character_runtime_assets}"
+        VERBATIM)
+    if(TARGET TextureGenPublish)
+        add_dependencies(CharacterSampleAssets TextureGenPublish)
+        if(USE_DX11)
+            add_custom_command(TARGET CharacterSampleAssets POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${texture_dir}/texturegen.shaderpack" "${viewerArtifactDir}" VERBATIM)
+        endif()
+        if(USE_VULKAN)
+            add_custom_command(TARGET CharacterSampleAssets POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${texture_dir}/texturegen.vulkan.shaderpack" "${viewerArtifactDir}" VERBATIM)
+        endif()
+    endif()
+    add_dependencies(CharacterSample CharacterSampleAssets)
+
+    set(character_publish "${CMAKE_CURRENT_BINARY_DIR}/charactersample-publish")
+    if(CMAKE_CONFIGURATION_TYPES)
+        string(APPEND character_publish "/$<CONFIG>")
+    endif()
+    set(character_packs "")
+    if(USE_DX11)
+        list(APPEND character_packs "$<TARGET_FILE_DIR:CharacterSample>/fbxviewer.shaderpack")
+        if(TARGET TextureGenPublish)
+            list(APPEND character_packs "$<TARGET_FILE_DIR:CharacterSample>/texturegen.shaderpack")
+        endif()
+    endif()
+    if(USE_VULKAN)
+        list(APPEND character_packs "$<TARGET_FILE_DIR:CharacterSample>/fbxviewer.vulkan.shaderpack")
+        if(TARGET TextureGenPublish)
+            list(APPEND character_packs "$<TARGET_FILE_DIR:CharacterSample>/texturegen.vulkan.shaderpack")
+        endif()
+    endif()
+
+    add_custom_target(CharacterSamplePublish
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${character_publish}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CharacterSample>"
+            ${character_packs} "${character_publish}"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${character_src_assets}" "${character_publish}/assets"
+        DEPENDS CharacterSample
+        VERBATIM)
+
+    if(BUILD_TESTING)
+        foreach(backend IN ITEMS dx11 vulkan)
+            if((backend STREQUAL "dx11" AND USE_DX11) OR (backend STREQUAL "vulkan" AND USE_VULKAN))
+                add_test(NAME CharacterSample_${backend}
+                    COMMAND CharacterSample --renderer ${backend} --smoke --width 640 --height 360)
+                set_tests_properties(CharacterSample_${backend} PROPERTIES LABELS "gpu" RUN_SERIAL TRUE TIMEOUT 60)
+            endif()
+        endforeach()
+    endif()
+endif()

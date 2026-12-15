@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <string>
 #include <vector>
 
 namespace Aurora
@@ -14,5 +16,6 @@ struct FramePixels
 };
 
 bool ReadRenderFrame(FramePixels& frame);
+bool SaveFramePixelsPng(FramePixels& image, const std::filesystem::path& output, std::string& error);
 
 } // namespace Aurora

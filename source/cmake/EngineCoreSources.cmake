@@ -22,11 +22,14 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Camera.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/InputState.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Mesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/CGeometry.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ThirdPersonCamera.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Transform.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderManifest.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderProgram.cpp
@@ -35,11 +38,14 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderPreprocessor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileSystemCommon.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/FbxAnimationLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfSceneLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileReplacement.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/Texture.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Thread.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/AtmosphereFog.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/BloomPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ConsoleOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
@@ -48,9 +54,11 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/GPUParticleSystem.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SkinnedModel.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/StudioEnvironment.cpp

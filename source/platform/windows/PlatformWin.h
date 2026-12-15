@@ -30,4 +30,7 @@ struct WindowsApplicationOptions
 // A capture callback runs after drawing the first frame, before presenting it.
 int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptions& options = {});
 
+void SetRelativeMouseMode(bool enabled);
+bool IsRelativeMouseMode();
+
 } // namespace Aurora

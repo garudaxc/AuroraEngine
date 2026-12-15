@@ -1,3 +1,6 @@
+#ifndef GA_ENVIRONMENT_HLSLI
+#define GA_ENVIRONMENT_HLSLI
+
 TextureCube EnvironmentRadiance : register(t6);
 SamplerState EnvironmentSampler : register(s1);
 
@@ -35,3 +38,5 @@ float3 SampleSpecularEnvironment(float3 reflection, float roughness)
     EnvironmentRadiance.GetDimensions(0, width, height, levels);
     return EnvironmentRadiance.SampleLevel(EnvironmentSampler, reflection, roughness * (levels - 1)).rgb;
 }
+
+#endif

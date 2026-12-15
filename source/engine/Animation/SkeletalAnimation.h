@@ -86,6 +86,8 @@ private:
 };
 
 bool SamplePose(const AnimationClip& clip, double seconds, std::vector<LocalTransform>& output);
+bool BlendPoses(const std::vector<LocalTransform>& from, const std::vector<LocalTransform>& to,
+    float weight, std::vector<LocalTransform>& output);
 bool LocalToSkeleton(const Skeleton& skeleton, const std::vector<LocalTransform>& local,
     std::vector<Matrix4f>& output);
 bool BuildSkinMatrices(const SkinBinding& binding, const Skeleton& skeleton,
@@ -112,6 +114,39 @@ private:
     PlaybackMode mode_ = PlaybackMode::Once;
     double time_ = 0.0;
     bool finished_ = false;
+    std::vector<LocalTransform> local_;
+    std::vector<Matrix4f> matrices_;
+};
+
+class AnimationBlender
+{
+public:
+    bool Play(std::shared_ptr<const AnimationClip> clip, PlaybackMode mode, float speed = 1.0f);
+    bool CrossFade(std::shared_ptr<const AnimationClip> clip, PlaybackMode mode,
+        double fadeDurationSeconds, float speed = 1.0f);
+    bool Update(double deltaSeconds);
+    void SetSpeed(float speed);
+    void SetMode(PlaybackMode mode);
+
+    bool IsTransitioning() const { return transitioning_; }
+    bool CurrentFinished() const { return current_.Finished(); }
+    double CurrentTime() const { return current_.Time(); }
+    const std::shared_ptr<const AnimationClip>& CurrentClip() const { return current_.Clip(); }
+    const std::vector<LocalTransform>& LocalPose() const { return local_; }
+    const std::vector<Matrix4f>& JointMatrices() const { return matrices_; }
+
+private:
+    void Evaluate();
+
+    AnimationPlayer current_;
+    AnimationPlayer previous_;
+    std::vector<LocalTransform> snapshotPose_;
+    bool hasSnapshot_ = false;
+    bool transitioning_ = false;
+    double fadeElapsed_ = 0.0;
+    double fadeDuration_ = 0.0;
+    float currentSpeed_ = 1.0f;
+    float previousSpeed_ = 1.0f;
     std::vector<LocalTransform> local_;
     std::vector<Matrix4f> matrices_;
 };

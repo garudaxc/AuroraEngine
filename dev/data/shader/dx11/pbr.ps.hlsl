@@ -1,6 +1,7 @@
 #include "directional.hlsli"
 #include "pbr-vertex.hlsli"
 #include "pbr-lighting.hlsli"
+#include "fog.hlsli"
 #include "routed-opacity.hlsli"
 
 Texture2D BaseTexture : register(t0);
@@ -36,5 +37,6 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
         NormalizeOrZero(CameraPosition - input.worldPosition), NormalizeOrZero(LightDirection),
         DirectionalRadiance(), input.worldPosition, ao);
     const float3 emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
-    return float4(linearColor + emissive, 1.0);
+    float3 fogged = ApplyAtmosphereFog(linearColor + emissive, input.worldPosition, CameraPosition);
+    return float4(fogged, 1.0);
 }

@@ -1,0 +1,23 @@
+﻿CharacterSample Assets Provenance & License Notes
+=================================================
+
+1. Xbot.glb
+   - Source: https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/Xbot.glb
+   - Raw URL: https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb
+   - SHA256: 002F8D269DE68E5DCE3D25195CAF390D1AA359BBFAAE3FCF4C8DC78EC36C3BA5
+   - Rig & Clips: Standard Mixamo humanoid rig (mixamorig*) with embedded idle, walk, run clips.
+   - Terms: Distributed in Three.js examples (MIT repository; Mixamo stock character/animations are free to use per Adobe Mixamo terms).
+
+2. animations/Jump.fbx
+   - Source: https://github.com/readyplayerme/animation-library (masculine/fbx/locomotion/M_Jog_Jump_001.fbx)
+   - Download URL: https://media.githubusercontent.com/media/readyplayerme/animation-library/master/masculine/fbx/locomotion/M_Jog_Jump_001.fbx
+   - SHA256: 4EBB86FEEA3DC9A52F7CA4FCC5C2B5039A8A90126FB04C5E5F63F7F3319DC77B
+   - Rig & Clip: Mixamo-compatible humanoid skeleton (Hips, Spine, LeftUpLeg, ...) jump clip.
+   - License: Ready Player Me Animation Library (free to use in commercial and non-commercial projects per repository license).
+
+3. animations/Jump_Idle.fbx
+   - Source: https://github.com/readyplayerme/animation-library (masculine/fbx/locomotion/M_Falling_Idle_002.fbx)
+   - Download URL: https://media.githubusercontent.com/media/readyplayerme/animation-library/master/masculine/fbx/locomotion/M_Falling_Idle_002.fbx
+   - SHA256: 27DADC88F986DE379EB5020F89989325D85063AF24D0F00A523F04E1A757FE2C
+   - Rig & Clip: Mixamo-compatible humanoid skeleton airborne/falling loop clip.
+   - License: Ready Player Me Animation Library (free to use in commercial and non-commercial projects per repository license).

@@ -1,4 +1,6 @@
 #include "Animation/SkeletalAnimation.h"
+#include "Animation/SkeletonRetarget.h"
+#include "CharacterController.h"
 #include "Core/CVarConfig.h"
 #include "Core/Config.h"
 #include "Core/Timer.h"
@@ -9,9 +11,12 @@
 #include "Render/RenderState.h"
 #include "Render/Renderer.h"
 #include "Render/ShadowRender.h"
+#include "Resource/FbxAnimationLoader.h"
 #include "Resource/FileSystem.h"
+#include "Resource/GltfSceneLoader.h"
 #include "Scene/AABB.h"
 #include "Scene/TangentSpace.h"
+#include "Scene/ThirdPersonCamera.h"
 #include "Shader/ShaderAsset.h"
 #include "System/Platform.h"
 #include "System/Util.h"
@@ -718,12 +723,336 @@ void TestFileSystemCommon()
     std::filesystem::remove(tempPath, ec);
 }
 
+void TestAnimationBlending()
+{
+    std::string err;
+    Quaternionf q90;
+    QuaternionRotationAxis(q90, Vector3f::UNIT_Z, Mathf::HALF_PI);
+    std::vector<Animation::Joint> joints{
+        {-1, "Root", {Vector3f::ZERO, Quaternionf::IDENTITY, Vector3f::ONE}},
+        {0, "Child", {{0.0f, 0.0f, 1.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+    };
+    auto skel = Animation::Skeleton::Create(joints, err);
+    GA_CHECK(static_cast<bool>(skel));
+
+    // Antiparallel quaternion (-q90) must take the shortest arc in BlendPoses
+    const std::vector<Animation::LocalTransform> poseA{
+        {{0.0f, 0.0f, 0.0f}, Quaternionf::IDENTITY, Vector3f::ONE},
+        {{0.0f, 0.0f, 1.0f}, Quaternionf::IDENTITY, Vector3f::ONE},
+    };
+    const std::vector<Animation::LocalTransform> poseB{
+        {{2.0f, 0.0f, 0.0f}, -q90, {2.0f, 2.0f, 2.0f}},
+        {{0.0f, 0.0f, 1.0f}, q90, Vector3f::ONE},
+    };
+    std::vector<Animation::LocalTransform> blended;
+    GA_CHECK(Animation::BlendPoses(poseA, poseB, 0.5f, blended));
+    GA_CHECK(NearVec3(blended[0].translation, {1.0f, 0.0f, 0.0f}));
+    GA_CHECK(NearVec3(blended[0].scale, {1.5f, 1.5f, 1.5f}));
+    Quaternionf q45;
+    QuaternionRotationAxis(q45, Vector3f::UNIT_Z, Mathf::HALF_PI * 0.5f);
+    const float dotAbs = std::abs(blended[0].rotation.w * q45.w + blended[0].rotation.x * q45.x +
+        blended[0].rotation.y * q45.y + blended[0].rotation.z * q45.z);
+    GA_CHECK(Near(dotAbs, 1.0f, 1e-3f));
+
+    std::vector<Animation::JointTrack> tracksA(2), tracksB(2);
+    tracksA[0].translations = {{0.0, {0.0f, 0.0f, 0.0f}}, {1.0, {0.0f, 0.0f, 0.0f}}};
+    tracksB[0].translations = {{0.0, {2.0f, 0.0f, 0.0f}}, {1.0, {2.0f, 0.0f, 0.0f}}};
+    auto clipA = Animation::AnimationClip::Create(skel, 1.0, std::move(tracksA), err);
+    auto clipB = Animation::AnimationClip::Create(skel, 1.0, std::move(tracksB), err);
+    GA_CHECK(clipA && clipB);
+
+    Animation::AnimationBlender blender;
+    GA_CHECK(blender.Play(clipA, Animation::PlaybackMode::Loop));
+    GA_CHECK(blender.CrossFade(clipB, Animation::PlaybackMode::Loop, 0.4));
+    GA_CHECK(blender.IsTransitioning());
+    GA_CHECK(blender.Update(0.2));
+    GA_CHECK(NearVec3(blender.LocalPose()[0].translation, {1.0f, 0.0f, 0.0f}, 1e-3f));
+    // Re-crossfading mid-transition must keep continuity
+    GA_CHECK(blender.CrossFade(clipA, Animation::PlaybackMode::Loop, 0.2));
+    GA_CHECK(NearVec3(blender.LocalPose()[0].translation, {1.0f, 0.0f, 0.0f}, 1e-3f));
+    GA_CHECK(blender.Update(0.25));
+    GA_CHECK(!blender.IsTransitioning());
+    GA_CHECK(NearVec3(blender.LocalPose()[0].translation, {0.0f, 0.0f, 0.0f}, 1e-3f));
+}
+
+void TestMixamoRetargeting()
+{
+    GA_CHECK(Animation::NormalizeJointName("mixamorig:Hips") == "hips");
+    GA_CHECK(Animation::NormalizeJointName("mixamorig1:Hips") == "hips");
+    GA_CHECK(Animation::NormalizeJointName("mixamorig_Hips") == "hips");
+    GA_CHECK(Animation::NormalizeJointName("mixamorigHips") == "hips");
+    GA_CHECK(Animation::NormalizeJointName("Hips") == "hips");
+    GA_CHECK(Animation::NormalizeJointName("mixamorig:Left_Up_Leg") == "leftupleg");
+
+    std::string err;
+    Quaternionf qArmSrc, qArmDst;
+    QuaternionRotationAxis(qArmSrc, Vector3f::UNIT_Z, Mathf::HALF_PI);
+    QuaternionRotationAxis(qArmDst, Vector3f::UNIT_X, Mathf::HALF_PI);
+
+    std::vector<Animation::Joint> srcJoints{
+        {-1, "mixamorig:Hips", {{0.0f, 0.0f, 1.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+        {0, "mixamorig:Spine", {{0.0f, 0.0f, 0.5f}, qArmSrc, Vector3f::ONE}},
+    };
+    std::vector<Animation::Joint> dstJoints{
+        {-1, "Hips", {{0.0f, 0.0f, 2.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+        {0, "Spine", {{0.0f, 0.0f, 1.0f}, qArmDst, Vector3f::ONE}},
+    };
+    auto srcSkel = Animation::Skeleton::Create(srcJoints, err);
+    auto dstSkel = Animation::Skeleton::Create(dstJoints, err);
+    GA_CHECK(srcSkel && dstSkel);
+
+    const auto match = Animation::MatchSkeletons(*srcSkel, *dstSkel);
+    GA_CHECK(match.matchedCount == 2 && match.targetToSource[0] == 0 && match.targetToSource[1] == 1);
+    GA_CHECK(match.targetRootMotionJoint == 0);
+
+    // Source animation moves Hips horizontally (+3 in X) and vertically (+0.2 in Z), and bends Spine +45 deg around world X
+    Quaternionf qDeltaWorld;
+    QuaternionRotationAxis(qDeltaWorld, Vector3f::UNIT_X, Mathf::HALF_PI * 0.5f);
+    Quaternionf qSpineAnim;
+    // QuaternionMultiply(out, ql, qr) applies qr first then ql; row-vector matrices apply left then right.
+    QuaternionMultiply(qSpineAnim, qDeltaWorld, qArmSrc);
+
+    std::vector<Animation::JointTrack> srcTracks(2);
+    srcTracks[0].translations = {{0.0, {0.0f, 0.0f, 1.0f}}, {1.0, {3.0f, 1.5f, 1.2f}}};
+    srcTracks[0].rotations = {{0.0, Quaternionf::IDENTITY}, {1.0, Quaternionf::IDENTITY}};
+    srcTracks[1].rotations = {{0.0, qArmSrc}, {1.0, qSpineAnim}};
+
+    auto srcClip = Animation::AnimationClip::Create(srcSkel, 1.0, std::move(srcTracks), err);
+    GA_CHECK(static_cast<bool>(srcClip));
+
+    Animation::RetargetOptions opts;
+    opts.stripRootHorizontalMotion = true;
+    opts.sampleRateHz = 10.0;
+    auto dstClip = Animation::RetargetAnimationClip(*srcClip, dstSkel, opts, err);
+    GA_CHECK(static_cast<bool>(dstClip));
+
+    std::vector<Animation::LocalTransform> dstPose;
+    std::vector<Matrix4f> dstWorld;
+    GA_CHECK(Animation::SamplePose(*dstClip, 1.0, dstPose));
+    GA_CHECK(Animation::LocalToSkeleton(*dstSkel, dstPose, dstWorld));
+
+    // Horizontal root motion stripped; Z lifted by 0.2 * (2.0 / 1.0) = +0.4 -> 2.4
+    GA_CHECK(NearVec3(dstPose[0].translation, {0.0f, 0.0f, 2.4f}, 1e-3f));
+
+    // Target Spine world orientation at t=1 must equal dstBind(qArmDst) followed by qDeltaWorld
+    Matrix4f expectedLocalMat, expectedDeltaMat, expectedWorldMat;
+    MatrixFromQuaternion(expectedLocalMat, qArmDst);
+    MatrixFromQuaternion(expectedDeltaMat, qDeltaWorld);
+    MatrixMultiply(expectedWorldMat, expectedLocalMat, expectedDeltaMat);
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            GA_CHECK(Near(dstWorld[1].m[r * 4 + c], expectedWorldMat.m[r * 4 + c], 1e-3f));
+
+    // 1. Centimeter-scale Armature parent (det = 1e-6) must not collapse root translation
+    {
+        std::vector<Animation::Joint> scaledDstJoints{
+            {-1, "Armature", {Vector3f::ZERO, Quaternionf::IDENTITY, {0.01f, 0.01f, 0.01f}}},
+            {0, "mixamorig:Hips", {{0.0f, 0.0f, 104.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+            {1, "mixamorig:Spine", {{0.0f, 0.0f, 20.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+        };
+        auto scaledDstSkel = Animation::Skeleton::Create(scaledDstJoints, err);
+        GA_CHECK(static_cast<bool>(scaledDstSkel));
+        Animation::RetargetOptions scaledOpts;
+        scaledOpts.stripRootHorizontalMotion = true;
+        scaledOpts.stripRootVerticalMotion = true;
+        auto scaledClip = Animation::RetargetAnimationClip(*srcClip, scaledDstSkel, scaledOpts, err);
+        GA_CHECK(static_cast<bool>(scaledClip));
+        std::vector<Animation::LocalTransform> scaledPose;
+        std::vector<Matrix4f> scaledWorld;
+        GA_CHECK(Animation::SamplePose(*scaledClip, 1.0, scaledPose));
+        GA_CHECK(Animation::LocalToSkeleton(*scaledDstSkel, scaledPose, scaledWorld));
+        GA_CHECK(Near(scaledWorld[1]._43, 1.04f, 1e-3f));
+    }
+
+    // 2. A-Pose source (arms down 70 deg) retargeted onto T-Pose target (arms horizontal)
+    {
+        Quaternionf qDown70, qDown45;
+        QuaternionRotationAxis(qDown70, Vector3f::UNIT_Y, 70.0f * Mathf::DEG_TO_RAD);
+        QuaternionRotationAxis(qDown45, Vector3f::UNIT_Y, 45.0f * Mathf::DEG_TO_RAD);
+
+        std::vector<Animation::Joint> aPoseSrc{
+            {-1, "Hips", {{0.0f, 0.0f, 1.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+            {0, "LeftArm", {{0.2f, 0.0f, 0.4f}, qDown70, Vector3f::ONE}},
+            {1, "LeftForeArm", {{0.3f, 0.0f, 0.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+        };
+        std::vector<Animation::Joint> tPoseDst{
+            {-1, "Hips", {{0.0f, 0.0f, 1.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+            {0, "LeftArm", {{0.2f, 0.0f, 0.4f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+            {1, "LeftForeArm", {{0.3f, 0.0f, 0.0f}, Quaternionf::IDENTITY, Vector3f::ONE}},
+        };
+        auto aSkel = Animation::Skeleton::Create(aPoseSrc, err);
+        auto tSkel = Animation::Skeleton::Create(tPoseDst, err);
+        GA_CHECK(aSkel && tSkel);
+
+        std::vector<Animation::JointTrack> aTracks(3);
+        aTracks[1].rotations = {{0.0, qDown70}, {1.0, qDown45}};
+        auto aClip = Animation::AnimationClip::Create(aSkel, 1.0, std::move(aTracks), err);
+        GA_CHECK(static_cast<bool>(aClip));
+
+        Animation::RetargetOptions alignOpts;
+        alignOpts.alignRestPose = true;
+        auto alignedClip = Animation::RetargetAnimationClip(*aClip, tSkel, alignOpts, err);
+        GA_CHECK(static_cast<bool>(alignedClip));
+
+        std::vector<Animation::LocalTransform> alignedPose;
+        std::vector<Matrix4f> alignedWorld;
+        GA_CHECK(Animation::SamplePose(*alignedClip, 1.0, alignedPose));
+        GA_CHECK(Animation::LocalToSkeleton(*tSkel, alignedPose, alignedWorld));
+
+        Vector3f armVec(
+            alignedWorld[2]._41 - alignedWorld[1]._41,
+            alignedWorld[2]._42 - alignedWorld[1]._42,
+            alignedWorld[2]._43 - alignedWorld[1]._43);
+        armVec.Normalize();
+        const float expectedAngle = 45.0f * Mathf::DEG_TO_RAD;
+        Vector3f expectedDir(std::cos(expectedAngle), 0.0f, -std::sin(expectedAngle));
+        GA_CHECK(armVec.Dot(expectedDir) > 0.99f);
+    }
+}
+
+void TestGltfAndFbxCharacterAssets()
+{
+    const std::filesystem::path charDir(GA_CHARACTER_ASSETS_DIR);
+    const auto xbotPath = charDir / "Xbot.glb";
+    const auto jumpPath = charDir / "animations/Jump.fbx";
+    const auto fallPath = charDir / "animations/Jump_Idle.fbx";
+
+    GltfSkinnedScene scene;
+    std::string err;
+    GA_CHECK(LoadGltfSkinnedScene(xbotPath, scene, err));
+    GA_CHECK(scene.skeleton && scene.skeleton->Joints().size() > 50);
+    GA_CHECK(scene.characterHeight >= 1.2f && scene.characterHeight <= 2.2f);
+    GA_CHECK(scene.animations.size() >= 3);
+
+    auto hasAnim = [&](std::string_view token) {
+        for (const auto& a : scene.animations)
+        {
+            std::string lower = a.name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (lower.find(token) != std::string::npos && a.clip && a.clip->Duration() > 0.0)
+                return true;
+        }
+        return false;
+    };
+    GA_CHECK(hasAnim("idle"));
+    GA_CHECK(hasAnim("walk"));
+    GA_CHECK(hasAnim("run"));
+
+    auto findJoint = [&](std::string_view normName) -> int {
+        for (std::size_t i = 0; i < scene.skeleton->Joints().size(); ++i)
+        {
+            if (Animation::NormalizeJointName(scene.skeleton->Joints()[i].name) == normName)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+    const int hipsIdx = findJoint("hips");
+    const int leftArmIdx = findJoint("leftarm");
+    const int leftForeArmIdx = findJoint("leftforearm");
+    const int rightArmIdx = findJoint("rightarm");
+    const int rightForeArmIdx = findJoint("rightforearm");
+    GA_CHECK(hipsIdx >= 0 && leftArmIdx >= 0 && leftForeArmIdx >= 0 && rightArmIdx >= 0 && rightForeArmIdx >= 0);
+
+    Animation::RetargetOptions opts;
+    opts.stripRootHorizontalMotion = true;
+    opts.stripRootVerticalMotion = true;
+    opts.alignRestPose = true;
+    opts.sampleRateHz = 30.0;
+    for (const auto& fbx : {jumpPath, fallPath})
+    {
+        std::vector<Animation::NamedAnimationClip> clips;
+        GA_CHECK(Animation::LoadRetargetedFbxClips(fbx, scene.skeleton, opts, clips, err));
+        GA_CHECK(!clips.empty());
+        if (!clips.empty())
+        {
+            GA_CHECK(clips[0].matchedJoints >= 40);
+            GA_CHECK(clips[0].clip->Duration() > 0.1);
+            Animation::AnimationPlayer player;
+            GA_CHECK(player.Play(clips[0].clip, Animation::PlaybackMode::Loop));
+            GA_CHECK(player.Update(0.15));
+            for (const auto& m : player.JointMatrices())
+                for (float v : m.m)
+                    GA_CHECK(std::isfinite(v));
+
+            for (double frac : {0.0, 0.25, 0.5, 0.75})
+            {
+                std::vector<Animation::LocalTransform> pose;
+                std::vector<Matrix4f> world;
+                GA_CHECK(Animation::SamplePose(*clips[0].clip, clips[0].clip->Duration() * frac, pose));
+                GA_CHECK(Animation::LocalToSkeleton(*scene.skeleton, pose, world));
+                GA_CHECK(world[hipsIdx]._43 >= 0.85f && world[hipsIdx]._43 <= 1.35f);
+
+                if (fbx == fallPath && frac == 0.0)
+                {
+                    Vector3f lDir(
+                        world[leftForeArmIdx]._41 - world[leftArmIdx]._41,
+                        world[leftForeArmIdx]._42 - world[leftArmIdx]._42,
+                        world[leftForeArmIdx]._43 - world[leftArmIdx]._43);
+                    Vector3f rDir(
+                        world[rightForeArmIdx]._41 - world[rightArmIdx]._41,
+                        world[rightForeArmIdx]._42 - world[rightArmIdx]._42,
+                        world[rightForeArmIdx]._43 - world[rightArmIdx]._43);
+                    lDir.Normalize();
+                    rDir.Normalize();
+                    GA_CHECK((lDir.z + rDir.z) * 0.5f < -0.25f);
+                }
+            }
+        }
+    }
+}
+
+void TestThirdPersonCameraAndCharacter()
+{
+    ThirdPersonCamera cam;
+    cam.Reset({0.0f, 0.0f, 1.3f});
+    cam.AddLookDelta(0.0f, -10.0f);
+    GA_CHECK(cam.pitch >= cam.minPitch - 1e-5f);
+    cam.AddLookDelta(0.0f, 10.0f);
+    GA_CHECK(cam.pitch <= cam.maxPitch + 1e-5f);
+    cam.pitch = -0.25f;
+    cam.targetDistance = cam.distance = 10.0f;
+    cam.Update({0.0f, 0.0f, 0.5f}, 0.0f);
+    GA_CHECK(cam.GetEye().z >= cam.minEyeZ - 1e-5f);
+    GA_CHECK(Near(cam.GetForwardXY().Dot(cam.GetRightXY()), 0.0f, 1e-4f));
+
+    CharacterSample::CharacterController ctrl;
+    ctrl.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+    CharacterSample::CharacterMoveInput move{};
+    move.cameraForwardXY = cam.GetForwardXY();
+    move.cameraRightXY = cam.GetRightXY();
+    move.moveForward = 1.0f;
+    for (int i = 0; i < 60; ++i)
+        ctrl.Update(move, 1.0f / 60.0f);
+    GA_CHECK(Near(ctrl.HorizontalSpeed(), ctrl.config.walkSpeed, 0.05f));
+
+    move.sprint = true;
+    for (int i = 0; i < 60; ++i)
+        ctrl.Update(move, 1.0f / 60.0f);
+    GA_CHECK(Near(ctrl.HorizontalSpeed(), ctrl.config.runSpeed, 0.05f));
+
+    move.jumpPressed = true;
+    float apex = 0.0f;
+    for (int i = 0; i < 60; ++i)
+    {
+        ctrl.Update(move, 1.0f / 60.0f);
+        move.jumpPressed = false;
+        apex = (std::max)(apex, ctrl.Position().z);
+    }
+    GA_CHECK(apex > 0.7f);
+    GA_CHECK(ctrl.IsGrounded() && Near(ctrl.Position().z, 0.0f, 1e-4f));
+}
+
 } // namespace
 
 int main()
 {
     TestMathAndAabb();
     TestSkeletalAnimation();
+    TestAnimationBlending();
+    TestMixamoRetargeting();
+    TestGltfAndFbxCharacterAssets();
+    TestThirdPersonCameraAndCharacter();
     TestTangentSpace();
     TestCVarConfig();
     TestConsoleCommands();

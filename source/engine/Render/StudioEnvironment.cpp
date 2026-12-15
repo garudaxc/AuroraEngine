@@ -28,19 +28,42 @@ struct StudioLight
     float falloff;
 };
 
-Vector3f SkyRadiance(const Vector3f& d)
+Vector3f SkyRadiance(const Vector3f& d, const EnvironmentSettings& settings)
 {
-    static const StudioLight lights[] = {
-        {Unit({0.5f, -0.7f, 1.0f}), {4.8f, 4.1f, 3.3f}, 22.0f},    // Key
-        {Unit({-0.65f, -0.8f, 0.24f}), {0.56f, 0.70f, 0.95f}, 9.0f}, // Fill
-        {Unit({-0.55f, 0.75f, 0.45f}), {1.7f, 2.1f, 3.0f}, 35.0f},  // Rim
-    };
-    const float t = std::clamp(0.5f + 0.85f * d.z, 0.0f, 1.0f);
-    const Vector3f ground(0.022f, 0.025f, 0.032f);
-    const Vector3f ceiling(0.072f, 0.083f, 0.105f);
-    auto color = ground + (ceiling - ground) * (t * t * (3.0f - 2.0f * t));
-    for (const auto& light : lights)
-        color += light.radiance * std::exp((d.Dot(light.direction) - 1.0f) * light.falloff);
+    if (settings.studioLights)
+    {
+        static const StudioLight lights[] = {
+            {Unit({0.5f, -0.7f, 1.0f}), {4.8f, 4.1f, 3.3f}, 22.0f},    // Key
+            {Unit({-0.65f, -0.8f, 0.24f}), {0.56f, 0.70f, 0.95f}, 9.0f}, // Fill
+            {Unit({-0.55f, 0.75f, 0.45f}), {1.7f, 2.1f, 3.0f}, 35.0f},  // Rim
+        };
+        const float t = std::clamp(0.5f + 0.85f * d.z, 0.0f, 1.0f);
+        auto color = settings.groundColor + (settings.zenithColor - settings.groundColor) * (t * t * (3.0f - 2.0f * t));
+        for (const auto& light : lights)
+            color += light.radiance * std::exp((d.Dot(light.direction) - 1.0f) * light.falloff);
+        return color;
+    }
+
+    const float z = d.z;
+    Vector3f color;
+    if (z >= 0.0f)
+    {
+        const float t = std::pow(std::clamp(z, 0.0f, 1.0f), 0.55f);
+        color = settings.horizonColor + (settings.zenithColor - settings.horizonColor) * t;
+    }
+    else
+    {
+        const float t = std::pow(std::clamp(-z, 0.0f, 1.0f), 0.65f);
+        color = settings.horizonColor + (settings.groundColor - settings.horizonColor) * t;
+    }
+
+    const float horizonBand = std::exp(-std::abs(z) * 14.0f) * settings.horizonGlow;
+    color += settings.horizonColor * horizonBand;
+
+    const Vector3f sunDir = Unit(settings.sunDirection);
+    const float sunDot = (std::max)(0.0f, d.Dot(sunDir));
+    color += settings.sunRadiance * std::exp((sunDot - 1.0f) * settings.sunFalloff);
+    color += settings.sunRadiance * (0.12f * std::pow(sunDot, 6.0f));
     return color;
 }
 
@@ -78,7 +101,8 @@ SampleDirections MakeSpecularSamples(float roughness)
     return directions;
 }
 
-Vector3f FilterSpecularSky(const Vector3f& n, const SampleDirections& samples)
+Vector3f FilterSpecularSky(const Vector3f& n, const SampleDirections& samples,
+    const EnvironmentSettings& settings)
 {
     const auto tangent = Unit((std::abs(n.z) < 0.999f ? Vector3f::UNIT_Z : Vector3f::UNIT_X).Cross(n));
     const auto bitangent = n.Cross(tangent);
@@ -92,14 +116,14 @@ Vector3f FilterSpecularSky(const Vector3f& n, const SampleDirections& samples)
         const float weight = n.Dot(light);
         if (weight > 0.0f)
         {
-            sum += SkyRadiance(light) * weight;
+            sum += SkyRadiance(light, settings) * weight;
             weightSum += weight;
         }
     }
     return sum / weightSum;
 }
 
-std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse)
+std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse, const EnvironmentSettings& settings)
 {
     std::array<double, SkySize * SkySize> solidAngles;
     for (unsigned y = 0; y < SkySize; ++y)
@@ -123,7 +147,9 @@ std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse)
                 {
                     const auto direction = CubeDirection(face, 2.0f * (x + 0.5f) / edge - 1.0f,
                         2.0f * (y + 0.5f) / edge - 1.0f);
-                    const auto rgb = mip > 0 ? FilterSpecularSky(direction, samples) : SkyRadiance(direction);
+                    const auto rgb = mip > 0
+                        ? FilterSpecularSky(direction, samples, settings)
+                        : SkyRadiance(direction, settings);
                     if (mip == 0)
                         diffuse.AddSample(direction, rgb, solidAngles[y * SkySize + x]);
                     texels.emplace_back(rgb.x, rgb.y, rgb.z, 1.0f);
@@ -143,7 +169,34 @@ std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse)
 }
 } // namespace
 
+EnvironmentSettings MakeEnvironmentPreset(EnvironmentPreset preset)
+{
+    EnvironmentSettings settings;
+    if (preset == EnvironmentPreset::OutdoorDay)
+    {
+        settings.zenithColor = Vector3f(0.18f, 0.42f, 0.88f);
+        settings.horizonColor = Vector3f(0.68f, 0.78f, 0.90f);
+        settings.groundColor = Vector3f(0.14f, 0.16f, 0.19f);
+        settings.sunDirection = Unit(Vector3f(0.45f, -0.55f, 0.70f));
+        settings.sunRadiance = Vector3f(5.5f, 4.9f, 4.0f);
+        settings.sunFalloff = 32.0f;
+        settings.horizonGlow = 0.25f;
+        settings.studioLights = false;
+    }
+    return settings;
+}
+
 bool StudioEnvironment::Create(std::string& error)
+{
+    return Create(EnvironmentPreset::Studio, error);
+}
+
+bool StudioEnvironment::Create(EnvironmentPreset preset, std::string& error)
+{
+    return Create(MakeEnvironmentPreset(preset), error);
+}
+
+bool StudioEnvironment::Create(const EnvironmentSettings& settings, std::string& error)
 {
     error.clear();
     if (!GRenderDevice || GRenderDevice->GetDeviceGeneration() == 0)
@@ -152,7 +205,7 @@ bool StudioEnvironment::Create(std::string& error)
         return false;
     }
     DiffuseShProjection diffuse;
-    auto radiance = CreateRadianceCube(diffuse);
+    auto radiance = CreateRadianceCube(diffuse, settings);
     if (!radiance)
     {
         error = "Could not create the studio environment cubemap.";

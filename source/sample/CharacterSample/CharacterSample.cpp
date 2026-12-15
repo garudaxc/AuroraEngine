@@ -1,0 +1,916 @@
+#include "CharacterController.h"
+#include "CharacterLocomotion.h"
+
+#include "Core/Application.h"
+#include "Core/CmdSystem.h"
+#include "Core/Log.h"
+#include "PlatformWin.h"
+#include "Render/AtmosphereFog.h"
+#include "Render/DirectionalShadow.h"
+#include "Render/FrameReadback.h"
+#include "Render/Gui.h"
+#include "Render/HdrScene.h"
+#include "Render/InfiniteGround.h"
+#include "Render/PostProcess.h"
+#include "Render/SkinnedModel.h"
+#include "Render/SkinningPass.h"
+#include "Render/StudioEnvironment.h"
+#include "Render/TextureGen/TextureGraph.h"
+#include "Resource/FbxAnimationLoader.h"
+#include "Resource/GltfSceneLoader.h"
+#include "Scene/InputState.h"
+#include "Scene/ThirdPersonCamera.h"
+#include "Shader/ShaderAsset.h"
+#include "Shader/ShaderProgram.h"
+#include "System/Platform.h"
+#include "imgui.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace
+{
+using namespace Aurora;
+using namespace CharacterSample;
+namespace fs = std::filesystem;
+
+constexpr float FixedDt = 1.0f / 60.0f;
+
+struct Options
+{
+    RendererType renderer = IRenderDevice::GetDefaultType();
+    bool smoke = false;
+    unsigned width = 1280;
+    unsigned height = 720;
+    fs::path modelPath;
+    fs::path animDir;
+    fs::path pngPath;
+    std::string previewPose;
+
+    bool Offscreen() const { return smoke || !pngPath.empty() || !previewPose.empty(); }
+    const char* BackendName() const { return renderer == RendererType::Vulkan ? "vulkan" : "dx11"; }
+};
+
+std::string LowerExt(const fs::path& p)
+{
+    std::string ext = p.extension().u8string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext;
+}
+
+fs::path ResolveFirstExisting(std::initializer_list<fs::path> candidates)
+{
+    std::error_code ec;
+    for (const auto& c : candidates)
+    {
+        if (!c.empty() && fs::exists(c, ec))
+            return c;
+    }
+    return {};
+}
+
+class CharacterSampleApp final : public Application
+{
+public:
+    explicit CharacterSampleApp(const Options& options)
+        : Application("CharacterSample"), options_(options)
+    {
+    }
+
+    void OnConfigureStartup() override
+    {
+        if (std::getenv("GA_TEST_VK_VALIDATION"))
+            GetCommandSystem().SetCVarText("r.Vulkan.ValidationLayer", "true", CVarSource::Code);
+    }
+
+    bool OnInitApp() override
+    {
+        try
+        {
+            const fs::path exeDir = GetExecutableDirectory();
+            const bool vk = options_.renderer == RendererType::Vulkan;
+
+            std::string error;
+            const fs::path packPath = ResolveFirstExisting({
+                exeDir / (vk ? "fbxviewer.vulkan.shaderpack" : "fbxviewer.shaderpack"),
+                exeDir.parent_path() / (vk ? "fbxviewer.vulkan.shaderpack" : "fbxviewer.shaderpack"),
+            });
+            const fs::path shaderRoot = packPath.empty()
+                ? ResolveFirstExisting({
+                    vk ? (exeDir / "fbxviewer.vulkan") : fs::path{},
+                    fs::current_path() / "dev/data/shader/dx11",
+                    exeDir / "../../dev/data/shader/dx11",
+                })
+                : fs::path{};
+
+            assets_ = OpenShaderAssets(shaderRoot, packPath, error);
+            if (!assets_)
+                return Fail(error.empty() ? "Could not open shader assets." : error);
+
+            if (!RebuildEnvironment(error))
+                return Fail(error);
+
+            if (!hdrScene_.Create(*assets_, environment_.Radiance(), error))
+                return Fail(error);
+
+            skinningShader_ = assets_->Load(SkinningPass::ShaderId, error);
+            shadowCasterShader_ = assets_->Load(DirectionalShadowPass::CasterShaderId, error);
+            pbrShader_ = assets_->Load("forward-pbr", error);
+            if (!skinningShader_ || !shadowCasterShader_ || !pbrShader_)
+                return Fail(error.empty() ? "Required character shaders are missing." : error);
+
+            if (!groundPass_.Create(*assets_, environment_, error))
+                return Fail(error);
+
+            if (!CreateCharacterProgram(error))
+                return Fail(error);
+
+            postProcess_.Create(*assets_, error);
+
+            if (!LoadCharacterAndAnimations(exeDir, error))
+                return Fail(error);
+
+            TryInitProceduralGround(exeDir);
+
+            controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+            camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+
+            if (!options_.Offscreen())
+            {
+                input_.Attach(GEventDisPatcher);
+                if (!EnableGui(CPlatform::MainScreen))
+                    return Fail("Failed to initialize GUI.");
+            }
+            return true;
+        }
+        catch (const std::exception& e)
+        {
+            return Fail(e.what());
+        }
+    }
+
+    void OnShutdownApp() override
+    {
+        SetRelativeMouseMode(false);
+        input_.Detach();
+        proceduralGroundTex_.reset();
+        textureGen_.reset();
+        model_.Reset();
+        groundPass_.Reset();
+        skinningPass_.Reset();
+        shadowPass_.Reset();
+        postProcess_.Reset();
+        hdrScene_.Reset();
+        environment_.Reset();
+        pbrProgram_.reset();
+        skinningShader_.reset();
+        shadowCasterShader_.reset();
+        pbrShader_.reset();
+        assets_.reset();
+    }
+
+    void OnUpdate(float dt) override
+    {
+        if (options_.Offscreen())
+            return;
+
+        const float clampedDt = std::clamp(dt, 0.0f, 0.05f);
+        if (clampedDt > 0.0f)
+            smoothedMs_ = smoothedMs_ * 0.92f + clampedDt * 1000.0f * 0.08f;
+
+        const CharacterMoveInput move = HandleInteractiveInput();
+        const float targetFov = Mathf::PI / 3.0f + (controller_.HorizontalSpeed() > 3.5f ? 0.08f : 0.0f);
+        camera_.fovRadians += (targetFov - camera_.fovRadians) * (1.0f - std::exp(-8.0f * clampedDt));
+        StepCharacterAndCamera(clampedDt, move);
+        input_.BeginNextFrame();
+    }
+
+    void OnRender() override
+    {
+        if (options_.Offscreen())
+            return;
+
+        GuiNewFrame();
+        if (showHud_)
+            DrawHud();
+        std::string error;
+        if (!DrawFrame(error))
+        {
+            Fail(error);
+            PostQuitMessage(EXIT_FAILURE);
+        }
+    }
+
+    bool RunOffscreen()
+    {
+        if (options_.smoke && !RunSmokeChecks())
+            return false;
+        if (!options_.smoke)
+        {
+            if (!options_.previewPose.empty())
+                SimulatePreviewPose(options_.previewPose);
+            if (!DrawFrame(lastError_))
+                return Fail(lastError_);
+        }
+
+        if (!options_.pngPath.empty())
+        {
+            FramePixels frame;
+            std::string error;
+            if (!ReadRenderFrame(frame) || !SaveFramePixelsPng(frame, options_.pngPath, error))
+                return Fail(error.empty() ? "Could not capture CharacterSample PNG." : error);
+        }
+        return true;
+    }
+
+private:
+    static bool Fail(const std::string& message)
+    {
+        std::cerr << message << '\n';
+        if (GLog)
+            GLog->Error("%s", message.c_str());
+        return false;
+    }
+
+    bool RebuildEnvironment(std::string& error)
+    {
+        envSettings_ = MakeEnvironmentPreset(EnvironmentPreset::OutdoorDay);
+        envSettings_.sunDirection = sunDirection_;
+        envSettings_.sunDirection.Normalize();
+        if (!environment_.Create(envSettings_, error))
+            return false;
+        if (hdrScene_)
+        {
+            hdrScene_.Reset();
+            if (!hdrScene_.Create(*assets_, environment_.Radiance(), error))
+                return false;
+        }
+        if (groundPass_)
+        {
+            groundPass_.Reset();
+            if (!groundPass_.Create(*assets_, environment_, error))
+                return false;
+        }
+        if (pbrShader_)
+        {
+            if (!CreateCharacterProgram(error))
+                return false;
+        }
+        return true;
+    }
+
+    bool CreateCharacterProgram(std::string& error)
+    {
+        auto prog = std::make_unique<ShaderProgram>();
+        if (!prog->Create(pbrShader_, error))
+            return false;
+
+        CVertexFactory vf;
+        vf.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+        vf.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
+        vf.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0});
+        vf.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
+        vf.mStride = sizeof(GltfVertexData);
+        if (!prog->Prepare(vf))
+        {
+            error = "Character forward-pbr shader layout mismatch.";
+            return false;
+        }
+
+        charView_ = prog->MakeParameters(ShaderScope::View);
+        charMaterial_ = prog->MakeParameters(ShaderScope::Material);
+        charObject_ = prog->MakeParameters(ShaderScope::Draw);
+        if (!environment_.BindLighting(*prog, charView_, charMaterial_, error))
+            return false;
+
+        pViewProj_ = prog->Find(ShaderScope::View, "ViewProjection");
+        pLightDir_ = prog->Find(ShaderScope::View, "LightDirection");
+        pLightInt_ = prog->Find(ShaderScope::View, "LightIntensity");
+        pLightCol_ = prog->Find(ShaderScope::View, "LightColor");
+        pCamPos_ = prog->Find(ShaderScope::View, "CameraPosition");
+        pWorld_ = prog->Find(ShaderScope::Draw, "World");
+        pNormal_ = prog->Find(ShaderScope::Draw, "NormalTransform");
+        pbrHandles_.Find(*prog);
+        charShadow_.Find(*prog);
+        charFog_.Find(*prog);
+
+        pbrProgram_ = std::move(prog);
+        return true;
+    }
+
+    bool LoadCharacterAndAnimations(const fs::path& exeDir, std::string& error)
+    {
+        fs::path modelFile = options_.modelPath;
+        if (modelFile.empty())
+        {
+            modelFile = ResolveFirstExisting({
+                exeDir / "assets/Xbot.glb",
+                exeDir / "Xbot.glb",
+                fs::current_path() / "dev/data/sample/character/Xbot.glb",
+                exeDir / "../../dev/data/sample/character/Xbot.glb",
+            });
+        }
+        if (modelFile.empty())
+        {
+            error = "Character model Xbot.glb not found. Run tools/fetch_character_assets.ps1 or pass --model.";
+            return false;
+        }
+        loadedModelPath_ = modelFile;
+
+        GltfSkinnedScene scene;
+        if (!LoadGltfSkinnedScene(modelFile, scene, error))
+            return false;
+        if (!model_.CreateFromGltf(scene, error))
+            return false;
+
+        targetAnchorHeight_ = std::clamp(model_.CharacterHeight() * 0.72f, 0.8f, 1.8f);
+        allClips_ = std::move(scene.animations);
+
+        // Scan external animations directory for Mixamo-compatible FBX / GLB clips
+        fs::path animDir = options_.animDir;
+        if (animDir.empty())
+        {
+            animDir = ResolveFirstExisting({
+                modelFile.parent_path() / "animations",
+                exeDir / "assets/animations",
+            });
+        }
+        if (!animDir.empty() && fs::is_directory(animDir))
+        {
+            std::vector<fs::path> files;
+            for (const auto& entry : fs::directory_iterator(animDir))
+            {
+                if (!entry.is_regular_file())
+                    continue;
+                const std::string ext = LowerExt(entry.path());
+                if (ext == ".fbx" || ext == ".glb" || ext == ".gltf")
+                    files.push_back(entry.path());
+            }
+            std::sort(files.begin(), files.end());
+
+            Animation::RetargetOptions retargetOpts;
+            retargetOpts.stripRootHorizontalMotion = true;
+            retargetOpts.alignRestPose = true;
+            retargetOpts.sampleRateHz = 30.0;
+
+            for (const auto& f : files)
+            {
+                if (fs::equivalent(f, modelFile))
+                    continue;
+                std::string stemLower = f.stem().u8string();
+                std::transform(stemLower.begin(), stemLower.end(), stemLower.begin(),
+                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                Animation::RetargetOptions fileRetargetOpts = retargetOpts;
+                if (stemLower.find("jump") != std::string::npos ||
+                    stemLower.find("fall") != std::string::npos ||
+                    stemLower.find("air") != std::string::npos)
+                {
+                    fileRetargetOpts.stripRootVerticalMotion = true;
+                }
+
+                std::vector<Animation::NamedAnimationClip> imported;
+                std::string animErr;
+                const std::string ext = LowerExt(f);
+                const bool ok = (ext == ".fbx")
+                    ? Animation::LoadRetargetedFbxClips(f, model_.Skeleton(), fileRetargetOpts, imported, animErr)
+                    : LoadRetargetedGltfClips(f, model_.Skeleton(), fileRetargetOpts, imported, animErr);
+                if (ok)
+                {
+                    for (auto& clip : imported)
+                        allClips_.push_back(std::move(clip));
+                }
+                else if (GLog)
+                {
+                    GLog->Warning("Skipped external animation %s: %s", f.u8string().c_str(), animErr.c_str());
+                }
+            }
+        }
+
+        locomotion_.BindClips(allClips_, model_.Skeleton());
+        return true;
+    }
+
+    void TryInitProceduralGround(const fs::path& exeDir)
+    {
+        const bool vk = options_.renderer == RendererType::Vulkan;
+        const fs::path texPack = ResolveFirstExisting({
+            exeDir / (vk ? "texturegen.vulkan.shaderpack" : "texturegen.shaderpack"),
+            exeDir.parent_path() / (vk ? "texturegen.vulkan.shaderpack" : "texturegen.shaderpack"),
+        });
+        if (texPack.empty())
+            return;
+
+        try
+        {
+            textureGen_ = std::make_unique<TextureGenerator>(texPack);
+            TextureGraph g;
+            auto fbm = g.FBM(5, 0.5f, 4);
+            auto warped = g.Warp(g.Voronoi(6, 0.85f), fbm, 0.14f);
+            g.Output(g.GradientMap(warped, {"#47525E", "#5C6875", "#76828E"}));
+
+            TextureGenParams p;
+            p.width = p.height = 512;
+            p.seed = 108;
+            p.tileable = true;
+            proceduralGroundTex_ = textureGen_->Generate(g, p);
+        }
+        catch (const std::exception& e)
+        {
+            if (GLog)
+                GLog->Warning("Procedural ground texture unavailable: %s", e.what());
+        }
+    }
+
+    CharacterMoveInput HandleInteractiveInput()
+    {
+        // Escape / Alt releases locked mouse cursor
+        const bool releaseRequested = input_.WasKeyPressed(KeyEvent::KEYCODE_ESCAPE) ||
+            input_.WasKeyPressed(KeyEvent::KEYCODE_MENU);
+        const bool releasedThisFrame = releaseRequested && IsRelativeMouseMode();
+        if (releaseRequested)
+            SetRelativeMouseMode(false);
+
+        if (input_.WasKeyPressed(KeyEvent::KEYCODE_F1))
+            showHud_ = !showHud_;
+
+        if (input_.WasKeyPressed(KeyEvent::KEYCODE_R))
+        {
+            controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+            locomotion_.Reset();
+            camera_.yaw = -Mathf::HALF_PI;
+            camera_.pitch = 0.28f;
+            camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+        }
+
+        // Click 3D viewport to engage relative mouse look (ignore clicks over ImGui windows/headers)
+        const bool imguiWantsMouse = ImGui::GetCurrentContext() &&
+            (ImGui::GetIO().WantCaptureMouse || ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow));
+        if (!releasedThisFrame && !IsRelativeMouseMode() && !imguiWantsMouse &&
+            input_.WasMouseButtonPressed(InputState::MouseButton::Left))
+        {
+            SetRelativeMouseMode(true);
+        }
+
+        if (IsRelativeMouseMode())
+        {
+            camera_.AddLookDelta(-input_.RawDeltaX() * mouseSensitivity_,
+                input_.RawDeltaY() * mouseSensitivity_);
+            camera_.AddZoomDelta(input_.WheelDelta());
+        }
+        else if (!imguiWantsMouse)
+        {
+            if (input_.IsMouseButtonDown(InputState::MouseButton::Right))
+            {
+                camera_.AddLookDelta(-input_.MoveDeltaX() * mouseSensitivity_,
+                    input_.MoveDeltaY() * mouseSensitivity_);
+            }
+            camera_.AddZoomDelta(input_.WheelDelta());
+        }
+
+        const bool imguiWantsKeyboard = !IsRelativeMouseMode() &&
+            ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard;
+        CharacterMoveInput move{};
+        move.cameraForwardXY = camera_.GetForwardXY();
+        move.cameraRightXY = camera_.GetRightXY();
+        if (!imguiWantsKeyboard)
+        {
+            if (input_.IsKeyDown(KeyEvent::KEYCODE_W) || input_.IsKeyDown(KeyEvent::KEYCODE_UP))
+                move.moveForward += 1.0f;
+            if (input_.IsKeyDown(KeyEvent::KEYCODE_S) || input_.IsKeyDown(KeyEvent::KEYCODE_DOWN))
+                move.moveForward -= 1.0f;
+            if (input_.IsKeyDown(KeyEvent::KEYCODE_D) || input_.IsKeyDown(KeyEvent::KEYCODE_RIGHT))
+                move.moveRight += 1.0f;
+            if (input_.IsKeyDown(KeyEvent::KEYCODE_A) || input_.IsKeyDown(KeyEvent::KEYCODE_LEFT))
+                move.moveRight -= 1.0f;
+            move.sprint = input_.IsKeyDown(KeyEvent::KEYCODE_SHIFT);
+            move.jumpPressed = input_.WasKeyPressed(KeyEvent::KEYCODE_SPACE);
+        }
+
+        return move;
+    }
+
+    void StepCharacterAndCamera(float dt, const CharacterMoveInput& move)
+    {
+        controller_.Update(move, dt);
+        locomotion_.Update(controller_, dt);
+        camera_.Update(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_), dt);
+    }
+
+    Matrix4f CharacterWorldMatrix() const
+    {
+        const Vector3f pos = controller_.Position() + Vector3f(0.0f, 0.0f, model_.GroundOffsetZ());
+        return Matrix4f::RotateZ(controller_.FacingYaw() + Mathf::HALF_PI) * Matrix4f::Translate(pos);
+    }
+
+    bool DrawFrame(std::string& error)
+    {
+        auto& device = *GRenderDevice;
+        uint width = 0, height = 0;
+        device.GetFrameBufferSize(width, height);
+        if (!width || !height)
+        {
+            error = "Zero framebuffer size.";
+            return false;
+        }
+
+        if (!model_.UpdateSkinning(skinningPass_, skinningShader_, locomotion_.JointMatrices(), error))
+            return false;
+
+        const Matrix4f charWorld = CharacterWorldMatrix();
+        DirectionalShadowFrame shadowFrame;
+        if (shadowsEnabled_)
+        {
+            const Vector3f p = controller_.Position();
+            AABB shadowBounds(p - Vector3f(12.0f, 12.0f, 1.0f), p + Vector3f(12.0f, 12.0f, 6.0f));
+            const auto casters = model_.BuildShadowCasters(charWorld);
+            if (!casters.empty())
+            {
+                std::string shadowErr;
+                shadowFrame = shadowPass_.Render(shadowCasterShader_, shadowBounds, sunDirection_,
+                    casters.data(), casters.size(), shadowErr);
+            }
+        }
+
+        device.SetViewport(0, 0, width, height);
+        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
+            Color(0.0f, 0.0f, 0.0f, 1.0f));
+
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        const Matrix4f view = camera_.GetViewMatrix();
+        const Matrix4f proj = camera_.GetProjectionMatrix(aspect);
+        Matrix4f viewProj;
+        MatrixMultiply(viewProj, view, proj);
+        const Matrix4f clipToSky = camera_.GetClipToSkyMatrix(aspect);
+        const Vector3f eye = camera_.GetEye();
+
+        bool drawOk = true;
+        auto drawScene = [&]
+        {
+            std::string sceneErr;
+            const bool hdrOk = hdrScene_.Draw(width, height, &clipToSky, exposureEv_, bloom_, [&]
+            {
+                device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
+                if (!groundPass_.Draw(groundSettings_, viewProj, eye, sunDirection_, sunColor_,
+                        sunIntensity_, shadowFrame, fogSettings_, sceneErr))
+                {
+                    drawOk = false;
+                    error = sceneErr;
+                    return;
+                }
+
+                if (pViewProj_) charView_.Set(pViewProj_, viewProj);
+                if (pLightDir_) charView_.Set(pLightDir_, sunDirection_);
+                if (pLightInt_) charView_.Set(pLightInt_, sunIntensity_);
+                if (pLightCol_) charView_.Set(pLightCol_, sunColor_);
+                if (pCamPos_) charView_.Set(pCamPos_, eye);
+                charShadow_.Apply(charView_, charMaterial_, shadowFrame);
+                charFog_.Apply(charView_, fogSettings_);
+
+                if (!model_.Draw(*pbrProgram_, charView_, charMaterial_, charObject_, pbrHandles_,
+                        pWorld_, pNormal_, charWorld))
+                {
+                    drawOk = false;
+                    error = "Character PBR draw failed.";
+                }
+            }, sceneErr);
+            if (!hdrOk)
+            {
+                drawOk = false;
+                error = sceneErr;
+            }
+        };
+
+        std::string fxaaErr;
+        if (!(fxaaEnabled_ && postProcess_ &&
+            postProcess_.TryDrawFxaa(width, height, {0, 0, width, height}, Color::BLACK, drawScene, fxaaErr)))
+        {
+            drawScene();
+        }
+        return drawOk;
+    }
+
+    void DrawHud()
+    {
+        ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowBgAlpha(0.74f);
+        ImGui::Begin("CharacterSample (F1)", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+
+        const float fps = smoothedMs_ > 0.01f ? 1000.0f / smoothedMs_ : 0.0f;
+        ImGui::Text("Backend: %s  |  %.1f FPS (%.2f ms)", options_.BackendName(), fps, smoothedMs_);
+        ImGui::Text("Mouse: %s", IsRelativeMouseMode()
+            ? "LOCKED (Esc / Alt to release)"
+            : "FREE (Click viewport to lock, or hold RMB)");
+        ImGui::Separator();
+
+        const auto& pos = controller_.Position();
+        ImGui::Text("State: %s  |  Grounded: %s",
+            LocomotionStateName(locomotion_.State()), controller_.IsGrounded() ? "Yes" : "No");
+        ImGui::Text("Speed: %.2f m/s  |  Pos: (%.2f, %.2f, %.2f)",
+            controller_.HorizontalSpeed(), pos.x, pos.y, pos.z);
+        ImGui::Text("Controls: WASD Move | Shift Run | Space Jump | Wheel Zoom | R Reset");
+
+        if (ImGui::CollapsingHeader("Character & Animations"))
+        {
+            ImGui::Text("Model: %s", loadedModelPath_.filename().u8string().c_str());
+            ImGui::Text("Idle: %s", locomotion_.Clips().idleName.c_str());
+            ImGui::Text("Walk: %s", locomotion_.Clips().walkName.c_str());
+            ImGui::Text("Run : %s", locomotion_.Clips().runName.c_str());
+            ImGui::Text("Jump: %s -> %s", locomotion_.Clips().jumpStartName.c_str(),
+                locomotion_.Clips().jumpLoopName.c_str());
+            ImGui::SliderFloat("Walk Speed", &controller_.config.walkSpeed, 1.0f, 4.0f);
+            ImGui::SliderFloat("Run Speed", &controller_.config.runSpeed, 3.5f, 10.0f);
+            ImGui::SliderFloat("Jump Speed", &controller_.config.jumpSpeed, 3.0f, 10.0f);
+            if (ImGui::TreeNode("Loaded Clips"))
+            {
+                for (const auto& clip : allClips_)
+                {
+                    const char* src = clip.sourceFile.empty() ? "embedded" : clip.sourceFile.c_str();
+                    ImGui::BulletText("%s (%.2fs, %zu joints, %s)",
+                        clip.name.c_str(), clip.clip ? clip.clip->Duration() : 0.0,
+                        clip.matchedJoints, src);
+                }
+                ImGui::TreePop();
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Environment, Fog & Ground"))
+        {
+            ImGui::Checkbox("Directional Shadows", &shadowsEnabled_);
+            ImGui::Checkbox("Atmosphere Fog", &fogSettings_.enabled);
+            ImGui::SliderFloat("Fog Density", &fogSettings_.density, 0.0f, 0.03f, "%.4f");
+            ImGui::SliderFloat("Fog Start (m)", &fogSettings_.startDistance, 0.0f, 60.0f);
+            ImGui::SliderFloat("Fog Sky Blend", &fogSettings_.skyBlend, 0.0f, 1.0f);
+            ImGui::SliderFloat("Exposure (EV)", &exposureEv_, -4.0f, 4.0f);
+            ImGui::SliderFloat("Sun Intensity", &sunIntensity_, 0.2f, 8.0f);
+            ImGui::Checkbox("FXAA", &fxaaEnabled_);
+            ImGui::SliderFloat("Grid Strength", &groundSettings_.gridStrength, 0.0f, 1.0f);
+            if (proceduralGroundTex_)
+            {
+                bool useTex = groundSettings_.proceduralTexture != nullptr && groundSettings_.textureBlend > 0.01f;
+                if (ImGui::Checkbox("Procedural Texture Ground", &useTex))
+                {
+                    groundSettings_.proceduralTexture = useTex ? proceduralGroundTex_.get() : nullptr;
+                    groundSettings_.textureBlend = useTex ? 0.65f : 0.0f;
+                }
+            }
+        }
+        ImGui::End();
+    }
+
+    void SimulatePreviewPose(const std::string& pose)
+    {
+        controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+        locomotion_.Reset();
+        camera_.yaw = -Mathf::HALF_PI + 0.55f;
+        camera_.pitch = 0.24f;
+        camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+
+        CharacterMoveInput move{};
+        move.cameraForwardXY = camera_.GetForwardXY();
+        move.cameraRightXY = camera_.GetRightXY();
+
+        if (pose == "walk")
+        {
+            move.moveForward = 1.0f;
+            for (int i = 0; i < 36; ++i)
+                StepCharacterAndCamera(FixedDt, move);
+        }
+        else if (pose == "run")
+        {
+            move.moveForward = 1.0f;
+            move.sprint = true;
+            for (int i = 0; i < 40; ++i)
+                StepCharacterAndCamera(FixedDt, move);
+        }
+        else if (pose == "jump")
+        {
+            move.moveForward = 1.0f;
+            move.sprint = true;
+            for (int i = 0; i < 20; ++i)
+                StepCharacterAndCamera(FixedDt, move);
+            move.jumpPressed = true;
+            for (int i = 0; i < 16; ++i)
+            {
+                StepCharacterAndCamera(FixedDt, move);
+                move.jumpPressed = false;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < 12; ++i)
+                StepCharacterAndCamera(FixedDt, move);
+        }
+    }
+
+    bool RunSmokeChecks()
+    {
+        controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+        locomotion_.Reset();
+        camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+
+        // 1. Idle frames
+        CharacterMoveInput idleInput{};
+        idleInput.cameraForwardXY = camera_.GetForwardXY();
+        idleInput.cameraRightXY = camera_.GetRightXY();
+        for (int i = 0; i < 12; ++i)
+            StepCharacterAndCamera(FixedDt, idleInput);
+
+        // 2. Walk forward
+        CharacterMoveInput walkInput = idleInput;
+        walkInput.moveForward = 1.0f;
+        for (int i = 0; i < 35; ++i)
+            StepCharacterAndCamera(FixedDt, walkInput);
+        const float walkDist = Vector3f(controller_.Position().x, controller_.Position().y, 0.0f).Length();
+        if (walkDist < 0.8f || locomotion_.State() != LocomotionState::Walk)
+            return Fail("Smoke failed: walk state or displacement invalid.");
+
+        // 3. Sprint run
+        CharacterMoveInput runInput = walkInput;
+        runInput.sprint = true;
+        for (int i = 0; i < 40; ++i)
+            StepCharacterAndCamera(FixedDt, runInput);
+        const float runDist = Vector3f(controller_.Position().x, controller_.Position().y, 0.0f).Length();
+        if (runDist <= walkDist + 1.5f || locomotion_.State() != LocomotionState::Run)
+            return Fail("Smoke failed: run state or displacement invalid.");
+
+        // 4. Jump apex & landing
+        CharacterMoveInput jumpInput = runInput;
+        jumpInput.jumpPressed = true;
+        float maxZ = 0.0f;
+        bool sawAirborne = false;
+        for (int i = 0; i < 65; ++i)
+        {
+            StepCharacterAndCamera(FixedDt, jumpInput);
+            jumpInput.jumpPressed = false;
+            maxZ = (std::max)(maxZ, controller_.Position().z);
+            if (!controller_.IsGrounded())
+                sawAirborne = true;
+        }
+        if (!sawAirborne || maxZ < 0.6f || !controller_.IsGrounded() || controller_.Position().z > 0.001f)
+            return Fail("Smoke failed: jump trajectory or landing invalid.");
+
+        // Validate finite bone matrices
+        for (const auto& mat : locomotion_.JointMatrices())
+        {
+            for (float v : mat.m)
+            {
+                if (!std::isfinite(v))
+                    return Fail("Smoke failed: non-finite joint matrix.");
+            }
+        }
+
+        // Render final verification frame
+        std::string err;
+        if (!DrawFrame(err) || !GRenderDevice->FinishFrame())
+            return Fail(err.empty() ? "Smoke render failed." : err);
+
+        FramePixels pixels;
+        if (!ReadRenderFrame(pixels) || pixels.rgba.empty())
+            return Fail("Smoke failed to read rendered frame.");
+
+        std::size_t nonBlack = 0;
+        for (std::size_t i = 0; i < pixels.rgba.size(); i += 4)
+        {
+            if (pixels.rgba[i] > 8 || pixels.rgba[i + 1] > 8 || pixels.rgba[i + 2] > 8)
+                ++nonBlack;
+        }
+        if (nonBlack < pixels.rgba.size() / 16)
+            return Fail("Smoke failed: rendered image appears blank.");
+
+        std::cout << options_.BackendName() << " CharacterSample smoke passed: walkDist="
+                  << walkDist << "m, runDist=" << runDist << "m, maxJumpZ=" << maxZ
+                  << "m, clips=" << allClips_.size() << '\n';
+        return true;
+    }
+
+    Options options_;
+    InputState input_;
+    ThirdPersonCamera camera_;
+    CharacterController controller_;
+    CharacterLocomotion locomotion_;
+
+    std::unique_ptr<IShaderAssetLibrary> assets_;
+    std::shared_ptr<const ShaderAsset> skinningShader_;
+    std::shared_ptr<const ShaderAsset> shadowCasterShader_;
+    std::shared_ptr<const ShaderAsset> pbrShader_;
+    std::unique_ptr<ShaderProgram> pbrProgram_;
+    ShaderProgram::Parameters charView_, charMaterial_, charObject_;
+    ShaderProgram::Parameter pViewProj_, pLightDir_, pLightInt_, pLightCol_, pCamPos_, pWorld_, pNormal_;
+    PbrMaterialBindingHandles pbrHandles_;
+    DirectionalShadowReceiver charShadow_;
+    AtmosphereFogReceiver charFog_;
+
+    StudioEnvironment environment_;
+    EnvironmentSettings envSettings_;
+    HdrScene hdrScene_;
+    PostProcess postProcess_;
+    DirectionalShadowPass shadowPass_;
+    SkinningPass skinningPass_;
+    InfiniteGroundPass groundPass_;
+    SkinnedModel model_;
+    std::vector<Animation::NamedAnimationClip> allClips_;
+
+    std::unique_ptr<TextureGenerator> textureGen_;
+    std::shared_ptr<Texture> proceduralGroundTex_;
+    InfiniteGroundSettings groundSettings_;
+    FogSettings fogSettings_;
+    BloomSettings bloom_{};
+
+    Vector3f sunDirection_{0.45f, -0.55f, 0.70f};
+    Vector3f sunColor_{1.0f, 0.96f, 0.89f};
+    float sunIntensity_ = 2.6f;
+    float exposureEv_ = -0.3f;
+    float targetAnchorHeight_ = 1.25f;
+    float mouseSensitivity_ = 0.0028f;
+    float smoothedMs_ = 16.67f;
+
+    bool shadowsEnabled_ = true;
+    bool fxaaEnabled_ = true;
+    bool showHud_ = true;
+    fs::path loadedModelPath_;
+    std::string lastError_;
+};
+
+unsigned ParseUnsigned(const std::wstring& value, unsigned low, unsigned high)
+{
+    size_t read = 0;
+    const auto num = std::stoull(value, &read);
+    if (read != value.size() || num < low || num > high)
+        throw std::runtime_error("Invalid numeric command line argument.");
+    return static_cast<unsigned>(num);
+}
+
+} // namespace
+
+int wmain(int argc, wchar_t** argv)
+{
+    try
+    {
+        Options options;
+        for (int i = 1; i < argc; ++i)
+        {
+            const std::wstring arg = argv[i];
+            const auto nextValue = [&]() {
+                if (++i >= argc)
+                    throw std::runtime_error("Missing value for command line argument.");
+                return std::wstring(argv[i]);
+            };
+            if (arg == L"--renderer")
+            {
+                const auto v = nextValue();
+                if (v != L"dx11" && v != L"vulkan")
+                    throw std::runtime_error("Expected --renderer dx11|vulkan.");
+                options.renderer = v == L"vulkan" ? RendererType::Vulkan : RendererType::DirectX11;
+            }
+            else if (arg == L"--model")
+                options.modelPath = fs::absolute(nextValue());
+            else if (arg == L"--anim-dir")
+                options.animDir = fs::absolute(nextValue());
+            else if (arg == L"--width")
+                options.width = ParseUnsigned(nextValue(), 64, 4096);
+            else if (arg == L"--height")
+                options.height = ParseUnsigned(nextValue(), 64, 4096);
+            else if (arg == L"--smoke")
+                options.smoke = true;
+            else if (arg == L"--png")
+                options.pngPath = fs::absolute(nextValue());
+            else if (arg == L"--pose")
+            {
+                const auto v = nextValue();
+                options.previewPose.assign(v.begin(), v.end());
+            }
+            else if (arg == L"--help")
+            {
+                std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
+                             "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n";
+                return EXIT_SUCCESS;
+            }
+            else
+            {
+                throw std::runtime_error("Unknown command line argument. Use --help.");
+            }
+        }
+
+        CharacterSampleApp app(options);
+        WindowsApplicationOptions window;
+        window.title = L"AuroraEngine CharacterSample";
+        window.width = static_cast<int>(options.width);
+        window.height = static_cast<int>(options.height);
+        window.rendererOverride = options.renderer;
+        if (options.Offscreen())
+            window.captureFrame = [&] { return app.RunOffscreen(); };
+        return RunWindowsApplication("", window);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << e.what() << '\n';
+        return EXIT_FAILURE;
+    }
+}

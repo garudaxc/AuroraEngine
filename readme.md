@@ -4,7 +4,7 @@
 
 在仓库根目录执行以下命令。需要 Visual Studio 的 C++ 桌面工具、Windows SDK，以及 PATH 中的 CMake 和 Ninja。脚本会初始化 MSVC x64 环境。
 
-运行 `build.bat` 打开项目构建菜单。按模块对应的字母勾选或取消，按 `A` 全选或清空，按 `B` 确认开始。接着按 `D` 或 `R` 选择 Debug 或 Release，再按 `D` 或 `V` 选择 DX11 或 Vulkan。选择 Vulkan 时也会编译 DX11 后端。每一步只需按一个键，无需回车。编译成功或失败后，按任意键退出。
+运行 `build.bat` 打开项目构建菜单。按模块对应的字母勾选或取消，按 `A` 全选或清空，按 `B` 确认开始。接着按 `D` 或 `R` 选择 Debug 或 Release，再按 `D` 或 `V` 选择 DX11 或 Vulkan（两者独立构建，互不依赖）。每一步只需按一个键，无需回车。编译成功或失败后，按任意键退出。
 
 | 按键 | 模块 | 目录前缀 | 产物 |
 |---|---|---|---|
@@ -12,6 +12,7 @@
 | O | OpenGLTest | GL | OpenGL 示例 |
 | F | FBXViewer | FBX | FBX 查看器和对应后端的着色器包 |
 | P | ParticleViewer | Particle | 粒子示例的完整发布目录 |
+| C | CharacterSample | Character | 第三人称角色走跑跳示例的完整发布目录（含 Mixamo 兼容动作） |
 | T | TextureGen | TexGen | 程序化纹理着色器包 |
 | S | ShaderTools | Shader | 对应后端的着色器打包工具 |
 | U | Tests | Tests | 单元测试和 GPU 验证程序 |
@@ -45,7 +46,7 @@ Windows MSVC Release 使用 `/O1 /GL` 和 `/LTCG` 优化二进制体积，并通
 
 ## Windows FBXViewer
 
-DX11 构建的 `FBXViewer` 支持模型与骨骼动画预览。启用 Vulkan 的构建默认使用 Vulkan，现已完整支持 `FBXViewer` 的全部渲染与交互能力（Unlit / Lit / Forward PBR、HDR 工作室天空与色调映射、方向光与遮罩阴影、FXAA、GPU Compute 骨骼蒙皮、线框叠加、脚本化 PBR 纹理路由、法线/切线空间方向线与完整面板），也可通过 `--renderer dx11` 以 DX11 启动。引擎在设备创建成功后将实际后端写入启动目录下 `GaEngine.log` 的 `Active RHI` 行。ufbx 和 ImGuizmo 随仓库提供，可离线构建。
+DX11 构建的 `FBXViewer` 支持模型与骨骼动画预览。Vulkan 构建与 DX11 解耦（`USE_DX11=OFF`）且默认使用 Vulkan，完整支持 `FBXViewer` 的全部渲染与交互能力（Unlit / Lit / Forward PBR、HDR 工作室天空与色调映射、方向光与遮罩阴影、FXAA、GPU Compute 骨骼蒙皮、线框叠加、脚本化 PBR 纹理路由、法线/切线空间方向线与完整面板）。引擎在设备创建成功后将实际后端写入启动目录下 `GaEngine.log` 的 `Active RHI` 行。ufbx 和 ImGuizmo 随仓库提供，可离线构建。
 
 ```powershell
 .\build_fbxviewer.bat --dx11
@@ -65,7 +66,7 @@ New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
 
 ### Vulkan 着色器编译与打包
 
-启用 Vulkan 的构建需要 Windows x64、CMake 3.19 或更新版本，以及包含 DXC、SPIRV-Tools 和 SPIRV-Reflect 源码的 LunarG Vulkan SDK。将 `VULKAN_SDK` 指向 SDK 根目录。目标规范为 Vulkan 1.1 / SPIR-V 1.3。D3D11 与 Vulkan 共用 `dev/data/shader/dx11` 下的全部 16 个 HLSL 着色器清单，构建时将 SPIR-V 产物放在 EXE 旁的 `fbxviewer.vulkan` 目录；运行 `--publish-shaders` 还会通过 `ShaderPackVulkan` 生成单文件 `fbxviewer.vulkan.shaderpack`。
+启用 Vulkan 的构建需要 Windows x64、CMake 3.19 或更新版本，以及包含 DXC、SPIRV-Tools 和 SPIRV-Reflect 源码的 LunarG Vulkan SDK。将 `VULKAN_SDK` 指向 SDK 根目录。目标规范为 Vulkan 1.1 / SPIR-V 1.3。D3D11 与 Vulkan 共用 `dev/data/shader/dx11` 下的全部 HLSL 着色器清单；Vulkan 构建（`-DUSE_DX11=OFF -DUSE_VULKAN=ON`）不依赖 DX11，构建时将 SPIR-V 产物放在 EXE 旁的 `fbxviewer.vulkan` 目录；运行 `--publish-shaders` 还会通过 `ShaderPackVulkan` 生成单文件 `fbxviewer.vulkan.shaderpack`。
 
 ```powershell
 .\build_fbxviewer.bat --vulkan
@@ -75,11 +76,9 @@ $model = '.\tests\assets\fbx\material-uv.fbx'
 New-Item -ItemType Directory -Force .\tools\out\fbx | Out-Null
 & $viewer $model
 & $viewer --render $model --mode material --output .\tools\out\fbx\pbr-vulkan.png
-& $viewer --render $model --renderer dx11 --mode material --output .\tools\out\fbx\pbr-dx11.png
-.\tools\verify_fbx.ps1 -Viewer $viewer -ShaderPack '.\Binaries\FBXViewer\Vulkan\Publish\fbxviewer.shaderpack' -ShaderPackTool '.\intermediate\windows\Vulkan\Release\ShaderPackDX11.exe' -SwitchTest '.\intermediate\windows\Vulkan\Release\FBXViewerSwitchTest.exe' -Vulkan
 ```
 
-复制非发布版 Vulkan Viewer 时，将 `fbxviewer.vulkan` 目录与 EXE 一起复制；发布版将 `fbxviewer.vulkan.shaderpack`（及如需 `--renderer dx11` 时的 `fbxviewer.shaderpack`）与 EXE 放在同一目录即可。运行需要提供 Vulkan 1.1 的显卡驱动。
+复制非发布版 Vulkan Viewer 时，将 `fbxviewer.vulkan` 目录与 EXE 一起复制；发布版将 `fbxviewer.vulkan.shaderpack` 与 EXE 放在同一目录即可。运行需要提供 Vulkan 1.1 的显卡驱动。
 
 双击 EXE 可进入空窗口，再用「Open FBX…」、`Ctrl+O` 或拖放打开模型。新模型加载成功后会在同一窗口重新取景，打开失败时保留当前模型、相机和节点选择。
 打开带线性蒙皮的模型后，`Animations` 标签页会从模型同目录和 `animations/` 的直接子文件中列出完整匹配蒙皮骨架的 FBX 动画片段。选中片段可查看来源、时长和时间，再用视口底部的 `Play`、`Play from start` 和 `Loop` 控制播放。仓库中的 `tests/assets/fbx/animation/model.fbx` 可用于预览。

@@ -161,6 +161,22 @@ bool SamplePose(const AnimationClip& clip, double seconds, std::vector<LocalTran
     return true;
 }
 
+bool BlendPoses(const std::vector<LocalTransform>& from, const std::vector<LocalTransform>& to,
+    float weight, std::vector<LocalTransform>& output)
+{
+    if (from.size() != to.size() || !std::isfinite(weight))
+        return false;
+    const float w = std::clamp(weight, 0.0f, 1.0f);
+    output.resize(from.size());
+    for (std::size_t i = 0; i < from.size(); ++i)
+    {
+        output[i].translation = Blend(from[i].translation, to[i].translation, w);
+        output[i].rotation = Blend(from[i].rotation, to[i].rotation, w);
+        output[i].scale = Blend(from[i].scale, to[i].scale, w);
+    }
+    return true;
+}
+
 bool LocalToSkeleton(const Skeleton& skeleton, const std::vector<LocalTransform>& local,
     std::vector<Matrix4f>& output)
 {
@@ -253,6 +269,118 @@ void AnimationPlayer::Evaluate()
 {
     SamplePose(*clip_, time_, local_);
     LocalToSkeleton(*clip_->Target(), local_, matrices_);
+}
+
+bool AnimationBlender::Play(std::shared_ptr<const AnimationClip> clip, PlaybackMode mode, float speed)
+{
+    if (!clip || !std::isfinite(speed) || speed < 0.0f)
+        return false;
+    if (!current_.Play(std::move(clip), mode))
+        return false;
+    previous_ = {};
+    snapshotPose_.clear();
+    hasSnapshot_ = false;
+    transitioning_ = false;
+    fadeElapsed_ = 0.0;
+    fadeDuration_ = 0.0;
+    currentSpeed_ = speed;
+    previousSpeed_ = 1.0f;
+    Evaluate();
+    return true;
+}
+
+bool AnimationBlender::CrossFade(std::shared_ptr<const AnimationClip> clip, PlaybackMode mode,
+    double fadeDurationSeconds, float speed)
+{
+    if (!clip || !std::isfinite(fadeDurationSeconds) || fadeDurationSeconds < 0.0 ||
+        !std::isfinite(speed) || speed < 0.0f)
+        return false;
+    if (!current_.Clip() || fadeDurationSeconds <= 1e-6 ||
+        current_.Clip()->Target().get() != clip->Target().get())
+    {
+        return Play(std::move(clip), mode, speed);
+    }
+    if (current_.Clip().get() == clip.get())
+    {
+        current_.SetMode(mode);
+        currentSpeed_ = speed;
+        return true;
+    }
+
+    if (transitioning_ && local_.size() == clip->Target()->Joints().size())
+    {
+        snapshotPose_ = local_;
+        hasSnapshot_ = true;
+    }
+    else
+    {
+        previous_ = current_;
+        previousSpeed_ = currentSpeed_;
+        hasSnapshot_ = false;
+    }
+    if (!current_.Play(std::move(clip), mode))
+        return false;
+    currentSpeed_ = speed;
+    transitioning_ = true;
+    fadeElapsed_ = 0.0;
+    fadeDuration_ = fadeDurationSeconds;
+    Evaluate();
+    return true;
+}
+
+bool AnimationBlender::Update(double deltaSeconds)
+{
+    if (!current_.Clip() || !std::isfinite(deltaSeconds) || deltaSeconds < 0.0)
+        return false;
+    if (!current_.Update(deltaSeconds * currentSpeed_))
+        return false;
+    if (transitioning_)
+    {
+        if (!hasSnapshot_ && previous_.Clip())
+            previous_.Update(deltaSeconds * previousSpeed_);
+        fadeElapsed_ += deltaSeconds;
+        if (fadeElapsed_ >= fadeDuration_)
+        {
+            transitioning_ = false;
+            hasSnapshot_ = false;
+            previous_ = {};
+        }
+    }
+    Evaluate();
+    return true;
+}
+
+void AnimationBlender::SetSpeed(float speed)
+{
+    if (std::isfinite(speed) && speed >= 0.0f)
+        currentSpeed_ = speed;
+}
+
+void AnimationBlender::SetMode(PlaybackMode mode)
+{
+    current_.SetMode(mode);
+}
+
+void AnimationBlender::Evaluate()
+{
+    if (!current_.Clip())
+        return;
+    if (!transitioning_)
+    {
+        local_ = current_.LocalPose();
+        matrices_ = current_.JointMatrices();
+        return;
+    }
+    const double t = std::clamp(fadeElapsed_ / fadeDuration_, 0.0, 1.0);
+    const float smooth = static_cast<float>(t * t * (3.0 - 2.0 * t));
+    const auto& fromPose = hasSnapshot_ ? snapshotPose_ : previous_.LocalPose();
+    if (BlendPoses(fromPose, current_.LocalPose(), smooth, local_))
+        LocalToSkeleton(*current_.Clip()->Target(), local_, matrices_);
+    else
+    {
+        local_ = current_.LocalPose();
+        matrices_ = current_.JointMatrices();
+    }
 }
 
 } // namespace Aurora::Animation

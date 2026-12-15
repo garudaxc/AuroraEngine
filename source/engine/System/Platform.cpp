@@ -13,6 +13,22 @@
 
 namespace Aurora
 {
+	std::filesystem::path GetExecutableDirectory()
+	{
+		std::wstring path(MAX_PATH, L'\0');
+		for (;;)
+		{
+			const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+			if (!size)
+				return {};
+			if (size < path.size())
+			{
+				path.resize(size);
+				return std::filesystem::path(path).parent_path();
+			}
+			path.resize(path.size() * 2);
+		}
+	}
 	
 	enum cpuid_t {
 		CPUID_NONE							= 0x00000,

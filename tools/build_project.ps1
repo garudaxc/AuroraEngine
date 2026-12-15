@@ -15,9 +15,10 @@ $moduleTargets = [ordered]@{
     OpenGLTest = @('OpenGLTest')
     FBXViewer = @('FBXViewerPublish')
     ParticleViewer = @('ParticleViewerPublish')
+    CharacterSample = @('CharacterSamplePublish')
     TextureGen = @('TextureGenPublish')
     ShaderTools = @('ShaderPackDX11')
-    Tests = @('GaUnitTests', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer')
+    Tests = @('GaUnitTests', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer', 'CharacterSample')
 }
 $moduleNames = @($moduleTargets.Keys)
 $moduleTags = @{
@@ -25,6 +26,7 @@ $moduleTags = @{
     OpenGLTest = 'GL'
     FBXViewer = 'FBX'
     ParticleViewer = 'Particle'
+    CharacterSample = 'Character'
     TextureGen = 'TexGen'
     ShaderTools = 'Shader'
     Tests = 'Tests'
@@ -34,6 +36,7 @@ $moduleKeys = [ordered]@{
     O = 'OpenGLTest'
     F = 'FBXViewer'
     P = 'ParticleViewer'
+    C = 'CharacterSample'
     T = 'TextureGen'
     S = 'ShaderTools'
     U = 'Tests'
@@ -87,7 +90,7 @@ function Select-BuildModules {
         Write-Host '  B  Build selected'
         Write-Host '  Q  Quit'
 
-        $key = Select-BuildKey 'Select' 'EOFPTSUABQ'
+        $key = Select-BuildKey 'Select' 'EOFPCTSUABQ'
         if ($key -eq 'Q') { return }
         if ($key -eq 'B') {
             if ($selected.Count) { return $selected }
@@ -125,21 +128,22 @@ function Publish-BuildModules {
     param([string]$BuildDirectory, [string]$Binaries, [string[]]$SelectedModules,
         [string]$Configuration, [string]$RenderBackend)
 
-    $packs = @('fbxviewer.shaderpack')
-    $texturePacks = @('texturegen.shaderpack')
     $backendTag = if ($RenderBackend -eq 'Vulkan') { 'vk' } else { 'dx11' }
     $configTag = if ($Configuration -eq 'Debug') { 'debug' } else { 'release' }
     if ($RenderBackend -eq 'Vulkan') {
-        $packs += 'fbxviewer.vulkan.shaderpack'
-        $texturePacks += 'texturegen.vulkan.shaderpack'
+        $packs = @('fbxviewer.vulkan.shaderpack')
+        $texturePacks = @('texturegen.vulkan.shaderpack')
+    } else {
+        $packs = @('fbxviewer.shaderpack')
+        $texturePacks = @('texturegen.shaderpack')
     }
 
     foreach ($module in $SelectedModules) {
         $artifactDirectory = $BuildDirectory
         $artifacts = switch ($module) {
             'Engine' {
-                'engine.lib', 'ga_core_common.lib', 'ga_thirdparty.lib', 'ga_opengl.lib', 'ga_dx11.lib'
-                if ($RenderBackend -eq 'Vulkan') { 'ga_vulkan.lib' }
+                'engine.lib', 'ga_core_common.lib', 'ga_thirdparty.lib', 'ga_opengl.lib'
+                if ($RenderBackend -eq 'Vulkan') { 'ga_vulkan.lib' } else { 'ga_dx11.lib' }
             }
             'OpenGLTest' { 'OpenGLTest.exe' }
             'FBXViewer' { 'FBXViewer.exe'; $packs }
@@ -149,13 +153,18 @@ function Publish-BuildModules {
                 $packs
                 $texturePacks
             }
+            'CharacterSample' {
+                $artifactDirectory = Join-Path $BuildDirectory 'charactersample-publish'
+                'CharacterSample.exe', 'assets'
+                $packs
+                $texturePacks
+            }
             'TextureGen' {
                 $artifactDirectory = Join-Path $BuildDirectory "texturegen-assets\$Configuration"
                 $texturePacks
             }
             'ShaderTools' {
-                'ShaderPackDX11.exe'
-                if ($RenderBackend -eq 'Vulkan') { 'ShaderPackVulkan.exe' }
+                if ($RenderBackend -eq 'Vulkan') { 'ShaderPackVulkan.exe' } else { 'ShaderPackDX11.exe' }
             }
             'Tests' {
                 'GaUnitTests.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleViewer.exe', 'particle-clouds.json'
@@ -191,7 +200,7 @@ if ($interactiveBuild) {
         $Config = if ($key -eq 'D') { 'Debug' } else { 'Release' }
     }
     if (!$PSBoundParameters.ContainsKey('Backend')) {
-        $key = Select-BuildKey 'Backend (D = DX11, V = Vulkan + DX11, Q = Quit)' 'DVQ'
+        $key = Select-BuildKey 'Backend (D = DX11, V = Vulkan, Q = Quit)' 'DVQ'
         if ($key -eq 'Q') { exit 0 }
         $Backend = if ($key -eq 'D') { 'DX11' } else { 'Vulkan' }
     }
@@ -208,13 +217,27 @@ if ($interactiveBuild) {
 $Config = @('Debug', 'Release') -eq $Config
 $Backend = @('DX11', 'Vulkan') -eq $Backend
 $targets = foreach ($name in $selectedModules) {
-    $moduleTargets[$name]
-    if ($name -eq 'ShaderTools' -and $Backend -eq 'Vulkan') { 'ShaderPackVulkan' }
+    if ($name -eq 'ShaderTools') {
+        if ($Backend -eq 'Vulkan') { 'ShaderPackVulkan' } else { 'ShaderPackDX11' }
+    } else {
+        $moduleTargets[$name]
+    }
 }
 $targetList = ($targets | Select-Object -Unique) -join ' '
 $repo = Split-Path -Parent $PSScriptRoot
 $buildRoot = Join-Path $repo 'intermediate\windows'
-if ($Backend -eq 'Vulkan') { $buildRoot = Join-Path $buildRoot 'Vulkan' }
+if ($Backend -eq 'Vulkan') {
+    $buildRoot = Join-Path $buildRoot 'Vulkan'
+    if ([string]::IsNullOrWhiteSpace($env:VULKAN_SDK)) {
+        foreach ($scope in @('User', 'Machine')) {
+            $sdkPath = [Environment]::GetEnvironmentVariable('VULKAN_SDK', $scope)
+            if (![string]::IsNullOrWhiteSpace($sdkPath)) {
+                $env:VULKAN_SDK = $sdkPath
+                break
+            }
+        }
+    }
+}
 
 $result = 1
 try {

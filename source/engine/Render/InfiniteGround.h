@@ -1,0 +1,55 @@
+#pragma once
+
+#include "Math/Matrix.h"
+#include "Math/Vector.h"
+#include "Render/AtmosphereFog.h"
+#include "Render/DirectionalShadow.h"
+#include "Render/StudioEnvironment.h"
+#include "Resource/Texture.h"
+#include "Shader/ShaderAsset.h"
+#include "Shader/ShaderProgram.h"
+
+#include <memory>
+#include <string>
+
+namespace Aurora
+{
+
+class CGPUGeometryBuffer;
+
+struct InfiniteGroundSettings
+{
+    Vector4f primaryColor{0.36f, 0.39f, 0.42f, 1.0f};
+    Vector4f secondaryColor{0.30f, 0.33f, 0.36f, 1.0f};
+    Vector4f gridColor{0.15f, 0.19f, 0.23f, 1.0f};
+    float gridStrength = 0.75f;
+    float metallic = 0.0f;
+    float roughness = 0.85f;
+    float textureScale = 0.125f;
+    float textureBlend = 0.0f;
+    Texture* proceduralTexture = nullptr;
+};
+
+class InfiniteGroundPass
+{
+public:
+    static constexpr char ShaderId[] = "infinite-ground";
+
+    InfiniteGroundPass();
+    ~InfiniteGroundPass();
+
+    bool Create(IShaderAssetLibrary& assets, const StudioEnvironment& environment, std::string& error);
+    void Reset();
+    explicit operator bool() const { return resources_ != nullptr; }
+
+    bool Draw(const InfiniteGroundSettings& settings, const Matrix4f& viewProjection,
+        const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
+        float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog,
+        std::string& error);
+
+private:
+    struct Resources;
+    std::unique_ptr<Resources> resources_;
+};
+
+} // namespace Aurora

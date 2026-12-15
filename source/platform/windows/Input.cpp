@@ -3,6 +3,7 @@
 #include "DeviceWindowWin.h"
 #include <windows.h>
 #include <windowsx.h>
+#include <vector>
 
 #ifndef WM_MOUSEWHEEL
 #define WM_MOUSEWHEEL 0x020A // (not always defined)
@@ -38,6 +39,33 @@ namespace Aurora
 
 		switch(message)
 		{
+		case WM_INPUT:
+			{
+				UINT size = 0;
+				GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER));
+				if (size > 0)
+				{
+					std::vector<BYTE> buffer(size);
+					if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buffer.data(), &size,
+							sizeof(RAWINPUTHEADER)) == size)
+					{
+						const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer.data());
+						if (raw->header.dwType == RIM_TYPEMOUSE &&
+							(raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 &&
+							(raw->data.mouse.lLastX != 0 || raw->data.mouse.lLastY != 0))
+						{
+							MouseEvent mouseEvent;
+							mouseEvent.Type = MouseEvent::RawDelta;
+							mouseEvent.deltaX = static_cast<int>(raw->data.mouse.lLastX);
+							mouseEvent.deltaY = static_cast<int>(raw->data.mouse.lLastY);
+							mouseEvent.pWindow = &dw;
+							DispatchMouseEvent(mouseEvent);
+						}
+					}
+				}
+				break;
+			}
+
 			// mouse event
 		case WM_MOUSEMOVE:
 		case WM_LBUTTONDOWN:
@@ -79,10 +107,12 @@ namespace Aurora
 			// key event
 		case WM_KEYDOWN:
 		case WM_KEYUP:
+		case WM_SYSKEYDOWN:
+		case WM_SYSKEYUP:
 			{
 				KeyEvent keyEvent;
 				keyEvent.Code = (unsigned int)wParam;
-				if (message == WM_KEYDOWN)
+				if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
 					keyEvent.Type = KeyEvent::KeyDown;
 				else
 					keyEvent.Type = KeyEvent::KeyUp;

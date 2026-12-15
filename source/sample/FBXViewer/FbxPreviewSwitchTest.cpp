@@ -3,28 +3,37 @@
 
 #include "Core/Application.h"
 #include "Core/CVarConfig.h"
+#if defined(USE_DX11)
 #include "DX11/DX11Internal.h"
 #include "DX11/DirectionalShadowDX11.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "DX11/ShaderProgramDX11.h"
 #include "DX11/SkinningPassDX11.h"
+#endif
 #include "PlatformWin.h"
 #include "Render/BloomPass.h"
 #include "Render/DiffuseSphericalHarmonics.h"
+#include "Render/DirectionalShadow.h"
+#include "Render/FrameReadback.h"
 #include "Render/HdrScene.h"
 #include "Render/PostProcess.h"
+#include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
 #include "Resource/FileSystem.h"
 #include "Resource/PakFile.h"
 #include "Shader/Shader.h"
+#include "Shader/ShaderAsset.h"
+#include "Shader/ShaderProgram.h"
 #if defined(USE_VULKAN)
 #include "vulkan/VulkanShaderAssets.h"
 #endif
 
+#if defined(USE_DX11)
 #include <d3dcompiler.h>
 #include <d3d11_1.h>
 #include <DirectXPackedVector.h>
 #include <wrl/client.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -37,6 +46,7 @@
 namespace
 {
 
+#if defined(USE_DX11)
 class TestApp : public Aurora::Application
 {
 public:
@@ -44,6 +54,7 @@ public:
     bool OnInitApp() override { return true; }
     Aurora::RendererType GetPreferredRendererType() const override { return Aurora::RendererType::DirectX11; }
 };
+#endif
 
 bool CheckViewportControls()
 {
@@ -187,7 +198,7 @@ bool CheckDiffuseShProjection()
     return std::equal(directionalCoefficients.begin(), directionalCoefficients.end(), expected.begin(), matches);
 }
 
-bool CheckShadowProjection(unsigned size = Aurora::DirectionalShadowPassDX11::MapSize)
+bool CheckShadowProjection(unsigned size = Aurora::DirectionalShadowPass::MapSize)
 {
     using namespace Aurora;
     const AABB box({-7, 2, -14}, {-3, 9, -6});
@@ -242,6 +253,7 @@ bool ReadShadowMask(const Aurora::Texture& texture, std::vector<uint8_t>& mask)
     return std::find(mask.begin(), mask.end(), 1) != mask.end();
 }
 
+#if defined(USE_DX11)
 bool HasShaderDebugInfo(const std::vector<uint8_t>& bytecode)
 {
     for (const auto part : {D3D_BLOB_DEBUG_INFO, D3D_BLOB_PDB})
@@ -342,10 +354,11 @@ bool CheckConfiguredRendering(const std::filesystem::path& modelPath, const std:
     }
     return true;
 }
+#endif
 
-bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
-    const std::shared_ptr<const Aurora::ShaderAssetDX11>& shader,
-    const std::shared_ptr<const Aurora::ShaderAssetDX11>& receiverShader, const std::filesystem::path& modelPath)
+bool CheckShadowFrames(Aurora::DirectionalShadowPass& pass,
+    const std::shared_ptr<const Aurora::ShaderAsset>& shader,
+    const std::shared_ptr<const Aurora::ShaderAsset>& receiverShader, const std::filesystem::path& modelPath)
 {
     using namespace Aurora;
     FbxViewer::PreviewSession session;
@@ -368,17 +381,17 @@ bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
         const auto before = device.CaptureOutputState();
         auto frame = pass.Render(shader, model.displayBounds, {0.5f, -0.7f, 1.0f}, &draw, 1, error);
         if (!(before == device.CaptureOutputState()))
-            return DirectionalShadowFrameDX11{};
+            return DirectionalShadowFrame{};
         return frame;
     };
-    ShaderProgramDX11 receiver;
+    ShaderProgram receiver;
     if (!receiver.Create(receiverShader, error))
         return false;
-    using Scope = ShaderScopeDX11;
+    using Scope = ShaderScope;
     auto view = receiver.MakeParameters(Scope::View);
     auto material = receiver.MakeParameters(Scope::Material);
     auto object = receiver.MakeParameters(Scope::Draw);
-    DirectionalShadowReceiverDX11 binding;
+    DirectionalShadowReceiver binding;
     binding.Find(receiver);
     if (!binding || !view.Set(receiver.Find(Scope::View, "LightDirection"), Vector3f(0.5f, -0.7f, 1.0f)) ||
         !view.Set(receiver.Find(Scope::View, "LightColor"), Vector3f(1, 1, 1)) ||
@@ -386,7 +399,7 @@ bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
         !object.Set(receiver.Find(Scope::Draw, "World"), Matrix4f::IDENTITY) ||
         !object.Set(receiver.Find(Scope::Draw, "NormalTransform"), Matrix4f::IDENTITY))
         return false;
-    const auto capture = [&](const Vector3f& camera, DirectionalShadowFrameDX11& shadow, Dx11Frame& image)
+    const auto capture = [&](const Vector3f& camera, DirectionalShadowFrame& shadow, FramePixels& image)
     {
         auto cameraView = Matrix4f::LookAtRH(camera);
         const auto cameraProjection = Matrix4f::PerspectiveFovRH(0.8f, float(width - 26) / (height - 34), 0.1f, 10.0f);
@@ -398,8 +411,8 @@ bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
         device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color::BLACK);
         return receiver.Draw(draw.draw, view, material, object) && ReadRenderFrame(image);
     };
-    DirectionalShadowFrameDX11 first, orbited;
-    Dx11Frame firstView, secondView;
+    DirectionalShadowFrame first, orbited;
+    FramePixels firstView, secondView;
     std::vector<uint8_t> mask, sameMask, movedMask;
     if (!capture({2, -2, 2}, first, firstView) || !ReadShadowMask(*first.depth, mask) ||
         !capture({-2, -2, 2}, orbited, secondView) || firstView.rgba == secondView.rgba ||
@@ -420,6 +433,7 @@ bool CheckShadowFrames(Aurora::DirectionalShadowPassDX11& pass,
         !pass.Render({}, model.displayBounds, Vector3f::UNIT_Z, &draw, 1, error) && !error.empty();
 }
 
+#if defined(USE_DX11)
 bool CheckLocalFile(const std::filesystem::path& path)
 {
     using Aurora::FileSystem;
@@ -443,9 +457,10 @@ bool CheckLocalFile(const std::filesystem::path& path)
         return true;
     }
 }
+#endif
 
-bool CheckMaskedShadow(Aurora::DirectionalShadowPassDX11& pass,
-    const std::shared_ptr<const Aurora::ShaderAssetDX11>& shader, const std::filesystem::path& modelPath)
+bool CheckMaskedShadow(Aurora::DirectionalShadowPass& pass,
+    const std::shared_ptr<const Aurora::ShaderAsset>& shader, const std::filesystem::path& modelPath)
 {
     using namespace Aurora;
     FbxViewer::PreviewSession session;
@@ -479,6 +494,7 @@ bool CheckMaskedShadow(Aurora::DirectionalShadowPassDX11& pass,
         session.SetCheckerUv(range.node, 1, error) && capture(0.5f, checkerUv1) && checkerUv1 == masked;
 }
 
+#if defined(USE_DX11)
 bool CheckTextureRouteSwitch(const std::filesystem::path& firstModel, const std::filesystem::path& secondModel,
     const std::filesystem::path& brightPreset, const std::filesystem::path& dimPreset)
 {
@@ -536,6 +552,7 @@ bool CheckTextureRouteSwitch(const std::filesystem::path& firstModel, const std:
     const auto& second = *session.Model();
     return second.path == secondModel && second.routedDraws.size() == second.scene.ranges.size();
 }
+#endif
 
 bool CheckSkeletalRuntime()
 {
@@ -588,8 +605,8 @@ bool CheckSkeletalRuntime()
         loop.Play(still, PlaybackMode::Loop) && loop.Update(1.0e30) && loop.Time() == 0.0;
 }
 
-bool CheckComputeSkinningMath(Aurora::SkinningPassDX11& pass,
-    const std::shared_ptr<const Aurora::ShaderAssetDX11>& shader)
+bool CheckComputeSkinningMath(Aurora::SkinningPass& pass,
+    const std::shared_ptr<const Aurora::ShaderAsset>& shader)
 {
     using namespace Aurora;
     CVertexFactory factory;
@@ -771,7 +788,7 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         std::cerr << "error: animation test shader failed: " << error << '\n';
         return false;
     }
-    SkinningPassDX11 skinningPass;
+    SkinningPass skinningPass;
     if (!CheckComputeSkinningMath(skinningPass, skinningShader))
         return false;
     unsigned skinningDispatches = 0;
@@ -817,7 +834,7 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         }
         return true;
     };
-    using Scope = ShaderScopeDX11;
+    using Scope = ShaderScope;
     auto view = program.MakeParameters(Scope::View);
     auto object = program.MakeParameters(Scope::Draw);
     auto material = program.MakeParameters(Scope::Material);
@@ -858,7 +875,7 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
             object.Set(program.Find(Scope::Draw, "NormalTransform"), world) &&
             program.Draw(makeDraw(), view, material, object) && ReadRenderFrame(frame);
     };
-    Dx11Frame first, later;
+    FramePixels first, later;
     std::vector<uint8_t> firstShadow, laterShadow;
     const float firstMaxX = model.displayBounds.vMax.x;
     if (!runSkinning() || !verifyGpuVertices() || !readShadow(firstShadow) || !readFrame(first) ||
@@ -892,7 +909,7 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
     FbxViewer::PreviewShaders lighting;
     FbxViewer::ApplyPreviewDrag(FbxViewer::PreviewDrag::Model, 22, -25, 1.0f,
         Mathf::PI / 3.0f, float(width), float(height), session.orbit, session.modelRotation, lighting.lightDirection);
-    Dx11Frame rotated;
+    FramePixels rotated;
     std::vector<uint8_t> rotatedShadow;
     if (model.NeedsSkinning() || !readShadow(rotatedShadow) || rotatedShadow == laterShadow ||
         !readFrame(rotated) || rotated.rgba == later.rgba || skinningDispatches != 2)
@@ -970,6 +987,7 @@ bool CheckAnimationPreview(const std::filesystem::path& rig, const std::filesyst
         session.Animations().clips.size() == 2 && !session.AnimationReady() && !session.SelectedAnimation();
 }
 
+#if defined(USE_DX11)
 bool CheckDeviceResources()
 {
     using namespace Aurora;
@@ -1064,6 +1082,7 @@ float4 Main() : SV_TARGET { return CheckTexture.SampleLevel(CheckSampler, float2
         std::cerr << "error: readback did not match sRGB, wrap/clamp, wireframe or texture unbinding\n";
     return result;
 }
+#endif
 
 std::unique_ptr<Aurora::CGPUGeometryBuffer> CreateUnlitTestTriangle(Aurora::CVertexFactory& factory,
     bool fullscreen = false)
@@ -1098,6 +1117,7 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> CreateUnlitTestTriangle(Aurora::CVer
     return GRenderDevice->CreateGeometryBuffer(&triangle, &factory, GeometryBufferDesc{true, false});
 }
 
+#if defined(USE_DX11)
 bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& asset)
 {
     using namespace Aurora;
@@ -1170,6 +1190,7 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
     }
     return true;
 }
+#endif
 
 #if defined(USE_VULKAN)
 bool CheckVulkanDrawing(const std::filesystem::path& root, bool checkTargets)
@@ -1778,6 +1799,7 @@ bool CheckVulkanCompute(const std::filesystem::path& root)
 }
 #endif
 
+#if defined(USE_DX11)
 bool CheckBloomViewport(const std::filesystem::path& shaderRoot)
 {
     using namespace Aurora;
@@ -2206,6 +2228,7 @@ bool CheckTextureDrop(const std::filesystem::path& modelPath, const std::filesys
     std::cout << "FBXViewerSwitchTest: TGA texture overrides, slot isolation and failed-drop rollback passed\n";
     return true;
 }
+#endif
 
 } // namespace
 
@@ -2259,6 +2282,27 @@ int wmain(int argc, wchar_t* argv[])
         return RunWindowsApplication("", options);
     }
 #endif
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--environment")
+    {
+        if (!CheckDiffuseShProjection())
+        {
+            std::cerr << "error: diffuse SH solid angles, axes, or Lambert normalization failed\n";
+            return 1;
+        }
+        std::cout << "FBXViewerSwitchTest: diffuse SH solid angles and analytic RGB coefficients passed\n";
+        return 0;
+    }
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--viewport")
+    {
+        if (!CheckViewportControls())
+        {
+            std::cerr << "error: viewport navigation or shadow defaults failed\n";
+            return 1;
+        }
+        std::cout << "FBXViewerSwitchTest: viewport drags, axis snaps, fit, and shadow defaults passed\n";
+        return 0;
+    }
+#if defined(USE_DX11)
     if (argc == 5 && std::wstring_view(argv[1]) == L"--render-cvars")
     {
         using namespace Aurora;
@@ -2289,26 +2333,6 @@ int wmain(int argc, wchar_t* argv[])
             return true;
         };
         return RunWindowsApplication("", options);
-    }
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--environment")
-    {
-        if (!CheckDiffuseShProjection())
-        {
-            std::cerr << "error: diffuse SH solid angles, axes, or Lambert normalization failed\n";
-            return 1;
-        }
-        std::cout << "FBXViewerSwitchTest: diffuse SH solid angles and analytic RGB coefficients passed\n";
-        return 0;
-    }
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--viewport")
-    {
-        if (!CheckViewportControls())
-        {
-            std::cerr << "error: viewport navigation or shadow defaults failed\n";
-            return 1;
-        }
-        std::cout << "FBXViewerSwitchTest: viewport drags, axis snaps, fit, and shadow defaults passed\n";
-        return 0;
     }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--fxaa-viewport")
     {
@@ -2491,4 +2515,10 @@ int wmain(int argc, wchar_t* argv[])
         return true;
     };
     return Aurora::RunWindowsApplication("", options);
+#else
+    (void)argc;
+    (void)argv;
+    std::cerr << "error: DX11 tests require building with USE_DX11\n";
+    return 2;
+#endif
 }

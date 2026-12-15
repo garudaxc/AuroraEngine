@@ -46,7 +46,6 @@ target_include_directories(ga_build_config INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/TinyXml
-    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/tinygltf
 )
@@ -60,6 +59,7 @@ if(WIN32)
 endif()
 if(USE_DX11)
     target_compile_definitions(ga_build_config INTERFACE USE_DX11=1)
+    target_include_directories(ga_build_config INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools)
 endif()
 if(USE_VULKAN)
     if(NOT DEFINED ENV{VULKAN_SDK})
@@ -96,8 +96,6 @@ set(GA_THIRDPARTY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/zip.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/zutil.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/stb/stb_image.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools/BinaryReader.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools/DDSTextureLoader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui_draw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui_widgets.cpp
@@ -109,7 +107,11 @@ if(WIN32)
     list(APPEND GA_THIRDPARTY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/win/imgui_impl_win32.cpp)
 endif()
 if(USE_DX11)
-    list(APPEND GA_THIRDPARTY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/dx11/imgui_impl_dx11.cpp)
+    list(APPEND GA_THIRDPARTY_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools/BinaryReader.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/dxTools/DDSTextureLoader.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/dx11/imgui_impl_dx11.cpp
+    )
 endif()
 if(USE_VULKAN)
     list(APPEND GA_THIRDPARTY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/vulkan/imgui_impl_vulkan.cpp)
@@ -121,10 +123,16 @@ if(MSVC)
     target_compile_options(ga_thirdparty PRIVATE /W0)
 endif()
 
+add_library(ufbx STATIC ThirdParty/ufbx/ufbx.c)
+target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
+if(MSVC)
+    target_compile_options(ufbx PRIVATE /W0)
+endif()
+
 # Cross-platform core common library (shared with AndroidEngine.cmake)
 source_group_by_dir(GA_CORE_COMMON_SOURCES)
 add_library(ga_core_common STATIC ${GA_CORE_COMMON_SOURCES})
-target_link_libraries(ga_core_common PUBLIC ga_build_config ga_thirdparty)
+target_link_libraries(ga_core_common PUBLIC ga_build_config ga_thirdparty ufbx)
 
 # OpenGL backend
 set(GA_OPENGL_SOURCES
@@ -193,6 +201,7 @@ set(GA_ENGINE_RUNTIME_SOURCES
 if(WIN32)
     list(APPEND GA_ENGINE_RUNTIME_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/DeviceWindowWin.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/FrameReadbackWin.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/LogBackendWin.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/entry.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/GuiWin.cpp
@@ -211,7 +220,7 @@ if(USE_VULKAN)
     target_link_libraries(engine PUBLIC ga_vulkan)
 endif()
 if(WIN32)
-    target_link_libraries(engine PRIVATE advapi32)
+    target_link_libraries(engine PRIVATE advapi32 PUBLIC ole32 windowscodecs)
 endif()
 
 function(DefineAProject projectName projsrc)
@@ -223,9 +232,6 @@ endfunction()
 DefineAProject(OpenGLTest sample/OpenGLTest/NewOpenGLTest.cpp)
 
 if(WIN32 AND (USE_DX11 OR USE_VULKAN))
-    add_library(ufbx STATIC ThirdParty/ufbx/ufbx.c)
-    target_include_directories(ufbx PUBLIC ThirdParty/ufbx)
-
     add_library(ga_fbxviewer_core STATIC
         ${GA_FBXVIEWER_CORE_SOURCES}
         sample/FBXViewer/FbxPreviewIpc.cpp
@@ -256,6 +262,11 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
 
     add_custom_target(ViewerShaderPacks)
     add_custom_target(FBXViewerPublish DEPENDS FBXViewer ViewerShaderPacks)
+
+    add_executable(FBXViewerSwitchTest sample/FBXViewer/FbxPreviewSwitchTest.cpp)
+    target_compile_options(FBXViewerSwitchTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    target_link_libraries(FBXViewerSwitchTest PRIVATE ga_fbxviewer_core winmm)
+
     if(USE_DX11)
         add_executable(ShaderPackDX11 tools/ShaderPackDX11.cpp)
         target_compile_options(ShaderPackDX11 PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
@@ -267,10 +278,6 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
             COMMENT "Publishing FBXViewer DX11 shaders"
             VERBATIM)
         add_dependencies(ViewerShaderPacks FBXViewerPublishDX11)
-
-        add_executable(FBXViewerSwitchTest sample/FBXViewer/FbxPreviewSwitchTest.cpp)
-        target_compile_options(FBXViewerSwitchTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
-        target_link_libraries(FBXViewerSwitchTest PRIVATE ga_fbxviewer_core winmm)
     endif()
     if(USE_VULKAN)
         add_executable(ShaderPackVulkan tools/ShaderPackVulkan.cpp)
@@ -288,11 +295,16 @@ endif()
 
 include(cmake/TextureGen.cmake)
 include(cmake/ParticleViewer.cmake)
+include(cmake/CharacterSample.cmake)
 
-add_executable(GaUnitTests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp)
+add_executable(GaUnitTests
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/sample/CharacterSample/CharacterController.cpp)
 target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+target_include_directories(GaUnitTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sample/CharacterSample)
 target_compile_definitions(GaUnitTests PRIVATE
-    "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\"")
+    "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\""
+    "GA_CHARACTER_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character\"")
 target_link_libraries(GaUnitTests PRIVATE engine)
 if(TARGET ga_fbxviewer_core)
     target_compile_definitions(GaUnitTests PRIVATE GA_HAS_FBXVIEWER_CORE=1)
@@ -308,10 +320,12 @@ if(TARGET FBXViewerSwitchTest)
         COMMAND FBXViewerSwitchTest --viewport
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")
     set_tests_properties(FBXViewerSwitchTest PROPERTIES LABELS "gpu")
-    add_test(NAME FBXViewerBloom
-        COMMAND FBXViewerSwitchTest --bloom "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(FBXViewerBloom PROPERTIES LABELS "gpu")
+    if(USE_DX11)
+        add_test(NAME FBXViewerBloom
+            COMMAND FBXViewerSwitchTest --bloom "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(FBXViewerBloom PROPERTIES LABELS "gpu")
+    endif()
     if(TARGET FBXViewerVulkanShaders)
         set(vulkanRhiTestShaders "${CMAKE_CURRENT_BINARY_DIR}/vulkan-rhi-test")
         ga_add_vulkan_rhi_test_shader("${vulkanRhiTestShaders}")
@@ -369,6 +383,9 @@ if(MSVC)
         endif()
         if(TARGET ShaderPackVulkan)
             set_property(TARGET ShaderPackVulkan PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+        endif()
+        if(TARGET CharacterSample)
+            set_property(TARGET CharacterSample PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
         endif()
     endif()
 endif()

@@ -21,6 +21,7 @@ struct MouseEvent
 		RButtonDown,
 		RButtonUp,
 		MouseWheel,
+		RawDelta,
 	};
 
 	enum Parameter
@@ -41,6 +42,7 @@ struct MouseEvent
 	uint16				Param;		
 	int					xPos, yPos;
 	int					zDelta;
+	int					deltaX, deltaY;
 	DeviceWindow*		pWindow;
 };
 
@@ -229,6 +231,13 @@ public:
 	virtual void OnTouchEvent(const TouchEvent& event) = 0;
 };
 
+class FocusEventListener
+{
+public:
+	virtual ~FocusEventListener() = default;
+	virtual void OnWindowFocusLost() = 0;
+};
+
 
 
 // the class that dispatch event, design as base class
@@ -242,6 +251,7 @@ public:
 	inline void			AddMouseEventListener(MouseEventListener* pListener);
 	inline void			AddKeyEventListener(KeyEventListener* pListener);
 	inline void			AddTouchEventListener(TouchEventListener* pListener);
+	inline void			AddFocusEventListener(FocusEventListener* pListener);
     void RemoveMouseEventListener(MouseEventListener* listener)
     {
         auto& listeners = m_MouseEventListeners;
@@ -257,6 +267,12 @@ public:
         auto& listeners = m_TouchEventListeners;
         listeners.erase(std::remove(listeners.begin(), listeners.end(), listener), listeners.end());
     }
+    void RemoveFocusEventListener(FocusEventListener* listener)
+    {
+        auto& listeners = m_FocusEventListeners;
+        listeners.erase(std::remove(listeners.begin(), listeners.end(), listener), listeners.end());
+    }
+	void				NotifyFocusLost();
 protected:
 
 	inline void			DispatchMouseEvent(const MouseEvent& event);
@@ -267,6 +283,7 @@ private:
 	std::vector<MouseEventListener*>	m_MouseEventListeners;
 	std::vector<KeyEventListener*>		m_KeyEventListeners;
 	std::vector<TouchEventListener*>	m_TouchEventListeners;
+	std::vector<FocusEventListener*>	m_FocusEventListeners;
 };
 
 inline void EventDispatcher::AddMouseEventListener(MouseEventListener* pListener)
@@ -282,6 +299,19 @@ inline void EventDispatcher::AddKeyEventListener(KeyEventListener* pListener)
 inline void EventDispatcher::AddTouchEventListener(TouchEventListener* pListener)
 {
 	m_TouchEventListeners.push_back(pListener);
+}
+
+inline void EventDispatcher::AddFocusEventListener(FocusEventListener* pListener)
+{
+	m_FocusEventListeners.push_back(pListener);
+}
+
+inline void EventDispatcher::NotifyFocusLost()
+{
+	for (auto* listener : m_FocusEventListeners)
+	{
+		listener->OnWindowFocusLost();
+	}
 }
 
 inline void EventDispatcher::DispatchMouseEvent(const MouseEvent& event)

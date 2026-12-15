@@ -48,7 +48,7 @@ static_assert(sizeof(SampleParticle) == 32);
 
 struct Options
 {
-    RendererType renderer = RendererType::DirectX11;
+    RendererType renderer = IRenderDevice::GetDefaultType();
     bool benchmark = false, smoke = false;
     unsigned width = 1920, height = 1080;
     double warmup = 5, seconds = 30;

@@ -2,6 +2,7 @@
 #include <time.h>
 #include "Core/Application.h"
 #include "Core/Console.h"
+#include "Render/Renderer.h"
 #if defined(_WIN32)
 #include <Windows.h>
 #endif
@@ -35,7 +36,7 @@ namespace Aurora
 
     RendererType Application::GetPreferredRendererType() const
     {
-        return RendererType::DirectX11;
+        return IRenderDevice::GetDefaultType();
     }
 
     void Application::StartTiming()
