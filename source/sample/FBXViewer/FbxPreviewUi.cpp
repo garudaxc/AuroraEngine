@@ -171,7 +171,7 @@ void PreviewUi::UpdateDisplayScale(float dpiScale)
     const float clampedScale = dpiScale > 0.0f ? dpiScale : 1.0f;
     const auto& variables = GetPreviewCVars();
     float pixels = std::round(variables.fontSize.Get() * clampedScale);
-#if defined(__ANDROID__)
+#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
     pixels = std::clamp(pixels, 16.0f, 40.0f);
 #endif
     const float coverage = variables.fontCoverage.Get();
@@ -202,7 +202,7 @@ PreviewUiActions PreviewUi::DrawFrame(uint width, uint height, float dpiScale, P
     PreviewUiState& state, int& outSidebar, uint& outViewHeight)
 {
     PreviewUiActions actions;
-#if defined(__ANDROID__)
+#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
     const float effectiveScale = std::clamp(dpiScale, 1.0f, 2.25f);
 #else
     const float effectiveScale = dpiScale > 0.0f ? dpiScale : 1.0f;
@@ -319,7 +319,7 @@ void PreviewUi::DrawInspector(int width, uint height, PreviewSession& session, P
 void PreviewUi::DrawInspectorHeader(PreviewSession& session, const PreviewRenderer& renderer,
     PreviewUiState& state, PreviewUiActions& actions) const
 {
-    if (ImGui::Button("Open FBX..."))
+    if (state.canOpenFile && ImGui::Button("Open FBX..."))
         actions.openDialog = true;
 
     if (!state.animationTab)

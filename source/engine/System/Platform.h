@@ -97,6 +97,7 @@ namespace Aurora
 			WINDOWS,
 			// 不可命名为 ANDROID：NDK 编译会定义宏 ANDROID=1，导致枚举项被预处理破坏
 			AndroidOs,
+			HarmonyOs,
 		};
 
 		static CScreen*	MainScreen;

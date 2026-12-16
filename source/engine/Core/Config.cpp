@@ -34,7 +34,7 @@ namespace Aurora
 
 	const std::string& Config::GetResourcePath() const
 	{
-#if defined(__ANDROID__)
+#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
 		static std::string resourcePath = "assets/";
 #else
 		static std::string resourcePath = "../res/";
@@ -44,7 +44,7 @@ namespace Aurora
 
 	const std::string& Config::GetShaderPath() const
 	{
-#if defined(__ANDROID__)
+#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
 		static std::string shaderPath = "shaders/";
 #else
 		static std::string shaderPath = "../dev/data/fx/";
@@ -54,7 +54,7 @@ namespace Aurora
 
 	const std::string& Config::GetAssetPath() const
 	{
-#if defined(__ANDROID__)
+#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
 		static std::string assetPath = "assets/";
 #else
 		static std::string assetPath = "../dev/data/asset/";

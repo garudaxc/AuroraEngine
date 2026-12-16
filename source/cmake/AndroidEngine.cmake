@@ -41,9 +41,11 @@ target_include_directories(ga_android_build_config INTERFACE
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/vulkan
     ${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx
     ${GAENGINE_SOURCE_DIR}/platform/android
+    ${GAENGINE_SOURCE_DIR}/platform/mobile
 )
 target_compile_definitions(ga_android_build_config INTERFACE
     GA_PLATFORM_ANDROID=1
+    GA_VULKAN_LOOSE_ASSETS=1
     USE_VULKAN=1
     VK_USE_PLATFORM_ANDROID_KHR=1
 )
@@ -71,8 +73,8 @@ add_library(ga_platform_android STATIC
     ${GAENGINE_SOURCE_DIR}/platform/android/AndroidFileSystem.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/AndroidHost.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/InputAndroid.cpp
-    ${GAENGINE_SOURCE_DIR}/platform/android/ConsoleAndroid.cpp
-    ${GAENGINE_SOURCE_DIR}/platform/android/GuiAndroid.cpp
+    ${GAENGINE_SOURCE_DIR}/platform/mobile/ConsoleLog.cpp
+    ${GAENGINE_SOURCE_DIR}/platform/mobile/GuiTouch.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/LogBackendAndroid.cpp
 )
 set_target_properties(ga_platform_android PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -99,7 +101,7 @@ target_link_libraries(ga_vulkan PUBLIC
 
 # Core cross-platform engine
 add_library(gaengine_core STATIC
-    ${GAENGINE_SOURCE_DIR}/platform/android/AndroidEngineGlobals.cpp
+    ${GAENGINE_SOURCE_DIR}/platform/mobile/VulkanEngineGlobals.cpp
     ${GA_CORE_COMMON_SOURCES}
 )
 set_target_properties(gaengine_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -113,6 +115,7 @@ target_link_libraries(gaengine_core PUBLIC
 # Cross-platform FBXViewer core
 add_library(ga_fbxviewer_core STATIC
     ${GA_FBXVIEWER_CORE_SOURCES}
+    ${GAENGINE_SOURCE_DIR}/sample/FBXViewer/MobileFbxViewer.cpp
 )
 set_target_properties(ga_fbxviewer_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(ga_fbxviewer_core PUBLIC

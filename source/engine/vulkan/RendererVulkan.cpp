@@ -12,7 +12,11 @@
 #include "imgui_impl_win32.h"
 #elif defined(__ANDROID__)
 #include "AndroidHost.h"
-#include "GuiAndroid.h"
+#elif defined(GA_PLATFORM_OHOS)
+#include "HarmonyHost.h"
+#endif
+#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
+#include "GuiTouch.h"
 #endif
 
 #include <algorithm>
@@ -624,6 +628,8 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     std::vector<const char*> instanceExtensions{VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
 #elif defined(__ANDROID__)
     std::vector<const char*> instanceExtensions{VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+#elif defined(GA_PLATFORM_OHOS)
+    std::vector<const char*> instanceExtensions{VK_KHR_SURFACE_EXTENSION_NAME, VK_OHOS_SURFACE_EXTENSION_NAME};
 #endif
     std::vector<const char*> instanceLayers;
     bool enableDebugMessenger = false;
@@ -704,6 +710,16 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     VkAndroidSurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     surface.window = nativeWindow;
     Check(vkCreateAndroidSurfaceKHR(instance_, &surface, nullptr, &surface_), "vkCreateAndroidSurfaceKHR");
+#elif defined(GA_PLATFORM_OHOS)
+    VkSurfaceCreateInfoOHOS surface{VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS};
+    surface.window = static_cast<HarmonyScreen&>(screen).NativeWindowHandle();
+    if (!surface.window)
+        throw std::runtime_error("HarmonyOS native window is null");
+    const auto createSurface = reinterpret_cast<PFN_vkCreateSurfaceOHOS>(
+        vkGetInstanceProcAddr(instance_, "vkCreateSurfaceOHOS"));
+    if (!createSurface)
+        throw std::runtime_error("Vulkan VK_OHOS_surface is unavailable");
+    Check(createSurface(instance_, &surface, nullptr, &surface_), "vkCreateSurfaceOHOS");
 #endif
     SelectDevice();
 
@@ -817,8 +833,8 @@ void RenderDeviceVulkan::SelectDevice()
             (std::min)(properties.limits.maxFramebufferHeight, properties.limits.maxImageDimension2D)};
         std::copy_n(properties.limits.maxComputeWorkGroupCount, maxComputeGroups_.size(), maxComputeGroups_.begin());
         GLog->Info("Vulkan device: %s (API %u.%u.%u)", properties.deviceName,
-            VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion),
-            VK_API_VERSION_PATCH(properties.apiVersion));
+            VK_VERSION_MAJOR(properties.apiVersion), VK_VERSION_MINOR(properties.apiVersion),
+            VK_VERSION_PATCH(properties.apiVersion));
         return;
     }
     throw std::runtime_error("no Vulkan 1.1 device with a graphics/present queue and VK_KHR_swapchain");
@@ -2882,9 +2898,9 @@ bool RenderDeviceVulkan::EnableGui(CScreen* screen)
 #if defined(_WIN32)
         if (!ImGui_ImplWin32_Init(GetHWNDFromScreen(screen)))
             throw std::runtime_error("ImGui Win32 initialization failed");
-#elif defined(__ANDROID__)
-        if (!ImGuiAndroid_Init(screen))
-            throw std::runtime_error("ImGui Android initialization failed");
+#elif defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
+        if (!ImGuiTouch_Init(screen))
+            throw std::runtime_error("ImGui touch initialization failed");
 #endif
         return true;
     }
@@ -2946,8 +2962,8 @@ void RenderDeviceVulkan::GuiStartFrame()
     ImGui_ImplWin32_NewFrame();
     io.DisplaySize = ImVec2(static_cast<float>(extent_.width), static_cast<float>(extent_.height));
     io.DisplayFramebufferScale = ImVec2(1, 1);
-#elif defined(__ANDROID__)
-    ImGuiAndroid_NewFrame(1.0f / 60.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height));
+#elif defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
+    ImGuiTouch_NewFrame(1.0f / 60.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height));
 #endif
     ImGui::NewFrame();
 }
@@ -2983,8 +2999,8 @@ void RenderDeviceVulkan::GuiEnd()
         guiRendererReady_ = false;
 #if defined(_WIN32)
         if (io.BackendPlatformName) ImGui_ImplWin32_Shutdown();
-#elif defined(__ANDROID__)
-        if (io.BackendPlatformName) ImGuiAndroid_Shutdown();
+#elif defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
+        if (io.BackendPlatformName) ImGuiTouch_Shutdown();
 #endif
         ImGui::DestroyContext(gui_);
         if (previous != gui_)

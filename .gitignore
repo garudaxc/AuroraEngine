@@ -31,6 +31,15 @@ android/.idea/
 android/captures/
 android/app/.cxx/
 
+# HarmonyOS (DevEco Studio)
+harmonyos/.hvigor/
+harmonyos/.sign/
+harmonyos/**/oh_modules/
+harmonyos/build-profile.json5
+harmonyos/local.properties
+harmonyos/**/.cxx/
+harmonyos/entry/src/main/resources/rawfile/
+
 # windows
 *.user
 *.suo

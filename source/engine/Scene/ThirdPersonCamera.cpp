@@ -101,7 +101,7 @@ Matrix4f ThirdPersonCamera::GetClipToSkyMatrix(float aspect) const
 
 void ThirdPersonCamera::ClampAngles()
 {
-    constexpr float twoPi = 2.0f * Mathf::PI;
+    const float twoPi = 2.0f * Mathf::PI;
     pitch = std::clamp(pitch, minPitch, maxPitch);
     while (yaw > Mathf::PI)
         yaw -= twoPi;

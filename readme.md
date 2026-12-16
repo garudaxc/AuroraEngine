@@ -233,4 +233,8 @@ $publish = '.\Binaries\FBXViewer\Publish'
 
 ## Android 构建
 
-见 [android/README.md](android/README.md)：用 Android Studio 打开 `android` 目录即可同步并打出 Debug APK（阶段 0：EGL + OpenGL ES 3.1 清屏演示）。
+见 [android/README.md](android/README.md)。Android 版 FBXViewer 使用 Vulkan 1.1。
+
+## HarmonyOS 构建
+
+鸿蒙版 FBXViewer 的平台接口、ARM64 原生构建、HAP 打包和设备验证见 [harmonyos/README.md](harmonyos/README.md)。

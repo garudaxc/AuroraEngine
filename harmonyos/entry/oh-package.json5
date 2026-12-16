@@ -1,0 +1,7 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "dependencies": {
+    "libga_fbxviewer.so": "file:./src/main/cpp/types/libga_fbxviewer"
+  }
+}

@@ -124,7 +124,7 @@ IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScree
     return device;
 }
 
-#elif defined(__ANDROID__)
+#elif defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
 
 #if defined(USE_VULKAN)
 IRenderDevice* CreateVulkanDevice(CScreen* screen);
@@ -138,12 +138,12 @@ IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScree
 #if defined(USE_VULKAN)
         device = CreateVulkanDevice(InScreen);
 #else
-        GLog->Error("CreateDevice: Vulkan requested on Android without USE_VULKAN.");
+        GLog->Error("CreateDevice: Vulkan requested without USE_VULKAN.");
 #endif
     }
     else
     {
-        GLog->Error("CreateDevice: Android build only supports RendererType::Vulkan (GLES is disabled in build).");
+        GLog->Error("CreateDevice: This build only supports RendererType::Vulkan.");
     }
 
     if (device)

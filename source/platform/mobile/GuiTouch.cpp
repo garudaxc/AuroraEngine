@@ -1,4 +1,4 @@
-#include "GuiAndroid.h"
+#include "GuiTouch.h"
 #include "Render/Gui.h"
 #include "Render/Renderer.h"
 #include "imgui.h"
@@ -15,7 +15,7 @@ namespace Aurora
 namespace
 {
 
-struct AndroidImGuiTouchState
+struct ImGuiTouchState
 {
     bool initialized = false;
     bool active = false;
@@ -26,22 +26,22 @@ struct AndroidImGuiTouchState
     ImVec2 pos{-FLT_MAX, -FLT_MAX};
 };
 
-AndroidImGuiTouchState g_touch;
+ImGuiTouchState g_touch;
 
 }  // namespace
 
-bool ImGuiAndroid_Init(CScreen*)
+bool ImGuiTouch_Init(CScreen*)
 {
     ImGuiIO& io = ImGui::GetIO();
-    io.BackendPlatformName = "imgui_impl_android";
+    io.BackendPlatformName = "imgui_impl_touch";
     io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
     io.MouseDown[0] = false;
-    g_touch = AndroidImGuiTouchState{};
+    g_touch = ImGuiTouchState{};
     g_touch.initialized = true;
     return true;
 }
 
-void ImGuiAndroid_HandleTouch(const TouchEvent& event)
+void ImGuiTouch_HandleTouch(const TouchEvent& event)
 {
     if (!g_touch.initialized)
     {
@@ -100,7 +100,7 @@ void ImGuiAndroid_HandleTouch(const TouchEvent& event)
     }
 }
 
-void ImGuiAndroid_NewFrame(float dt, float width, float height)
+void ImGuiTouch_NewFrame(float dt, float width, float height)
 {
     ImGuiIO& io = ImGui::GetIO();
     io.DeltaTime = dt > 0.0f ? dt : (1.0f / 60.0f);
@@ -135,9 +135,16 @@ void ImGuiAndroid_NewFrame(float dt, float width, float height)
     }
 }
 
-void ImGuiAndroid_Shutdown()
+void ImGuiTouch_Reset()
 {
-    g_touch = AndroidImGuiTouchState{};
+    const bool initialized = g_touch.initialized;
+    g_touch = ImGuiTouchState{};
+    g_touch.initialized = initialized;
+}
+
+void ImGuiTouch_Shutdown()
+{
+    g_touch = ImGuiTouchState{};
 }
 
 void GuiInit(CScreen*)

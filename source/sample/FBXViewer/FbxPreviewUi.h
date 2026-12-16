@@ -38,6 +38,7 @@ struct PreviewUiState
     ImVec2 uvCanvasSize{};
     std::unordered_map<std::uint32_t, std::size_t> uvChoices;
     bool resetTreeScroll = false;
+    bool canOpenFile = true;
     bool collapsibleSidebar = true;
     bool sidebarCollapsed = false;
     std::array<float, 4> menuButtonRect{};

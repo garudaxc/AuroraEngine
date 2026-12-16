@@ -1,7 +1,7 @@
 #include "vulkan/VulkanShaderAssets.h"
 #include "vulkan/VulkanShaderReflection.h"
 #include "Resource/FileSystem.h"
-#if !defined(GA_PLATFORM_ANDROID)
+#if !defined(GA_VULKAN_LOOSE_ASSETS)
 #include "Resource/PakFile.h"
 #endif
 #include "Shader/ShaderManifest.h"
@@ -386,7 +386,7 @@ struct VulkanShaderAssets::Storage
     std::string assetRoot;
     std::map<std::string, ShaderManifest> manifest;
     json indexed;
-#if !defined(GA_PLATFORM_ANDROID)
+#if !defined(GA_VULKAN_LOOSE_ASSETS)
     std::unique_ptr<PakReader> archive;
 #endif
     std::map<std::string, std::shared_ptr<const ShaderAsset>> loaded;
@@ -468,9 +468,9 @@ bool VulkanShaderAssets::OpenDirectory(const fs::path& root, std::string& error)
 
 bool VulkanShaderAssets::OpenPack(const fs::path& path, std::string& error)
 {
-#if defined(GA_PLATFORM_ANDROID)
+#if defined(GA_VULKAN_LOOSE_ASSETS)
     (void)path;
-    error = "Vulkan Shader pack (.pak) is not enabled in lightweight Android build.";
+    error = "This Vulkan build loads loose shader assets.";
     return false;
 #else
     try
@@ -498,7 +498,7 @@ bool VulkanShaderAssets::OpenPack(const fs::path& path, std::string& error)
 
 bool VulkanShaderAssets::Contains(const std::string& id) const
 {
-#if defined(GA_PLATFORM_ANDROID)
+#if defined(GA_VULKAN_LOOSE_ASSETS)
     return storage_ && storage_->manifest.count(id) != 0;
 #else
     return storage_ && (storage_->archive ? storage_->indexed.contains(id) : storage_->manifest.count(id) != 0);
@@ -516,7 +516,7 @@ std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& i
 
         auto asset = std::make_shared<ShaderAsset>();
         asset->id = id;
-#if !defined(GA_PLATFORM_ANDROID)
+#if !defined(GA_VULKAN_LOOSE_ASSETS)
         if (storage_->archive)
         {
             if (!storage_->indexed.contains(id))
@@ -591,7 +591,7 @@ std::shared_ptr<const ShaderAsset> VulkanShaderAssets::Load(const std::string& i
     }
 }
 
-#if !defined(GA_PLATFORM_ANDROID)
+#if !defined(GA_VULKAN_LOOSE_ASSETS)
 bool PublishShaderPackVulkan(const fs::path& root, const fs::path& output, std::string& error)
 {
     VulkanShaderAssets sources;
