@@ -87,8 +87,7 @@ target_link_libraries(ga_platform_android PUBLIC
 
 # Vulkan 1.1 RHI backend
 add_library(ga_vulkan STATIC
-    ${GAENGINE_SOURCE_DIR}/engine/vulkan/RendererVulkan.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/vulkan/VulkanShaderAssets.cpp
+    ${GA_VULKAN_COMMON_SOURCES}
 )
 set_target_properties(ga_vulkan PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(ga_vulkan PRIVATE "${ga_spirv_reflect}")

@@ -188,7 +188,8 @@ void ValidateLayout(const ShaderAsset& asset)
             const bool isSrv = resource.kind == ShaderResourceKind::Texture ||
                 resource.kind == ShaderResourceKind::TextureCube ||
                 (isComputeStage && (resource.kind == ShaderResourceKind::StructuredBuffer ||
-                    resource.kind == ShaderResourceKind::ByteAddressBuffer));
+                    resource.kind == ShaderResourceKind::ByteAddressBuffer ||
+                    resource.kind == ShaderResourceKind::AccelerationStructure));
             const bool isUav = isComputeStage && (resource.kind == ShaderResourceKind::RWByteAddressBuffer ||
                 resource.kind == ShaderResourceKind::RWStructuredBuffer || resource.kind == ShaderResourceKind::RWTexture2D);
             if (isSrv && resource.slot < srvs.size() && !srvs[resource.slot])
@@ -254,7 +255,7 @@ ShaderStageBinary DecodeStage(const json& meta, std::vector<uint8_t> bytecode)
     }
     for (const auto& entry : meta.at("resources"))
         stage.resources.push_back({entry.at(0), ReadIndex<ShaderResourceKind>(entry.at(1),
-            static_cast<uint32_t>(ShaderResourceKind::RWTexture2D)),
+            static_cast<uint32_t>(ShaderResourceKind::AccelerationStructure)),
             ReadIndex<uint32_t>(entry.at(2), 127)});
     return stage;
 }
@@ -300,6 +301,11 @@ VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, Shade
             if (resource.image.dim != SpvDim2D || resource.image.arrayed || resource.image.ms)
                 throw Error("expected a single-sample 2D storage image");
         }
+        else if (compute && type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+        {
+            begin = 32;
+            slots = 128;
+        }
         else if (type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
         {
             begin += 32;
@@ -330,6 +336,8 @@ VulkanShaderReflection ReflectVulkanShader(const void* bytes, size_t size, Shade
                 (isCube ? ShaderResourceKind::TextureCube : ShaderResourceKind::Texture);
             if (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
                 kind = ShaderResourceKind::RWTexture2D;
+            else if (type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+                kind = ShaderResourceKind::AccelerationStructure;
             else if (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
             {
                 const auto* typeName = resource.type_description ? resource.type_description->type_name : nullptr;

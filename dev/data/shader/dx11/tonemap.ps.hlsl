@@ -6,6 +6,7 @@ cbuffer ViewParams_Display : register(b0)
     float BloomIntensity;
     float4 ViewportPixels;
     float3 BloomTint;
+    float DisplayOutputMode;
 };
 
 Texture2D SceneColor : register(t0);
@@ -53,12 +54,18 @@ float4 Main(float4 position : SV_POSITION) : SV_TARGET
 
     if (scene.a < 0.5)
     {
+        if (DisplayOutputMode > 0.5)
+            clip(-1.0);
         float3 halo = EncodeDisplay(AcesFilmic(bloom)).rgb;
         clip(max(halo.r, max(halo.g, halo.b)) - (0.5 / 255.0));
         return float4(halo, 0.0);
     }
 
     float3 linearScene = SanitizeNonNegative(scene.rgb, 65504.0);
+    if (DisplayOutputMode > 1.5)
+        return float4(saturate(linearScene), 1.0);
+    if (DisplayOutputMode > 0.5)
+        return EncodeDisplay(saturate(linearScene));
     float3 exposed = linearScene * exp2(ExposureEV);
     return EncodeDisplay(AcesFilmic(exposed + bloom));
 }

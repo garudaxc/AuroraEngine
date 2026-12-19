@@ -3,6 +3,7 @@
 #include "Shader/ShaderAsset.h"
 #include "Math/Matrix.h"
 #include "Render/BloomPass.h"
+#include "Render/RenderVisualization.h"
 
 #include <functional>
 #include <memory>
@@ -34,6 +35,9 @@ public:
         const std::function<void()>& drawOpaque, std::string& error);
     bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
         const BloomSettings& bloom, const std::function<void()>& drawOpaque, std::string& error);
+    bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
+        const BloomSettings& bloom, RenderVisualizationMode visualization,
+        const std::function<void()>& drawOpaque, std::string& error);
 
 private:
     struct Resources;

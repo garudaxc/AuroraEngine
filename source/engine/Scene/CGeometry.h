@@ -94,6 +94,10 @@ namespace Aurora
         virtual ~CGPUGeometryBuffer() = default;
         virtual GPUBuffer* GetVertexBuffer() { return nullptr; }
         virtual const GPUBuffer* GetVertexBuffer() const { return nullptr; }
+        virtual GPUBuffer* GetIndexBuffer() { return nullptr; }
+        virtual const GPUBuffer* GetIndexBuffer() const { return nullptr; }
+        virtual uint32 GetVertexCount() const { return 0; }
+        virtual uint32 GetIndexCount() const { return 0; }
     };
     
     

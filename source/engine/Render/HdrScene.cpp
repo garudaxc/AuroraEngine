@@ -45,7 +45,8 @@ struct HdrScene::Resources
     std::unique_ptr<RenderTarget> target;
     FullscreenProgram sky, tonemap;
     BloomPass bloom;
-    ShaderProgram::Parameter clipToSky, exposure, bloomIntensity, viewportPixels, bloomTint, sceneColor, bloomColor;
+    ShaderProgram::Parameter clipToSky, exposure, bloomIntensity, viewportPixels, bloomTint, displayOutputMode,
+        sceneColor, bloomColor;
 };
 
 HdrScene::HdrScene() = default;
@@ -83,6 +84,7 @@ bool HdrScene::Create(IShaderAssetLibrary& assets, Texture* skyCube, std::string
     next->bloomIntensity = next->tonemap.program.Find(ShaderScope::View, "BloomIntensity");
     next->viewportPixels = next->tonemap.program.Find(ShaderScope::View, "ViewportPixels");
     next->bloomTint = next->tonemap.program.Find(ShaderScope::View, "BloomTint");
+    next->displayOutputMode = next->tonemap.program.Find(ShaderScope::View, "DisplayOutputMode");
     next->sceneColor = next->tonemap.program.FindShaderResource(ShaderValueType::Texture2D, "SceneColor");
     next->bloomColor = next->tonemap.program.FindShaderResource(ShaderValueType::Texture2D, "BloomColor");
     const auto bloomSampler = next->tonemap.program.FindShaderResource(ShaderValueType::Sampler, "BloomSampler");
@@ -93,6 +95,7 @@ bool HdrScene::Create(IShaderAssetLibrary& assets, Texture* skyCube, std::string
         !next->tonemap.view.Set(next->bloomIntensity, 0.0f) ||
         !next->tonemap.view.Set(next->viewportPixels, Vector4f(0, 0, 1, 1)) ||
         !next->tonemap.view.Set(next->bloomTint, Vector3f(1, 1, 1)) ||
+        (next->displayOutputMode && !next->tonemap.view.Set(next->displayOutputMode, 0.0f)) ||
         !next->tonemap.material.SetTexture(next->sceneColor, nullptr) ||
         !next->tonemap.material.SetTexture(next->bloomColor, nullptr) ||
         !next->tonemap.material.SetSampler(bloomSampler, &linearClamp))
@@ -119,6 +122,13 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
 bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
     const BloomSettings& bloom, const std::function<void()>& drawOpaque, std::string& error)
+{
+    return Draw(width, height, clipToSky, exposureEv, bloom, RenderVisualizationMode::Lit, drawOpaque, error);
+}
+
+bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
+    const BloomSettings& bloom, RenderVisualizationMode visualization,
+    const std::function<void()>& drawOpaque, std::string& error)
 {
     GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
@@ -154,8 +164,9 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
     const Color clearZero(0.0f, 0.0f, 0.0f, 0.0f);
     bool targetCleared = false;
+    const Matrix4f* effectiveClipToSky = VisualizationUsesSky(visualization) ? clipToSky : nullptr;
 
-    if (clipToSky)
+    if (effectiveClipToSky)
     {
         GA_PROFILE_SCOPE_CAT("HdrScene::Sky", ProfileCategory::Render);
         RenderPassDesc skyPass{};
@@ -170,7 +181,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
             return false;
         }
         targetCleared = true;
-        data.sky.view.Set(data.clipToSky, *clipToSky);
+        data.sky.view.Set(data.clipToSky, *effectiveClipToSky);
         if (!data.sky.Draw(data.triangle))
         {
             error = "Could not draw the studio sky.";
@@ -211,7 +222,9 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     }
 
     const BloomPass::Viewport activeViewport = ResolveActiveViewport(outputState, width, height);
-    const BloomSettings cleanBloom = bloom.Sanitized();
+    BloomSettings cleanBloom = bloom.Sanitized();
+    if (!VisualizationUsesBloom(visualization))
+        cleanBloom.enabled = false;
     RenderTarget* bloomTarget = nullptr;
     if (cleanBloom.IsActive())
     {
@@ -220,7 +233,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
             return false;
     }
 
-    const bool blendHalo = bloomTarget != nullptr && clipToSky == nullptr;
+    const bool blendHalo = bloomTarget != nullptr && effectiveClipToSky == nullptr;
     GA_PROFILE_SCOPE_CAT("HdrScene::Tonemap", ProfileCategory::PostProcess);
     RenderPassDesc tonemapPass{};
     tonemapPass.useActiveColor = true;
@@ -257,6 +270,8 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         static_cast<float>(activeViewport.x + activeViewport.width),
         static_cast<float>(activeViewport.y + activeViewport.height)));
     data.tonemap.view.Set(data.bloomTint, cleanBloom.tint);
+    if (data.displayOutputMode)
+        data.tonemap.view.Set(data.displayOutputMode, static_cast<float>(GetHdrDisplayMode(visualization)));
     data.tonemap.material.SetTexture(data.sceneColor, data.target.get());
     data.tonemap.material.SetTexture(data.bloomColor, bloomTarget);
     const bool drawn = data.tonemap.Draw(data.triangle);

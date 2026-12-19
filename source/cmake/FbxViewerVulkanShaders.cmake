@@ -13,10 +13,24 @@ function(ga_add_viewer_vulkan_shaders shader_root)
         message(FATAL_ERROR "No .shader manifests found under ${shader_root}")
     endif()
     file(GLOB shader_includes CONFIGURE_DEPENDS "${shader_root}/*.hlsli")
+    set(rt_shader_root "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/vulkan_rt")
+    set(rt_shader_manifests "")
+    set(rt_shader_includes "")
+    if(EXISTS "${rt_shader_root}")
+        file(GLOB rt_shader_manifests CONFIGURE_DEPENDS "${rt_shader_root}/*.shader")
+        file(GLOB rt_shader_includes CONFIGURE_DEPENDS "${rt_shader_root}/*.hlsli")
+    endif()
+    set(all_shader_manifests ${shader_manifests} ${rt_shader_manifests})
+    set(all_shader_includes ${shader_includes} ${rt_shader_includes})
     set(artifact_dir "${CMAKE_CURRENT_BINARY_DIR}/fbxviewer-vulkan-spirv")
     set(spirv_files "")
 
-    foreach(manifest IN LISTS shader_manifests)
+    foreach(manifest IN LISTS all_shader_manifests)
+        get_filename_component(manifest_dir "${manifest}" DIRECTORY)
+        set(is_rt_shader FALSE)
+        if(manifest_dir STREQUAL "${rt_shader_root}")
+            set(is_rt_shader TRUE)
+        endif()
         file(READ "${manifest}" shader)
         string(JSON shader_id GET "${shader}" "id")
         string(JSON shader_pass GET "${shader}" "pass")
@@ -27,16 +41,30 @@ function(ga_add_viewer_vulkan_shaders shader_root)
                 set(entry "Main")
             endif()
             set(output "${artifact_dir}/${shader_id}.cs.spv")
-            add_custom_command(OUTPUT "${output}"
-                COMMAND ${CMAKE_COMMAND} -E make_directory "${artifact_dir}"
-                COMMAND "${dxc}" -spirv -fspv-target-env=vulkan1.1 -T cs_6_0 -E "${entry}"
-                    -fvk-b-shift 0 0 -fvk-t-shift 32 0 -fvk-u-shift 160 0
-                    -Fo "${output}.tmp" "${shader_root}/${source}"
-                COMMAND "${validator}" --target-env vulkan1.1 "${output}.tmp"
-                COMMAND ${CMAKE_COMMAND} -E rename "${output}.tmp" "${output}"
-                DEPENDS "${manifest}" "${shader_root}/${source}" ${shader_includes} "${dxc}" "${validator}"
-                COMMENT "Compiling ${shader_id} compute for Vulkan 1.1"
-                VERBATIM)
+            if(is_rt_shader)
+                add_custom_command(OUTPUT "${output}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${artifact_dir}"
+                    COMMAND "${dxc}" -spirv -fspv-target-env=vulkan1.2 -T cs_6_5 -E "${entry}"
+                        -I "${shader_root}"
+                        -fvk-b-shift 0 0 -fvk-t-shift 32 0 -fvk-u-shift 160 0 -fvk-s-shift 192 0
+                        -Fo "${output}.tmp" "${manifest_dir}/${source}"
+                    COMMAND "${validator}" --target-env vulkan1.2 "${output}.tmp"
+                    COMMAND ${CMAKE_COMMAND} -E rename "${output}.tmp" "${output}"
+                    DEPENDS "${manifest}" "${manifest_dir}/${source}" ${all_shader_includes} "${dxc}" "${validator}"
+                    COMMENT "Compiling ${shader_id} compute (RT) for Vulkan 1.2"
+                    VERBATIM)
+            else()
+                add_custom_command(OUTPUT "${output}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${artifact_dir}"
+                    COMMAND "${dxc}" -spirv -fspv-target-env=vulkan1.1 -T cs_6_0 -E "${entry}"
+                        -fvk-b-shift 0 0 -fvk-t-shift 32 0 -fvk-u-shift 160 0
+                        -Fo "${output}.tmp" "${manifest_dir}/${source}"
+                    COMMAND "${validator}" --target-env vulkan1.1 "${output}.tmp"
+                    COMMAND ${CMAKE_COMMAND} -E rename "${output}.tmp" "${output}"
+                    DEPENDS "${manifest}" "${manifest_dir}/${source}" ${all_shader_includes} "${dxc}" "${validator}"
+                    COMMENT "Compiling ${shader_id} compute for Vulkan 1.1"
+                    VERBATIM)
+            endif()
             list(APPEND spirv_files "${output}")
         else()
             foreach(stage vertex pixel)
@@ -64,11 +92,12 @@ function(ga_add_viewer_vulkan_shaders shader_root)
                 add_custom_command(OUTPUT "${output}"
                     COMMAND ${CMAKE_COMMAND} -E make_directory "${artifact_dir}"
                     COMMAND "${dxc}" -spirv -fspv-target-env=vulkan1.1 -T "${profile}_6_0" -E "${entry}"
+                        -I "${shader_root}"
                         -fvk-b-shift "${stage_base}" 0 -fvk-t-shift "${textures}" 0 -fvk-s-shift "${samplers}" 0
-                        -Fo "${output}.tmp" "${shader_root}/${source}"
+                        -Fo "${output}.tmp" "${manifest_dir}/${source}"
                     COMMAND "${validator}" --target-env vulkan1.1 "${output}.tmp"
                     COMMAND ${CMAKE_COMMAND} -E rename "${output}.tmp" "${output}"
-                    DEPENDS "${manifest}" "${shader_root}/${source}" ${shader_includes} "${dxc}" "${validator}"
+                    DEPENDS "${manifest}" "${manifest_dir}/${source}" ${all_shader_includes} "${dxc}" "${validator}"
                     COMMENT "Compiling ${shader_id} ${stage} for Vulkan 1.1"
                     VERBATIM)
                 list(APPEND spirv_files "${output}")
@@ -79,8 +108,8 @@ function(ga_add_viewer_vulkan_shaders shader_root)
     set(shader_dir "${viewerArtifactDir}/fbxviewer.vulkan")
     add_custom_target(FBXViewerVulkanShaders
         COMMAND ${CMAKE_COMMAND} -E make_directory "${shader_dir}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${shader_manifests} ${spirv_files} "${shader_dir}"
-        DEPENDS ${shader_manifests} ${spirv_files}
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${all_shader_manifests} ${spirv_files} "${shader_dir}"
+        DEPENDS ${all_shader_manifests} ${spirv_files}
         VERBATIM)
     add_dependencies(FBXViewer FBXViewerVulkanShaders)
 endfunction()

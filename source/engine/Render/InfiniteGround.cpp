@@ -57,6 +57,8 @@ struct InfiniteGroundPass::Resources
 
     DirectionalShadowReceiver shadowReceiver;
     AtmosphereFogReceiver fogReceiver;
+    RtaoReceiver rtaoReceiver;
+    RenderVisualizationReceiver vizReceiver;
 };
 
 InfiniteGroundPass::InfiniteGroundPass() = default;
@@ -175,6 +177,8 @@ bool InfiniteGroundPass::Create(IShaderAssetLibrary& assets, const StudioEnviron
 
     next->shadowReceiver.Find(next->program);
     next->fogReceiver.Find(next->program);
+    next->rtaoReceiver.Find(next->program);
+    next->vizReceiver.Find(next->program);
 
     if (next->baseSampler)
         next->material.SetSampler(next->baseSampler, &GroundSampler);
@@ -190,9 +194,35 @@ void InfiniteGroundPass::Reset()
     resources_.reset();
 }
 
+Matrix4f InfiniteGroundPass::ComputeWorldMatrix(const Vector3f& cameraPosition)
+{
+    const float snapX = std::floor(cameraPosition.x / SnapCellSize) * SnapCellSize;
+    const float snapY = std::floor(cameraPosition.y / SnapCellSize) * SnapCellSize;
+    return Matrix4f::Translate(Vector3f(snapX, snapY, 0.0f));
+}
+
+CGPUGeometryBuffer* InfiniteGroundPass::GeometryBuffer() const
+{
+    return resources_ ? resources_->geometry.get() : nullptr;
+}
+
+int32 InfiniteGroundPass::IndexCount() const
+{
+    return resources_ ? resources_->indexCount : 0;
+}
+
 bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matrix4f& viewProjection,
     const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
     float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog, std::string& error)
+{
+    return Draw(settings, viewProjection, cameraPosition, lightDirection, lightColor, lightIntensity,
+        shadow, fog, RtaoFrame{}, RenderVisualizationMode::Lit, error);
+}
+
+bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matrix4f& viewProjection,
+    const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
+    float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog,
+    const RtaoFrame& rtao, RenderVisualizationMode visualization, std::string& error)
 {
     GA_PROFILE_SCOPE_CAT("InfiniteGroundPass::Draw", ProfileCategory::Render);
     error.clear();
@@ -204,9 +234,7 @@ bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matr
     }
 
     auto& r = *resources_;
-    const float snapX = std::floor(cameraPosition.x / SnapCellSize) * SnapCellSize;
-    const float snapY = std::floor(cameraPosition.y / SnapCellSize) * SnapCellSize;
-    const Matrix4f world = Matrix4f::Translate(Vector3f(snapX, snapY, 0.0f));
+    const Matrix4f world = ComputeWorldMatrix(cameraPosition);
 
     if (r.viewProjection) r.view.Set(r.viewProjection, viewProjection);
     if (r.lightDirection) r.view.Set(r.lightDirection, lightDirection);
@@ -215,6 +243,8 @@ bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matr
     if (r.cameraPosition) r.view.Set(r.cameraPosition, cameraPosition);
     r.shadowReceiver.Apply(r.view, r.material, shadow);
     r.fogReceiver.Apply(r.view, fog);
+    r.rtaoReceiver.Apply(r.view, r.material, rtao);
+    r.vizReceiver.Apply(r.view, visualization);
 
     if (r.world) r.object.Set(r.world, world);
     if (r.normalTransform) r.object.Set(r.normalTransform, Matrix4f::IDENTITY);
@@ -236,6 +266,23 @@ bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matr
         return false;
     }
     return true;
+}
+
+bool InfiniteGroundPass::DrawGBuffer(ShaderProgram& gbufferProgram, ShaderProgram::Parameters& viewParams,
+    ShaderProgram::Parameters& materialParams, ShaderProgram::Parameters& objectParams,
+    const ShaderProgram::Parameter& viewProjParam, const ShaderProgram::Parameter& worldParam,
+    const Matrix4f& viewProjection, const Vector3f& cameraPosition) const
+{
+    if (!resources_ || !GRenderDevice ||
+        resources_->deviceGeneration != GRenderDevice->GetDeviceGeneration())
+        return false;
+
+    auto& r = *resources_;
+    const Matrix4f world = ComputeWorldMatrix(cameraPosition);
+    if (viewProjParam) viewParams.Set(viewProjParam, viewProjection);
+    if (worldParam) objectParams.Set(worldParam, world);
+    const RenderOperator op(r.geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, r.indexCount, &r.vertexFactory);
+    return gbufferProgram.Draw(op, viewParams, materialParams, objectParams);
 }
 
 } // namespace Aurora

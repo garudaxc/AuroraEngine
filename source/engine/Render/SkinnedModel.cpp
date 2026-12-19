@@ -178,6 +178,7 @@ bool SkinnedModel::CreateFromGltf(const GltfSkinnedScene& scene, std::string& er
     totalSkinBones_ = scene.totalSkinBones;
     boneMatrices_.assign(totalSkinBones_, Matrix4f::IDENTITY);
     subMeshes_ = scene.subMeshes;
+    totalVertexCount_ = static_cast<std::uint32_t>(vertCount);
     totalIndexCount_ = static_cast<std::uint32_t>(scene.indices.size());
     restBounds_ = scene.restBounds;
     groundOffsetZ_ = scene.groundOffsetZ;
@@ -356,6 +357,7 @@ void SkinnedModel::Reset()
     boneMatrices_.clear();
     subMeshes_.clear();
     totalSkinBones_ = 0;
+    totalVertexCount_ = 0;
     totalIndexCount_ = 0;
 }
 
@@ -445,6 +447,41 @@ bool SkinnedModel::Draw(ShaderProgram& program, const ShaderProgram::Parameters&
         if (handles.opacityMap) materialParams.SetTexture(handles.opacityMap, mat.opacity);
         if (handles.emissiveMap) materialParams.SetTexture(handles.emissiveMap, mat.emissive);
         if (handles.aoMap) materialParams.SetTexture(handles.aoMap, mat.ao);
+        if (handles.alphaCutoff) materialParams.Set(handles.alphaCutoff, mat.alphaCutoff);
+
+        const RenderOperator op(skinnedGeometry_->GeometryBuffer(), RenderOperator::PT_TRIANGLELIST,
+            0, sub.firstIndex, static_cast<int32>(sub.indexCount), const_cast<CVertexFactory*>(&vertexFactory_));
+        if (!program.Draw(op, viewParams, materialParams, objectParams))
+            return false;
+    }
+    return true;
+}
+
+bool SkinnedModel::DrawGBuffer(ShaderProgram& program, const ShaderProgram::Parameters& viewParams,
+    ShaderProgram::Parameters& materialParams, ShaderProgram::Parameters& objectParams,
+    const PbrMaterialBindingHandles& handles, const ShaderProgram::Parameter& worldParam,
+    const ShaderProgram::Parameter& normalParam, const Matrix4f& world) const
+{
+    GA_PROFILE_SCOPE_CAT("SkinnedModel::DrawGBuffer", ProfileCategory::Render);
+    if (!skinnedGeometry_ || !skinnedGeometry_->GeometryBuffer())
+        return false;
+
+    if (handles.baseSampler)
+        materialParams.SetSampler(handles.baseSampler, &DefaultBaseSampler);
+    if (worldParam)
+        objectParams.Set(worldParam, world);
+    if (normalParam)
+        objectParams.Set(normalParam, world);
+
+    for (const auto& sub : subMeshes_)
+    {
+        const MaterialSlotGpu& mat = (sub.materialIndex >= 0 &&
+            static_cast<std::size_t>(sub.materialIndex) < materials_.size())
+            ? materials_[sub.materialIndex]
+            : fallbackMaterial_;
+
+        if (handles.normalMap) materialParams.SetTexture(handles.normalMap, mat.normal);
+        if (handles.opacityMap) materialParams.SetTexture(handles.opacityMap, mat.opacity);
         if (handles.alphaCutoff) materialParams.Set(handles.alphaCutoff, mat.alphaCutoff);
 
         const RenderOperator op(skinnedGeometry_->GeometryBuffer(), RenderOperator::PT_TRIANGLELIST,

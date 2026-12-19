@@ -59,6 +59,8 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProfilerOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/RenderVisualization.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/RtaoPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinnedModel.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp
@@ -69,6 +71,14 @@ set(GA_CORE_COMMON_SOURCES
 set(GA_GL_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/OpenGL/GLRenderDeviceBase.cpp
     ${GAENGINE_SOURCE_DIR}/engine/OpenGL/OpenGLShaderLibrary.cpp
+)
+
+set(GA_VULKAN_COMMON_SOURCES
+    ${GAENGINE_SOURCE_DIR}/engine/vulkan/RendererVulkan.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/vulkan/VulkanResources.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/vulkan/VulkanPipelines.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/vulkan/VulkanGui.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/vulkan/VulkanShaderAssets.cpp
 )
 
 set(GA_FBXVIEWER_CORE_SOURCES

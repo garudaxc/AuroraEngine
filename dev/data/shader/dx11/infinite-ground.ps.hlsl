@@ -1,6 +1,8 @@
 #include "directional.hlsli"
 #include "pbr-lighting.hlsli"
 #include "fog.hlsli"
+#include "rtao.hlsli"
+#include "visualization.hlsli"
 
 Texture2D BaseTexture : register(t0);
 SamplerState BaseSampler : register(s0);
@@ -65,9 +67,18 @@ float4 Main(GroundVertexOutput input) : SV_TARGET
 
     float3 viewDir = NormalizeOrZero(CameraPosition - input.worldPosition);
     float3 lightDir = NormalizeOrZero(LightDirection);
-    float3 lit = EvaluatePbr(albedo, saturate(GroundMetallic), saturate(GroundRoughness),
-        float3(0.0, 0.0, 1.0), viewDir, lightDir, DirectionalRadiance(), input.worldPosition, 1.0);
+    const float3 normal = float3(0.0, 0.0, 1.0);
+    const float satMetallic = saturate(GroundMetallic);
+    const float satRoughness = saturate(GroundRoughness);
+    const float materialAo = 1.0;
+    const float rtao = SampleScreenAo(input.position.xy);
+    const float combinedAo = materialAo * lerp(1.0, rtao, saturate(RtaoStrength));
+    PbrLightingResult lighting = EvaluatePbrDetailed(albedo, satMetallic, satRoughness,
+        normal, viewDir, lightDir, DirectionalRadiance(), input.worldPosition, combinedAo);
 
-    float3 fogged = ApplyAtmosphereFog(lit, input.worldPosition, CameraPosition);
-    return float4(fogged, 1.0);
+    float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct, input.worldPosition, CameraPosition);
+    float3 outputColor = SelectVisualizationColor(fogged, albedo, normal, satMetallic, satRoughness,
+        materialAo, rtao, combinedAo, float3(0.0, 0.0, 0.0), lighting.direct, lighting.indirect,
+        lighting.shadowVisibility);
+    return float4(outputColor, 1.0);
 }

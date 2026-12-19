@@ -10,7 +10,9 @@
 #include "Math/Quaternion.h"
 #include "Render/BloomPass.h"
 #include "Render/RenderState.h"
+#include "Render/RenderVisualization.h"
 #include "Render/Renderer.h"
+#include "Render/RtaoPass.h"
 #include "Render/ShadowRender.h"
 #include "Resource/FbxAnimationLoader.h"
 #include "Resource/FileSystem.h"
@@ -1190,6 +1192,69 @@ void TestProfiler()
     GA_CHECK(!prof.IsEnabled());
 }
 
+void TestRenderVisualizationAndRtaoSettings()
+{
+    RegisterRenderVisualizationCVars();
+    RegisterRtaoCVars();
+
+    for (int i = 0; i < static_cast<int>(RenderVisualizationMode::Count); ++i)
+    {
+        const auto mode = static_cast<RenderVisualizationMode>(i);
+        const char* name = RenderVisualizationModeName(mode);
+        const char* label = RenderVisualizationModeLabel(mode);
+        GA_CHECK(name && name[0] != '\0');
+        GA_CHECK(label && label[0] != '\0');
+        RenderVisualizationMode parsed = RenderVisualizationMode::Lit;
+        GA_CHECK(ParseRenderVisualizationMode(name, parsed));
+        GA_CHECK(parsed == mode);
+    }
+
+    RenderVisualizationMode parsed{};
+    GA_CHECK(ParseRenderVisualizationMode("BASECOLOR", parsed) && parsed == RenderVisualizationMode::BaseColor);
+    GA_CHECK(ParseRenderVisualizationMode("albedo", parsed) && parsed == RenderVisualizationMode::BaseColor);
+    GA_CHECK(ParseRenderVisualizationMode("world-normal", parsed) && parsed == RenderVisualizationMode::WorldNormal);
+    GA_CHECK(ParseRenderVisualizationMode("combined-ao", parsed) && parsed == RenderVisualizationMode::CombinedAO);
+    GA_CHECK(!ParseRenderVisualizationMode("nonexistent-mode", parsed));
+
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::Lit) == HdrDisplayMode::AcesTonemap);
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::DirectLighting) == HdrDisplayMode::AcesTonemap);
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::IndirectLighting) == HdrDisplayMode::AcesTonemap);
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::Emissive) == HdrDisplayMode::AcesTonemap);
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::BaseColor) == HdrDisplayMode::SrgbEncodeOnly);
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::RTAO) == HdrDisplayMode::SrgbEncodeOnly);
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::CombinedAO) == HdrDisplayMode::SrgbEncodeOnly);
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::WorldNormal) == HdrDisplayMode::RawLinear);
+
+    GA_CHECK(VisualizationUsesSky(RenderVisualizationMode::Lit));
+    GA_CHECK(!VisualizationUsesSky(RenderVisualizationMode::BaseColor));
+    GA_CHECK(VisualizationUsesBloom(RenderVisualizationMode::Lit));
+    GA_CHECK(!VisualizationUsesBloom(RenderVisualizationMode::RTAO));
+
+    SetRenderVisualizationCVar(RenderVisualizationMode::BaseColor);
+    GA_CHECK(GetRenderVisualizationCVar() == RenderVisualizationMode::BaseColor);
+    SetRenderVisualizationCVar(RenderVisualizationMode::Lit);
+    GA_CHECK(GetRenderVisualizationCVar() == RenderVisualizationMode::Lit);
+
+    RtaoSettings raw{};
+    raw.radius = 999.0f;
+    raw.bias = -1.0f;
+    raw.intensity = 5.0f;
+    raw.power = 0.01f;
+    raw.samplesPerPixel = 100;
+    raw.denoisePasses = 99;
+    raw.depthSigma = -0.5f;
+    raw.normalSigma = 9999.0f;
+    const RtaoSettings clean = raw.Sanitized();
+    GA_CHECK(Near(clean.radius, 8.0f, 1e-4f));
+    GA_CHECK(Near(clean.bias, 0.0005f, 1e-5f));
+    GA_CHECK(Near(clean.intensity, 2.0f, 1e-4f));
+    GA_CHECK(Near(clean.power, 0.5f, 1e-4f));
+    GA_CHECK(clean.samplesPerPixel == 16);
+    GA_CHECK(clean.denoisePasses == 3);
+    GA_CHECK(Near(clean.depthSigma, 0.001f, 1e-5f));
+    GA_CHECK(Near(clean.normalSigma, 256.0f, 1e-3f));
+}
+
 } // namespace
 
 int main()
@@ -1210,6 +1275,7 @@ int main()
     TestUtilProcessPathName();
     TestFileSystemCommon();
     TestBloomSettingsAndMipChain();
+    TestRenderVisualizationAndRtaoSettings();
 #if defined(GA_HAS_FBXVIEWER_CORE)
     TestTextureChannelScript();
     TestFbxTextureRouting();

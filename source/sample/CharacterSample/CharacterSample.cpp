@@ -3,6 +3,7 @@
 
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
+#include "Core/EngineCVars.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "PlatformWin.h"
@@ -14,6 +15,9 @@
 #include "Render/InfiniteGround.h"
 #include "Render/PostProcess.h"
 #include "Render/ProfilerOverlay.h"
+#include "Render/RayTracing.h"
+#include "Render/RenderVisualization.h"
+#include "Render/RtaoPass.h"
 #include "Render/SkinnedModel.h"
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
@@ -54,6 +58,8 @@ struct Options
     fs::path animDir;
     fs::path pngPath;
     std::string previewPose;
+    std::optional<RenderVisualizationMode> vizOverride;
+    std::optional<bool> rtaoOverride;
 
     bool Offscreen() const { return smoke || !pngPath.empty() || !previewPose.empty(); }
     const char* BackendName() const { return renderer == RendererType::Vulkan ? "vulkan" : "dx11"; }
@@ -139,6 +145,17 @@ public:
             if (!LoadCharacterAndAnimations(exeDir, error))
                 return Fail(error);
 
+            if (options_.vizOverride)
+            {
+                vizMode_ = *options_.vizOverride;
+                SetRenderVisualizationCVar(vizMode_);
+            }
+            if (options_.rtaoOverride)
+                rtaoSettings_.enabled = *options_.rtaoOverride;
+
+            if (GRenderDevice && GRenderDevice->SupportsRayTracing())
+                TryInitRayTracing();
+
             TryInitProceduralGround(exeDir);
 
             controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
@@ -162,6 +179,12 @@ public:
     {
         SetRelativeMouseMode(false);
         input_.Detach();
+        sceneTlas_.reset();
+        charBlas_.reset();
+        groundBlas_.reset();
+        gbufferProgram_.reset();
+        groundGBufferProgram_.reset();
+        rtaoPass_.Reset();
         proceduralGroundTex_.reset();
         textureGen_.reset();
         model_.Reset();
@@ -305,9 +328,97 @@ private:
         pbrHandles_.Find(*prog);
         charShadow_.Find(*prog);
         charFog_.Find(*prog);
+        charRtao_.Find(*prog);
+        charViz_.Find(*prog);
 
         pbrProgram_ = std::move(prog);
         return true;
+    }
+
+    void TryInitRayTracing()
+    {
+        std::string error;
+        auto gbufAsset = assets_->Load(RtaoPass::GBufferShaderId, error);
+        auto groundGbufAsset = assets_->Load(RtaoPass::GroundGBufferShaderId, error);
+        if (!gbufAsset || !groundGbufAsset)
+        {
+            rtaoStatusError_ = error.empty() ? "RTAO G-Buffer shaders missing." : error;
+            if (GLog)
+                GLog->Warning("RTAO disabled: %s", rtaoStatusError_.c_str());
+            return;
+        }
+
+        auto gbufProg = std::make_unique<ShaderProgram>();
+        if (!gbufProg->Create(gbufAsset, error) || !gbufProg->Prepare(model_.VertexFactory()))
+        {
+            rtaoStatusError_ = error.empty() ? "Failed to create rtao-gbuffer program." : error;
+            if (GLog)
+                GLog->Warning("RTAO disabled: %s", rtaoStatusError_.c_str());
+            return;
+        }
+        gbufView_ = gbufProg->MakeParameters(ShaderScope::View);
+        gbufMaterial_ = gbufProg->MakeParameters(ShaderScope::Material);
+        gbufObject_ = gbufProg->MakeParameters(ShaderScope::Draw);
+        gbufViewProj_ = gbufProg->Find(ShaderScope::View, "ViewProjection");
+        gbufWorld_ = gbufProg->Find(ShaderScope::Draw, "World");
+        gbufNormal_ = gbufProg->Find(ShaderScope::Draw, "NormalTransform");
+        gbufHandles_.Find(*gbufProg);
+
+        auto groundGbufProg = std::make_unique<ShaderProgram>();
+        CVertexFactory groundVf;
+        groundVf.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+        groundVf.mStride = sizeof(Vector3f);
+        if (!groundGbufProg->Create(groundGbufAsset, error) || !groundGbufProg->Prepare(groundVf))
+        {
+            rtaoStatusError_ = error.empty() ? "Failed to create rtao-gbuffer-ground program." : error;
+            if (GLog)
+                GLog->Warning("RTAO disabled: %s", rtaoStatusError_.c_str());
+            return;
+        }
+        groundGbufView_ = groundGbufProg->MakeParameters(ShaderScope::View);
+        groundGbufMaterial_ = groundGbufProg->MakeParameters(ShaderScope::Material);
+        groundGbufObject_ = groundGbufProg->MakeParameters(ShaderScope::Draw);
+        groundGbufViewProj_ = groundGbufProg->Find(ShaderScope::View, "ViewProjection");
+        groundGbufWorld_ = groundGbufProg->Find(ShaderScope::Draw, "World");
+
+        RayTracingGeometryDesc charDesc{};
+        charDesc.geometry = model_.GeometryBuffer();
+        charDesc.vertexStride = model_.VertexFactory().GetStride();
+        charDesc.positionOffset = 0;
+        charDesc.vertexCount = model_.VertexCount();
+        charDesc.firstIndex = 0;
+        charDesc.indexCount = model_.TotalIndexCount();
+        charDesc.opaque = true;
+        charDesc.allowUpdate = true;
+        charBlas_ = GRenderDevice->CreateRayTracingBLAS(charDesc);
+
+        const auto* groundGeom = groundPass_.GeometryBuffer();
+        RayTracingGeometryDesc groundDesc{};
+        groundDesc.geometry = groundGeom;
+        groundDesc.vertexStride = sizeof(Vector3f);
+        groundDesc.positionOffset = 0;
+        groundDesc.vertexCount = groundGeom ? groundGeom->GetVertexCount() : 0;
+        groundDesc.firstIndex = 0;
+        groundDesc.indexCount = static_cast<uint32>(groundPass_.IndexCount());
+        groundDesc.opaque = true;
+        groundDesc.allowUpdate = false;
+        groundBlas_ = GRenderDevice->CreateRayTracingBLAS(groundDesc);
+
+        sceneTlas_ = GRenderDevice->CreateRayTracingTLAS(2);
+        if (!charBlas_ || !groundBlas_ || !sceneTlas_)
+        {
+            charBlas_.reset();
+            groundBlas_.reset();
+            sceneTlas_.reset();
+            rtaoStatusError_ = "Failed to build Vulkan ray tracing acceleration structures.";
+            if (GLog)
+                GLog->Warning("RTAO disabled: %s", rtaoStatusError_.c_str());
+            return;
+        }
+
+        gbufferProgram_ = std::move(gbufProg);
+        groundGBufferProgram_ = std::move(groundGbufProg);
+        rtaoStatusError_.clear();
     }
 
     bool LoadCharacterAndAnimations(const fs::path& exeDir, std::string& error)
@@ -527,10 +638,79 @@ private:
             return false;
         }
 
+        vizMode_ = GetRenderVisualizationCVar();
+
         if (!model_.UpdateSkinning(skinningPass_, skinningShader_, locomotion_.JointMatrices(), error))
             return false;
 
         const Matrix4f charWorld = CharacterWorldMatrix();
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        const Matrix4f view = camera_.GetViewMatrix();
+        const Matrix4f proj = camera_.GetProjectionMatrix(aspect);
+        Matrix4f viewProj;
+        MatrixMultiply(viewProj, view, proj);
+        Matrix4f invViewProj;
+        MatrixInverse(invViewProj, viewProj);
+        const Matrix4f clipToSky = camera_.GetClipToSkyMatrix(aspect);
+        const Vector3f eye = camera_.GetEye();
+
+        RtaoFrame rtaoFrame{};
+        rtaoActiveLastFrame_ = false;
+        if (device.SupportsRayTracing() && rtaoSettings_.enabled &&
+            charBlas_ && groundBlas_ && sceneTlas_ && gbufferProgram_ && groundGBufferProgram_)
+        {
+            std::string rtaoErr;
+            RayTracingGeometryDesc charRefit{};
+            charRefit.geometry = model_.GeometryBuffer();
+            charRefit.vertexStride = model_.VertexFactory().GetStride();
+            charRefit.positionOffset = 0;
+            charRefit.vertexCount = model_.VertexCount();
+            charRefit.firstIndex = 0;
+            charRefit.indexCount = model_.TotalIndexCount();
+            charRefit.opaque = true;
+            charRefit.allowUpdate = true;
+
+            const Matrix4f groundWorld = InfiniteGroundPass::ComputeWorldMatrix(eye);
+            const std::array<RayTracingInstanceDesc, 2> instances{{
+                {charBlas_.get(), charWorld, 0u, 0xFFu, true},
+                {groundBlas_.get(), groundWorld, 1u, 0xFFu, true},
+            }};
+
+            if (device.UpdateRayTracingBLAS(*charBlas_, charRefit, true) &&
+                device.UpdateRayTracingTLAS(*sceneTlas_, instances.data(),
+                    static_cast<uint32>(instances.size()), true) &&
+                rtaoPass_.BeginGBufferPass(width, height, rtaoErr))
+            {
+                device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
+                const bool gbufGroundOk = groundPass_.DrawGBuffer(*groundGBufferProgram_,
+                    groundGbufView_, groundGbufMaterial_, groundGbufObject_,
+                    groundGbufViewProj_, groundGbufWorld_, viewProj, eye);
+                if (gbufViewProj_)
+                    gbufView_.Set(gbufViewProj_, viewProj);
+                const bool gbufCharOk = model_.DrawGBuffer(*gbufferProgram_,
+                    gbufView_, gbufMaterial_, gbufObject_,
+                    gbufHandles_, gbufWorld_, gbufNormal_, charWorld);
+                rtaoPass_.EndGBufferPass();
+
+                if (gbufGroundOk && gbufCharOk)
+                {
+                    rtaoFrame = rtaoPass_.Execute(*assets_, *sceneTlas_, invViewProj,
+                        width, height, rtaoSettings_, rtaoErr);
+                    rtaoActiveLastFrame_ = static_cast<bool>(rtaoFrame);
+                }
+            }
+            if (!rtaoErr.empty())
+            {
+                rtaoStatusError_ = rtaoErr;
+                if (GLog)
+                    GLog->Warning("RTAO frame skipped: %s", rtaoErr.c_str());
+            }
+            else if (rtaoActiveLastFrame_)
+            {
+                rtaoStatusError_.clear();
+            }
+        }
+
         DirectionalShadowFrame shadowFrame;
         if (shadowsEnabled_)
         {
@@ -549,23 +729,15 @@ private:
         device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
             Color(0.0f, 0.0f, 0.0f, 1.0f));
 
-        const float aspect = static_cast<float>(width) / static_cast<float>(height);
-        const Matrix4f view = camera_.GetViewMatrix();
-        const Matrix4f proj = camera_.GetProjectionMatrix(aspect);
-        Matrix4f viewProj;
-        MatrixMultiply(viewProj, view, proj);
-        const Matrix4f clipToSky = camera_.GetClipToSkyMatrix(aspect);
-        const Vector3f eye = camera_.GetEye();
-
         bool drawOk = true;
         auto drawScene = [&]
         {
             std::string sceneErr;
-            const bool hdrOk = hdrScene_.Draw(width, height, &clipToSky, exposureEv_, bloom_, [&]
+            const bool hdrOk = hdrScene_.Draw(width, height, &clipToSky, exposureEv_, bloom_, vizMode_, [&]
             {
                 device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
                 if (!groundPass_.Draw(groundSettings_, viewProj, eye, sunDirection_, sunColor_,
-                        sunIntensity_, shadowFrame, fogSettings_, sceneErr))
+                        sunIntensity_, shadowFrame, fogSettings_, rtaoFrame, vizMode_, sceneErr))
                 {
                     drawOk = false;
                     error = sceneErr;
@@ -579,6 +751,8 @@ private:
                 if (pCamPos_) charView_.Set(pCamPos_, eye);
                 charShadow_.Apply(charView_, charMaterial_, shadowFrame);
                 charFog_.Apply(charView_, fogSettings_);
+                charRtao_.Apply(charView_, charMaterial_, rtaoFrame);
+                charViz_.Apply(charView_, vizMode_);
 
                 if (!model_.Draw(*pbrProgram_, charView_, charMaterial_, charObject_, pbrHandles_,
                         pWorld_, pNormal_, charWorld))
@@ -595,7 +769,8 @@ private:
         };
 
         std::string fxaaErr;
-        if (!(fxaaEnabled_ && postProcess_ &&
+        const bool useFxaa = fxaaEnabled_ && vizMode_ == RenderVisualizationMode::Lit;
+        if (!(useFxaa && postProcess_ &&
             postProcess_.TryDrawFxaa(width, height, {0, 0, width, height}, Color::BLACK, drawScene, fxaaErr)))
         {
             drawScene();
@@ -645,6 +820,54 @@ private:
                         clip.matchedJoints, src);
                 }
                 ImGui::TreePop();
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Render Visualization", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const int currentIndex = static_cast<int>(vizMode_);
+            const char* currentLabel = RenderVisualizationModeLabel(vizMode_);
+            if (ImGui::BeginCombo("View Mode", currentLabel))
+            {
+                for (int i = 0; i < static_cast<int>(RenderVisualizationMode::Count); ++i)
+                {
+                    const auto mode = static_cast<RenderVisualizationMode>(i);
+                    const bool selected = (i == currentIndex);
+                    if (ImGui::Selectable(RenderVisualizationModeLabel(mode), selected))
+                    {
+                        vizMode_ = mode;
+                        SetRenderVisualizationCVar(vizMode_);
+                    }
+                    if (selected)
+                        ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            if (vizMode_ == RenderVisualizationMode::RTAO && !rtaoActiveLastFrame_)
+                ImGui::TextDisabled("RTAO inactive (outputs 1.0 white).");
+        }
+
+        if (ImGui::CollapsingHeader("Ray Tracing (RTAO)"))
+        {
+            if (GRenderDevice && GRenderDevice->SupportsRayTracing() && sceneTlas_)
+            {
+                ImGui::Checkbox("Enable RTAO", &rtaoSettings_.enabled);
+                ImGui::SliderFloat("Radius (m)", &rtaoSettings_.radius, 0.05f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Bias", &rtaoSettings_.bias, 0.0005f, 0.05f, "%.4f");
+                ImGui::SliderFloat("Intensity", &rtaoSettings_.intensity, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Power", &rtaoSettings_.power, 0.5f, 4.0f, "%.2f");
+                ImGui::SliderInt("Rays / Pixel", &rtaoSettings_.samplesPerPixel, 1, 16);
+                ImGui::Checkbox("Denoise", &rtaoSettings_.denoiseEnabled);
+                if (rtaoSettings_.denoiseEnabled)
+                    ImGui::SliderInt("Denoise Passes", &rtaoSettings_.denoisePasses, 0, 3);
+                if (!rtaoStatusError_.empty())
+                    ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "%s", rtaoStatusError_.c_str());
+            }
+            else
+            {
+                ImGui::TextDisabled("RTAO unavailable (requires PC Vulkan with RT-capable GPU).");
+                if (!rtaoStatusError_.empty())
+                    ImGui::TextDisabled("%s", rtaoStatusError_.c_str());
             }
         }
 
@@ -814,6 +1037,24 @@ private:
     PbrMaterialBindingHandles pbrHandles_;
     DirectionalShadowReceiver charShadow_;
     AtmosphereFogReceiver charFog_;
+    RtaoReceiver charRtao_;
+    RenderVisualizationReceiver charViz_;
+    RenderVisualizationMode vizMode_ = RenderVisualizationMode::Lit;
+
+    RtaoPass rtaoPass_;
+    RtaoSettings rtaoSettings_;
+    std::unique_ptr<RayTracingBLAS> charBlas_;
+    std::unique_ptr<RayTracingBLAS> groundBlas_;
+    std::unique_ptr<RayTracingTLAS> sceneTlas_;
+    std::unique_ptr<ShaderProgram> gbufferProgram_;
+    ShaderProgram::Parameters gbufView_, gbufMaterial_, gbufObject_;
+    ShaderProgram::Parameter gbufViewProj_, gbufWorld_, gbufNormal_;
+    PbrMaterialBindingHandles gbufHandles_;
+    std::unique_ptr<ShaderProgram> groundGBufferProgram_;
+    ShaderProgram::Parameters groundGbufView_, groundGbufMaterial_, groundGbufObject_;
+    ShaderProgram::Parameter groundGbufViewProj_, groundGbufWorld_;
+    bool rtaoActiveLastFrame_ = false;
+    std::string rtaoStatusError_;
 
     StudioEnvironment environment_;
     EnvironmentSettings envSettings_;
@@ -862,6 +1103,7 @@ int wmain(int argc, wchar_t** argv)
 {
     try
     {
+        RegisterEngineCVars();
         Options options;
         for (int i = 1; i < argc; ++i)
         {
@@ -893,12 +1135,32 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--pose")
             {
                 const auto v = nextValue();
-                options.previewPose.assign(v.begin(), v.end());
+                options.previewPose = fs::path(v).u8string();
+            }
+            else if (arg == L"--viz")
+            {
+                const auto v = nextValue();
+                const std::string token = fs::path(v).u8string();
+                RenderVisualizationMode mode{};
+                if (!ParseRenderVisualizationMode(token, mode))
+                    throw std::runtime_error("Invalid --viz mode.");
+                options.vizOverride = mode;
+            }
+            else if (arg == L"--rtao")
+            {
+                const auto v = nextValue();
+                if (v == L"on" || v == L"1" || v == L"true")
+                    options.rtaoOverride = true;
+                else if (v == L"off" || v == L"0" || v == L"false")
+                    options.rtaoOverride = false;
+                else
+                    throw std::runtime_error("Expected --rtao on|off.");
             }
             else if (arg == L"--help")
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
-                             "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n";
+                             "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
+                             "  [--viz MODE] [--rtao on|off]\n";
                 return EXIT_SUCCESS;
             }
             else

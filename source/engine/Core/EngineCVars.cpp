@@ -2,6 +2,8 @@
 #include "Core/CmdSystem.h"
 #include "Core/Profiler.h"
 #include "Render/DirectionalShadow.h"
+#include "Render/RenderVisualization.h"
+#include "Render/RtaoPass.h"
 
 namespace Aurora
 {
@@ -59,6 +61,10 @@ namespace Aurora
 		{
 			CVar<bool> validationLayer{"r.Vulkan.ValidationLayer", DefaultVulkanValidationLayer, CVarFlags::Engine,
 				"Enable the Vulkan validation layer. Applies when the device is created."};
+#if defined(_WIN32) && !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
+			CVar<bool> rayTracing{"r.Vulkan.RayTracing", true, CVarFlags::Engine,
+				"Enable PC Vulkan hardware ray tracing (VK_KHR_acceleration_structure + VK_KHR_ray_query). Applies when the device is created."};
+#endif
 		};
 
 		VulkanCVars& GetVulkanCVars()
@@ -72,8 +78,22 @@ namespace Aurora
 	{
 		return GetVulkanCVars().validationLayer.Get();
 	}
+
+	bool VulkanRayTracingEnabled()
+	{
+#if defined(_WIN32) && !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
+		return GetVulkanCVars().rayTracing.Get();
+#else
+		return false;
+#endif
+	}
 #else
 	bool VulkanValidationLayerEnabled()
+	{
+		return false;
+	}
+
+	bool VulkanRayTracingEnabled()
 	{
 		return false;
 	}
@@ -83,6 +103,8 @@ namespace Aurora
 	{
 		RegisterProfilerCVars();
 		RegisterDirectionalShadowCVars();
+		RegisterRenderVisualizationCVars();
+		RegisterRtaoCVars();
 #if defined(USE_DX11)
 		GetDX11CVars();
 #endif

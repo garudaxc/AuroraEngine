@@ -17,6 +17,8 @@
 #include "Render/FrameReadback.h"
 #include "Render/HdrScene.h"
 #include "Render/PostProcess.h"
+#include "Render/RayTracing.h"
+#include "Render/RtaoPass.h"
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
 #include "Resource/FileSystem.h"
@@ -1731,6 +1733,187 @@ bool CheckVulkanPack(const std::filesystem::path& spirvRoot)
     return true;
 }
 
+bool CheckVulkanRayTracing(const std::filesystem::path& spirvRoot)
+{
+    using namespace Aurora;
+    if (!GRenderDevice || !GRenderDevice->SupportsRayTracing())
+    {
+        std::cout << "FBXViewerSwitchTest: Vulkan ray tracing unsupported on this device; skipping.\n";
+        return true;
+    }
+
+    VulkanShaderAssets assets;
+    std::string error;
+    if (!assets.OpenDirectory(spirvRoot, error))
+    {
+        std::cerr << "error: " << error << '\n';
+        return false;
+    }
+    const auto groundAsset = assets.Load(RtaoPass::GroundGBufferShaderId, error);
+    if (!groundAsset)
+    {
+        std::cerr << "error: " << error << '\n';
+        return false;
+    }
+
+    ShaderProgram gbufProg;
+    CVertexFactory posFactory;
+    posFactory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+    posFactory.mStride = sizeof(Vector3f);
+    if (!gbufProg.Create(groundAsset, error) || !gbufProg.Prepare(posFactory))
+    {
+        std::cerr << "error: " << error << '\n';
+        return false;
+    }
+    auto gbufView = gbufProg.MakeParameters(ShaderScope::View);
+    auto gbufMat = gbufProg.MakeParameters(ShaderScope::Material);
+    auto gbufObj = gbufProg.MakeParameters(ShaderScope::Draw);
+    const auto pViewProj = gbufProg.Find(ShaderScope::View, "ViewProjection");
+    const auto pWorld = gbufProg.Find(ShaderScope::Draw, "World");
+
+    // 1. Ground plane at z = 0 spanning [-4, 4] x [-4, 4]
+    CGeometry groundGeom(4, 2);
+    auto* gPos = reinterpret_cast<Vector3f*>(groundGeom.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3));
+    auto* gIdx = reinterpret_cast<uint32*>(groundGeom.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT));
+    gPos[0] = {-4.0f, -4.0f, 0.0f};
+    gPos[1] = {4.0f, -4.0f, 0.0f};
+    gPos[2] = {4.0f, 4.0f, 0.0f};
+    gPos[3] = {-4.0f, 4.0f, 0.0f};
+    const uint32 gIndices[]{0, 1, 2, 0, 2, 3};
+    std::memcpy(gIdx, gIndices, sizeof(gIndices));
+    auto groundGpu = GRenderDevice->CreateGeometryBuffer(&groundGeom, &posFactory, GeometryBufferDesc{true, false});
+
+    // 2. Occluding box hovering right above origin: x,y in [-0.6, 0.6], z in [0.05, 1.05]
+    const Vector3f bMin(-0.6f, -0.6f, 0.05f);
+    const Vector3f bMax(0.6f, 0.6f, 1.05f);
+    CGeometry boxGeom(8, 12);
+    auto* bPos = reinterpret_cast<Vector3f*>(boxGeom.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3));
+    auto* bIdx = reinterpret_cast<uint32*>(boxGeom.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT));
+    bPos[0] = {bMin.x, bMin.y, bMin.z};
+    bPos[1] = {bMax.x, bMin.y, bMin.z};
+    bPos[2] = {bMax.x, bMax.y, bMin.z};
+    bPos[3] = {bMin.x, bMax.y, bMin.z};
+    bPos[4] = {bMin.x, bMin.y, bMax.z};
+    bPos[5] = {bMax.x, bMin.y, bMax.z};
+    bPos[6] = {bMax.x, bMax.y, bMax.z};
+    bPos[7] = {bMin.x, bMax.y, bMax.z};
+    const uint32 bIndices[]{
+        0, 2, 1, 0, 3, 2,
+        4, 5, 6, 4, 6, 7,
+        0, 1, 5, 0, 5, 4,
+        2, 3, 7, 2, 7, 6,
+        0, 4, 7, 0, 7, 3,
+        1, 2, 6, 1, 6, 5,
+    };
+    std::memcpy(bIdx, bIndices, sizeof(bIndices));
+    auto boxGpu = GRenderDevice->CreateGeometryBuffer(&boxGeom, &posFactory, GeometryBufferDesc{true, false});
+    if (!groundGpu || !boxGpu)
+        return false;
+
+    RayTracingGeometryDesc groundBlasDesc{groundGpu.get(), sizeof(Vector3f), 0, 4, 0, 6, true, false};
+    RayTracingGeometryDesc boxBlasDesc{boxGpu.get(), sizeof(Vector3f), 0, 8, 0, 36, true, false};
+    auto groundBlas = GRenderDevice->CreateRayTracingBLAS(groundBlasDesc);
+    auto boxBlas = GRenderDevice->CreateRayTracingBLAS(boxBlasDesc);
+    auto tlas = GRenderDevice->CreateRayTracingTLAS(2);
+    if (!groundBlas || !boxBlas || !tlas)
+        return false;
+
+    const std::array<RayTracingInstanceDesc, 2> instances{{
+        {groundBlas.get(), Matrix4f::IDENTITY, 0, 0xFF, true},
+        {boxBlas.get(), Matrix4f::IDENTITY, 1, 0xFF, true},
+    }};
+    if (!GRenderDevice->UpdateRayTracingTLAS(*tlas, instances.data(), 2, true))
+        return false;
+
+    const unsigned w = 128;
+    const unsigned h = 128;
+    const Matrix4f view = Matrix4f::LookAtRH(Vector3f(0.0f, -3.5f, 3.0f), Vector3f(0.0f, 0.0f, 0.2f), Vector3f::UNIT_Z);
+    const Matrix4f proj = Matrix4f::PerspectiveFovRH(Mathf::PI / 3.0f, 1.0f, 0.1f, 20.0f);
+    Matrix4f viewProj;
+    MatrixMultiply(viewProj, view, proj);
+    Matrix4f invViewProj;
+    MatrixInverse(invViewProj, viewProj);
+
+    RtaoPass rtaoPass;
+    if (!rtaoPass.BeginGBufferPass(w, h, error))
+    {
+        std::cerr << "error: " << error << '\n';
+        return false;
+    }
+    GRenderDevice->SetRasterizerState(RasterizerDesc{true, CullMode::None, FillMode::Solid});
+    gbufView.Set(pViewProj, viewProj);
+    gbufObj.Set(pWorld, Matrix4f::IDENTITY);
+    RenderOperator groundOp(groundGpu.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 6, &posFactory);
+    RenderOperator boxOp(boxGpu.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 36, &posFactory);
+    const bool drew = gbufProg.Draw(groundOp, gbufView, gbufMat, gbufObj) &&
+        gbufProg.Draw(boxOp, gbufView, gbufMat, gbufObj);
+    rtaoPass.EndGBufferPass();
+    if (!drew)
+        return false;
+
+    RtaoSettings settings{};
+    settings.enabled = true;
+    settings.radius = 1.25f;
+    settings.bias = 0.01f;
+    settings.intensity = 1.0f;
+    settings.power = 1.0f;
+    settings.samplesPerPixel = 8;
+    settings.denoiseEnabled = true;
+    settings.denoisePasses = 2;
+
+    const auto frame = rtaoPass.Execute(assets, *tlas, invViewProj, w, h, settings, error);
+    if (!frame || !GRenderDevice->FinishFrame())
+    {
+        std::cerr << "error: " << error << '\n';
+        return false;
+    }
+
+    auto readHalf = [](uint16_t hval) -> float {
+        const uint32_t sign = (hval & 0x8000u) << 16;
+        const uint32_t exp = (hval >> 10) & 0x1Fu;
+        const uint32_t mant = hval & 0x3FFu;
+        uint32_t bits = sign;
+        if (exp == 0)
+            bits = sign;
+        else if (exp == 31)
+            bits = sign | 0x7F800000u | (mant << 13);
+        else
+            bits = sign | ((exp + 112u) << 23) | (mant << 13);
+        float out = 0.0f;
+        std::memcpy(&out, &bits, sizeof(out));
+        return out;
+    };
+
+    const bool isR16F = frame.aoTexture->GetDesc().nFormat == Surface::FMT_R16F;
+    std::vector<uint8_t> bytes(static_cast<size_t>(w) * h * (isR16F ? 2 : 4));
+    if (!GRenderDevice->ReadTexture2D(*frame.aoTexture, bytes.data(), bytes.size()))
+        return false;
+
+    auto sampleAo = [&](float wx, float wy) -> float {
+        Vector4f clip;
+        Vector4Transform(clip, Vector4f(wx, wy, 0.0f, 1.0f), viewProj);
+        const float ndcX = clip.x / clip.w;
+        const float ndcY = clip.y / clip.w;
+        const int px = std::clamp(static_cast<int>((ndcX * 0.5f + 0.5f) * w), 0, static_cast<int>(w) - 1);
+        const int py = std::clamp(static_cast<int>((0.5f - ndcY * 0.5f) * h), 0, static_cast<int>(h) - 1);
+        const size_t idx = static_cast<size_t>(py) * w + px;
+        if (isR16F)
+        {
+            uint16_t val = 0;
+            std::memcpy(&val, bytes.data() + idx * 2, sizeof(val));
+            return readHalf(val);
+        }
+        float val = 0.0f;
+        std::memcpy(&val, bytes.data() + idx * 4, sizeof(val));
+        return val;
+    };
+
+    const float occluded = (sampleAo(0.0f, -0.66f) + sampleAo(0.66f, 0.0f) + sampleAo(-0.66f, 0.0f)) / 3.0f;
+    const float openGround = (sampleAo(-2.6f, -2.0f) + sampleAo(2.6f, -2.0f) + sampleAo(2.6f, 1.5f)) / 3.0f;
+    std::cout << "VulkanRhiRayTracing: occludedAO=" << occluded << ", openGroundAO=" << openGround << '\n';
+    return openGround > 0.90f && occluded < 0.75f && (openGround - occluded) > 0.20f;
+}
+
 bool CheckVulkanSkinning(const std::filesystem::path& rigPath, const std::filesystem::path& staticPath,
     const std::filesystem::path& spirvRoot)
 {
@@ -2247,7 +2430,7 @@ int wmain(int argc, wchar_t* argv[])
         return 0;
     }
     if ((argc == 3 && (arg1 == L"--vulkan-unlit" || arg1 == L"--vulkan-targets" ||
-            arg1 == L"--vulkan-compute" || arg1 == L"--vulkan-hdr")) ||
+            arg1 == L"--vulkan-compute" || arg1 == L"--vulkan-hdr" || arg1 == L"--vulkan-raytracing")) ||
         (argc == 5 && (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning")))
     {
         using namespace Aurora;
@@ -2271,6 +2454,8 @@ int wmain(int argc, wchar_t* argv[])
                 passed = CheckVulkanShadows(argv[2], argv[3], argv[4]);
             else if (arg1 == L"--vulkan-skinning")
                 passed = CheckVulkanSkinning(argv[2], argv[3], argv[4]);
+            else if (arg1 == L"--vulkan-raytracing")
+                passed = CheckVulkanRayTracing(argv[2]);
             else
                 passed = CheckVulkanDrawing(argv[2], arg1 == L"--vulkan-targets");
             if (!passed)

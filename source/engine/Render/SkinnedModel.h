@@ -44,9 +44,16 @@ public:
         ShaderProgram::Parameters& materialParams, ShaderProgram::Parameters& objectParams,
         const PbrMaterialBindingHandles& handles, const ShaderProgram::Parameter& worldParam,
         const ShaderProgram::Parameter& normalParam, const Matrix4f& world) const;
+    bool DrawGBuffer(ShaderProgram& program, const ShaderProgram::Parameters& viewParams,
+        ShaderProgram::Parameters& materialParams, ShaderProgram::Parameters& objectParams,
+        const PbrMaterialBindingHandles& handles, const ShaderProgram::Parameter& worldParam,
+        const ShaderProgram::Parameter& normalParam, const Matrix4f& world) const;
 
     const std::shared_ptr<const Animation::Skeleton>& Skeleton() const { return skeleton_; }
     const CVertexFactory& VertexFactory() const { return vertexFactory_; }
+    CGPUGeometryBuffer* GeometryBuffer() const { return skinnedGeometry_ ? skinnedGeometry_->GeometryBuffer() : nullptr; }
+    std::uint32_t VertexCount() const { return totalVertexCount_; }
+    std::uint32_t TotalIndexCount() const { return totalIndexCount_; }
     const AABB& RestBounds() const { return restBounds_; }
     float GroundOffsetZ() const { return groundOffsetZ_; }
     float CharacterHeight() const { return characterHeight_; }
@@ -81,6 +88,7 @@ private:
     std::unique_ptr<SkinnedGeometry> skinnedGeometry_;
     std::vector<Matrix4f> boneMatrices_;
     std::vector<GltfSubMeshData> subMeshes_;
+    std::uint32_t totalVertexCount_ = 0;
     std::uint32_t totalIndexCount_ = 0;
 
     std::unique_ptr<Texture> defaultWhite_;

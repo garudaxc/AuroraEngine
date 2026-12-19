@@ -51,8 +51,7 @@ target_link_libraries(ga_platform_ohos PUBLIC ga_ohos_build_config hilog_ndk.z n
 
 add_library(gaengine_core STATIC
     ${GA_CORE_COMMON_SOURCES}
-    "${GAENGINE_SOURCE_DIR}/engine/vulkan/RendererVulkan.cpp"
-    "${GAENGINE_SOURCE_DIR}/engine/vulkan/VulkanShaderAssets.cpp")
+    ${GA_VULKAN_COMMON_SOURCES})
 target_include_directories(gaengine_core PRIVATE "${reflect}")
 target_link_libraries(gaengine_core PUBLIC ga_platform_ohos ga_ohos_thirdparty vulkan)
 

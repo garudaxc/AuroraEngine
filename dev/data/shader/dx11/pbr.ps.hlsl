@@ -3,6 +3,8 @@
 #include "pbr-lighting.hlsli"
 #include "fog.hlsli"
 #include "routed-opacity.hlsli"
+#include "rtao.hlsli"
+#include "visualization.hlsli"
 
 Texture2D BaseTexture : register(t0);
 Texture2D NormalMap : register(t1);
@@ -33,10 +35,18 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
                 normal = NormalizeOrZero(transformed);
         }
     }
-    float3 linearColor = EvaluatePbr(base, saturate(metallic), saturate(roughness), normal,
+    const float materialAo = saturate(ao);
+    const float rtao = SampleScreenAo(input.position.xy);
+    const float combinedAo = materialAo * lerp(1.0, rtao, saturate(RtaoStrength));
+    const float satMetallic = saturate(metallic);
+    const float satRoughness = saturate(roughness);
+    PbrLightingResult lighting = EvaluatePbrDetailed(base, satMetallic, satRoughness, normal,
         NormalizeOrZero(CameraPosition - input.worldPosition), NormalizeOrZero(LightDirection),
-        DirectionalRadiance(), input.worldPosition, ao);
+        DirectionalRadiance(), input.worldPosition, combinedAo);
     const float3 emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
-    float3 fogged = ApplyAtmosphereFog(linearColor + emissive, input.worldPosition, CameraPosition);
-    return float4(fogged, 1.0);
+    float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct + emissive,
+        input.worldPosition, CameraPosition);
+    float3 outputColor = SelectVisualizationColor(fogged, base, normal, satMetallic, satRoughness,
+        materialAo, rtao, combinedAo, emissive, lighting.direct, lighting.indirect, lighting.shadowVisibility);
+    return float4(outputColor, 1.0);
 }

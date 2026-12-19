@@ -5,6 +5,7 @@
 #include "Scene/CGeometry.h"
 #include "Resource/Texture.h"
 #include "Render/GPUBuffer.h"
+#include "Render/RayTracing.h"
 #include "Render/RenderState.h"
 #include <array>
 #include <cstring>
@@ -178,6 +179,14 @@ namespace Aurora
         uint32 groupCountZ = 0;
         // Record before the render pass. The caller keeps the resources alive through submission.
         bool recordInFrame = false;
+        const Texture* const* srvTextures = nullptr;
+        uint32 srvTextureCount = 0;
+        Texture* const* uavTextures = nullptr;
+        uint32 uavTextureCount = 0;
+        const SamplerDesc* samplers = nullptr;
+        uint32 samplerCount = 0;
+        const RayTracingTLAS* const* accelerationStructures = nullptr;
+        uint32 accelerationStructureCount = 0;
     };
 
     // Each image pass reads up to three SRVs and writes one distinct UAV.
@@ -248,6 +257,11 @@ namespace Aurora
 
         virtual uint64 GetDeviceGeneration() const { return 0; }
         virtual bool SupportsCompute() const { return false; }
+        virtual bool SupportsRayTracing() const { return false; }
+        virtual std::unique_ptr<RayTracingBLAS> CreateRayTracingBLAS(const RayTracingGeometryDesc&) { return {}; }
+        virtual bool UpdateRayTracingBLAS(RayTracingBLAS&, const RayTracingGeometryDesc&, bool /*recordInFrame*/ = true) { return false; }
+        virtual std::unique_ptr<RayTracingTLAS> CreateRayTracingTLAS(uint32 /*maxInstances*/) { return {}; }
+        virtual bool UpdateRayTracingTLAS(RayTracingTLAS&, const RayTracingInstanceDesc*, uint32 /*instanceCount*/, bool /*recordInFrame*/ = true) { return false; }
 
 
         //////////////////////////////////////////////////////////////////////////

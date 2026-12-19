@@ -168,8 +168,8 @@ if(USE_VULKAN)
         message(FATAL_ERROR "Vulkan SDK SPIRV-Reflect sources are required under Source/SPIRV-Reflect.")
     endif()
     set(GA_VULKAN_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/RendererVulkan.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/VulkanShaderAssets.cpp
+        ${GA_VULKAN_COMMON_SOURCES}
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/vulkan/VulkanRayTracing.cpp
     )
     source_group_by_dir(GA_VULKAN_SOURCES)
     add_library(ga_vulkan STATIC ${GA_VULKAN_SOURCES} "${ga_spirv_reflect}/spirv_reflect.c")
@@ -352,12 +352,15 @@ if(TARGET FBXViewerSwitchTest)
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/fbx/cube.fbx"
                 "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiRayTracing
+            COMMAND FBXViewerSwitchTest --vulkan-raytracing "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME VulkanRhiShaderPack
             COMMAND FBXViewerSwitchTest --vulkan-pack "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(VulkanRhiShaderPack PROPERTIES LABELS "cpu")
         set_tests_properties(FBXViewerVulkanUnlit VulkanRhiRenderTargets VulkanRhiCompute
-            VulkanRhiHdrAndFxaa VulkanRhiShadows VulkanRhiSkinning
+            VulkanRhiHdrAndFxaa VulkanRhiShadows VulkanRhiSkinning VulkanRhiRayTracing
             PROPERTIES LABELS "gpu" RESOURCE_LOCK "vulkan_rhi_test_log")
     endif()
 endif()
