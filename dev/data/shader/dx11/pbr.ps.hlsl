@@ -4,6 +4,7 @@
 #include "fog.hlsli"
 #include "routed-opacity.hlsli"
 #include "rtao.hlsli"
+#include "rt-shadow.hlsli"
 #include "visualization.hlsli"
 
 Texture2D BaseTexture : register(t0);
@@ -40,9 +41,13 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     const float combinedAo = materialAo * lerp(1.0, rtao, saturate(RtaoStrength));
     const float satMetallic = saturate(metallic);
     const float satRoughness = saturate(roughness);
+    const float3 lightDir = NormalizeOrZero(LightDirection);
+    const float shadowVisibility = RtShadowEnabled > 0.5
+        ? SampleScreenShadow(input.position.xy)
+        : DirectionalShadowVisibility(input.worldPosition, normal, lightDir);
     PbrLightingResult lighting = EvaluatePbrDetailed(base, satMetallic, satRoughness, normal,
-        NormalizeOrZero(CameraPosition - input.worldPosition), NormalizeOrZero(LightDirection),
-        DirectionalRadiance(), input.worldPosition, combinedAo);
+        NormalizeOrZero(CameraPosition - input.worldPosition), lightDir,
+        DirectionalRadiance(), input.worldPosition, combinedAo, shadowVisibility);
     const float3 emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
     float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct + emissive,
         input.worldPosition, CameraPosition);

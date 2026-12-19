@@ -14,7 +14,7 @@ struct PbrLightingResult
 };
 
 PbrLightingResult EvaluatePbrDetailed(float3 baseColor, float metallic, float roughness, float3 normal,
-    float3 view, float3 light, float3 radiance, float3 worldPosition, float ao)
+    float3 view, float3 light, float3 radiance, float3 worldPosition, float ao, float shadowVisibility)
 {
     PbrLightingResult result;
     const float pi = 3.14159265;
@@ -25,7 +25,7 @@ PbrLightingResult EvaluatePbrDetailed(float3 baseColor, float metallic, float ro
     result.indirect = saturate(ao) * ((1.0 - environmentFresnel) * (1.0 - metallic) *
         baseColor * SampleDiffuseEnvironment(normal) +
         environmentFresnel * SampleSpecularEnvironment(reflect(-view, normal), roughness));
-    result.shadowVisibility = DirectionalShadowVisibility(worldPosition);
+    result.shadowVisibility = shadowVisibility;
     if (nl <= 0.0 || nv <= 0.0)
     {
         result.direct = 0.0;
@@ -47,6 +47,14 @@ PbrLightingResult EvaluatePbrDetailed(float3 baseColor, float metallic, float ro
     float3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * baseColor / pi;
     result.direct = (diffuse + distribution * visibility * fresnel) * radiance * nl * result.shadowVisibility;
     return result;
+}
+
+PbrLightingResult EvaluatePbrDetailed(float3 baseColor, float metallic, float roughness, float3 normal,
+    float3 view, float3 light, float3 radiance, float3 worldPosition, float ao)
+{
+    const float shadowVisibility = DirectionalShadowVisibility(worldPosition, normal, light);
+    return EvaluatePbrDetailed(baseColor, metallic, roughness, normal, view, light, radiance,
+        worldPosition, ao, shadowVisibility);
 }
 
 float3 EvaluatePbr(float3 baseColor, float metallic, float roughness, float3 normal,

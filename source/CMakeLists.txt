@@ -240,13 +240,14 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
     target_compile_options(ga_fbxviewer_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
     target_link_libraries(ga_fbxviewer_core PUBLIC engine ufbx)
 
-    add_executable(FBXViewer
+    add_executable(FBXViewer WIN32
         sample/FBXViewer/FBXViewer.cpp
         sample/FBXViewer/FbxPreview.cpp
         sample/FBXViewer/FbxPreviewPlatformWin.cpp
     )
     target_compile_features(FBXViewer PRIVATE cxx_std_17)
     target_compile_options(FBXViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    target_link_options(FBXViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/ENTRY:wmainCRTStartup>)
     # Viewer samples share shader assets. Building a pack does not compile the FBXViewer executable.
     set(viewerArtifactDir "${CMAKE_CURRENT_BINARY_DIR}")
     if(CMAKE_CONFIGURATION_TYPES)

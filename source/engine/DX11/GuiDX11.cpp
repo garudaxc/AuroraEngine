@@ -16,6 +16,7 @@ bool EnableDx11Gui(CScreen* screen)
 {
     IMGUI_CHECKVERSION();
     context = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
     if (!ImGui_ImplWin32_Init(GetHWNDFromScreen(screen)))
     {
         ImGui::DestroyContext(context);

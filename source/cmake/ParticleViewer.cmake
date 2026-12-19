@@ -1,6 +1,7 @@
 if(WIN32 AND TARGET TextureGenPublish)
-    add_executable(ParticleViewer sample/ParticleViewer/ParticleViewer.cpp sample/FBXViewer/FbxPreviewPlatformWin.cpp)
+    add_executable(ParticleViewer WIN32 sample/ParticleViewer/ParticleViewer.cpp sample/FBXViewer/FbxPreviewPlatformWin.cpp)
     target_compile_options(ParticleViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    target_link_options(ParticleViewer PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/ENTRY:wmainCRTStartup>)
     target_include_directories(ParticleViewer PRIVATE sample/FBXViewer)
     target_link_libraries(ParticleViewer PRIVATE engine winmm ole32 windowscodecs)
     add_custom_target(ParticleViewerAssets

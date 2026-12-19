@@ -13,6 +13,9 @@ struct DirectionalShadowFrame
 {
     Matrix4f worldToClip = Matrix4f::IDENTITY;
     Texture* depth = nullptr;
+    float texelWorldSize = 0.0f;
+    float normalBias = 1.5f;
+    float depthBias = 0.00025f;
 
     explicit operator bool() const { return depth != nullptr; }
 };
@@ -25,9 +28,10 @@ public:
 
     DirectionalShadowPass();
     ~DirectionalShadowPass();
+    unsigned GetMapSize() const { return mapSize_; }
     DirectionalShadowFrame Render(const std::shared_ptr<const ShaderAsset>& casterShader,
         const AABB& sceneBounds, const Vector3f& directionToLight, const ShadowCasterDraw* casters,
-        size_t count, std::string& error);
+        size_t count, std::string& error, bool snapToTexels = true);
     void Reset();
 
 private:
@@ -46,7 +50,7 @@ public:
         const DirectionalShadowFrame& frame) const;
 
 private:
-    ShaderProgram::Parameter enabled_, worldToClip_, texture_;
+    ShaderProgram::Parameter enabled_, worldToClip_, texelWorldSize_, normalBias_, depthBias_, texture_;
 };
 
 } // namespace Aurora

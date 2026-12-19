@@ -4,6 +4,7 @@
 #include "Render/DirectionalShadow.h"
 #include "Render/RenderVisualization.h"
 #include "Render/RtaoPass.h"
+#include "Render/RtShadowPass.h"
 
 namespace Aurora
 {
@@ -105,6 +106,7 @@ namespace Aurora
 		RegisterDirectionalShadowCVars();
 		RegisterRenderVisualizationCVars();
 		RegisterRtaoCVars();
+		RegisterRtShadowCVars();
 #if defined(USE_DX11)
 		GetDX11CVars();
 #endif

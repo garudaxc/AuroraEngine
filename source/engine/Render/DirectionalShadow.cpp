@@ -25,8 +25,12 @@ struct DirectionalShadowCVars
         {5, 8192}, "Directional shadow map size in texels. Applies when the directional shadow pass is created."};
     CVar<std::int32_t> depthBias{"r.Shadow.Directional.DepthBias", 2, CVarFlags::Engine,
         "Constant depth bias. Applies when the directional shadow pass is created."};
-    CVar<float> slopeBias{"r.Shadow.Directional.SlopeScaledDepthBias", 3.0f, CVarFlags::Engine, ValidSlopeBias,
+    CVar<float> slopeBias{"r.Shadow.Directional.SlopeScaledDepthBias", 2.0f, CVarFlags::Engine, ValidSlopeBias,
         "Slope-scaled depth bias. Applies when the directional shadow pass is created."};
+    CVar<float> normalBias{"r.Shadow.Directional.NormalBias", 1.5f, CVarFlags::Engine,
+        {0.0f, 8.0f}, "Directional shadow normal-offset bias in shadow texels."};
+    CVar<float> receiverDepthBias{"r.Shadow.Directional.ReceiverDepthBias", 0.00025f, CVarFlags::Engine,
+        {0.0f, 0.01f}, "Directional shadow receiver depth bias in NDC depth units."};
 };
 
 DirectionalShadowCVars& GetDirectionalShadowCVars()
@@ -74,13 +78,18 @@ void DirectionalShadowPass::Reset()
 
 DirectionalShadowFrame DirectionalShadowPass::Render(
     const std::shared_ptr<const ShaderAsset>& casterShader, const AABB& sceneBounds,
-    const Vector3f& directionToLight, const ShadowCasterDraw* casters, size_t count, std::string& error)
+    const Vector3f& directionToLight, const ShadowCasterDraw* casters, size_t count,
+    std::string& error, bool snapToTexels)
 {
     GA_PROFILE_SCOPE_CAT("DirectionalShadowPass::Render", ProfileCategory::Shadow);
     error.clear();
     DirectionalShadowFrame frame;
-    if (!casters || !count || !FitDirectionalShadow(sceneBounds, directionToLight, mapSize_, frame.worldToClip))
+    if (!casters || !count || !FitDirectionalShadow(sceneBounds, directionToLight, mapSize_,
+            frame.worldToClip, snapToTexels, &frame.texelWorldSize))
         return {};
+    const auto& cvars = GetDirectionalShadowCVars();
+    frame.normalBias = cvars.normalBias.Get();
+    frame.depthBias = cvars.receiverDepthBias.Get();
 
     const auto* end = casters + count;
     const auto* first = std::find_if(casters, end, CanCast);
@@ -172,14 +181,24 @@ void DirectionalShadowReceiver::Find(const ShaderProgram& program)
 {
     enabled_ = program.Find(ShaderScope::View, "ShadowEnabled");
     worldToClip_ = program.Find(ShaderScope::View, "ShadowWorldToClip");
+    texelWorldSize_ = program.Find(ShaderScope::View, "ShadowTexelWorldSize");
+    normalBias_ = program.Find(ShaderScope::View, "ShadowNormalBias");
+    depthBias_ = program.Find(ShaderScope::View, "ShadowDepthBias");
     texture_ = program.FindShaderResource(ShaderValueType::Texture2D, "DirectionalShadowMap");
 }
 
 bool DirectionalShadowReceiver::Apply(ShaderProgram::Parameters& view,
     ShaderProgram::Parameters& material, const DirectionalShadowFrame& frame) const
 {
-    return !*this || (view.Set(enabled_, frame ? 1.0f : 0.0f) &&
-        view.Set(worldToClip_, frame.worldToClip) && material.SetTexture(texture_, frame.depth));
+    if (!*this)
+        return true;
+    bool ok = view.Set(enabled_, frame ? 1.0f : 0.0f) &&
+        view.Set(worldToClip_, frame.worldToClip) &&
+        material.SetTexture(texture_, frame.depth);
+    if (texelWorldSize_) ok &= view.Set(texelWorldSize_, frame ? frame.texelWorldSize : 0.0f);
+    if (normalBias_) ok &= view.Set(normalBias_, frame ? frame.normalBias : 0.0f);
+    if (depthBias_) ok &= view.Set(depthBias_, frame ? frame.depthBias : 0.00025f);
+    return ok;
 }
 
 } // namespace Aurora

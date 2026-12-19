@@ -61,6 +61,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderVisualization.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtaoPass.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/RtShadowPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinnedModel.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp

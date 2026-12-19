@@ -58,6 +58,7 @@ struct InfiniteGroundPass::Resources
     DirectionalShadowReceiver shadowReceiver;
     AtmosphereFogReceiver fogReceiver;
     RtaoReceiver rtaoReceiver;
+    RtShadowReceiver rtShadowReceiver;
     RenderVisualizationReceiver vizReceiver;
 };
 
@@ -178,6 +179,7 @@ bool InfiniteGroundPass::Create(IShaderAssetLibrary& assets, const StudioEnviron
     next->shadowReceiver.Find(next->program);
     next->fogReceiver.Find(next->program);
     next->rtaoReceiver.Find(next->program);
+    next->rtShadowReceiver.Find(next->program);
     next->vizReceiver.Find(next->program);
 
     if (next->baseSampler)
@@ -224,6 +226,16 @@ bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matr
     float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog,
     const RtaoFrame& rtao, RenderVisualizationMode visualization, std::string& error)
 {
+    return Draw(settings, viewProjection, cameraPosition, lightDirection, lightColor, lightIntensity,
+        shadow, fog, rtao, RtShadowFrame{}, visualization, error);
+}
+
+bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matrix4f& viewProjection,
+    const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
+    float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog,
+    const RtaoFrame& rtao, const RtShadowFrame& rtShadow, RenderVisualizationMode visualization,
+    std::string& error)
+{
     GA_PROFILE_SCOPE_CAT("InfiniteGroundPass::Draw", ProfileCategory::Render);
     error.clear();
     if (!resources_ || !GRenderDevice ||
@@ -244,6 +256,7 @@ bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matr
     r.shadowReceiver.Apply(r.view, r.material, shadow);
     r.fogReceiver.Apply(r.view, fog);
     r.rtaoReceiver.Apply(r.view, r.material, rtao);
+    r.rtShadowReceiver.Apply(r.view, r.material, rtShadow);
     r.vizReceiver.Apply(r.view, visualization);
 
     if (r.world) r.object.Set(r.world, world);

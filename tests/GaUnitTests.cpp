@@ -13,6 +13,7 @@
 #include "Render/RenderVisualization.h"
 #include "Render/Renderer.h"
 #include "Render/RtaoPass.h"
+#include "Render/RtShadowPass.h"
 #include "Render/ShadowRender.h"
 #include "Resource/FbxAnimationLoader.h"
 #include "Resource/FileSystem.h"
@@ -558,6 +559,33 @@ void TestRhiDescriptorsAndShadowMath()
     Matrix4f worldToClip = Matrix4f::IDENTITY;
     GA_CHECK(FitDirectionalShadow(bounds, Vector3f(0.5f, -0.7f, 1.0f), 1024, worldToClip));
     GA_CHECK(!FitDirectionalShadow(bounds, Vector3f::ZERO, 1024, worldToClip));
+
+    const Vector3f shadowLight(0.45f, -0.55f, 0.70f);
+    Matrix4f snappedClip = Matrix4f::IDENTITY;
+    float texelSize = 0.0f;
+    GA_CHECK(FitDirectionalShadow(bounds, shadowLight, 1024, snappedClip, true, &texelSize));
+    GA_CHECK(texelSize > 0.0f && std::isfinite(texelSize));
+    const float clipLimit = 1.0f - 4.0f / 1024.0f + 1e-4f;
+    std::vector<Vector3f> corners;
+    bounds.GetVertexPos(corners);
+    for (const auto& corner : corners)
+    {
+        const Vector3f clip = corner * snappedClip;
+        GA_CHECK(std::abs(clip.x) <= clipLimit && std::abs(clip.y) <= clipLimit);
+        GA_CHECK(clip.z > 0.0f && clip.z < 1.0f);
+    }
+
+    const Vector3f shift(0.13f, -0.27f, 0.05f);
+    AABB movedBounds(bounds.vMin + shift, bounds.vMax + shift);
+    Matrix4f movedClip = Matrix4f::IDENTITY;
+    float movedTexelSize = 0.0f;
+    GA_CHECK(FitDirectionalShadow(movedBounds, shadowLight, 1024, movedClip, true, &movedTexelSize));
+    GA_CHECK(Near(movedTexelSize, texelSize, 1e-5f));
+    const Vector3f originDelta = (Vector3f::ZERO * movedClip) - (Vector3f::ZERO * snappedClip);
+    const float deltaTexelsX = originDelta.x * (1024.0f * 0.5f);
+    const float deltaTexelsY = originDelta.y * (1024.0f * 0.5f);
+    GA_CHECK(std::abs(deltaTexelsX - std::round(deltaTexelsX)) < 1e-3f);
+    GA_CHECK(std::abs(deltaTexelsY - std::round(deltaTexelsY)) < 1e-3f);
 
     ShaderAsset asset{};
     asset.id = "unit-test-shader";
@@ -1196,6 +1224,7 @@ void TestRenderVisualizationAndRtaoSettings()
 {
     RegisterRenderVisualizationCVars();
     RegisterRtaoCVars();
+    RegisterRtShadowCVars();
 
     for (int i = 0; i < static_cast<int>(RenderVisualizationMode::Count); ++i)
     {
@@ -1253,6 +1282,23 @@ void TestRenderVisualizationAndRtaoSettings()
     GA_CHECK(clean.denoisePasses == 3);
     GA_CHECK(Near(clean.depthSigma, 0.001f, 1e-5f));
     GA_CHECK(Near(clean.normalSigma, 256.0f, 1e-3f));
+
+    RtShadowSettings rawShadow{};
+    rawShadow.lightAngularRadiusDeg = 42.0f;
+    rawShadow.bias = -0.1f;
+    rawShadow.maxDistance = 9999.0f;
+    rawShadow.samplesPerPixel = 64;
+    rawShadow.denoisePasses = -2;
+    rawShadow.depthSigma = 2.0f;
+    rawShadow.normalSigma = 0.0f;
+    const RtShadowSettings cleanShadow = rawShadow.Sanitized();
+    GA_CHECK(Near(cleanShadow.lightAngularRadiusDeg, 10.0f, 1e-4f));
+    GA_CHECK(Near(cleanShadow.bias, 0.0005f, 1e-5f));
+    GA_CHECK(Near(cleanShadow.maxDistance, 500.0f, 1e-3f));
+    GA_CHECK(cleanShadow.samplesPerPixel == 16);
+    GA_CHECK(cleanShadow.denoisePasses == 0);
+    GA_CHECK(Near(cleanShadow.depthSigma, 0.5f, 1e-4f));
+    GA_CHECK(Near(cleanShadow.normalSigma, 1.0f, 1e-4f));
 }
 
 } // namespace

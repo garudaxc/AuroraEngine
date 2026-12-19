@@ -18,6 +18,7 @@
 #include "Render/RayTracing.h"
 #include "Render/RenderVisualization.h"
 #include "Render/RtaoPass.h"
+#include "Render/RtShadowPass.h"
 #include "Render/SkinnedModel.h"
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
@@ -48,6 +49,13 @@ namespace fs = std::filesystem;
 
 constexpr float FixedDt = 1.0f / 60.0f;
 
+enum class ShadowMode
+{
+    Off = 0,
+    ShadowMap = 1,
+    RayTraced = 2,
+};
+
 struct Options
 {
     RendererType renderer = IRenderDevice::GetDefaultType();
@@ -60,6 +68,7 @@ struct Options
     std::string previewPose;
     std::optional<RenderVisualizationMode> vizOverride;
     std::optional<bool> rtaoOverride;
+    std::optional<ShadowMode> shadowOverride;
 
     bool Offscreen() const { return smoke || !pngPath.empty() || !previewPose.empty(); }
     const char* BackendName() const { return renderer == RendererType::Vulkan ? "vulkan" : "dx11"; }
@@ -156,6 +165,12 @@ public:
             if (GRenderDevice && GRenderDevice->SupportsRayTracing())
                 TryInitRayTracing();
 
+            const bool rtAvailable = GRenderDevice && GRenderDevice->SupportsRayTracing() && sceneTlas_ != nullptr;
+            if (options_.shadowOverride)
+                shadowMode_ = *options_.shadowOverride;
+            else
+                shadowMode_ = rtAvailable ? ShadowMode::RayTraced : ShadowMode::ShadowMap;
+
             TryInitProceduralGround(exeDir);
 
             controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
@@ -185,6 +200,7 @@ public:
         gbufferProgram_.reset();
         groundGBufferProgram_.reset();
         rtaoPass_.Reset();
+        rtShadowPass_.Reset();
         proceduralGroundTex_.reset();
         textureGen_.reset();
         model_.Reset();
@@ -329,6 +345,7 @@ private:
         charShadow_.Find(*prog);
         charFog_.Find(*prog);
         charRtao_.Find(*prog);
+        charRtShadow_.Find(*prog);
         charViz_.Find(*prog);
 
         pbrProgram_ = std::move(prog);
@@ -655,11 +672,16 @@ private:
         const Vector3f eye = camera_.GetEye();
 
         RtaoFrame rtaoFrame{};
+        RtShadowFrame rtShadowFrame{};
         rtaoActiveLastFrame_ = false;
-        if (device.SupportsRayTracing() && rtaoSettings_.enabled &&
-            charBlas_ && groundBlas_ && sceneTlas_ && gbufferProgram_ && groundGBufferProgram_)
+        rtShadowActiveLastFrame_ = false;
+        const bool rtReady = device.SupportsRayTracing() &&
+            charBlas_ && groundBlas_ && sceneTlas_ && gbufferProgram_ && groundGBufferProgram_;
+        const bool wantRtao = rtReady && rtaoSettings_.enabled;
+        const bool wantRtShadow = rtReady && shadowMode_ == ShadowMode::RayTraced;
+        if (wantRtao || wantRtShadow)
         {
-            std::string rtaoErr;
+            std::string rtErr;
             RayTracingGeometryDesc charRefit{};
             charRefit.geometry = model_.GeometryBuffer();
             charRefit.vertexStride = model_.VertexFactory().GetStride();
@@ -679,7 +701,7 @@ private:
             if (device.UpdateRayTracingBLAS(*charBlas_, charRefit, true) &&
                 device.UpdateRayTracingTLAS(*sceneTlas_, instances.data(),
                     static_cast<uint32>(instances.size()), true) &&
-                rtaoPass_.BeginGBufferPass(width, height, rtaoErr))
+                rtaoPass_.BeginGBufferPass(width, height, rtErr))
             {
                 device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
                 const bool gbufGroundOk = groundPass_.DrawGBuffer(*groundGBufferProgram_,
@@ -694,34 +716,76 @@ private:
 
                 if (gbufGroundOk && gbufCharOk)
                 {
-                    rtaoFrame = rtaoPass_.Execute(*assets_, *sceneTlas_, invViewProj,
-                        width, height, rtaoSettings_, rtaoErr);
-                    rtaoActiveLastFrame_ = static_cast<bool>(rtaoFrame);
+                    if (wantRtao)
+                    {
+                        std::string rtaoErr;
+                        rtaoFrame = rtaoPass_.Execute(*assets_, *sceneTlas_, invViewProj,
+                            width, height, rtaoSettings_, rtaoErr);
+                        rtaoActiveLastFrame_ = static_cast<bool>(rtaoFrame);
+                        if (!rtaoErr.empty())
+                        {
+                            rtaoStatusError_ = rtaoErr;
+                            if (GLog)
+                                GLog->Warning("RTAO frame skipped: %s", rtaoErr.c_str());
+                        }
+                        else if (rtaoActiveLastFrame_)
+                        {
+                            rtaoStatusError_.clear();
+                        }
+                    }
+
+                    if (wantRtShadow && rtaoPass_.DepthTarget() && rtaoPass_.NormalTarget())
+                    {
+                        std::string rtShadowErr;
+                        rtShadowFrame = rtShadowPass_.Execute(*assets_, *sceneTlas_,
+                            *rtaoPass_.DepthTarget(), *rtaoPass_.NormalTarget(),
+                            invViewProj, sunDirection_, width, height, rtShadowSettings_, rtShadowErr);
+                        rtShadowActiveLastFrame_ = static_cast<bool>(rtShadowFrame);
+                        if (!rtShadowErr.empty())
+                        {
+                            rtShadowStatusError_ = rtShadowErr;
+                            if (GLog)
+                                GLog->Warning("RT Shadow frame skipped: %s", rtShadowErr.c_str());
+                        }
+                        else if (rtShadowActiveLastFrame_)
+                        {
+                            rtShadowStatusError_.clear();
+                        }
+                    }
                 }
             }
-            if (!rtaoErr.empty())
+            if (!rtErr.empty())
             {
-                rtaoStatusError_ = rtaoErr;
+                if (wantRtao)
+                    rtaoStatusError_ = rtErr;
+                if (wantRtShadow)
+                    rtShadowStatusError_ = rtErr;
                 if (GLog)
-                    GLog->Warning("RTAO frame skipped: %s", rtaoErr.c_str());
-            }
-            else if (rtaoActiveLastFrame_)
-            {
-                rtaoStatusError_.clear();
+                    GLog->Warning("RT pre-pass skipped: %s", rtErr.c_str());
             }
         }
 
         DirectionalShadowFrame shadowFrame;
-        if (shadowsEnabled_)
+        const bool useShadowMap = (shadowMode_ == ShadowMode::ShadowMap) ||
+            (shadowMode_ == ShadowMode::RayTraced && !rtShadowActiveLastFrame_);
+        if (useShadowMap)
         {
             const Vector3f p = controller_.Position();
-            AABB shadowBounds(p - Vector3f(12.0f, 12.0f, 1.0f), p + Vector3f(12.0f, 12.0f, 6.0f));
+            const Vector3f shadowCenter(p.x, p.y, 0.0f);
+            AABB shadowBounds(
+                shadowCenter + Vector3f(-shadowBoundsRadius_, -shadowBoundsRadius_, -0.5f),
+                shadowCenter + Vector3f(shadowBoundsRadius_, shadowBoundsRadius_, 4.5f));
             const auto casters = model_.BuildShadowCasters(charWorld);
             if (!casters.empty())
             {
                 std::string shadowErr;
                 shadowFrame = shadowPass_.Render(shadowCasterShader_, shadowBounds, sunDirection_,
-                    casters.data(), casters.size(), shadowErr);
+                    casters.data(), casters.size(), shadowErr, shadowTexelSnapping_);
+                if (shadowFrame)
+                {
+                    shadowFrame.normalBias = shadowNormalBias_;
+                    shadowFrame.depthBias = shadowDepthBias_;
+                }
             }
         }
 
@@ -737,7 +801,7 @@ private:
             {
                 device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
                 if (!groundPass_.Draw(groundSettings_, viewProj, eye, sunDirection_, sunColor_,
-                        sunIntensity_, shadowFrame, fogSettings_, rtaoFrame, vizMode_, sceneErr))
+                        sunIntensity_, shadowFrame, fogSettings_, rtaoFrame, rtShadowFrame, vizMode_, sceneErr))
                 {
                     drawOk = false;
                     error = sceneErr;
@@ -752,6 +816,7 @@ private:
                 charShadow_.Apply(charView_, charMaterial_, shadowFrame);
                 charFog_.Apply(charView_, fogSettings_);
                 charRtao_.Apply(charView_, charMaterial_, rtaoFrame);
+                charRtShadow_.Apply(charView_, charMaterial_, rtShadowFrame);
                 charViz_.Apply(charView_, vizMode_);
 
                 if (!model_.Draw(*pbrProgram_, charView_, charMaterial_, charObject_, pbrHandles_,
@@ -871,9 +936,54 @@ private:
             }
         }
 
+        if (ImGui::CollapsingHeader("Shadows", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const bool rtAvailable = GRenderDevice && GRenderDevice->SupportsRayTracing() && sceneTlas_ != nullptr;
+            static const char* const modeLabels[] = {"Off", "Shadow Map", "Ray Traced"};
+            int modeIndex = static_cast<int>(shadowMode_);
+            if (ImGui::Combo("Mode", &modeIndex, modeLabels, 3))
+                shadowMode_ = static_cast<ShadowMode>(modeIndex);
+
+            if (shadowMode_ == ShadowMode::RayTraced)
+            {
+                if (rtAvailable)
+                {
+                    ImGui::SliderFloat("Sun Angular Radius (deg)", &rtShadowSettings_.lightAngularRadiusDeg,
+                        0.0f, 6.0f, "%.2f");
+                    if (rtShadowSettings_.lightAngularRadiusDeg <= 0.001f)
+                    {
+                        ImGui::TextDisabled("0 deg = hard shadow (1 ray, denoise bypassed).");
+                    }
+                    else
+                    {
+                        ImGui::SliderInt("Shadow Rays / Pixel", &rtShadowSettings_.samplesPerPixel, 1, 16);
+                        ImGui::Checkbox("Denoise RT Shadow", &rtShadowSettings_.denoiseEnabled);
+                        if (rtShadowSettings_.denoiseEnabled)
+                            ImGui::SliderInt("Shadow Denoise Passes", &rtShadowSettings_.denoisePasses, 0, 3);
+                    }
+                    ImGui::SliderFloat("Shadow Bias (m)", &rtShadowSettings_.bias, 0.0005f, 0.05f, "%.4f");
+                    ImGui::SliderFloat("Max Distance (m)", &rtShadowSettings_.maxDistance, 5.0f, 200.0f, "%.1f");
+                    if (!rtShadowStatusError_.empty())
+                        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "%s", rtShadowStatusError_.c_str());
+                }
+                else
+                {
+                    ImGui::TextDisabled("RT Shadow unavailable; falling back to Shadow Map.");
+                }
+            }
+
+            if (shadowMode_ == ShadowMode::ShadowMap || (shadowMode_ == ShadowMode::RayTraced && !rtAvailable))
+            {
+                ImGui::Text("Map Size: %ux%u", shadowPass_.GetMapSize(), shadowPass_.GetMapSize());
+                ImGui::SliderFloat("Bounds Radius (m)", &shadowBoundsRadius_, 3.0f, 15.0f, "%.1f");
+                ImGui::Checkbox("Texel Snapping", &shadowTexelSnapping_);
+                ImGui::SliderFloat("Normal Bias (texels)", &shadowNormalBias_, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Depth Bias", &shadowDepthBias_, 0.0f, 0.002f, "%.5f");
+            }
+        }
+
         if (ImGui::CollapsingHeader("Environment, Fog & Ground"))
         {
-            ImGui::Checkbox("Directional Shadows", &shadowsEnabled_);
             ImGui::Checkbox("Atmosphere Fog", &fogSettings_.enabled);
             ImGui::SliderFloat("Fog Density", &fogSettings_.density, 0.0f, 0.03f, "%.4f");
             ImGui::SliderFloat("Fog Start (m)", &fogSettings_.startDistance, 0.0f, 60.0f);
@@ -1038,11 +1148,14 @@ private:
     DirectionalShadowReceiver charShadow_;
     AtmosphereFogReceiver charFog_;
     RtaoReceiver charRtao_;
+    RtShadowReceiver charRtShadow_;
     RenderVisualizationReceiver charViz_;
     RenderVisualizationMode vizMode_ = RenderVisualizationMode::Lit;
 
     RtaoPass rtaoPass_;
     RtaoSettings rtaoSettings_;
+    RtShadowPass rtShadowPass_;
+    RtShadowSettings rtShadowSettings_;
     std::unique_ptr<RayTracingBLAS> charBlas_;
     std::unique_ptr<RayTracingBLAS> groundBlas_;
     std::unique_ptr<RayTracingTLAS> sceneTlas_;
@@ -1054,7 +1167,9 @@ private:
     ShaderProgram::Parameters groundGbufView_, groundGbufMaterial_, groundGbufObject_;
     ShaderProgram::Parameter groundGbufViewProj_, groundGbufWorld_;
     bool rtaoActiveLastFrame_ = false;
+    bool rtShadowActiveLastFrame_ = false;
     std::string rtaoStatusError_;
+    std::string rtShadowStatusError_;
 
     StudioEnvironment environment_;
     EnvironmentSettings envSettings_;
@@ -1081,7 +1196,11 @@ private:
     float mouseSensitivity_ = 0.0028f;
     float smoothedMs_ = 16.67f;
 
-    bool shadowsEnabled_ = true;
+    ShadowMode shadowMode_ = ShadowMode::ShadowMap;
+    float shadowBoundsRadius_ = 4.5f;
+    bool shadowTexelSnapping_ = true;
+    float shadowNormalBias_ = 1.5f;
+    float shadowDepthBias_ = 0.00025f;
     bool fxaaEnabled_ = true;
     bool showHud_ = true;
     fs::path loadedModelPath_;
@@ -1156,11 +1275,23 @@ int wmain(int argc, wchar_t** argv)
                 else
                     throw std::runtime_error("Expected --rtao on|off.");
             }
+            else if (arg == L"--shadow")
+            {
+                const auto v = nextValue();
+                if (v == L"off" || v == L"0" || v == L"none")
+                    options.shadowOverride = ShadowMode::Off;
+                else if (v == L"shadowmap" || v == L"map" || v == L"sm")
+                    options.shadowOverride = ShadowMode::ShadowMap;
+                else if (v == L"rt" || v == L"raytraced" || v == L"ray-traced")
+                    options.shadowOverride = ShadowMode::RayTraced;
+                else
+                    throw std::runtime_error("Expected --shadow off|shadowmap|rt.");
+            }
             else if (arg == L"--help")
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
-                             "  [--viz MODE] [--rtao on|off]\n";
+                             "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n";
                 return EXIT_SUCCESS;
             }
             else

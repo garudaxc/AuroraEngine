@@ -16,6 +16,7 @@ struct ShadowCasterDraw
 
 // The direction points from the surface toward the light, as in ViewParams.
 bool FitDirectionalShadow(const AABB& sceneBounds, const Vector3f& directionToLight,
-    unsigned mapSize, Matrix4f& worldToClip);
+    unsigned mapSize, Matrix4f& worldToClip, bool snapToTexels = false,
+    float* outTexelWorldSize = nullptr);
 
 } // namespace Aurora

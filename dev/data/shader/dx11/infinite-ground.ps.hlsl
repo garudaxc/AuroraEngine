@@ -2,6 +2,7 @@
 #include "pbr-lighting.hlsli"
 #include "fog.hlsli"
 #include "rtao.hlsli"
+#include "rt-shadow.hlsli"
 #include "visualization.hlsli"
 
 Texture2D BaseTexture : register(t0);
@@ -73,8 +74,11 @@ float4 Main(GroundVertexOutput input) : SV_TARGET
     const float materialAo = 1.0;
     const float rtao = SampleScreenAo(input.position.xy);
     const float combinedAo = materialAo * lerp(1.0, rtao, saturate(RtaoStrength));
+    const float shadowVisibility = RtShadowEnabled > 0.5
+        ? SampleScreenShadow(input.position.xy)
+        : DirectionalShadowVisibility(input.worldPosition, normal, lightDir);
     PbrLightingResult lighting = EvaluatePbrDetailed(albedo, satMetallic, satRoughness,
-        normal, viewDir, lightDir, DirectionalRadiance(), input.worldPosition, combinedAo);
+        normal, viewDir, lightDir, DirectionalRadiance(), input.worldPosition, combinedAo, shadowVisibility);
 
     float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct, input.worldPosition, CameraPosition);
     float3 outputColor = SelectVisualizationColor(fogged, albedo, normal, satMetallic, satRoughness,

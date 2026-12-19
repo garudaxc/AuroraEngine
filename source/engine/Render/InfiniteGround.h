@@ -6,6 +6,7 @@
 #include "Render/DirectionalShadow.h"
 #include "Render/RenderVisualization.h"
 #include "Render/RtaoPass.h"
+#include "Render/RtShadowPass.h"
 #include "Render/StudioEnvironment.h"
 #include "Resource/Texture.h"
 #include "Shader/ShaderAsset.h"
@@ -52,6 +53,11 @@ public:
         const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
         float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog,
         const RtaoFrame& rtao, RenderVisualizationMode visualization, std::string& error);
+    bool Draw(const InfiniteGroundSettings& settings, const Matrix4f& viewProjection,
+        const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
+        float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog,
+        const RtaoFrame& rtao, const RtShadowFrame& rtShadow, RenderVisualizationMode visualization,
+        std::string& error);
     bool DrawGBuffer(ShaderProgram& gbufferProgram, ShaderProgram::Parameters& viewParams,
         ShaderProgram::Parameters& materialParams, ShaderProgram::Parameters& objectParams,
         const ShaderProgram::Parameter& viewProjParam, const ShaderProgram::Parameter& worldParam,

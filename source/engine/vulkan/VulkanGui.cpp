@@ -25,6 +25,7 @@ bool RenderDeviceVulkan::EnableGui(CScreen* screen)
         Check(vkCreateDescriptorPool(device_, &pool, nullptr, &guiPool_), "create Vulkan GUI descriptor pool");
         IMGUI_CHECKVERSION();
         gui_ = ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
 #if defined(_WIN32)
         if (!ImGui_ImplWin32_Init(GetHWNDFromScreen(screen)))
             throw std::runtime_error("ImGui Win32 initialization failed");
