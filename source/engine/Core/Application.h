@@ -26,11 +26,11 @@ namespace Aurora
         // Also called after a failed OnInitApp, while the render device is still available.
         virtual void OnShutdownApp() {}
 
-        virtual void OnResizeFrameBuffer(int width, int height)
+        virtual void OnResizeFrameBuffer(int /*width*/, int /*height*/)
         {
         }
 
-        virtual void OnUpdate(float dt)
+        virtual void OnUpdate(float /*dt*/)
         {
         }
 

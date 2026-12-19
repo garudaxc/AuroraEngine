@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/Profiler.h"
 #include "Render/HdrScene.h"
 #include "Render/FullscreenDraw.h"
 #include "Render/StudioEnvironment.h"
@@ -119,6 +120,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
     const BloomSettings& bloom, const std::function<void()>& drawOpaque, std::string& error)
 {
+    GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
     if (!resources_ || !GRenderDevice ||
         resources_->deviceGeneration != GRenderDevice->GetDeviceGeneration() || !width || !height)
@@ -155,6 +157,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
     if (clipToSky)
     {
+        GA_PROFILE_SCOPE_CAT("HdrScene::Sky", ProfileCategory::Render);
         RenderPassDesc skyPass{};
         skyPass.colorTarget = data.target.get();
         skyPass.clearColor = true;
@@ -177,6 +180,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
     if (drawOpaque)
     {
+        GA_PROFILE_SCOPE_CAT("HdrScene::Opaque", ProfileCategory::Render);
         RenderPassDesc opaquePass{};
         opaquePass.colorTarget = data.target.get();
         opaquePass.useActiveDepth = true;
@@ -217,6 +221,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     }
 
     const bool blendHalo = bloomTarget != nullptr && clipToSky == nullptr;
+    GA_PROFILE_SCOPE_CAT("HdrScene::Tonemap", ProfileCategory::PostProcess);
     RenderPassDesc tonemapPass{};
     tonemapPass.useActiveColor = true;
     tonemapPass.resetBlendState = !blendHalo;

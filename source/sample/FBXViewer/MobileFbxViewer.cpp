@@ -2,6 +2,7 @@
 
 #include "GuiTouch.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "Render/Gui.h"
 #include "Render/Renderer.h"
 #include "System/Platform.h"
@@ -196,21 +197,45 @@ void MobileFbxViewer::OnFrame(float dt)
         }
     }
 
-    controller_.Update(dt);
-
-    uint width = 0, height = 0;
-    GRenderDevice->GetFrameBufferSize(width, height);
-    if (width == 0 || height == 0)
-        return;
-
-    const auto actions = controller_.Render(width, height, density_);
-    if (actions.openDialog && openPickerCallback_)
+    Profiler& profiler = Profiler::Get();
+    profiler.BeginFrame();
     {
-        openPickerCallback_();
-    }
+        GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);
+        {
+            GA_PROFILE_SCOPE_CAT("App::OnUpdate", ProfileCategory::Update);
+            controller_.Update(dt);
+        }
 
-    GuiRender();
-    GRenderDevice->Present();
+        uint width = 0, height = 0;
+        GRenderDevice->GetFrameBufferSize(width, height);
+        if (width == 0 || height == 0)
+        {
+            profiler.EndFrame();
+            return;
+        }
+
+        PreviewUiActions actions;
+        {
+            GA_PROFILE_SCOPE_CAT("App::OnRender", ProfileCategory::Render);
+            actions = controller_.Render(width, height, density_);
+        }
+        if (actions.openDialog && openPickerCallback_)
+        {
+            openPickerCallback_();
+        }
+
+        {
+            GA_PROFILE_SCOPE_CAT("GuiRender", ProfileCategory::UI);
+            GuiRender();
+        }
+        {
+            GA_PROFILE_SCOPE_CAT("Present", ProfileCategory::Present);
+            GRenderDevice->Present();
+        }
+    }
+    const PresentationStats ps = GRenderDevice->GetPresentationStats();
+    profiler.SetPresentationStats(ps.queued, ps.skipped);
+    profiler.EndFrame();
 }
 
 bool MobileFbxViewer::IsUiTouchTarget(float x, float y) const

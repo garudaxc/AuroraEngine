@@ -216,18 +216,18 @@ public:
 		real m31, real m32, real m33, real m34,
 		real m41, real m42, real m43, real m44);
 
-	inline Matrix4<real> operator +(const Matrix4<real>& m) const;
-	inline Matrix4<real> operator -(const Matrix4<real>& m) const;
+	inline Matrix4<real> operator +(const Matrix4<real>& rhs) const;
+	inline Matrix4<real> operator -(const Matrix4<real>& rhs) const;
 	inline Matrix4<real> operator *(real scale) const;
 	inline Matrix4<real> operator /(real scale) const;
 
-	inline const Matrix4<real>& operator +=(Matrix4<real>& m);
-	inline const Matrix4<real>& operator -=(Matrix4<real>& m);
+	inline const Matrix4<real>& operator +=(Matrix4<real>& rhs);
+	inline const Matrix4<real>& operator -=(Matrix4<real>& rhs);
 	inline const Matrix4<real>& operator *=(real scale);
 	inline const Matrix4<real>& operator /=(real scale);
 
-	Matrix4<real>			operator * (const Matrix4<real>& m);
-	Matrix4<real>& operator *= (const Matrix4<real>& m);
+	Matrix4<real>			operator * (const Matrix4<real>& rhs);
+	Matrix4<real>& operator *= (const Matrix4<real>& rhs);
 
 	template<typename U>
 	friend Vector3<U>	operator * (const Vector3<U>& v, const Matrix4<U>& m);
@@ -328,25 +328,25 @@ Matrix4<real>::Set(real m11, real m12, real m13, real m14,
 //-----------------------------------------------------------------
 template<typename real>
 inline Matrix4<real>
-Matrix4<real>::operator +(const Matrix4<real>& m) const
+Matrix4<real>::operator +(const Matrix4<real>& rhs) const
 {
 	return Matrix4<real>(
-		_11 + m._11, _12 + m._12, _13 + m._13, _14 + m._14,
-		_21 + m._21, _22 + m._22, _23 + m._23, _24 + m._24,
-		_31 + m._31, _32 + m._32, _33 + m._33, _34 + m._34,
-		_41 + m._41, _42 + m._42, _43 + m._43, _44 + m._44);
+		_11 + rhs._11, _12 + rhs._12, _13 + rhs._13, _14 + rhs._14,
+		_21 + rhs._21, _22 + rhs._22, _23 + rhs._23, _24 + rhs._24,
+		_31 + rhs._31, _32 + rhs._32, _33 + rhs._33, _34 + rhs._34,
+		_41 + rhs._41, _42 + rhs._42, _43 + rhs._43, _44 + rhs._44);
 
 }
 //-----------------------------------------------------------------
 template<typename real>
 inline Matrix4<real>
-Matrix4<real>::operator -(const Matrix4<real>& m) const
+Matrix4<real>::operator -(const Matrix4<real>& rhs) const
 {
 	return Matrix4<real>(
-		_11 - m._11, _12 - m._12, _13 - m._13, _14 - m._14,
-		_21 - m._21, _22 - m._22, _23 - m._23, _24 - m._24,
-		_31 - m._31, _32 - m._32, _33 - m._33, _34 - m._34,
-		_41 - m._41, _42 - m._42, _43 - m._43, _44 - m._44);
+		_11 - rhs._11, _12 - rhs._12, _13 - rhs._13, _14 - rhs._14,
+		_21 - rhs._21, _22 - rhs._22, _23 - rhs._23, _24 - rhs._24,
+		_31 - rhs._31, _32 - rhs._32, _33 - rhs._33, _34 - rhs._34,
+		_41 - rhs._41, _42 - rhs._42, _43 - rhs._43, _44 - rhs._44);
 }
 //-----------------------------------------------------------------
 template<typename real>
@@ -374,23 +374,23 @@ Matrix4<real>::operator /(real scale) const
 //-----------------------------------------------------------------
 template<typename real>
 inline const Matrix4<real>&
-Matrix4<real>::operator +=(Matrix4<real>& m)
+Matrix4<real>::operator +=(Matrix4<real>& rhs)
 {
-	_11 += m._11;	_12 += m._12;	_13 += m._13;	_14 += m._14;
-	_21 += m._21;	_22 += m._22;	_23 += m._23;	_24 += m._24;
-	_31 += m._31;	_32 += m._32;	_33 += m._33;	_34 += m._34;
-	_41 += m._41;	_42 += m._42;	_43 += m._43;	_44 += m._44;
+	_11 += rhs._11;	_12 += rhs._12;	_13 += rhs._13;	_14 += rhs._14;
+	_21 += rhs._21;	_22 += rhs._22;	_23 += rhs._23;	_24 += rhs._24;
+	_31 += rhs._31;	_32 += rhs._32;	_33 += rhs._33;	_34 += rhs._34;
+	_41 += rhs._41;	_42 += rhs._42;	_43 += rhs._43;	_44 += rhs._44;
 	return *this;
 }
 //-----------------------------------------------------------------
 template<typename real>
 inline const Matrix4<real>&
-Matrix4<real>::operator -=(Matrix4<real>& m)
+Matrix4<real>::operator -=(Matrix4<real>& rhs)
 {
-	_11 -= m._11;	_12 -= m._12;	_13 -= m._13;	_14 -= m._14;
-	_21 -= m._21;	_22 -= m._22;	_23 -= m._23;	_24 -= m._24;
-	_31 -= m._31;	_32 -= m._32;	_33 -= m._33;	_34 -= m._34;
-	_41 -= m._41;	_42 -= m._42;	_43 -= m._43;	_44 -= m._44;
+	_11 -= rhs._11;	_12 -= rhs._12;	_13 -= rhs._13;	_14 -= rhs._14;
+	_21 -= rhs._21;	_22 -= rhs._22;	_23 -= rhs._23;	_24 -= rhs._24;
+	_31 -= rhs._31;	_32 -= rhs._32;	_33 -= rhs._33;	_34 -= rhs._34;
+	_41 -= rhs._41;	_42 -= rhs._42;	_43 -= rhs._43;	_44 -= rhs._44;
 	return *this;
 }
 //-----------------------------------------------------------------
@@ -481,9 +481,9 @@ Matrix4<real> Matrix4<real>::operator * (const Matrix4<real>& r)
 }
 
 template<typename real>
-Matrix4<real>& Matrix4<real>::operator *= (const Matrix4<real>& m)
+Matrix4<real>& Matrix4<real>::operator *= (const Matrix4<real>& rhs)
 {
-	*this = *this * m;
+	*this = *this * rhs;
 	return *this;
 }
 

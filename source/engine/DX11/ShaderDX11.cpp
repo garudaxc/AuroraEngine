@@ -2,6 +2,7 @@
 #include "DX11/ShaderAssetsDX11.h"
 #include "Core/EngineCVars.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "System/Util.h"
 
 #include <algorithm>
@@ -537,6 +538,8 @@ void RendererDx11::BindShaderTexture(ShaderStage stage, uint32 slot, Texture* te
         ImmediateContext->CSSetShaderResources(slot, 1, &view);
         break;
     }
+    if (view)
+        Profiler::Get().RecordTextureBind();
 }
 
 bool RendererDx11::SetShaderSampler(ShaderStage stage, uint32 slot, const SamplerDesc* desc)
@@ -614,6 +617,7 @@ bool RendererDx11::DispatchCompute(const ComputeDispatchDesc& desc)
         ImmediateContext->CSSetConstantBuffers(0, desc.constantCount, cbs.data());
 
     ImmediateContext->Dispatch(desc.groupCountX, desc.groupCountY, desc.groupCountZ);
+    Profiler::Get().RecordComputeDispatch();
 
     // Clear compute bindings immediately so subsequent graphics draws bind cleanly.
     if (!uavs.empty())
@@ -646,6 +650,7 @@ void RendererDx11::BindVertexShader(GPUShaderObject* shaderHandle)
     assert(shader->VertexShader != nullptr);
 
     ImmediateContext->VSSetShader(shader->VertexShader, nullptr, 0);
+    Profiler::Get().RecordShaderBind();
 
     if (shader->ParameterBuffer)
     {
@@ -671,6 +676,7 @@ void RendererDx11::BindPixelShader(GPUShaderObject* shaderHandle)
     assert(shader->PixelShader != nullptr);
 
     ImmediateContext->PSSetShader(shader->PixelShader, nullptr, 0);
+    Profiler::Get().RecordShaderBind();
 
     if (shader->ParameterBuffer)
     {
@@ -696,6 +702,8 @@ void RendererDx11::BindTexture(Handle binding, Texture* texture)
         ImmediateContext->VSSetShaderResources(slot, 1, &view);
     if (binding & SHADER_FLAG_PIXEL)
         ImmediateContext->PSSetShaderResources(slot, 1, &view);
+    if (view && ((binding & SHADER_FLAG_VERTEX) || (binding & SHADER_FLAG_PIXEL)))
+        Profiler::Get().RecordTextureBind();
 }
 
 GPUShaderParameterBuffer* RendererDx11::CreateShaderParameterBuffer(CShaderParameterBuffer* InBuffer)

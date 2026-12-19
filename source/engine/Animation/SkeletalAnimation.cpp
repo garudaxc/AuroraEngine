@@ -1,4 +1,5 @@
 #include "Animation/SkeletalAnimation.h"
+#include "Core/Profiler.h"
 #include "Math/MathFunction.h"
 
 #include <algorithm>
@@ -267,6 +268,7 @@ bool AnimationPlayer::Update(double seconds)
 
 void AnimationPlayer::Evaluate()
 {
+    GA_PROFILE_SCOPE_CAT("AnimationPlayer::Evaluate", ProfileCategory::Animation);
     SamplePose(*clip_, time_, local_);
     LocalToSkeleton(*clip_->Target(), local_, matrices_);
 }

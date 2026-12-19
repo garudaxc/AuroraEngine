@@ -258,7 +258,7 @@ namespace Aurora
         virtual void MarkFrameStage(uint32) {}
         virtual bool GetFrameStageTimes(std::array<double, 3>&) { return false; }
         virtual bool FinishFrame() { return false; }
-        virtual bool ResizeFrameBuffer(uint width, uint height) { return false; }
+        virtual bool ResizeFrameBuffer(uint /*width*/, uint /*height*/) { return false; }
         virtual void PrepareForShutdown() noexcept {}
         virtual void Shutdown() {}
 
@@ -276,10 +276,10 @@ namespace Aurora
         virtual void SetViewport(int x, int y, uint width, uint height) = 0;
 
         /// Opaque graphics program handle; on OpenGL this is a `GLuint` program name. Zero unbinds.
-        virtual void BindGraphicsProgram(uint32 program) {}
+        virtual void BindGraphicsProgram(uint32 /*program*/) {}
 
         /// High-level material bind entry. Backends can keep this as a no-op if unused.
-        virtual void BindMaterial(const MaterialBase* material) {}
+        virtual void BindMaterial(const MaterialBase* /*material*/) {}
 
         virtual void BindVertexShader(GPUShaderObject* shaderHandle) = 0;
         virtual void BindPixelShader(GPUShaderObject* shaderHandle) = 0;
@@ -291,28 +291,28 @@ namespace Aurora
         // A null descriptor unbinds the sampler. Native states are owned by the device.
         virtual bool SetSampler(Handle, const SamplerDesc*) { return false; }
 
-        virtual CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory) { return nullptr; }
+        virtual CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* /*InGeometry*/, CVertexFactory* /*InVertexFactory*/) { return nullptr; }
         virtual std::unique_ptr<CGPUGeometryBuffer> CreateGeometryBuffer(const CGeometry*, CVertexFactory*,
             const GeometryBufferDesc&) { return {}; }
-        virtual std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void* initialData = nullptr) { return {}; }
+        virtual std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void* /*initialData*/ = nullptr) { return {}; }
         virtual bool UpdateBuffer(GPUBuffer&, const void*, size_t) { return false; }
         virtual bool ReadBuffer(const GPUBuffer&, void*, size_t) { return false; }
 
-        virtual GPUShaderParameterBuffer*   CreateShaderParameterBuffer(CShaderParameterBuffer* InBuffer) { return nullptr; }
+        virtual GPUShaderParameterBuffer*   CreateShaderParameterBuffer(CShaderParameterBuffer* /*InBuffer*/) { return nullptr; }
 
-        virtual void UpdateGPUShaderParameterBuffer(GPUShaderParameterBuffer* InBuffer, const Array<int8>& InData) {};
+        virtual void UpdateGPUShaderParameterBuffer(GPUShaderParameterBuffer* /*InBuffer*/, const Array<int8>& /*InData*/) {}
 
         
-        virtual RenderStateObject*	CreateBlendState(bool BlendEnable, BlendFactor SrcBlend, BlendFactor DestBlend,
-            BlendOp  op, uint8 WriteMask, bool AlphaToCoverageEnable)   { return nullptr; }
+        virtual RenderStateObject*	CreateBlendState(bool /*BlendEnable*/, BlendFactor /*SrcBlend*/, BlendFactor /*DestBlend*/,
+            BlendOp /*op*/, uint8 /*WriteMask*/, bool /*AlphaToCoverageEnable*/)   { return nullptr; }
 
-        virtual void BindBlendState(RenderStateObject* handle, const Color& BlendFactor) {}
+        virtual void BindBlendState(RenderStateObject* /*handle*/, const Color& /*BlendFactor*/) {}
 
 
-        virtual RenderStateObject*	CreateRasterizerState(bool FrontCounterClockwise, CullMode cullMode,
-            FillMode fillMode, int DepthBias, int SlopeScaledDepthBias, bool AntialiasedLineEnable)     { return nullptr; }
+        virtual RenderStateObject*	CreateRasterizerState(bool /*FrontCounterClockwise*/, CullMode /*cullMode*/,
+            FillMode /*fillMode*/, int /*DepthBias*/, int /*SlopeScaledDepthBias*/, bool /*AntialiasedLineEnable*/)     { return nullptr; }
 
-        virtual void BindRasterizerState(RenderStateObject* handle)     {}
+        virtual void BindRasterizerState(RenderStateObject* /*handle*/)     {}
         // Binds the described state using a device-owned cache.
         virtual bool SetRasterizerState(const RasterizerDesc&) { return false; }
         virtual bool SetDepthStencilState(const DepthStencilDesc&, uint32 /*stencilRef*/ = 0) { return false; }

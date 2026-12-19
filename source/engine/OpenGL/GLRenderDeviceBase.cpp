@@ -1,6 +1,7 @@
 #include "OpenGL/GLRenderDeviceBase.h"
 #include "OpenGL/GLPlatformHeaders.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "Shader/Shader.h"
 
 #include <cassert>
@@ -278,6 +279,8 @@ void GLRenderDeviceBase::ExecuteOperator(const RenderOperator& op)
     {
         glDrawElementsBaseVertex(mode, drawCount, geometryBuffer->mIndexType,
             reinterpret_cast<const void*>(indexByteOffset), op.BaseVertexIndex);
+        Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+            static_cast<std::uint32_t>(drawCount > 0 ? drawCount : 0), 1u, true, false);
         return;
     }
 #endif
@@ -291,6 +294,8 @@ void GLRenderDeviceBase::ExecuteOperator(const RenderOperator& op)
     }
 
     glDrawElements(mode, drawCount, geometryBuffer->mIndexType, reinterpret_cast<const void*>(indexByteOffset));
+    Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+        static_cast<std::uint32_t>(drawCount > 0 ? drawCount : 0), 1u, true, false);
 }
 
 void GLRenderDeviceBase::SetViewport(int x, int y, uint width, uint height)
@@ -301,6 +306,8 @@ void GLRenderDeviceBase::SetViewport(int x, int y, uint width, uint height)
 void GLRenderDeviceBase::BindGraphicsProgram(uint32 program)
 {
     glUseProgram(static_cast<GLuint>(program));
+    if (program != 0)
+        Profiler::Get().RecordShaderBind();
 }
 
 void GLRenderDeviceBase::BindVertexShader(GPUShaderObject* shaderHandle)
@@ -312,6 +319,7 @@ void GLRenderDeviceBase::BindVertexShader(GPUShaderObject* shaderHandle)
     }
     const auto* ogl = static_cast<const GPUShaderObjectOGL*>(shaderHandle);
     glUseProgram(static_cast<GLuint>(ogl->program));
+    Profiler::Get().RecordShaderBind();
 }
 
 void GLRenderDeviceBase::BindPixelShader(GPUShaderObject* shaderHandle)
@@ -323,6 +331,7 @@ void GLRenderDeviceBase::BindPixelShader(GPUShaderObject* shaderHandle)
     }
     const auto* ogl = static_cast<const GPUShaderObjectOGL*>(shaderHandle);
     glUseProgram(static_cast<GLuint>(ogl->program));
+    Profiler::Get().RecordShaderBind();
 }
 
 Handle GLRenderDeviceBase::CreateShaderTextureBinding(GPUShaderObject*, const ShaderTextureBinding&)

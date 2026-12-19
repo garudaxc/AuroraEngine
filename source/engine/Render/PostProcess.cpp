@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/Profiler.h"
 #include "Render/PostProcess.h"
 #include "Render/FullscreenDraw.h"
 
@@ -56,6 +57,7 @@ void PostProcess::Reset()
 bool PostProcess::TryDrawFxaa(unsigned width, unsigned height, const Viewport& viewport, const Color& clearColor,
     const std::function<void()>& drawScene, std::string& error)
 {
+    GA_PROFILE_SCOPE_CAT("PostProcess::TryDrawFxaa", ProfileCategory::PostProcess);
     error.clear();
     if (!resources_ || !GRenderDevice || resources_->deviceGeneration != GRenderDevice->GetDeviceGeneration() ||
         !viewport.width || !viewport.height || viewport.x >= width || viewport.y >= height ||

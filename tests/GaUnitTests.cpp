@@ -3,6 +3,7 @@
 #include "CharacterController.h"
 #include "Core/CVarConfig.h"
 #include "Core/Config.h"
+#include "Core/Profiler.h"
 #include "Core/Timer.h"
 #include "Math/MathFunction.h"
 #include "Math/Matrix.h"
@@ -1043,6 +1044,152 @@ void TestThirdPersonCameraAndCharacter()
     GA_CHECK(ctrl.IsGrounded() && Near(ctrl.Position().z, 0.0f, 1e-4f));
 }
 
+void TestProfiler()
+{
+    Profiler& prof = Profiler::Get();
+    prof.ResetHistory();
+
+    // Default state: off and overlay hidden.
+    GA_CHECK(!prof.IsEnabled());
+    GA_CHECK(prof.OverlayMode() == 0);
+    GA_CHECK(!prof.IsCapturing());
+
+    // Calling capture APIs while disabled must be a complete no-op.
+    prof.BeginFrame();
+    {
+        GA_PROFILE_SCOPE_CAT("DisabledScope", ProfileCategory::Render);
+        prof.RecordDrawCall(RenderOperator::PT_TRIANGLELIST, 36, 1, true, false);
+    }
+    prof.EndFrame();
+    GA_CHECK(prof.HistoryCount() == 0);
+    GA_CHECK(prof.LatestFrame() == nullptr);
+
+    // Register profiler CVars and verify console commands control enabled/overlay state.
+    RegisterProfilerCVars();
+    auto& cmd = GetCommandSystem();
+    const auto statUnit = cmd.ExecuteConsoleLine("stat unit");
+    GA_CHECK(statUnit.success);
+    GA_CHECK(prof.IsEnabled());
+    GA_CHECK(prof.OverlayMode() == 1);
+    const auto* enabledVal = cmd.FindCVar("prof.Enabled");
+    const auto* modeVal = cmd.FindCVar("prof.OverlayMode");
+    GA_CHECK(enabledVal && std::get<bool>(*enabledVal));
+    GA_CHECK(modeVal && std::get<std::int32_t>(*modeVal) == 1);
+
+    // Verify nested scopes, sibling merging, primitive math, and per-scope render attribution.
+    prof.BeginFrame();
+    {
+        GA_PROFILE_SCOPE_CAT("Parent", ProfileCategory::Frame);
+        {
+            GA_PROFILE_SCOPE_CAT("ShadowPass", ProfileCategory::Shadow);
+            prof.RecordRenderPass();
+            prof.RecordDrawCall(RenderOperator::PT_TRIANGLELIST, 36, 1, true, false);
+            prof.RecordBufferUpdate(256);
+        }
+        {
+            GA_PROFILE_SCOPE_CAT("ParticlePass", ProfileCategory::Render);
+            prof.RecordComputeDispatch(2);
+            prof.RecordDrawCall(RenderOperator::PT_TRIANGLESTRIP, 4, 1000000, false, true);
+        }
+        {
+            GA_PROFILE_SCOPE_CAT("DebugPass", ProfileCategory::Render);
+            prof.RecordDrawCall(RenderOperator::PT_LINELIST, 20, 1, false, false);
+            prof.RecordDrawCall(RenderOperator::PT_LINESTRIP, 5, 1, false, false);
+            prof.RecordDrawCall(RenderOperator::POINT_LIST, 8, 1, false, false);
+        }
+        // Repeated sibling scope should merge in hierarchyNodes.
+        {
+            GA_PROFILE_SCOPE_CAT("ChildA", ProfileCategory::Update);
+        }
+        {
+            GA_PROFILE_SCOPE_CAT("ChildA", ProfileCategory::Update);
+        }
+    }
+    prof.RecordUiDrawStats(3, 120, 240);
+    prof.EndFrame();
+
+    const FrameSnapshot* snap = prof.LatestFrame();
+    GA_CHECK(snap != nullptr);
+    if (snap)
+    {
+        const auto& rs = snap->renderStats;
+        GA_CHECK(rs.drawCalls == 5);
+        GA_CHECK(rs.drawIndexedCalls == 1);
+        GA_CHECK(rs.drawNonIndexedCalls == 3);
+        GA_CHECK(rs.drawInstancedCalls == 1);
+        GA_CHECK(rs.computeDispatches == 2);
+        GA_CHECK(rs.renderPasses == 1);
+        GA_CHECK(rs.triangles == 2000012ull);
+        GA_CHECK(rs.lines == 14ull);
+        GA_CHECK(rs.points == 8ull);
+        GA_CHECK(rs.vertices == 4000069ull);
+        GA_CHECK(rs.instances == 1000000ull);
+        GA_CHECK(rs.bufferUpdates == 1);
+        GA_CHECK(rs.bufferUploadBytes == 256ull);
+        GA_CHECK(rs.uiDrawCalls == 3);
+        GA_CHECK(rs.uiTriangles == 120ull);
+        GA_CHECK(rs.uiVertices == 240ull);
+
+        bool foundParent = false, foundShadow = false, foundParticle = false, foundChildA = false;
+        for (const auto& node : snap->hierarchyNodes)
+        {
+            GA_CHECK(node.selfMs >= 0.0);
+            GA_CHECK(node.inclusiveMs >= node.selfMs - 1e-6);
+            if (node.name && std::string(node.name) == "Parent")
+            {
+                foundParent = true;
+                GA_CHECK(node.drawCalls == 5);
+                GA_CHECK(node.computeDispatches == 2);
+                GA_CHECK(node.triangles == 2000012ull);
+            }
+            else if (node.name && std::string(node.name) == "ShadowPass")
+            {
+                foundShadow = true;
+                GA_CHECK(node.drawCalls == 1);
+                GA_CHECK(node.triangles == 12ull);
+            }
+            else if (node.name && std::string(node.name) == "ParticlePass")
+            {
+                foundParticle = true;
+                GA_CHECK(node.drawCalls == 1);
+                GA_CHECK(node.computeDispatches == 2);
+                GA_CHECK(node.triangles == 2000000ull);
+            }
+            else if (node.name && std::string(node.name) == "ChildA")
+            {
+                foundChildA = true;
+                GA_CHECK(node.callCount == 2);
+            }
+        }
+        GA_CHECK(foundParent && foundShadow && foundParticle && foundChildA);
+        GA_CHECK(!snap->flatHotspots.empty());
+    }
+
+    // Verify ring buffer cap (240 frames) and pause freeze.
+    for (int i = 0; i < 260; ++i)
+    {
+        prof.BeginFrame();
+        GA_PROFILE_SCOPE_CAT("Tick", ProfileCategory::Frame);
+        prof.EndFrame();
+    }
+    GA_CHECK(prof.HistoryCount() == Profiler::HistoryCapacity);
+    const std::uint64_t frozenIndex = prof.LatestFrame() ? prof.LatestFrame()->frameIndex : 0;
+    GA_CHECK(cmd.ExecuteConsoleLine("prof.pause").success);
+    prof.BeginFrame();
+    prof.EndFrame();
+    GA_CHECK(prof.LatestFrame() && prof.LatestFrame()->frameIndex == frozenIndex);
+    GA_CHECK(cmd.ExecuteConsoleLine("prof.resume").success);
+
+    // Verify stat profiler, prof.summary, and stat off.
+    GA_CHECK(cmd.ExecuteConsoleLine("stat profiler").success);
+    GA_CHECK(prof.OverlayMode() == 2);
+    const auto summary = cmd.ExecuteConsoleLine("prof.summary 5");
+    GA_CHECK(summary.success && !summary.lines.empty());
+    GA_CHECK(cmd.ExecuteConsoleLine("stat off").success);
+    GA_CHECK(prof.OverlayMode() == 0);
+    GA_CHECK(!prof.IsEnabled());
+}
+
 } // namespace
 
 int main()
@@ -1056,6 +1203,7 @@ int main()
     TestTangentSpace();
     TestCVarConfig();
     TestConsoleCommands();
+    TestProfiler();
     TestRhiDescriptorsAndShadowMath();
     TestTimer();
     TestPlatformThreadAndLock();

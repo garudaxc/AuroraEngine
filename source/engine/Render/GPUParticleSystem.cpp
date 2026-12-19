@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/Profiler.h"
 #include "Render/GPUParticleSystem.h"
 #include "Scene/CGeometry.h"
 
@@ -52,6 +53,7 @@ bool GPUParticleSystem::Create(IRenderDevice& device, const ShaderAsset& simulat
 
 bool GPUParticleSystem::Step(const void* constants, uint32 count, uint32 threadsPerGroup)
 {
+    GA_PROFILE_SCOPE_CAT("GPUParticleSystem::Step", ProfileCategory::Render);
     if (device_ != GRenderDevice || !device_ || generation_ != device_->GetDeviceGeneration() ||
         !constants || count > capacity_ || !threadsPerGroup)
         return false;
@@ -102,6 +104,7 @@ bool ParticleRenderer::Create(IRenderDevice& device, const ShaderAsset& program)
 bool ParticleRenderer::Draw(const GPUBuffer& instances, uint32 first, uint32 count,
     const ParticleCamera& camera, Texture* density, float strength)
 {
+    GA_PROFILE_SCOPE_CAT("ParticleRenderer::Draw", ProfileCategory::Render);
     if (device_ != GRenderDevice || !device_ || generation_ != device_->GetDeviceGeneration())
         return false;
     if (!count)

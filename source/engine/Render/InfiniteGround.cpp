@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/Profiler.h"
 #include "Render/InfiniteGround.h"
 #include "Render/Renderer.h"
 #include "Scene/CGeometry.h"
@@ -193,6 +194,7 @@ bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matr
     const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
     float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog, std::string& error)
 {
+    GA_PROFILE_SCOPE_CAT("InfiniteGroundPass::Draw", ProfileCategory::Render);
     error.clear();
     if (!resources_ || !GRenderDevice ||
         resources_->deviceGeneration != GRenderDevice->GetDeviceGeneration())

@@ -175,6 +175,10 @@ namespace Aurora
 		static const Vector4 BLUE;
 		static const Vector4 GRAY;
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4201)
+#endif
 		union
 		{
 			struct
@@ -187,6 +191,9 @@ namespace Aurora
 				T	r, g, b, a;
 			};
 		};
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 	};
 
 

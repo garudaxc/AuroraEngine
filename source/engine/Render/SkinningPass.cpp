@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/Profiler.h"
 #include "Render/SkinningPass.h"
 #include "Render/Renderer.h"
 
@@ -81,6 +82,7 @@ void SkinningPass::Reset()
 bool SkinningPass::Execute(const std::shared_ptr<const ShaderAsset>& shader, SkinnedGeometry& geometry,
     const std::vector<Matrix4f>& boneMatrices, float invRadius, std::string& error)
 {
+    GA_PROFILE_SCOPE_CAT("SkinningPass::Execute", ProfileCategory::Skinning);
     error.clear();
     if (geometry.SkinnedVertexCount() == 0)
         return true;

@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/Profiler.h"
 #include "Render/BloomPass.h"
 #include "Render/FullscreenDraw.h"
 #include "Resource/Texture.h"
@@ -160,6 +161,7 @@ void BloomPass::Reset()
 RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, float exposureEv,
     const BloomSettings& settings, std::string& error)
 {
+    GA_PROFILE_SCOPE_CAT("BloomPass::Execute", ProfileCategory::PostProcess);
     error.clear();
     if (!resources_ || !GRenderDevice ||
         resources_->deviceGeneration != GRenderDevice->GetDeviceGeneration())
@@ -216,6 +218,7 @@ RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, 
 
     // 1. Prefilter + initial 2x downsample into mip 0
     {
+        GA_PROFILE_SCOPE_CAT("Bloom::Prefilter", ProfileCategory::PostProcess);
         auto* dst = data.mips[0].get();
         const unsigned dstW = dst->GetDesc().nWidth;
         const unsigned dstH = dst->GetDesc().nHeight;
@@ -263,7 +266,9 @@ RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, 
     }
 
     // 2. Progressive 13-tap downsample chain
-    for (size_t i = 1; i < data.mips.size(); ++i)
+    {
+        GA_PROFILE_SCOPE_CAT("Bloom::Downsample", ProfileCategory::PostProcess);
+        for (size_t i = 1; i < data.mips.size(); ++i)
     {
         auto* src = data.mips[i - 1].get();
         auto* dst = data.mips[i].get();
@@ -298,6 +303,7 @@ RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, 
             return nullptr;
         }
     }
+    }
 
     // 3. Progressive 3x3 tent upsample with energy-conserving hardware scatter blending
     constexpr BlendDesc scatterBlend{
@@ -310,7 +316,9 @@ RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, 
     };
     const Color scatterFactor(clean.scatter, clean.scatter, clean.scatter, 1.0f);
 
-    for (size_t i = data.mips.size() - 1; i > 0; --i)
+    {
+        GA_PROFILE_SCOPE_CAT("Bloom::Upsample", ProfileCategory::PostProcess);
+        for (size_t i = data.mips.size() - 1; i > 0; --i)
     {
         auto* src = data.mips[i].get();
         auto* dst = data.mips[i - 1].get();
@@ -350,6 +358,7 @@ RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, 
             error = "Could not draw a bloom upsample pass.";
             return nullptr;
         }
+    }
     }
 
     return data.mips[0].get();

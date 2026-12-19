@@ -1,6 +1,7 @@
 #include "FbxPreviewRenderer.h"
 
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "Render/Renderer.h"
 #include "Scene/CGeometry.h"
 
@@ -378,6 +379,7 @@ RenderOperator PreviewRenderer::ModelTriangles(const PreviewSession& session, co
 void PreviewRenderer::ExecuteSkinning(PreviewSession& session, const PreviewModel& model, bool interactive,
     std::string& errorOut)
 {
+    GA_PROFILE_SCOPE_CAT("PreviewRenderer::ExecuteSkinning", ProfileCategory::Skinning);
     auto* skinned = session.MutableSkinnedGeometry();
     if (!skinned)
         return;
@@ -399,6 +401,7 @@ void PreviewRenderer::ExecuteSkinning(PreviewSession& session, const PreviewMode
 DirectionalShadowFrame PreviewRenderer::RenderShadows(const PreviewSession& session, const PreviewModel& model,
     const PreviewDrawView& view, const PreviewShaders& settings, bool routed)
 {
+    GA_PROFILE_SCOPE_CAT("PreviewRenderer::RenderShadows", ProfileCategory::Shadow);
     if (!shadowAssetLoadAttempted_)
     {
         shadowAssetLoadAttempted_ = true;
@@ -458,6 +461,7 @@ PreviewProgram& PreviewRenderer::SurfaceProgram(const PreviewStyle& style, bool 
 void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewModel& model, const PreviewDrawView& view,
     PreviewProgram& shader, const PreviewRenderRequest& request, std::string& errorOut)
 {
+    GA_PROFILE_SCOPE_CAT("PreviewRenderer::DrawModel", ProfileCategory::Render);
     const bool wireOnly = supportsWireframe_ && request.style.wireframe == WireframeMode::Only;
     GRenderDevice->SetRasterizerState(wireOnly ? WireRasterizer : SolidRasterizer);
     if (wireOnly || request.style.surface == SurfaceMode::Solid || request.style.surface == SurfaceMode::VertexColor)
@@ -596,6 +600,7 @@ void PreviewRenderer::UploadDirections(const PreviewModel& model, std::size_t no
 void PreviewRenderer::DrawDirections(const PreviewModel& model, const PreviewDrawView& view,
     const PreviewRenderRequest& request, std::string& errorOut)
 {
+    GA_PROFILE_SCOPE_CAT("PreviewRenderer::DrawDirections", ProfileCategory::Render);
     const auto index = request.selectedNodeIndex;
     if ((!request.showNormals && !request.showTangentSpace) || !index || !model.scene.nodes[*index].triangleCount)
     {
@@ -632,6 +637,7 @@ void PreviewRenderer::DrawDirections(const PreviewModel& model, const PreviewDra
 
 bool PreviewRenderer::DrawWithFxaa(const PreviewRenderRequest& request, const std::function<void()>& drawScene)
 {
+    GA_PROFILE_SCOPE_CAT("PreviewRenderer::DrawWithFxaa", ProfileCategory::PostProcess);
     std::string error;
     const auto generation = GRenderDevice->GetDeviceGeneration();
     if (fxaaDeviceGeneration_ != generation)
@@ -663,6 +669,7 @@ bool PreviewRenderer::DrawWithFxaa(const PreviewRenderRequest& request, const st
 PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera& camera,
     const PreviewRenderRequest& request, std::string& errorOut)
 {
+    GA_PROFILE_SCOPE_CAT("PreviewRenderer::RenderFrame", ProfileCategory::Render);
     const auto* model = session.Model();
     if (model && model->NeedsSkinning())
         ExecuteSkinning(session, *model, request.interactive, errorOut);
@@ -730,6 +737,7 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera&
         drawScene();
     if (model && supportsWireframe_ && wireOverlay_ && request.style.wireframe == WireframeMode::Overlay)
     {
+        GA_PROFILE_SCOPE_CAT("PreviewRenderer::WireframeOverlay", ProfileCategory::Render);
         GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
         wireOverlay_->SetView(frame, request.settings);
         DrawTriangles(*wireOverlay_, session, *model, 0, model->scene.indices.size(), errorOut);

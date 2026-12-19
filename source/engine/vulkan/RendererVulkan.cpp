@@ -2,6 +2,7 @@
 #include "vulkan/VulkanShaderReflection.h"
 #include "Core/EngineCVars.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "Render/Renderer.h"
 #include "Resource/FileSystem.h"
 #include "stb/stb_image.h"
@@ -441,18 +442,21 @@ public:
         if (state.fillMode == FillMode::WireFrame && !supportsFillModeNonSolid_)
             return false;
         output_.raster = state;
+        Profiler::Get().RecordPipelineStateChange();
         return true;
     }
     bool SetDepthStencilState(const DepthStencilDesc& state, uint32 stencilRef = 0) override
     {
         output_.depthState = state;
         output_.stencilRef = stencilRef;
+        Profiler::Get().RecordPipelineStateChange();
         return true;
     }
     bool SetBlendState(const BlendDesc& state, const Color& blendFactor = Color::BLACK) override
     {
         output_.blendState = state;
         output_.blendFactor = blendFactor;
+        Profiler::Get().RecordPipelineStateChange();
         return true;
     }
     bool BeginRenderPass(const RenderPassDesc&) override;
@@ -475,8 +479,18 @@ public:
         const GeometryBufferDesc&) override;
     std::unique_ptr<GPUShaderObject> CreateShaderStage(ShaderStage, const std::string&, const void*, size_t) override;
     bool PrepareShaderLayout(const CVertexFactory&, const GPUShaderObject&) override;
-    void BindVertexShader(GPUShaderObject* shader) override { vertex_ = dynamic_cast<ShaderVulkan*>(shader); }
-    void BindPixelShader(GPUShaderObject* shader) override { pixel_ = dynamic_cast<ShaderVulkan*>(shader); }
+    void BindVertexShader(GPUShaderObject* shader) override
+    {
+        vertex_ = dynamic_cast<ShaderVulkan*>(shader);
+        if (vertex_)
+            Profiler::Get().RecordShaderBind();
+    }
+    void BindPixelShader(GPUShaderObject* shader) override
+    {
+        pixel_ = dynamic_cast<ShaderVulkan*>(shader);
+        if (pixel_)
+            Profiler::Get().RecordShaderBind();
+    }
     void BindConstantBuffer(ShaderStage stage, uint32 slot, const GPUBuffer* buffer) override
     {
         if (stage != ShaderStage::Compute)
@@ -485,7 +499,11 @@ public:
     void BindShaderTexture(ShaderStage stage, uint32 slot, Texture* texture) override
     {
         if (stage != ShaderStage::Compute)
+        {
             bindings_[static_cast<size_t>(stage)].textures[slot] = texture;
+            if (texture)
+                Profiler::Get().RecordTextureBind();
+        }
     }
     bool SetShaderSampler(ShaderStage stage, uint32 slot, const SamplerDesc* desc) override
     {
@@ -1209,6 +1227,7 @@ bool RenderDeviceVulkan::BeginRenderPass(const RenderPassDesc& desc)
         BeginOutputPass();
         const int mask = (desc.clearColor ? CLEAR_FRAME_BUFFER : 0) | (desc.clearDepth ? CLEAR_DEPTH_BUFFER : 0);
         ClearOutput(mask, desc.clearColorValue, desc.clearDepthValue);
+        Profiler::Get().RecordRenderPass();
         return true;
     }
     catch (const std::exception& e)
@@ -1711,6 +1730,7 @@ bool RenderDeviceVulkan::UpdateBuffer(GPUBuffer& buffer, const void* bytes, size
         std::memcpy(native->storage->mapped, bytes, size);
     else
         return false;
+    Profiler::Get().RecordBufferUpdate(size);
     return true;
 }
 
@@ -2036,6 +2056,7 @@ bool RenderDeviceVulkan::DispatchTextures(const TextureDispatch* passes, size_t 
             const auto mask = UINT64_MAX >> (64 - timestampBits_);
             *elapsed = double((stamps[1] - stamps[0]) & mask) * timestampPeriod_ / 1.0e6;
         }
+        Profiler::Get().RecordComputeDispatch(static_cast<std::uint32_t>(count));
         return true;
     }
     catch (const std::exception& e)
@@ -2254,6 +2275,7 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
             record(frame_);
         else
             Upload(record);
+        Profiler::Get().RecordComputeDispatch();
         return true;
     }
     catch (const std::exception& e)
@@ -2608,16 +2630,24 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
         const VkDeviceSize start = 0;
         vkCmdBindVertexBuffers(frame_, 0, 1, &vertex, &start);
         if (instances)
+        {
             vkCmdDraw(frame_, op.IndexCount, op.InstanceCount, static_cast<uint32>(op.BaseVertexIndex), op.FirstInstance);
+            Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                static_cast<std::uint32_t>(op.IndexCount), op.InstanceCount, false, true);
+        }
         else if (geometry->indices)
         {
             const auto index = static_cast<const BufferVulkan&>(*geometry->indices).storage->buffer;
             vkCmdBindIndexBuffer(frame_, index, 0, geometry->indexType);
             vkCmdDrawIndexed(frame_, op.IndexCount, 1, op.StartIndex, op.BaseVertexIndex, 0);
+            Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                static_cast<std::uint32_t>(op.IndexCount), 1u, true, false);
         }
         else
         {
             vkCmdDraw(frame_, op.IndexCount, 1, static_cast<uint32>(op.BaseVertexIndex), 0);
+            Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                static_cast<std::uint32_t>(op.IndexCount), 1u, false, false);
         }
         return true;
     }
@@ -2972,12 +3002,22 @@ void RenderDeviceVulkan::GuiDraw()
 {
     if (!gui_) return;
     ImGui::Render();
+    ImDrawData* drawData = ImGui::GetDrawData();
+    if (drawData && Profiler::Get().IsCapturing())
+    {
+        std::uint32_t uiDraws = 0;
+        for (int n = 0; n < drawData->CmdListsCount; ++n)
+            uiDraws += static_cast<std::uint32_t>(drawData->CmdLists[n]->CmdBuffer.Size);
+        Profiler::Get().RecordUiDrawStats(uiDraws,
+            static_cast<std::uint64_t>(drawData->TotalIdxCount) / 3u,
+            static_cast<std::uint64_t>(drawData->TotalVtxCount));
+    }
     if (!failed_ && outputStack_.empty() && output_.color == mainColor_.get() && output_.depth == mainDepth_.get())
     {
         try
         {
             BeginOutputPass();
-            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), frame_);
+            ImGui_ImplVulkan_RenderDrawData(drawData, frame_);
         }
         catch (const std::exception& e)
         {

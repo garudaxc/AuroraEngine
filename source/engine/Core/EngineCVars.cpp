@@ -1,5 +1,6 @@
 #include "Core/EngineCVars.h"
 #include "Core/CmdSystem.h"
+#include "Core/Profiler.h"
 #include "Render/DirectionalShadow.h"
 
 namespace Aurora
@@ -80,6 +81,7 @@ namespace Aurora
 
 	void RegisterEngineCVars()
 	{
+		RegisterProfilerCVars();
 		RegisterDirectionalShadowCVars();
 #if defined(USE_DX11)
 		GetDX11CVars();

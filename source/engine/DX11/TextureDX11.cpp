@@ -1,5 +1,6 @@
 #include "DX11/DX11Internal.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "DDSTextureLoader.h"
 #include "Resource/FileSystem.h"
 #include "System/Util.h"
@@ -188,6 +189,7 @@ bool RendererDx11::DispatchTextures(const TextureDispatch* passes, size_t count,
         ImmediateContext->CSSetShaderResources(0, 3, inputs);
         ImmediateContext->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
         ImmediateContext->Dispatch(pass.groupsX, pass.groupsY, 1);
+        Profiler::Get().RecordComputeDispatch();
         ID3D11ShaderResourceView* empty[3]{};
         uav = nullptr;
         cb = nullptr;

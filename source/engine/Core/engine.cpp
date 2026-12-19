@@ -2,6 +2,7 @@
 #include "Core/Engine.h"
 #include "Render/Renderer.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "Core/Timer.h"
 #include "Resource/ResourceManager.h"
 #include "Scene/Input.h"
@@ -152,8 +153,14 @@ namespace Aurora
 			mFrameTime = 0.0f;
 		}
 
-		GuiRender();
-		return GRenderDevice->Present();
+		{
+			GA_PROFILE_SCOPE_CAT("GuiRender", ProfileCategory::UI);
+			GuiRender();
+		}
+		{
+			GA_PROFILE_SCOPE_CAT("Present", ProfileCategory::Present);
+			return GRenderDevice->Present();
+		}
 	}
 
 	bool Engine::ResizeFrameBuffer(uint width, uint height)

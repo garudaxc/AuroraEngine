@@ -4,6 +4,7 @@
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "PlatformWin.h"
 #include "Render/AtmosphereFog.h"
 #include "Render/DirectionalShadow.h"
@@ -12,6 +13,7 @@
 #include "Render/HdrScene.h"
 #include "Render/InfiniteGround.h"
 #include "Render/PostProcess.h"
+#include "Render/ProfilerOverlay.h"
 #include "Render/SkinnedModel.h"
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
@@ -200,6 +202,9 @@ public:
         GuiNewFrame();
         if (showHud_)
             DrawHud();
+        uint viewW = 0, viewH = 0;
+        GRenderDevice->GetFrameBufferSize(viewW, viewH);
+        profilerOverlay_.Draw({0.0f, 0.0f, static_cast<float>(viewW), static_cast<float>(viewH), 1.0f});
         std::string error;
         if (!DrawFrame(error))
         {
@@ -498,6 +503,7 @@ private:
 
     void StepCharacterAndCamera(float dt, const CharacterMoveInput& move)
     {
+        GA_PROFILE_SCOPE_CAT("StepCharacterAndCamera", ProfileCategory::Update);
         controller_.Update(move, dt);
         locomotion_.Update(controller_, dt);
         camera_.Update(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_), dt);
@@ -511,6 +517,7 @@ private:
 
     bool DrawFrame(std::string& error)
     {
+        GA_PROFILE_SCOPE_CAT("CharacterSample::DrawFrame", ProfileCategory::Render);
         auto& device = *GRenderDevice;
         uint width = 0, height = 0;
         device.GetFrameBufferSize(width, height);
@@ -598,6 +605,7 @@ private:
 
     void DrawHud()
     {
+        GA_PROFILE_SCOPE_CAT("CharacterSample::DrawHud", ProfileCategory::UI);
         ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowBgAlpha(0.74f);
         ImGui::Begin("CharacterSample (F1)", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
@@ -813,6 +821,7 @@ private:
     PostProcess postProcess_;
     DirectionalShadowPass shadowPass_;
     SkinningPass skinningPass_;
+    ProfilerOverlay profilerOverlay_;
     InfiniteGroundPass groundPass_;
     SkinnedModel model_;
     std::vector<Animation::NamedAnimationClip> allClips_;

@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/Profiler.h"
 #include "Render/SkinnedModel.h"
 #include "Render/Renderer.h"
 #include "Scene/CGeometry.h"
@@ -361,6 +362,7 @@ void SkinnedModel::Reset()
 bool SkinnedModel::UpdateSkinning(SkinningPass& pass, const std::shared_ptr<const ShaderAsset>& skinningShader,
     const std::vector<Matrix4f>& jointToSkeleton, std::string& error)
 {
+    GA_PROFILE_SCOPE_CAT("SkinnedModel::UpdateSkinning", ProfileCategory::Skinning);
     if (!skinnedGeometry_ || !skeleton_)
     {
         error = "SkinnedModel is not initialized.";
@@ -418,6 +420,7 @@ bool SkinnedModel::Draw(ShaderProgram& program, const ShaderProgram::Parameters&
     const PbrMaterialBindingHandles& handles, const ShaderProgram::Parameter& worldParam,
     const ShaderProgram::Parameter& normalParam, const Matrix4f& world) const
 {
+    GA_PROFILE_SCOPE_CAT("SkinnedModel::Draw", ProfileCategory::Render);
     if (!skinnedGeometry_ || !skinnedGeometry_->GeometryBuffer())
         return false;
 

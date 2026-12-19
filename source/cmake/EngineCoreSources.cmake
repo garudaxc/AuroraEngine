@@ -18,6 +18,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/core/CmdSystem.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/CVarConfig.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/EngineCVars.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/core/Profiler.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/Timer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
@@ -56,6 +57,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/ProfilerOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinnedModel.cpp

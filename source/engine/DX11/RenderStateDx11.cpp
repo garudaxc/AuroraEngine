@@ -1,5 +1,6 @@
 #include "DX11/DX11Internal.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 
 #include <algorithm>
 
@@ -50,6 +51,7 @@ bool RendererDx11::SetRasterizerState(const RasterizerDesc& desc)
     if (cached != rasterizerStates_.end())
     {
         BindRasterizerState(cached->second.get());
+        Profiler::Get().RecordPipelineStateChange();
         return true;
     }
 
@@ -59,6 +61,7 @@ bool RendererDx11::SetRasterizerState(const RasterizerDesc& desc)
         return false;
     rasterizerStates_.emplace_back(desc, std::move(state));
     BindRasterizerState(rasterizerStates_.back().second.get());
+    Profiler::Get().RecordPipelineStateChange();
     return true;
 }
 
@@ -110,6 +113,7 @@ bool RendererDx11::SetDepthStencilState(const DepthStencilDesc& desc, uint32 ste
     if (cached != depthStencilStates_.end())
     {
         ImmediateContext->OMSetDepthStencilState(cached->second.Get(), stencilRef);
+        Profiler::Get().RecordPipelineStateChange();
         return true;
     }
 
@@ -133,6 +137,7 @@ bool RendererDx11::SetDepthStencilState(const DepthStencilDesc& desc, uint32 ste
 
     depthStencilStates_.emplace_back(desc, state);
     ImmediateContext->OMSetDepthStencilState(state.Get(), stencilRef);
+    Profiler::Get().RecordPipelineStateChange();
     return true;
 }
 
@@ -146,6 +151,7 @@ bool RendererDx11::SetBlendState(const BlendDesc& desc, const Color& blendFactor
     if (cached != blendStates_.end())
     {
         ImmediateContext->OMSetBlendState(cached->second.Get(), blendFactor.Ptr(), 0xffffffffu);
+        Profiler::Get().RecordPipelineStateChange();
         return true;
     }
 
@@ -170,6 +176,7 @@ bool RendererDx11::SetBlendState(const BlendDesc& desc, const Color& blendFactor
 
     blendStates_.emplace_back(desc, state);
     ImmediateContext->OMSetBlendState(state.Get(), blendFactor.Ptr(), 0xffffffffu);
+    Profiler::Get().RecordPipelineStateChange();
     return true;
 }
 

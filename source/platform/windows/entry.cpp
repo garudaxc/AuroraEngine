@@ -3,6 +3,7 @@
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "Core/Timer.h"
 #include "Scene/Input.h"
 #include "System/Platform.h"
@@ -398,11 +399,30 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
         }
 
         const float elapsed = timer.GetElapsedTime();
-        app.OnUpdate(elapsed);
-        if (namedPipe)
-            namedPipe->DispatchPendingRequest();
-        app.OnRender();
-        if (!engine.RenderOneFrame(elapsed))
+        Profiler& profiler = Profiler::Get();
+        profiler.BeginFrame();
+        bool frameOk = true;
+        {
+            GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);
+            {
+                GA_PROFILE_SCOPE_CAT("App::OnUpdate", ProfileCategory::Update);
+                app.OnUpdate(elapsed);
+            }
+            if (namedPipe)
+                namedPipe->DispatchPendingRequest();
+            {
+                GA_PROFILE_SCOPE_CAT("App::OnRender", ProfileCategory::Render);
+                app.OnRender();
+            }
+            frameOk = engine.RenderOneFrame(elapsed);
+        }
+        if (GRenderDevice)
+        {
+            const PresentationStats ps = GRenderDevice->GetPresentationStats();
+            profiler.SetPresentationStats(ps.queued, ps.skipped);
+        }
+        profiler.EndFrame();
+        if (!frameOk)
         {
             return EXIT_FAILURE;
         }

@@ -7,6 +7,7 @@
 
 #include "Core/CmdSystem.h"
 #include "Render/ConsoleOverlay.h"
+#include "Render/ProfilerOverlay.h"
 #include "Scene/Camera.h"
 
 #include <cstddef>
@@ -60,7 +61,8 @@ public:
     bool PointInViewport(float x, float y) const { return viewport_.Contains(x, y); }
     bool PointOverUiOverlay(float x, float y, float padding = 0.0f) const
     {
-        return uiState_.PointInMenuButton(x, y, padding);
+        return uiState_.PointInMenuButton(x, y, padding) ||
+               profilerOverlay_.ContainsPoint(x, y, padding);
     }
     const ViewportRect& Viewport() const { return viewport_; }
 
@@ -94,6 +96,7 @@ private:
     PreviewShaders settings_;
     bool shadowsEnabled_ = false;
     Aurora::ConsoleOverlay console_;
+    Aurora::ProfilerOverlay profilerOverlay_;
     std::optional<Aurora::ConsoleCommand> modelCommand_;
 };
 

@@ -220,7 +220,7 @@ if(USE_VULKAN)
     target_link_libraries(engine PUBLIC ga_vulkan)
 endif()
 if(WIN32)
-    target_link_libraries(engine PRIVATE advapi32 PUBLIC ole32 windowscodecs)
+    target_link_libraries(engine PRIVATE advapi32 psapi PUBLIC ole32 windowscodecs)
 endif()
 
 function(DefineAProject projectName projsrc)

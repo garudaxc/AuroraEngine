@@ -110,7 +110,7 @@ namespace Aurora
 
         int GetLayoutCount() const
         {
-            return mVertexLayouts.size();
+            return static_cast<int>(mVertexLayouts.size());
         }
 
         void AddVertexLayout(const VertexLayoutItem& InItem)

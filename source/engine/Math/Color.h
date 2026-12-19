@@ -165,10 +165,10 @@ inline const float* Color::Ptr() const
 
 inline uint32 Color::ToRGBA8()
 {
-	int r8 = Mathf::Min(r * 255, 255);
-	int g8 = Mathf::Min(g * 255, 255);
-	int b8 = Mathf::Min(b * 255, 255);
-	int a8 = Mathf::Min(a * 255, 255);
+	int r8 = static_cast<int>(Mathf::Min(r * 255.0f, 255.0f));
+	int g8 = static_cast<int>(Mathf::Min(g * 255.0f, 255.0f));
+	int b8 = static_cast<int>(Mathf::Min(b * 255.0f, 255.0f));
+	int a8 = static_cast<int>(Mathf::Min(a * 255.0f, 255.0f));
 
 	unsigned int rgba8 = (a8 << 24) | (b8 << 16) | (g8 << 8) | r8;
 	return rgba8;

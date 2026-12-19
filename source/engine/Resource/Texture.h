@@ -89,7 +89,7 @@ public:
 
 	const Desc& GetDesc() const		{	return m_Desc;	}
 
-	virtual void Update(int nMip, const void* pData)	{}
+	virtual void Update(int /*nMip*/, const void* /*pData*/)	{}
 
 	virtual uint GetFootprint() const	{	return 0;	}
 

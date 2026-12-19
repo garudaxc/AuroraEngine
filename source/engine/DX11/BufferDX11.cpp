@@ -1,5 +1,6 @@
 #include "DX11/DX11Internal.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 
 #include <algorithm>
 #include <cstring>
@@ -373,11 +374,13 @@ bool RendererDx11::UpdateBuffer(GPUBuffer& buffer, const void* data, size_t byte
         }
         std::memcpy(mapped.pData, data, byteSize);
         ImmediateContext->Unmap(dxBuffer->Buffer(), 0);
+        Profiler::Get().RecordBufferUpdate(byteSize);
         return true;
     }
     if (dxBuffer->GetDesc().usage == GPUBufferUsage::Default)
     {
         ImmediateContext->UpdateSubresource(dxBuffer->Buffer(), 0, nullptr, data, 0, 0);
+        Profiler::Get().RecordBufferUpdate(byteSize);
         return true;
     }
     return false;

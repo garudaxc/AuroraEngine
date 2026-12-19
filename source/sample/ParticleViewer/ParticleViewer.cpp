@@ -1,11 +1,13 @@
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "FbxPreview.h"
 #include "Render/FrameReadback.h"
 #include "Render/GPUParticleSystem.h"
 #include "Render/Gui.h"
 #include "Render/HdrScene.h"
+#include "Render/ProfilerOverlay.h"
 #include "Render/TextureGen/TextureGraph.h"
 #include "PlatformWin.h"
 
@@ -121,6 +123,9 @@ public:
             return;
         GuiNewFrame();
         Controls();
+        uint viewW = 0, viewH = 0;
+        GRenderDevice->GetFrameBufferSize(viewW, viewH);
+        profilerOverlay_.Draw({0.0f, 0.0f, static_cast<float>(viewW), static_cast<float>(viewH), 1.0f});
         if (!Draw(false))
             PostQuitMessage(EXIT_FAILURE);
     }
@@ -393,50 +398,54 @@ private:
         if (!width_ || !height_)
             return Fail("Render target has zero size.");
         device.MarkFrameStage(0);
-        if (reset_)
         {
-            if (params_.count != static_cast<uint32>(count_) || !particles_.Instances())
+            GA_PROFILE_SCOPE_CAT("Particle::Simulate", ProfileCategory::Render);
+            if (reset_)
             {
-                // The window loop or benchmark completes earlier draws before replacing buffers.
-                if (!particles_.Create(device, *galaxy_, sizeof(SampleParticle), sizeof(params_), count_))
-                    return Fail("Could not allocate GPU particle buffers for the requested count.");
-            }
-            params_.count = static_cast<uint32>(count_);
-            params_.gasCount = static_cast<uint32>(count_ * gasRatio_);
-            params_.time = 0;
-            params_.initialize = 1;
-            if (!particles_.Step(&params_, params_.count, 128))
-                return Fail("Particle initialization failed.");
-            params_.initialize = 0;
-            reset_ = appearanceChanged_ = false;
-            accumulator_ = 0;
-        }
-        else
-        {
-            if (!fixed && paused_)
+                if (params_.count != static_cast<uint32>(count_) || !particles_.Instances())
+                {
+                    // The window loop or benchmark completes earlier draws before replacing buffers.
+                    if (!particles_.Create(device, *galaxy_, sizeof(SampleParticle), sizeof(params_), count_))
+                        return Fail("Could not allocate GPU particle buffers for the requested count.");
+                }
+                params_.count = static_cast<uint32>(count_);
+                params_.gasCount = static_cast<uint32>(count_ * gasRatio_);
+                params_.time = 0;
+                params_.initialize = 1;
+                if (!particles_.Step(&params_, params_.count, 128))
+                    return Fail("Particle initialization failed.");
+                params_.initialize = 0;
+                reset_ = appearanceChanged_ = false;
                 accumulator_ = 0;
-            else
-                accumulator_ += fixed ? FixedStep : frameDt_ * rate_;
-            for (int i = 0; i < 8 && accumulator_ >= FixedStep; ++i)
-            {
-                accumulator_ -= FixedStep;
-                params_.dt = FixedStep;
-                params_.time += FixedStep;
-                if (!particles_.Step(&params_, params_.count, 128))
-                    return Fail("Particle simulation failed.");
-                appearanceChanged_ = false;
             }
-            accumulator_ = (std::min)(accumulator_, FixedStep);
-            if (appearanceChanged_)
+            else
             {
-                params_.dt = 0;
-                if (!particles_.Step(&params_, params_.count, 128))
-                    return Fail("Particle appearance update failed.");
-                appearanceChanged_ = false;
+                if (!fixed && paused_)
+                    accumulator_ = 0;
+                else
+                    accumulator_ += fixed ? FixedStep : frameDt_ * rate_;
+                for (int i = 0; i < 8 && accumulator_ >= FixedStep; ++i)
+                {
+                    accumulator_ -= FixedStep;
+                    params_.dt = FixedStep;
+                    params_.time += FixedStep;
+                    if (!particles_.Step(&params_, params_.count, 128))
+                        return Fail("Particle simulation failed.");
+                    appearanceChanged_ = false;
+                }
+                accumulator_ = (std::min)(accumulator_, FixedStep);
+                if (appearanceChanged_)
+                {
+                    params_.dt = 0;
+                    if (!particles_.Step(&params_, params_.count, 128))
+                        return Fail("Particle appearance update failed.");
+                    appearanceChanged_ = false;
+                }
             }
         }
 
         device.MarkFrameStage(1);
+        GA_PROFILE_SCOPE_CAT("Particle::Render", ProfileCategory::Render);
         device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
             Color(0.002f, 0.003f, 0.008f, 1));
         const auto camera = Camera();
@@ -455,6 +464,7 @@ private:
 
     void Controls()
     {
+        GA_PROFILE_SCOPE_CAT("ParticleViewer::Controls", ProfileCategory::UI);
         auto& io = ImGui::GetIO();
         if (!io.WantCaptureMouse)
         {
@@ -477,7 +487,11 @@ private:
         ImGui::Text("%s  |  %.1f FPS  |  %.2f ms", options_.Backend(),
             frameMs_ > 0 ? 1000 / frameMs_ : 0, frameMs_);
         if (GRenderDevice->GetFrameStageTimes(gpuTimes_))
+        {
             hasGpuTimes_ = true;
+            static constexpr const char* kStageNames[3] = {"Simulation", "Draw", "Post"};
+            Profiler::Get().SetGpuStageTimes(kStageNames, gpuTimes_.data(), 3);
+        }
         if (hasGpuTimes_)
             ImGui::Text("GPU ms  %.2f simulation  %.2f draw  %.2f post", gpuTimes_[0], gpuTimes_[1], gpuTimes_[2]);
         ImGui::Text("Queued %.1f FPS  |  Skipped %llu", presentedFps_, static_cast<unsigned long long>(skipped_));
@@ -526,6 +540,7 @@ private:
     float yaw_ = 0.35f, pitch_ = 0.89f, distance_ = 45;
     Vector3f focus_{0, 0, 0};
     std::array<double, 3> gpuTimes_{};
+    ProfilerOverlay profilerOverlay_;
     double frameMs_ = 0, presentationElapsed_ = 0, presentedFps_ = 0;
     uint64 presentedBefore_ = 0, skipped_ = 0;
     bool paused_ = false, reset_ = true, appearanceChanged_ = false, hasGpuTimes_ = false;

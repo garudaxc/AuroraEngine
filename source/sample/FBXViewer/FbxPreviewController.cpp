@@ -1,5 +1,6 @@
 #include "FbxPreviewController.h"
 
+#include "Core/Profiler.h"
 #include "Render/GizmoDraw.h"
 #include "Render/Renderer.h"
 #include "imgui.h"
@@ -119,6 +120,7 @@ bool PreviewController::OpenModelNow(const std::filesystem::path& path)
 
 void PreviewController::Update(float seconds)
 {
+    GA_PROFILE_SCOPE_CAT("PreviewController::Update", ProfileCategory::Update);
     if (!pendingPath_.empty())
         OpenModelNow(std::exchange(pendingPath_, {}));
     session_.UpdateAnimation(uiState_.scrubbingAnimation ? 0.0 : seconds);
@@ -134,9 +136,22 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
 
     if (interactive_)
     {
-        actions = ui_.DrawFrame(width, height, dpiScale, session_, style_, settings_, renderer_,
-            shadowsEnabled_, uiState_, sidebar, viewHeight);
-        consoleHeight = console_.Draw();
+        {
+            GA_PROFILE_SCOPE_CAT("PreviewUi::DrawFrame", ProfileCategory::UI);
+            actions = ui_.DrawFrame(width, height, dpiScale, session_, style_, settings_, renderer_,
+                shadowsEnabled_, uiState_, sidebar, viewHeight);
+            consoleHeight = console_.Draw();
+            const float overlayY = consoleHeight;
+            const float overlayH = static_cast<float>(viewHeight) > consoleHeight
+                ? static_cast<float>(viewHeight) - consoleHeight : 0.0f;
+            profilerOverlay_.Draw({
+                static_cast<float>(sidebar),
+                overlayY,
+                static_cast<float>(width > static_cast<uint>(sidebar) ? width - static_cast<uint>(sidebar) : 0),
+                overlayH,
+                ui_.DpiScale()
+            });
+        }
         if (actions.wireframe)
             SetWireframe(*actions.wireframe);
         if (actions.materialPreset)

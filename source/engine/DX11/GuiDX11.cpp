@@ -1,5 +1,6 @@
 #include "DX11/GuiDX11.h"
 #include "DX11/DX11Internal.h"
+#include "Core/Profiler.h"
 #include "Render/Renderer.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -56,7 +57,17 @@ void Dx11GuiRender()
     if (!context)
         return;
     ImGui::Render();
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    ImDrawData* drawData = ImGui::GetDrawData();
+    if (drawData && Profiler::Get().IsCapturing())
+    {
+        std::uint32_t uiDraws = 0;
+        for (int n = 0; n < drawData->CmdListsCount; ++n)
+            uiDraws += static_cast<std::uint32_t>(drawData->CmdLists[n]->CmdBuffer.Size);
+        Profiler::Get().RecordUiDrawStats(uiDraws,
+            static_cast<std::uint64_t>(drawData->TotalIdxCount) / 3u,
+            static_cast<std::uint64_t>(drawData->TotalVtxCount));
+    }
+    ImGui_ImplDX11_RenderDrawData(drawData);
 }
 
 void Dx11GuiCleanup()

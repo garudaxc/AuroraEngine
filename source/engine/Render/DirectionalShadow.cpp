@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "Core/CmdSystem.h"
+#include "Core/Profiler.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/Renderer.h"
 
@@ -75,6 +76,7 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
     const std::shared_ptr<const ShaderAsset>& casterShader, const AABB& sceneBounds,
     const Vector3f& directionToLight, const ShadowCasterDraw* casters, size_t count, std::string& error)
 {
+    GA_PROFILE_SCOPE_CAT("DirectionalShadowPass::Render", ProfileCategory::Shadow);
     error.clear();
     DirectionalShadowFrame frame;
     if (!casters || !count || !FitDirectionalShadow(sceneBounds, directionToLight, mapSize_, frame.worldToClip))

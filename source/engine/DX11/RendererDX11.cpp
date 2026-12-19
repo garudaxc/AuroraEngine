@@ -4,6 +4,7 @@
 
 #include "Core/EngineCVars.h"
 #include "Core/Log.h"
+#include "Core/Profiler.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "PlatformWin.h"
 
@@ -413,6 +414,8 @@ bool RendererDx11::ExecuteShaderDraw(const RenderOperator& op, const GPUShaderOb
         ImmediateContext->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
         ImmediateContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         ImmediateContext->DrawInstanced(op.IndexCount, op.InstanceCount, op.BaseVertexIndex, op.FirstInstance);
+        Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+            static_cast<std::uint32_t>(op.IndexCount), op.InstanceCount, false, true);
         return true;
     }
     auto* layout = GetOrCreateVertexLayout(op.mVertexFactory->mVertexLayouts, &dxShader.Bytecode);
@@ -589,6 +592,7 @@ bool RendererDx11::BeginRenderPass(const RenderPassDesc& desc)
     if (desc.clearDepth && targetDsv)
         ImmediateContext->ClearDepthStencilView(targetDsv, D3D11_CLEAR_DEPTH, desc.clearDepthValue, desc.clearStencilValue);
 
+    Profiler::Get().RecordRenderPass();
     return true;
 }
 
@@ -680,10 +684,14 @@ void RendererDx11::ExecuteOperator(const RenderOperator& op, ID3D11InputLayout* 
         ID3D11Buffer* index = buffer->mIndexBuffer->Buffer();
         ImmediateContext->IASetIndexBuffer(index, DXGI_FORMAT_R32_UINT, 0);
         ImmediateContext->DrawIndexed(op.IndexCount, op.StartIndex, op.BaseVertexIndex);
+        Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+            static_cast<std::uint32_t>(op.IndexCount > 0 ? op.IndexCount : 0), 1u, true, false);
     }
     else
     {
         ImmediateContext->Draw(op.IndexCount, op.BaseVertexIndex);
+        Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+            static_cast<std::uint32_t>(op.IndexCount > 0 ? op.IndexCount : 0), 1u, false, false);
     }
 }
 
