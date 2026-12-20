@@ -50,6 +50,13 @@ inline VkFormat MapVulkanFormat(Surface::Format format)
     case Surface::FMT_D16: return VK_FORMAT_D16_UNORM;
     case Surface::FMT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
     case Surface::FMT_D32F: return VK_FORMAT_D32_SFLOAT;
+    case Surface::FMT_R16G16F: return VK_FORMAT_R16G16_SFLOAT;
+    case Surface::FMT_ASTC_4x4_UNORM: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    case Surface::FMT_ASTC_4x4_SRGB: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+    case Surface::FMT_ASTC_6x6_UNORM: return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+    case Surface::FMT_ASTC_6x6_SRGB: return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
+    case Surface::FMT_BC7_UNORM: return VK_FORMAT_BC7_UNORM_BLOCK;
+    case Surface::FMT_BC7_SRGB: return VK_FORMAT_BC7_SRGB_BLOCK;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -63,6 +70,7 @@ inline uint32 BytesPerPixelVulkan(VkFormat format)
     case VK_FORMAT_R16G16B16A16_UNORM: return 8;
     case VK_FORMAT_R8G8B8A8_UNORM:
     case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_R16G16_SFLOAT:
     case VK_FORMAT_R32_SFLOAT:
     case VK_FORMAT_D32_SFLOAT:
     case VK_FORMAT_D24_UNORM_S8_UINT: return 4;
@@ -514,6 +522,9 @@ public:
     void EndRenderPass() override;
     RenderOutputStateSnapshot CaptureOutputState() const override;
     std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc&, const Texture::InitialData&) override;
+    std::unique_ptr<Texture> CreateTexture2DMips(const Texture::Desc&, const Texture::InitialData*,
+        size_t mipCount, bool generateMips = false) override;
+    bool SupportsTextureFormat(Surface::Format) const override;
     std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc&, const Texture::InitialData*, size_t) override;
     bool ReadTexture2D(const Texture&, void*, size_t) override;
     std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void*) override;
@@ -641,6 +652,10 @@ private:
     bool supportsCompute_ = false;
     bool supportsFillModeNonSolid_ = false;
     bool swapchainSuboptimalOk_ = false;
+    bool supportsAnisotropy_ = false;
+    float maxSamplerAnisotropy_ = 1.0f;
+    bool supportsAstcLdr_ = false;
+    bool supportsBc_ = false;
 #if GA_VULKAN_RAY_TRACING
     bool supportsRayTracing_ = false;
     uint32 instanceApiVersion_ = VK_API_VERSION_1_1;

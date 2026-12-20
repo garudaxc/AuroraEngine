@@ -86,6 +86,13 @@ DXGI_FORMAT FormatEngineToD3D(Surface::Format fmt)
         DXGI_FORMAT_UNKNOWN,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
         DXGI_FORMAT_D32_FLOAT,
+        DXGI_FORMAT_R16G16_FLOAT,
+        DXGI_FORMAT_UNKNOWN,
+        DXGI_FORMAT_UNKNOWN,
+        DXGI_FORMAT_UNKNOWN,
+        DXGI_FORMAT_UNKNOWN,
+        DXGI_FORMAT_BC7_UNORM,
+        DXGI_FORMAT_BC7_UNORM_SRGB,
     };
 
     return table[(int)fmt];

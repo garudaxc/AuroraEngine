@@ -4,6 +4,9 @@
 #include "Render/DiffuseSphericalHarmonics.h"
 #include "Resource/Texture.h"
 
+#include <filesystem>
+#include <vector>
+
 namespace Aurora
 {
 
@@ -33,16 +36,26 @@ public:
     bool Create(std::string& error);
     bool Create(EnvironmentPreset preset, std::string& error);
     bool Create(const EnvironmentSettings& settings, std::string& error);
+    bool CreateFromHdr(const std::filesystem::path& hdrPath, std::string& error);
     void Reset();
     Texture* Radiance() const { return radiance_.get(); }
+    Texture* BrdfLut() const { return brdfLut_.get(); }
     bool BindLighting(const ShaderProgram& program, ShaderProgram::Parameters& view,
         ShaderProgram::Parameters& material, std::string& error) const;
 
+    // Generates a 128x128 RGBA32F Split-Sum BRDF table: R=GGX scale, G=GGX bias, B=Charlie sheen DFG, A=1.
+    static void GenerateBrdfLutTable(unsigned size, std::vector<Vector4f>& outPixels);
+
     static constexpr SamplerDesc Sampler{TextureFilter::Linear, TextureAddress::Clamp,
+        TextureAddress::Clamp, TextureAddress::Clamp};
+    static constexpr SamplerDesc LutSampler{TextureFilter::Linear, TextureAddress::Clamp,
         TextureAddress::Clamp, TextureAddress::Clamp};
 
 private:
+    bool EnsureBrdfLut(std::string& error);
+
     std::unique_ptr<Texture> radiance_;
+    std::unique_ptr<Texture> brdfLut_;
     DiffuseShProjection::Coefficients diffuseCoefficients_;
 };
 

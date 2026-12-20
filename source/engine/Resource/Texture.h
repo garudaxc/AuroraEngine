@@ -24,6 +24,13 @@ struct Surface
 		FMT_INTZ,
 		FMT_R8G8B8A8_SRGB,
 		FMT_D32F,
+		FMT_R16G16F,
+		FMT_ASTC_4x4_UNORM,
+		FMT_ASTC_4x4_SRGB,
+		FMT_ASTC_6x6_UNORM,
+		FMT_ASTC_6x6_SRGB,
+		FMT_BC7_UNORM,
+		FMT_BC7_SRGB,
 	};
 
 	enum Usage
@@ -36,6 +43,14 @@ struct Surface
 	static uint GetStride(Format fmt);
 
 	static uint GetNumElement(Format fmt);
+
+	static bool IsCompressed(Format fmt);
+
+	static uint GetBlockExtent(Format fmt);
+
+	static uint GetBlockBytes(Format fmt);
+
+	static size_t ComputeMipSize(Format fmt, uint width, uint height);
 };
 
 

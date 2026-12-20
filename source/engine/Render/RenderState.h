@@ -71,11 +71,13 @@ namespace Aurora
 		TextureAddress addressU = TextureAddress::Wrap;
 		TextureAddress addressV = TextureAddress::Wrap;
 		TextureAddress addressW = TextureAddress::Wrap;
+		uint8 maxAnisotropy = 1;
 
 		bool operator==(const SamplerDesc& other) const
 		{
 			return filter == other.filter && addressU == other.addressU &&
-				addressV == other.addressV && addressW == other.addressW;
+				addressV == other.addressV && addressW == other.addressW &&
+				maxAnisotropy == other.maxAnisotropy;
 		}
 	};
 

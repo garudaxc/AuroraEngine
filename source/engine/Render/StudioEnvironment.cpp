@@ -1,10 +1,12 @@
 #include "Core/stdheader.h"
 #include "Render/StudioEnvironment.h"
 #include "Render/Renderer.h"
+#include "stb/stb_image.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 namespace Aurora
@@ -123,6 +125,178 @@ Vector3f FilterSpecularSky(const Vector3f& n, const SampleDirections& samples,
     return sum / weightSum;
 }
 
+struct EquirectHdrImage
+{
+    int width = 0;
+    int height = 0;
+    std::vector<float> rgb;
+
+    Vector3f Sample(const Vector3f& dir) const
+    {
+        if (width <= 0 || height <= 0 || rgb.empty())
+            return Vector3f::ZERO;
+        // Aurora is Z-up (+X right, -Y forward, +Z up).
+        const float phi = std::atan2(dir.y, dir.x);
+        const float theta = std::acos(std::clamp(dir.z, -1.0f, 1.0f));
+        float u = 0.5f - phi * (0.5f / Mathf::PI);
+        u = u - std::floor(u);
+        const float v = std::clamp(theta / Mathf::PI, 0.0f, 1.0f);
+
+        const float fx = u * static_cast<float>(width - 1);
+        const float fy = v * static_cast<float>(height - 1);
+        const int x0 = static_cast<int>(fx);
+        const int y0 = static_cast<int>(fy);
+        const int x1 = (x0 + 1) % width;
+        const int y1 = (std::min)(y0 + 1, height - 1);
+        const float tx = fx - static_cast<float>(x0);
+        const float ty = fy - static_cast<float>(y0);
+
+        auto fetch = [&](int x, int y) -> Vector3f {
+            const size_t idx = (static_cast<size_t>(y) * width + x) * 3u;
+            const float r = std::isfinite(rgb[idx]) ? std::clamp(rgb[idx], 0.0f, 64.0f) : 0.0f;
+            const float g = std::isfinite(rgb[idx + 1]) ? std::clamp(rgb[idx + 1], 0.0f, 64.0f) : 0.0f;
+            const float b = std::isfinite(rgb[idx + 2]) ? std::clamp(rgb[idx + 2], 0.0f, 64.0f) : 0.0f;
+            return {r, g, b};
+        };
+
+        const Vector3f top = fetch(x0, y0) * (1.0f - tx) + fetch(x1, y0) * tx;
+        const Vector3f bot = fetch(x0, y1) * (1.0f - tx) + fetch(x1, y1) * tx;
+        return top * (1.0f - ty) + bot * ty;
+    }
+};
+
+Vector3f FilterSpecularHdr(const Vector3f& n, const SampleDirections& samples,
+    const EquirectHdrImage& hdr)
+{
+    const auto tangent = Unit((std::abs(n.z) < 0.999f ? Vector3f::UNIT_Z : Vector3f::UNIT_X).Cross(n));
+    const auto bitangent = n.Cross(tangent);
+    auto sum = Vector3f::ZERO;
+    float weightSum = 0.0f;
+    for (const auto& sample : samples)
+    {
+        const auto h = tangent * sample.x + bitangent * sample.y + n * sample.z;
+        const auto light = h * (2.0f * sample.z) - n;
+        const float weight = n.Dot(light);
+        if (weight > 0.0f)
+        {
+            sum += hdr.Sample(light) * weight;
+            weightSum += weight;
+        }
+    }
+    return weightSum > 0.0f ? (sum / weightSum) : hdr.Sample(n);
+}
+
+std::unique_ptr<Texture> CreateRadianceCubeFromHdr(DiffuseShProjection& diffuse, const EquirectHdrImage& hdr)
+{
+    std::array<double, SkySize * SkySize> solidAngles;
+    for (unsigned y = 0; y < SkySize; ++y)
+        for (unsigned x = 0; x < SkySize; ++x)
+            solidAngles[y * SkySize + x] = DiffuseShProjection::CubeTexelSolidAngle(x, y, SkySize);
+
+    std::vector<std::vector<Vector4f>> pixels(6 * SkyMipCount);
+    std::vector<Texture::InitialData> initial(pixels.size());
+    for (unsigned mip = 0; mip < SkyMipCount; ++mip)
+    {
+        const unsigned edge = SkySize >> mip;
+        const auto samples = mip > 0 ? MakeSpecularSamples(static_cast<float>(mip) / (SkyMipCount - 1)) : SampleDirections{};
+        for (unsigned face = 0; face < 6; ++face)
+        {
+            const unsigned subresource = mip + face * SkyMipCount;
+            auto& texels = pixels[subresource];
+            texels.reserve(edge * edge);
+            for (unsigned y = 0; y < edge; ++y)
+            {
+                for (unsigned x = 0; x < edge; ++x)
+                {
+                    const auto direction = CubeDirection(face, 2.0f * (x + 0.5f) / edge - 1.0f,
+                        2.0f * (y + 0.5f) / edge - 1.0f);
+                    const auto rgb = mip > 0
+                        ? FilterSpecularHdr(direction, samples, hdr)
+                        : hdr.Sample(direction);
+                    if (mip == 0)
+                        diffuse.AddSample(direction, rgb, solidAngles[y * SkySize + x]);
+                    texels.emplace_back(rgb.x, rgb.y, rgb.z, 1.0f);
+                }
+            }
+            const uint rowPitch = edge * static_cast<uint>(sizeof(Vector4f));
+            initial[subresource] = {texels.data(), size_t(rowPitch) * edge, rowPitch};
+        }
+    }
+
+    Texture::Desc desc{};
+    desc.nWidth = desc.nHeight = SkySize;
+    desc.nDepth = 1;
+    desc.nMipLevels = SkyMipCount;
+    desc.nFormat = Surface::FMT_A32B32G32R32F;
+    return GRenderDevice->CreateTextureCube(desc, initial.data(), initial.size());
+}
+
+float GeometrySchlickGgxIbl(float ndotv, float roughness)
+{
+    const float a = roughness;
+    const float k = (a * a) * 0.5f;
+    return ndotv / (ndotv * (1.0f - k) + k);
+}
+
+float GeometrySmithIbl(float ndotv, float ndotl, float roughness)
+{
+    return GeometrySchlickGgxIbl(ndotv, roughness) * GeometrySchlickGgxIbl(ndotl, roughness);
+}
+
+float CharlieD(float ndoth, float roughness)
+{
+    const float alpha = (std::max)(0.02f, roughness * roughness);
+    const float invAlpha = 1.0f / alpha;
+    const float cos2h = ndoth * ndoth;
+    const float sin2h = (std::max)(1.0f - cos2h, 0.0078125f);
+    return (2.0f + invAlpha) * std::pow(sin2h, invAlpha * 0.5f) / (2.0f * Mathf::PI);
+}
+
+float CharlieLambda(float x, float r)
+{
+    const float t = (1.0f - r) * (1.0f - r);
+    const float a = 25.3245f * (1.0f - t) + 21.5473f * t;
+    const float b = 3.32435f * (1.0f - t) + 3.82987f * t;
+    const float c = 0.16801f * (1.0f - t) + 0.19823f * t;
+    const float d = -1.27393f * (1.0f - t) + (-1.97760f) * t;
+    const float e = -4.85967f * (1.0f - t) + (-4.32054f) * t;
+    return a / (1.0f + b * std::pow(x, c)) + d * x + e;
+}
+
+float CharlieVisibility(float ndotv, float ndotl, float roughness)
+{
+    const float r = std::clamp(roughness, 0.05f, 1.0f);
+    const float lv = ndotv < 0.5f
+        ? std::exp(CharlieLambda(ndotv, r))
+        : std::exp(2.0f * CharlieLambda(0.5f, r) - CharlieLambda(1.0f - ndotv, r));
+    const float ll = ndotl < 0.5f
+        ? std::exp(CharlieLambda(ndotl, r))
+        : std::exp(2.0f * CharlieLambda(0.5f, r) - CharlieLambda(1.0f - ndotl, r));
+    return 1.0f / ((std::max)(1e-4f, (1.0f + lv + ll) * (4.0f * ndotv * ndotl)));
+}
+
+uint16_t FloatToHalfCpu(float value)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const uint32_t sign = (bits >> 16) & 0x8000u;
+    const uint32_t exp = (bits >> 23) & 0xffu;
+    uint32_t mant = bits & 0x7fffffu;
+    if (exp == 0xffu)
+        return static_cast<uint16_t>(sign | 0x7c00u | (mant ? 0x0200u : 0u));
+    const int unbiased = static_cast<int>(exp) - 127 + 15;
+    if (unbiased >= 31)
+        return static_cast<uint16_t>(sign | 0x7c00u);
+    if (unbiased <= 0)
+    {
+        if (unbiased < -10)
+            return static_cast<uint16_t>(sign);
+        mant = (mant | 0x800000u) >> (1 - unbiased);
+        return static_cast<uint16_t>(sign | ((mant + 0x1000u) >> 13));
+    }
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(unbiased) << 10) | ((mant + 0x1000u) >> 13));
+}
+
 std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse, const EnvironmentSettings& settings)
 {
     std::array<double, SkySize * SkySize> solidAngles;
@@ -196,6 +370,102 @@ bool StudioEnvironment::Create(EnvironmentPreset preset, std::string& error)
     return Create(MakeEnvironmentPreset(preset), error);
 }
 
+void StudioEnvironment::GenerateBrdfLutTable(unsigned size, std::vector<Vector4f>& outPixels)
+{
+    outPixels.assign(static_cast<size_t>(size) * size, Vector4f(0.0f, 0.0f, 0.0f, 1.0f));
+    constexpr unsigned BrdfSamples = 64;
+    for (unsigned y = 0; y < size; ++y)
+    {
+        const float roughness = (std::max)(0.02f, (static_cast<float>(y) + 0.5f) / static_cast<float>(size));
+        const float a = roughness * roughness;
+        const float a2 = a * a;
+        for (unsigned x = 0; x < size; ++x)
+        {
+            const float ndotv = (std::max)(0.001f, (static_cast<float>(x) + 0.5f) / static_cast<float>(size));
+            const Vector3f V(std::sqrt((std::max)(0.0f, 1.0f - ndotv * ndotv)), 0.0f, ndotv);
+
+            float A = 0.0f;
+            float B = 0.0f;
+            float C = 0.0f;
+            for (unsigned i = 0; i < BrdfSamples; ++i)
+            {
+                const float u1 = static_cast<float>(i) / static_cast<float>(BrdfSamples);
+                const float u2 = RadicalInverse(i);
+
+                // GGX Split-Sum integration.
+                const float phi = 2.0f * Mathf::PI * u1;
+                const float cosTheta = std::sqrt((1.0f - u2) / (1.0f + (a2 - 1.0f) * u2));
+                const float sinTheta = std::sqrt((std::max)(0.0f, 1.0f - cosTheta * cosTheta));
+                const Vector3f H(std::cos(phi) * sinTheta, std::sin(phi) * sinTheta, cosTheta);
+                const float vdh = (std::max)(0.0f, V.Dot(H));
+                const Vector3f L = H * (2.0f * vdh) - V;
+                if (L.z > 0.0f)
+                {
+                    const float G = GeometrySmithIbl(ndotv, L.z, roughness);
+                    const float GVis = (G * vdh) / ((std::max)(1e-5f, cosTheta * ndotv));
+                    const float Fc = std::pow(1.0f - vdh, 5.0f);
+                    A += (1.0f - Fc) * GVis;
+                    B += Fc * GVis;
+                }
+
+                // Charlie sheen uniform hemisphere integration (Estevez & Kulla 2017).
+                const float cCos = u2;
+                const float cSin = std::sqrt((std::max)(0.0f, 1.0f - cCos * cCos));
+                const Vector3f sL(std::cos(phi) * cSin, std::sin(phi) * cSin, cCos);
+                Vector3f sH = V + sL;
+                const float sHLen = sH.Length();
+                if (sHLen > 1e-5f)
+                {
+                    sH *= 1.0f / sHLen;
+                    const float D = CharlieD((std::max)(0.0f, sH.z), roughness);
+                    const float Vis = CharlieVisibility(ndotv, sL.z, roughness);
+                    // PDF of uniform hemisphere is 1 / (2*pi).
+                    C += D * Vis * sL.z * (2.0f * Mathf::PI);
+                }
+            }
+            const float invN = 1.0f / static_cast<float>(BrdfSamples);
+            outPixels[static_cast<size_t>(y) * size + x] = Vector4f(
+                std::clamp(A * invN, 0.0f, 1.0f),
+                std::clamp(B * invN, 0.0f, 1.0f),
+                std::clamp(C * invN, 0.0f, 1.0f),
+                1.0f);
+        }
+    }
+}
+
+bool StudioEnvironment::EnsureBrdfLut(std::string& error)
+{
+    if (brdfLut_)
+        return true;
+    constexpr unsigned LutSize = 128;
+    std::vector<Vector4f> table;
+    GenerateBrdfLutTable(LutSize, table);
+    std::vector<uint16_t> halfPixels(table.size() * 4u);
+    for (size_t i = 0; i < table.size(); ++i)
+    {
+        halfPixels[i * 4 + 0] = FloatToHalfCpu(table[i].x);
+        halfPixels[i * 4 + 1] = FloatToHalfCpu(table[i].y);
+        halfPixels[i * 4 + 2] = FloatToHalfCpu(table[i].z);
+        halfPixels[i * 4 + 3] = FloatToHalfCpu(1.0f);
+    }
+    Texture::Desc desc{};
+    desc.nWidth = LutSize;
+    desc.nHeight = LutSize;
+    desc.nDepth = 1;
+    desc.nMipLevels = 1;
+    desc.nFormat = Surface::FMT_A16B16G16R16F;
+    desc.nUsage = Surface::USAGE_DEFAULT;
+    const uint rowPitch = LutSize * 8u;
+    Texture::InitialData initial{halfPixels.data(), static_cast<size_t>(rowPitch) * LutSize, rowPitch};
+    brdfLut_ = GRenderDevice->CreateTexture2D(desc, initial);
+    if (!brdfLut_)
+    {
+        error = "Could not create the Split-Sum BRDF LUT.";
+        return false;
+    }
+    return true;
+}
+
 bool StudioEnvironment::Create(const EnvironmentSettings& settings, std::string& error)
 {
     error.clear();
@@ -211,6 +481,46 @@ bool StudioEnvironment::Create(const EnvironmentSettings& settings, std::string&
         error = "Could not create the studio environment cubemap.";
         return false;
     }
+    if (!EnsureBrdfLut(error))
+        return false;
+    radiance_ = std::move(radiance);
+    diffuseCoefficients_ = diffuse.ConvolveLambert();
+    return true;
+}
+
+bool StudioEnvironment::CreateFromHdr(const std::filesystem::path& hdrPath, std::string& error)
+{
+    error.clear();
+    if (!GRenderDevice || GRenderDevice->GetDeviceGeneration() == 0)
+    {
+        error = "Render device is missing for the HDRI environment.";
+        return false;
+    }
+    int w = 0, h = 0, comp = 0;
+    const std::string filepath = hdrPath.u8string();
+    float* raw = stbi_loadf(filepath.c_str(), &w, &h, &comp, 3);
+    if (!raw || w <= 0 || h <= 0)
+    {
+        if (raw)
+            stbi_image_free(raw);
+        error = "Failed to load HDR environment map: " + filepath;
+        return false;
+    }
+    EquirectHdrImage hdr;
+    hdr.width = w;
+    hdr.height = h;
+    hdr.rgb.assign(raw, raw + static_cast<size_t>(w) * h * 3u);
+    stbi_image_free(raw);
+
+    DiffuseShProjection diffuse;
+    auto radiance = CreateRadianceCubeFromHdr(diffuse, hdr);
+    if (!radiance)
+    {
+        error = "Could not create the HDRI environment cubemap.";
+        return false;
+    }
+    if (!EnsureBrdfLut(error))
+        return false;
     radiance_ = std::move(radiance);
     diffuseCoefficients_ = diffuse.ConvolveLambert();
     return true;
@@ -219,6 +529,7 @@ bool StudioEnvironment::Create(const EnvironmentSettings& settings, std::string&
 void StudioEnvironment::Reset()
 {
     radiance_.reset();
+    brdfLut_.reset();
 }
 
 bool StudioEnvironment::BindLighting(const ShaderProgram& program,
@@ -245,6 +556,14 @@ bool StudioEnvironment::BindLighting(const ShaderProgram& program,
         (sampler && !material.SetSampler(sampler, &Sampler)))
     {
         error = "Could not bind the studio environment radiance or sampler.";
+        return false;
+    }
+    const auto brdfLut = program.FindShaderResource(ShaderValueType::Texture2D, "BrdfLut");
+    const auto lutSampler = program.FindShaderResource(ShaderValueType::Sampler, "LutSampler");
+    if ((brdfLut && (!brdfLut_ || !material.SetTexture(brdfLut, brdfLut_.get()))) ||
+        (lutSampler && !material.SetSampler(lutSampler, &LutSampler)))
+    {
+        error = "Could not bind the Split-Sum BRDF LUT or sampler.";
         return false;
     }
     return true;

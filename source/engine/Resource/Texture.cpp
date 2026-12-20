@@ -48,6 +48,13 @@ namespace Aurora
 		{4, 1, "FMT_INTZ"},
 		{4, 4, "FMT_R8G8B8A8_SRGB"},
 		{4, 1, "FMT_D32F"},
+		{4, 2, "FMT_R16G16F"},
+		{16, 4, "FMT_ASTC_4x4_UNORM"},
+		{16, 4, "FMT_ASTC_4x4_SRGB"},
+		{16, 4, "FMT_ASTC_6x6_UNORM"},
+		{16, 4, "FMT_ASTC_6x6_SRGB"},
+		{16, 4, "FMT_BC7_UNORM"},
+		{16, 4, "FMT_BC7_SRGB"},
 	};
 
 
@@ -59,6 +66,54 @@ namespace Aurora
 	uint Surface::GetNumElement(Format fmt)
 	{
 		return gSurfaceFormatInfo[fmt].NumElement;
+	}
+
+	bool Surface::IsCompressed(Format fmt)
+	{
+		switch (fmt)
+		{
+		case FMT_ASTC_4x4_UNORM:
+		case FMT_ASTC_4x4_SRGB:
+		case FMT_ASTC_6x6_UNORM:
+		case FMT_ASTC_6x6_SRGB:
+		case FMT_BC7_UNORM:
+		case FMT_BC7_SRGB:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	uint Surface::GetBlockExtent(Format fmt)
+	{
+		switch (fmt)
+		{
+		case FMT_ASTC_4x4_UNORM:
+		case FMT_ASTC_4x4_SRGB:
+		case FMT_BC7_UNORM:
+		case FMT_BC7_SRGB:
+			return 4;
+		case FMT_ASTC_6x6_UNORM:
+		case FMT_ASTC_6x6_SRGB:
+			return 6;
+		default:
+			return 1;
+		}
+	}
+
+	uint Surface::GetBlockBytes(Format fmt)
+	{
+		return IsCompressed(fmt) ? 16u : GetStride(fmt);
+	}
+
+	size_t Surface::ComputeMipSize(Format fmt, uint width, uint height)
+	{
+		if (width == 0 || height == 0)
+			return 0;
+		const uint blockExtent = GetBlockExtent(fmt);
+		const size_t blocksX = (static_cast<size_t>(width) + blockExtent - 1) / blockExtent;
+		const size_t blocksY = (static_cast<size_t>(height) + blockExtent - 1) / blockExtent;
+		return blocksX * blocksY * GetBlockBytes(fmt);
 	}
 
 

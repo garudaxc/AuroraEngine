@@ -27,6 +27,7 @@ public:
     static constexpr char CasterShaderId[] = "directional-shadow-caster";
 
     DirectionalShadowPass();
+    explicit DirectionalShadowPass(unsigned mapSizeOverride);
     ~DirectionalShadowPass();
     unsigned GetMapSize() const { return mapSize_; }
     DirectionalShadowFrame Render(const std::shared_ptr<const ShaderAsset>& casterShader,

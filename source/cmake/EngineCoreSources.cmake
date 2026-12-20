@@ -42,6 +42,8 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FbxAnimationLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfSceneLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfStaticScene.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/Ktx2Loader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileReplacement.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/Texture.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Thread.cpp
@@ -56,6 +58,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/LightRig.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProfilerOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
@@ -63,6 +66,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtaoPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtShadowPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SkinSssLut.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinnedModel.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningRender.cpp

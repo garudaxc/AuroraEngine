@@ -69,6 +69,13 @@ DirectionalShadowPass::DirectionalShadowPass()
           static_cast<int>(std::round(double(GetDirectionalShadowCVars().slopeBias.Get()) * 1000.0))}
 {
 }
+DirectionalShadowPass::DirectionalShadowPass(unsigned mapSizeOverride)
+    : mapSize_(mapSizeOverride > 0 ? std::clamp(mapSizeOverride, 64u, 4096u)
+                                   : static_cast<unsigned>(GetDirectionalShadowCVars().mapSize.Get())),
+      rasterizer_{false, CullMode::None, FillMode::Solid, GetDirectionalShadowCVars().depthBias.Get(),
+          static_cast<int>(std::round(double(GetDirectionalShadowCVars().slopeBias.Get()) * 1000.0))}
+{
+}
 DirectionalShadowPass::~DirectionalShadowPass() = default;
 
 void DirectionalShadowPass::Reset()

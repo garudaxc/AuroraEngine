@@ -1,3 +1,4 @@
+// Minimal clip-space transform for the infinite ground quad in the shared RT G-Buffer pass.
 #include "view.hlsli"
 
 cbuffer DrawParams : register(b1)

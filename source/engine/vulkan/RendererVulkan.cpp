@@ -156,10 +156,21 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     std::vector<const char*> enabledExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkPhysicalDeviceFeatures available{};
     vkGetPhysicalDeviceFeatures(physical_, &available);
+    VkPhysicalDeviceProperties deviceProps{};
+    vkGetPhysicalDeviceProperties(physical_, &deviceProps);
     extendedStorage_ = available.shaderStorageImageExtendedFormats != VK_FALSE;
+    supportsAnisotropy_ = available.samplerAnisotropy != VK_FALSE;
+    maxSamplerAnisotropy_ = supportsAnisotropy_
+        ? (std::min)(deviceProps.limits.maxSamplerAnisotropy, 16.0f)
+        : 1.0f;
+    supportsAstcLdr_ = available.textureCompressionASTC_LDR != VK_FALSE;
+    supportsBc_ = available.textureCompressionBC != VK_FALSE;
     VkPhysicalDeviceFeatures enabledFeatures{};
     enabledFeatures.shaderStorageImageExtendedFormats = available.shaderStorageImageExtendedFormats;
     enabledFeatures.fillModeNonSolid = supportsFillModeNonSolid_ ? VK_TRUE : VK_FALSE;
+    enabledFeatures.samplerAnisotropy = supportsAnisotropy_ ? VK_TRUE : VK_FALSE;
+    enabledFeatures.textureCompressionASTC_LDR = supportsAstcLdr_ ? VK_TRUE : VK_FALSE;
+    enabledFeatures.textureCompressionBC = supportsBc_ ? VK_TRUE : VK_FALSE;
 
     VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     device.queueCreateInfoCount = 1;

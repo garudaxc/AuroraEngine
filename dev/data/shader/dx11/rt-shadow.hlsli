@@ -1,6 +1,7 @@
 #ifndef GA_RT_SHADOW_HLSLI
 #define GA_RT_SHADOW_HLSLI
 
+// Forward-pass bindings for the screen-space RT directional shadow map.
 cbuffer ViewParams_RtShadow : register(b8)
 {
     float RtShadowEnabled;
@@ -10,6 +11,8 @@ cbuffer ViewParams_RtShadow : register(b8)
 
 Texture2D<float> ScreenShadowMap : register(t10);
 
+// Exact integer Load at SV_POSITION.xy avoids bilinear bleed across geometry edges.
+// Returns 1.0 (fully lit) when RT shadows are disabled.
 float SampleScreenShadow(float2 pixelCoord)
 {
     [branch]

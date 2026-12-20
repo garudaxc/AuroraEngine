@@ -24,9 +24,7 @@ if /i "%~2"=="modules" (
     set "GA_TEST_OPTION=-DBUILD_TESTING=ON"
     if /i "%GA_CONFIG%"=="Release" set "GA_RUNTIME_OPTION=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
 ) else if /i "%GA_CONFIG%"=="Debug" (
-    set "GA_TARGETS=OpenGLTest"
-    set "GA_OUTPUT_DIR=%GA_ROOT%\Binaries"
-    set "GA_OUTPUT_FILES=OpenGLTest.exe"
+    set "GA_TARGETS=engine"
 ) else if /i "%GA_CONFIG%"=="Release" (
     set "GA_RUNTIME_OPTION=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
     if /i "%~2"=="verify" (
@@ -83,7 +81,7 @@ exit /b %GA_BUILD_RESULT%
 :menu
 echo(
 echo GaEngine build
-if /i not "%~2"=="viewer" echo   D  OpenGLTest ^(Debug^)
+if /i not "%~2"=="viewer" echo   D  Engine ^(Debug^)
 echo   V  FBXViewer ^(Release^)
 echo   P  FBXViewer and shader pack ^(Release^)
 echo   T  FBXViewer verification executable ^(Release^)

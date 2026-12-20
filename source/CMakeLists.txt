@@ -223,13 +223,6 @@ if(WIN32)
     target_link_libraries(engine PRIVATE advapi32 psapi PUBLIC ole32 windowscodecs)
 endif()
 
-function(DefineAProject projectName projsrc)
-    add_executable(${ARGV0} WIN32 ${ARGV1})
-    target_link_libraries(${ARGV0} winmm.lib engine)
-    set_target_properties(${ARGV0} PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../Binaries)
-endfunction()
-
-DefineAProject(OpenGLTest sample/OpenGLTest/NewOpenGLTest.cpp)
 
 if(WIN32 AND (USE_DX11 OR USE_VULKAN))
     add_library(ga_fbxviewer_core STATIC
@@ -297,6 +290,7 @@ endif()
 include(cmake/TextureGen.cmake)
 include(cmake/ParticleViewer.cmake)
 include(cmake/CharacterSample.cmake)
+include(cmake/DigitalHuman.cmake)
 
 add_executable(GaUnitTests
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp
@@ -305,7 +299,8 @@ target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 target_include_directories(GaUnitTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sample/CharacterSample)
 target_compile_definitions(GaUnitTests PRIVATE
     "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\""
-    "GA_CHARACTER_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character\"")
+    "GA_CHARACTER_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character\""
+    "GA_DIGITALHUMAN_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/digitalhuman\"")
 target_link_libraries(GaUnitTests PRIVATE engine)
 if(TARGET ga_fbxviewer_core)
     target_compile_definitions(GaUnitTests PRIVATE GA_HAS_FBXVIEWER_CORE=1)
@@ -371,7 +366,7 @@ endif()
 if(MSVC)
     set(_ga_msvc_link_deps_props "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MSBuildLinkLibraryDependencies.props")
     if(EXISTS "${_ga_msvc_link_deps_props}")
-        set_property(TARGET OpenGLTest GaUnitTests
+        set_property(TARGET GaUnitTests
             PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
         if(TARGET FBXViewer)
             set_property(TARGET FBXViewer PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
@@ -390,6 +385,9 @@ if(MSVC)
         endif()
         if(TARGET CharacterSample)
             set_property(TARGET CharacterSample PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
+        endif()
+        if(TARGET DigitalHumanSample)
+            set_property(TARGET DigitalHumanSample PROPERTY VS_PROJECT_IMPORT "${_ga_msvc_link_deps_props}")
         endif()
     endif()
 endif()

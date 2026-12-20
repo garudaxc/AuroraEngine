@@ -1,6 +1,7 @@
 #ifndef GA_RTAO_HLSLI
 #define GA_RTAO_HLSLI
 
+// Forward-pass bindings for the screen-space RTAO map.
 cbuffer ViewParams_Rtao : register(b6)
 {
     float RtaoEnabled;
@@ -10,6 +11,8 @@ cbuffer ViewParams_Rtao : register(b6)
 
 Texture2D<float> ScreenAoMap : register(t9);
 
+// Exact integer Load at SV_POSITION.xy avoids bilinear bleed across geometry edges.
+// Returns 1.0 (unoccluded) when RTAO is disabled.
 float SampleScreenAo(float2 pixelCoord)
 {
     [branch]

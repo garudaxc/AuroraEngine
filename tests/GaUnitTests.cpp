@@ -15,9 +15,14 @@
 #include "Render/RtaoPass.h"
 #include "Render/RtShadowPass.h"
 #include "Render/ShadowRender.h"
+#include "Render/SkinSssLut.h"
+#include "Render/StudioEnvironment.h"
 #include "Resource/FbxAnimationLoader.h"
 #include "Resource/FileSystem.h"
 #include "Resource/GltfSceneLoader.h"
+#include "Resource/GltfStaticScene.h"
+#include "Resource/Ktx2Loader.h"
+#include "Resource/Texture.h"
 #include "Scene/AABB.h"
 #include "Scene/TangentSpace.h"
 #include "Scene/ThirdPersonCamera.h"
@@ -1301,6 +1306,118 @@ void TestRenderVisualizationAndRtaoSettings()
     GA_CHECK(Near(cleanShadow.normalSigma, 1.0f, 1e-4f));
 }
 
+void TestSurfaceFormatsAndKtx2()
+{
+    GA_CHECK(!Surface::IsCompressed(Surface::FMT_R16G16F));
+    GA_CHECK(Surface::GetStride(Surface::FMT_R16G16F) == 4);
+    GA_CHECK(Surface::GetNumElement(Surface::FMT_R16G16F) == 2);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_R16G16F, 16, 8) == 16 * 8 * 4);
+
+    GA_CHECK(Surface::IsCompressed(Surface::FMT_ASTC_4x4_SRGB));
+    GA_CHECK(Surface::GetBlockExtent(Surface::FMT_ASTC_4x4_SRGB) == 4);
+    GA_CHECK(Surface::GetBlockBytes(Surface::FMT_ASTC_4x4_SRGB) == 16);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_ASTC_4x4_SRGB, 4, 4) == 16);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_ASTC_4x4_SRGB, 2, 2) == 16);
+
+    GA_CHECK(Surface::IsCompressed(Surface::FMT_ASTC_6x6_UNORM));
+    GA_CHECK(Surface::GetBlockExtent(Surface::FMT_ASTC_6x6_UNORM) == 6);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_ASTC_6x6_UNORM, 12, 12) == 64);
+
+    GA_CHECK(Surface::IsCompressed(Surface::FMT_BC7_UNORM));
+    GA_CHECK(Surface::GetBlockExtent(Surface::FMT_BC7_UNORM) == 4);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_BC7_UNORM, 8, 8) == 64);
+
+    // Synthesize a valid 2-mip uncompressed KTX2 ASTC 4x4 UNORM buffer (4x4 + 2x2).
+    std::vector<uint8_t> ktx(80 + 2 * 24 + 32, 0);
+    const uint8_t magic[12] = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+    std::memcpy(ktx.data(), magic, 12);
+    auto writeU32 = [&](size_t off, uint32_t v) { std::memcpy(ktx.data() + off, &v, 4); };
+    auto writeU64 = [&](size_t off, uint64_t v) { std::memcpy(ktx.data() + off, &v, 8); };
+    writeU32(12, 157); // VK_FORMAT_ASTC_4x4_UNORM_BLOCK
+    writeU32(20, 4);   // pixelWidth
+    writeU32(24, 4);   // pixelHeight
+    writeU32(28, 0);   // pixelDepth
+    writeU32(32, 0);   // layerCount
+    writeU32(36, 1);   // faceCount
+    writeU32(40, 2);   // levelCount
+    writeU32(44, 0);   // supercompressionScheme
+    writeU64(80 + 0, 80 + 48);
+    writeU64(80 + 8, 16);
+    writeU64(80 + 16, 16);
+    writeU64(80 + 24 + 0, 80 + 48 + 16);
+    writeU64(80 + 24 + 8, 16);
+    writeU64(80 + 24 + 16, 16);
+
+    Ktx2ImageData parsed;
+    std::string err;
+    GA_CHECK(ParseKtx2Memory(ktx.data(), ktx.size(), parsed, err));
+    GA_CHECK(parsed.width == 4 && parsed.height == 4 && parsed.mipLevels == 2);
+    GA_CHECK(parsed.format == Surface::FMT_ASTC_4x4_UNORM);
+    GA_CHECK(parsed.mips.size() == 2 && parsed.mips[0].size() == 16 && parsed.mips[1].size() == 16);
+
+    ktx[0] = 0x00;
+    GA_CHECK(!ParseKtx2Memory(ktx.data(), ktx.size(), parsed, err));
+}
+
+void TestGltfStaticScene()
+{
+#if defined(GA_DIGITALHUMAN_ASSETS_DIR)
+    const std::filesystem::path glbPath = std::filesystem::path(GA_DIGITALHUMAN_ASSETS_DIR) / "bust_reference.glb";
+    GltfStaticScene scene;
+    std::string err;
+    GA_CHECK(LoadGltfStaticScene(glbPath, scene, err));
+    if (!err.empty())
+        std::fprintf(stderr, "LoadGltfStaticScene error: %s\n", err.c_str());
+    GA_CHECK(scene.subMeshes.size() >= 8);
+    GA_CHECK(!scene.vertices.empty() && !scene.indices.empty());
+    GA_CHECK(scene.bounds.vMax.x > scene.bounds.vMin.x &&
+        scene.bounds.vMax.y > scene.bounds.vMin.y &&
+        scene.bounds.vMax.z > scene.bounds.vMin.z);
+    const Vector3f ext = scene.bounds.vMax - scene.bounds.vMin;
+    GA_CHECK(ext.x > 0.05f && ext.y > 0.05f && ext.z > 0.1f);
+    size_t validNormals = 0;
+    size_t validTangents = 0;
+    for (const auto& v : scene.vertices)
+    {
+        const float nLen = std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
+        if (std::isfinite(nLen) && std::fabs(nLen - 1.0f) < 0.05f)
+            ++validNormals;
+        if (std::fabs(v.tangent[3]) > 0.5f)
+            ++validTangents;
+    }
+    GA_CHECK(validNormals == scene.vertices.size());
+    GA_CHECK(validTangents > scene.vertices.size() / 2);
+#endif
+}
+
+void TestSkinSssAndBrdfLut()
+{
+    std::vector<Vector4f> brdf;
+    StudioEnvironment::GenerateBrdfLutTable(32, brdf);
+    GA_CHECK(brdf.size() == 32u * 32u);
+    for (const auto& px : brdf)
+    {
+        GA_CHECK(std::isfinite(px.x) && std::isfinite(px.y) && std::isfinite(px.z) && std::isfinite(px.w));
+        GA_CHECK(px.x >= 0.0f && px.x <= 1.0f && px.y >= 0.0f && px.y <= 1.0f && px.z >= 0.0f && px.z <= 1.0f);
+        GA_CHECK(px.x + px.y <= 1.05f);
+    }
+
+    std::vector<Vector4f> sss;
+    SkinSssLut::GenerateTable(32, sss);
+    GA_CHECK(sss.size() == 32u * 32u);
+    for (const auto& px : sss)
+    {
+        GA_CHECK(std::isfinite(px.x) && std::isfinite(px.y) && std::isfinite(px.z) && std::isfinite(px.w));
+        GA_CHECK(px.x >= 0.0f && px.x <= 1.0f && px.y >= 0.0f && px.y <= 1.0f && px.z >= 0.0f && px.z <= 1.0f);
+    }
+    const Vector4f litBack = sss[24 * 32 + 0];
+    const Vector4f litFront = sss[24 * 32 + 31];
+    GA_CHECK(litFront.x > litBack.x && litFront.y > litBack.y && litFront.z > litBack.z);
+    // At the terminator on high curvature, hemoglobin red scatters further than green and blue.
+    const Vector4f term = sss[24 * 32 + 15];
+    GA_CHECK(term.x > term.y && term.y >= term.z);
+}
+
 } // namespace
 
 int main()
@@ -1322,6 +1439,9 @@ int main()
     TestFileSystemCommon();
     TestBloomSettingsAndMipChain();
     TestRenderVisualizationAndRtaoSettings();
+    TestSurfaceFormatsAndKtx2();
+    TestGltfStaticScene();
+    TestSkinSssAndBrdfLut();
 #if defined(GA_HAS_FBXVIEWER_CORE)
     TestTextureChannelScript();
     TestFbxTextureRouting();

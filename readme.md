@@ -9,7 +9,6 @@
 | 按键 | 模块 | 目录前缀 | 产物 |
 |---|---|---|---|
 | E | Engine | Engine | 引擎静态库及其依赖库 |
-| O | OpenGLTest | GL | OpenGL 示例 |
 | F | FBXViewer | FBX | FBX 查看器和对应后端的着色器包 |
 | P | ParticleViewer | Particle | 粒子示例的完整发布目录 |
 | C | CharacterSample | Character | 第三人称角色走跑跳示例的完整发布目录（含 Mixamo 兼容动作） |
@@ -31,9 +30,6 @@
 
 ```powershell
 .\build_engine.bat --debug
-Push-Location .\Binaries
-.\OpenGLTest.exe
-Pop-Location
 ```
 
 clangd 使用 `intermediate/windows/Debug` 下的 `compile_commands.json`。

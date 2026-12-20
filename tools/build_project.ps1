@@ -12,10 +12,10 @@ $ErrorActionPreference = 'Stop'
 
 $moduleTargets = [ordered]@{
     Engine = @('engine')
-    OpenGLTest = @('OpenGLTest')
     FBXViewer = @('FBXViewerPublish')
     ParticleViewer = @('ParticleViewerPublish')
     CharacterSample = @('CharacterSamplePublish')
+    DigitalHuman = @('DigitalHumanPublish')
     TextureGen = @('TextureGenPublish')
     ShaderTools = @('ShaderPackDX11')
     Tests = @('GaUnitTests', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer', 'CharacterSample')
@@ -23,20 +23,20 @@ $moduleTargets = [ordered]@{
 $moduleNames = @($moduleTargets.Keys)
 $moduleTags = @{
     Engine = 'Engine'
-    OpenGLTest = 'GL'
     FBXViewer = 'FBX'
     ParticleViewer = 'Particle'
     CharacterSample = 'Character'
+    DigitalHuman = 'DigitalHuman'
     TextureGen = 'TexGen'
     ShaderTools = 'Shader'
     Tests = 'Tests'
 }
 $moduleKeys = [ordered]@{
     E = 'Engine'
-    O = 'OpenGLTest'
     F = 'FBXViewer'
     P = 'ParticleViewer'
     C = 'CharacterSample'
+    D = 'DigitalHuman'
     T = 'TextureGen'
     S = 'ShaderTools'
     U = 'Tests'
@@ -90,7 +90,7 @@ function Select-BuildModules {
         Write-Host '  B  Build selected'
         Write-Host '  Q  Quit'
 
-        $key = Select-BuildKey 'Select' 'EOFPCTSUABQ'
+        $key = Select-BuildKey 'Select' 'EFPCTSUABQ'
         if ($key -eq 'Q') { return }
         if ($key -eq 'B') {
             if ($selected.Count) { return $selected }
@@ -145,7 +145,6 @@ function Publish-BuildModules {
                 'engine.lib', 'ga_core_common.lib', 'ga_thirdparty.lib', 'ga_opengl.lib'
                 if ($RenderBackend -eq 'Vulkan') { 'ga_vulkan.lib' } else { 'ga_dx11.lib' }
             }
-            'OpenGLTest' { 'OpenGLTest.exe' }
             'FBXViewer' { 'FBXViewer.exe'; $packs }
             'ParticleViewer' {
                 $artifactDirectory = Join-Path $BuildDirectory 'particleviewer-publish'
@@ -158,6 +157,11 @@ function Publish-BuildModules {
                 'CharacterSample.exe', 'assets'
                 $packs
                 $texturePacks
+            }
+            'DigitalHuman' {
+                $artifactDirectory = Join-Path $BuildDirectory 'digitalhumansample-publish'
+                'DigitalHumanSample.exe', 'assets'
+                $packs
             }
             'TextureGen' {
                 $artifactDirectory = Join-Path $BuildDirectory "texturegen-assets\$Configuration"

@@ -248,6 +248,10 @@ namespace Aurora
 
         // Uploads an immutable, single-mip RGBA8 texture. The caller owns the returned texture.
         virtual std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc&, const Texture::InitialData&) { return {}; }
+        // Uploads a 2D texture with explicit mip levels or automatic mipmap generation for uncompressed formats.
+        virtual std::unique_ptr<Texture> CreateTexture2DMips(const Texture::Desc&, const Texture::InitialData*,
+            size_t /*mipCount*/, bool /*generateMips*/ = false) { return {}; }
+        virtual bool SupportsTextureFormat(Surface::Format) const { return false; }
         // Uploads an immutable cubemap texture (6 * nMipLevels subresources in mip-major face order).
         virtual std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc&, const Texture::InitialData*, size_t) { return {}; }
 

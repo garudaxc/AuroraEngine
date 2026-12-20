@@ -7,52 +7,226 @@ namespace Aurora
 namespace VulkanDetail
 {
 
+bool RenderDeviceVulkan::SupportsTextureFormat(Surface::Format format) const
+{
+    if ((format == Surface::FMT_ASTC_4x4_UNORM || format == Surface::FMT_ASTC_4x4_SRGB ||
+            format == Surface::FMT_ASTC_6x6_UNORM || format == Surface::FMT_ASTC_6x6_SRGB) &&
+        !supportsAstcLdr_)
+        return false;
+    if ((format == Surface::FMT_BC7_UNORM || format == Surface::FMT_BC7_SRGB) && !supportsBc_)
+        return false;
+    const VkFormat vkFormat = MapVulkanFormat(format);
+    if (vkFormat == VK_FORMAT_UNDEFINED)
+        return false;
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(physical_, vkFormat, &props);
+    return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+}
+
+std::unique_ptr<Texture> RenderDeviceVulkan::CreateTexture2DMips(const Texture::Desc& desc,
+    const Texture::InitialData* mips, size_t mipCount, bool generateMips)
+{
+    if (!mips || mipCount == 0 || desc.nDepth != 1 || desc.nUsage != Surface::USAGE_DEFAULT ||
+        desc.bDynamic || desc.bMultiSample || !desc.nWidth || !desc.nHeight)
+        return {};
+    if (!SupportsTextureFormat(desc.nFormat))
+        return {};
+    const VkFormat format = MapVulkanFormat(desc.nFormat);
+    const bool compressed = Surface::IsCompressed(desc.nFormat);
+    if (generateMips && compressed)
+        return {};
+
+    try
+    {
+        uint32 finalMips = 1;
+        bool useBlitGen = false;
+        if (generateMips)
+        {
+            VkFormatProperties props{};
+            vkGetPhysicalDeviceFormatProperties(physical_, format, &props);
+            const VkFormatFeatureFlags required =
+                VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            if ((props.optimalTilingFeatures & required) == required)
+            {
+                uint32 maxDim = (std::max)(desc.nWidth, desc.nHeight);
+                finalMips = 1;
+                while (maxDim > 1)
+                {
+                    maxDim >>= 1;
+                    ++finalMips;
+                }
+                if (desc.nMipLevels > 0 && desc.nMipLevels < finalMips)
+                    finalMips = desc.nMipLevels;
+                useBlitGen = finalMips > 1;
+            }
+        }
+        else
+        {
+            finalMips = static_cast<uint32>(mipCount);
+        }
+
+        const uint32 blockExtent = Surface::GetBlockExtent(desc.nFormat);
+        const uint32 blockBytes = Surface::GetBlockBytes(desc.nFormat);
+
+        const size_t uploadCount = useBlitGen ? 1 : finalMips;
+        VkDeviceSize totalStagingSize = 0;
+        std::vector<VkDeviceSize> offsets(uploadCount);
+        for (size_t mip = 0; mip < uploadCount; ++mip)
+        {
+            const uint32 mw = (std::max)(1u, desc.nWidth >> mip);
+            const uint32 mh = (std::max)(1u, desc.nHeight >> mip);
+            const size_t blocksX = (static_cast<size_t>(mw) + blockExtent - 1) / blockExtent;
+            const size_t blocksY = (static_cast<size_t>(mh) + blockExtent - 1) / blockExtent;
+            const size_t tightRow = blocksX * blockBytes;
+            const size_t mipBytes = tightRow * blocksY;
+            const auto& sub = mips[mip];
+            if (!sub.pixels)
+                return {};
+            if (compressed)
+            {
+                if (sub.size < mipBytes)
+                    return {};
+            }
+            else
+            {
+                if (sub.rowPitch < tightRow || sub.size < tightRow ||
+                    (sub.size - tightRow) / sub.rowPitch < mh - 1)
+                    return {};
+            }
+            totalStagingSize = (totalStagingSize + 15u) & ~VkDeviceSize{15u};
+            offsets[mip] = totalStagingSize;
+            totalStagingSize += mipBytes;
+        }
+
+        const VkExtent2D size{desc.nWidth, desc.nHeight};
+        const VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+            (compressed ? 0u : VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        auto image = AllocateImage(size, format, usage, VK_IMAGE_ASPECT_COLOR_BIT, finalMips);
+        auto staging = AllocateBuffer(totalStagingSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, HostMemory);
+
+        std::vector<VkBufferImageCopy> copies(uploadCount);
+        for (size_t mip = 0; mip < uploadCount; ++mip)
+        {
+            const uint32 mw = (std::max)(1u, desc.nWidth >> mip);
+            const uint32 mh = (std::max)(1u, desc.nHeight >> mip);
+            const size_t blocksX = (static_cast<size_t>(mw) + blockExtent - 1) / blockExtent;
+            const size_t blocksY = (static_cast<size_t>(mh) + blockExtent - 1) / blockExtent;
+            const size_t tightRow = blocksX * blockBytes;
+            const auto& sub = mips[mip];
+            uint8* dst = static_cast<uint8*>(staging->mapped) + offsets[mip];
+            const uint8* src = static_cast<const uint8*>(sub.pixels);
+            if (compressed)
+            {
+                std::memcpy(dst, src, tightRow * blocksY);
+            }
+            else
+            {
+                for (uint32 y = 0; y < mh; ++y)
+                    std::memcpy(dst + y * tightRow, src + static_cast<size_t>(y) * sub.rowPitch, tightRow);
+            }
+            copies[mip] = {};
+            copies[mip].bufferOffset = offsets[mip];
+            copies[mip].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, static_cast<uint32>(mip), 0, 1};
+            copies[mip].imageExtent = {mw, mh, 1};
+        }
+
+        Upload([&](VkCommandBuffer command) {
+            ImageBarrier(command, image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, finalMips, 1);
+            vkCmdCopyBufferToImage(command, staging->buffer, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                static_cast<uint32>(copies.size()), copies.data());
+
+            if (useBlitGen)
+            {
+                int32 mipW = static_cast<int32>(desc.nWidth);
+                int32 mipH = static_cast<int32>(desc.nHeight);
+                for (uint32 i = 1; i < finalMips; ++i)
+                {
+                    VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                    toSrc.image = image->image;
+                    toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 1, 0, 1};
+                    toSrc.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    toSrc.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0, 0, nullptr, 0, nullptr, 1, &toSrc);
+
+                    const int32 nextW = (std::max)(1, mipW >> 1);
+                    const int32 nextH = (std::max)(1, mipH >> 1);
+                    VkImageBlit blit{};
+                    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 1};
+                    blit.srcOffsets[1] = {mipW, mipH, 1};
+                    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
+                    blit.dstOffsets[1] = {nextW, nextH, 1};
+                    vkCmdBlitImage(command,
+                        image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        1, &blit, VK_FILTER_LINEAR);
+
+                    VkImageMemoryBarrier toRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                    toRead.image = image->image;
+                    toRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    toRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    toRead.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 1, 0, 1};
+                    toRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    toRead.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        0, 0, nullptr, 0, nullptr, 1, &toRead);
+
+                    mipW = nextW;
+                    mipH = nextH;
+                }
+                VkImageMemoryBarrier lastToRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                lastToRead.image = image->image;
+                lastToRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                lastToRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                lastToRead.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, finalMips - 1, 1, 0, 1};
+                lastToRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                lastToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                lastToRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                lastToRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    0, 0, nullptr, 0, nullptr, 1, &lastToRead);
+            }
+            else
+            {
+                ImageBarrier(command, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT, finalMips, 1);
+            }
+        });
+        image->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        Texture::Desc outDesc = desc;
+        outDesc.nMipLevels = finalMips;
+        return std::make_unique<TextureVulkan>(outDesc, Texture::TP_2D, std::move(image));
+    }
+    catch (const std::exception& e)
+    {
+        GLog->Error("Vulkan mipmapped texture upload: %s", e.what());
+        return {};
+    }
+}
+
 std::unique_ptr<Texture> RenderDeviceVulkan::CreateTexture2D(const Texture::Desc& desc,
     const Texture::InitialData& initial)
 {
     if ((desc.nFormat != Surface::FMT_R8G8B8A8 && desc.nFormat != Surface::FMT_R8G8B8A8_SRGB &&
-            desc.nFormat != Surface::FMT_R16F && desc.nFormat != Surface::FMT_A16B16G16R16F &&
-            desc.nFormat != Surface::FMT_A16B16G16R16 && desc.nFormat != Surface::FMT_R32F &&
-            desc.nFormat != Surface::FMT_A32B32G32R32F) ||
+            desc.nFormat != Surface::FMT_R16F && desc.nFormat != Surface::FMT_R16G16F &&
+            desc.nFormat != Surface::FMT_A16B16G16R16F && desc.nFormat != Surface::FMT_A16B16G16R16 &&
+            desc.nFormat != Surface::FMT_R32F && desc.nFormat != Surface::FMT_A32B32G32R32F) ||
         desc.nMipLevels != 1 || desc.nDepth != 1 || desc.nUsage != Surface::USAGE_DEFAULT ||
         desc.bDynamic || desc.bMultiSample || !initial.pixels || !desc.nWidth || !desc.nHeight)
         return {};
-    const auto row = static_cast<size_t>(desc.nWidth) * Surface::GetStride(desc.nFormat);
-    if (initial.rowPitch < row || initial.size < row ||
-        (initial.size - row) / initial.rowPitch < desc.nHeight - 1)
-        return {};
-    try
-    {
-        const VkExtent2D size{desc.nWidth, desc.nHeight};
-        const auto format = MapVulkanFormat(desc.nFormat);
-        if (format == VK_FORMAT_UNDEFINED)
-            return {};
-        auto image = AllocateImage(size, format,
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-            VK_IMAGE_ASPECT_COLOR_BIT);
-        auto staging = AllocateBuffer(row * size.height, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, HostMemory);
-        for (uint32 y = 0; y < size.height; ++y)
-            std::memcpy(static_cast<uint8*>(staging->mapped) + y * row,
-                static_cast<const uint8*>(initial.pixels) + static_cast<size_t>(y) * initial.rowPitch, row);
-        Upload([&](VkCommandBuffer command) {
-            ImageBarrier(command, image->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
-            VkBufferImageCopy copy{};
-            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            copy.imageExtent = {size.width, size.height, 1};
-            vkCmdCopyBufferToImage(command, staging->buffer, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-            ImageBarrier(command, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        });
-        image->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        return std::make_unique<TextureVulkan>(desc, Texture::TP_2D, std::move(image));
-    }
-    catch (const std::exception& e)
-    {
-        GLog->Error("Vulkan texture upload: %s", e.what());
-        return {};
-    }
+    return CreateTexture2DMips(desc, &initial, 1, false);
 }
 
 std::unique_ptr<Texture> RenderDeviceVulkan::CreateTextureCube(const Texture::Desc& desc,
@@ -484,7 +658,16 @@ VkSampler RenderDeviceVulkan::GetSampler(const SamplerDesc& desc)
     info.addressModeW = address(desc.addressW);
     info.minLod = 0.0f;
     info.maxLod = VK_LOD_CLAMP_NONE;
-    info.maxAnisotropy = 1.0f;
+    if (desc.maxAnisotropy > 1 && supportsAnisotropy_)
+    {
+        info.anisotropyEnable = VK_TRUE;
+        info.maxAnisotropy = (std::min)(static_cast<float>(desc.maxAnisotropy), maxSamplerAnisotropy_);
+    }
+    else
+    {
+        info.anisotropyEnable = VK_FALSE;
+        info.maxAnisotropy = 1.0f;
+    }
     VkSampler sampler = VK_NULL_HANDLE;
     Check(vkCreateSampler(device_, &info, nullptr, &sampler), "vkCreateSampler");
     samplers_.emplace_back(desc, sampler);
