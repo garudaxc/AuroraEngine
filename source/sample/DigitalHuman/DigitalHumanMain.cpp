@@ -4,9 +4,12 @@
 #include "DigitalHumanUi.h"
 #include "PortraitCamera.h"
 
+#include "Core/AgentServer.h"
 #include "Core/Application.h"
+#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
 #include "Core/EngineCVars.h"
+#include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "PlatformWin.h"
 #include "Render/FrameReadback.h"
@@ -40,6 +43,9 @@ struct Options
     CameraPreset cameraPreset = CameraPreset::Bust;
     PortraitLightPreset lightPreset = PortraitLightPreset::Rembrandt;
     DebugViewMode debugView = DebugViewMode::Lit;
+    std::wstring agentPipe;
+    bool headless = false;
+    bool agentReadOnly = false;
 
     bool Offscreen() const { return smoke || !renderPath.empty(); }
 };
@@ -193,6 +199,184 @@ public:
         return true;
     }
 
+    struct AgentBindingGuard
+    {
+        ScopedInspectNode inspect;
+        ScopedCheckpointProvider checkpoint;
+    };
+
+    AgentBindingGuard RegisterAgentSupport(AgentServer& server)
+    {
+        using nlohmann::json;
+        auto cameraName = [](CameraPreset p) -> const char* {
+            switch (p)
+            {
+            case CameraPreset::FrontFace: return "front";
+            case CameraPreset::EarTranslucency: return "ear";
+            case CameraPreset::EyeCloseUp: return "eye";
+            case CameraPreset::HairCloseUp: return "hair";
+            default: return "bust";
+            }
+        };
+        auto lightName = [](PortraitLightPreset p) -> const char* {
+            switch (p)
+            {
+            case PortraitLightPreset::SoftBeauty: return "beauty";
+            case PortraitLightPreset::DramaticRim: return "rim";
+            case PortraitLightPreset::OutdoorDaylight: return "outdoor";
+            default: return "rembrandt";
+            }
+        };
+        auto debugName = [](DebugViewMode m) -> const char* {
+            switch (m)
+            {
+            case DebugViewMode::Albedo: return "albedo";
+            case DebugViewMode::Normal: return "normal";
+            case DebugViewMode::Roughness: return "roughness";
+            case DebugViewMode::AoCavity: return "ao";
+            case DebugViewMode::Thickness: return "thickness";
+            case DebugViewMode::DiffuseSss: return "sss";
+            case DebugViewMode::Specular: return "specular";
+            case DebugViewMode::Shadow: return "shadow";
+            default: return "lit";
+            }
+        };
+
+        auto buildStateJson = [this, cameraName, lightName, debugName]() -> json {
+            return json{
+                {"camera_preset", cameraName(settings_.cameraPreset)},
+                {"light_preset", lightName(settings_.lightPreset)},
+                {"debug_view", debugName(settings_.debugView)},
+                {"focal_length_mm", settings_.focalLengthMm},
+                {"exposure_ev", settings_.exposureEv},
+                {"shadows_enabled", settings_.shadowsEnabled},
+                {"bloom_enabled", settings_.bloomEnabled},
+                {"fxaa_enabled", settings_.fxaaEnabled},
+            };
+        };
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "digitalhuman.set_debug_view",
+                "app",
+                "Switch DigitalHuman debug view (lit|albedo|normal|roughness|ao|thickness|sss|specular|shadow).",
+                json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
+                    {"mode", json{{"type", "string"}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto it = params.find("mode");
+                if (it == params.end() || !it->is_string())
+                    return AgentResponse::Fail("invalid_params", "Expected mode string.");
+                const auto& m = it->get_ref<const std::string&>();
+                if (m == "lit") settings_.debugView = DebugViewMode::Lit;
+                else if (m == "albedo") settings_.debugView = DebugViewMode::Albedo;
+                else if (m == "normal") settings_.debugView = DebugViewMode::Normal;
+                else if (m == "roughness") settings_.debugView = DebugViewMode::Roughness;
+                else if (m == "ao") settings_.debugView = DebugViewMode::AoCavity;
+                else if (m == "thickness") settings_.debugView = DebugViewMode::Thickness;
+                else if (m == "sss") settings_.debugView = DebugViewMode::DiffuseSss;
+                else if (m == "specular") settings_.debugView = DebugViewMode::Specular;
+                else if (m == "shadow") settings_.debugView = DebugViewMode::Shadow;
+                else return AgentResponse::Fail("invalid_mode", "Unknown debug view: " + m);
+                server.BumpRevision("digitalhuman.set_debug_view");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "digitalhuman.set_camera_preset",
+                "app",
+                "Switch portrait camera preset (bust|front|ear|eye|hair).",
+                json{{"type", "object"}, {"required", json::array({"preset"})}, {"properties", json{
+                    {"preset", json{{"type", "string"}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto it = params.find("preset");
+                if (it == params.end() || !it->is_string())
+                    return AgentResponse::Fail("invalid_params", "Expected preset string.");
+                const auto& p = it->get_ref<const std::string&>();
+                if (p == "bust") settings_.cameraPreset = CameraPreset::Bust;
+                else if (p == "front") settings_.cameraPreset = CameraPreset::FrontFace;
+                else if (p == "ear") settings_.cameraPreset = CameraPreset::EarTranslucency;
+                else if (p == "eye") settings_.cameraPreset = CameraPreset::EyeCloseUp;
+                else if (p == "hair") settings_.cameraPreset = CameraPreset::HairCloseUp;
+                else return AgentResponse::Fail("invalid_preset", "Unknown camera preset: " + p);
+                camera_.ApplyPreset(settings_.cameraPreset, true);
+                server.BumpRevision("digitalhuman.set_camera_preset");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "digitalhuman.set_light_preset",
+                "app",
+                "Switch portrait lighting preset (rembrandt|beauty|rim|outdoor).",
+                json{{"type", "object"}, {"required", json::array({"preset"})}, {"properties", json{
+                    {"preset", json{{"type", "string"}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto it = params.find("preset");
+                if (it == params.end() || !it->is_string())
+                    return AgentResponse::Fail("invalid_params", "Expected preset string.");
+                const auto& p = it->get_ref<const std::string&>();
+                if (p == "rembrandt") settings_.lightPreset = PortraitLightPreset::Rembrandt;
+                else if (p == "beauty") settings_.lightPreset = PortraitLightPreset::SoftBeauty;
+                else if (p == "rim") settings_.lightPreset = PortraitLightPreset::DramaticRim;
+                else if (p == "outdoor") settings_.lightPreset = PortraitLightPreset::OutdoorDaylight;
+                else return AgentResponse::Fail("invalid_preset", "Unknown light preset: " + p);
+                server.BumpRevision("digitalhuman.set_light_preset");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        AgentBindingGuard guard;
+        guard.inspect = ScopedInspectNode(InspectHub::Get(), "digitalhuman",
+            "DigitalHuman portrait settings, camera, light, and debug view.",
+            [buildStateJson](AgentDetailLevel) -> json { return buildStateJson(); });
+        guard.checkpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "digitalhuman",
+            CheckpointProvider{
+                [this]() -> json {
+                    return json{
+                        {"camera_preset", static_cast<int>(settings_.cameraPreset)},
+                        {"light_preset", static_cast<int>(settings_.lightPreset)},
+                        {"debug_view", static_cast<int>(settings_.debugView)},
+                        {"exposure_ev", settings_.exposureEv},
+                        {"shadows_enabled", settings_.shadowsEnabled},
+                        {"bloom_enabled", settings_.bloomEnabled},
+                        {"fxaa_enabled", settings_.fxaaEnabled},
+                    };
+                },
+                [this](const json& data, std::string& error) -> bool {
+                    if (!data.is_object())
+                    {
+                        error = "Expected object for digitalhuman checkpoint.";
+                        return false;
+                    }
+                    settings_.cameraPreset = static_cast<CameraPreset>(
+                        data.value("camera_preset", static_cast<int>(settings_.cameraPreset)));
+                    settings_.lightPreset = static_cast<PortraitLightPreset>(
+                        data.value("light_preset", static_cast<int>(settings_.lightPreset)));
+                    settings_.debugView = static_cast<DebugViewMode>(
+                        data.value("debug_view", static_cast<int>(settings_.debugView)));
+                    settings_.exposureEv = data.value("exposure_ev", settings_.exposureEv);
+                    settings_.shadowsEnabled = data.value("shadows_enabled", settings_.shadowsEnabled);
+                    settings_.bloomEnabled = data.value("bloom_enabled", settings_.bloomEnabled);
+                    settings_.fxaaEnabled = data.value("fxaa_enabled", settings_.fxaaEnabled);
+                    camera_.ApplyPreset(settings_.cameraPreset, true);
+                    return true;
+                },
+            });
+        return guard;
+    }
+
 private:
     bool Fail(const std::string& message)
     {
@@ -292,12 +476,24 @@ int wmain(int argc, wchar_t** argv)
                 options.lightPreset = ParseLightPreset(nextValue());
             else if (arg == L"--debug-view")
                 options.debugView = ParseDebugView(nextValue());
+            else if (arg == L"--agent-pipe" || arg == L"--ipc-pipe")
+                options.agentPipe = nextValue();
+            else if (arg == L"--agent-mode")
+            {
+                const auto v = nextValue();
+                if (v == L"readonly") options.agentReadOnly = true;
+                else if (v == L"dev") options.agentReadOnly = false;
+                else throw std::runtime_error("Expected --agent-mode readonly|dev.");
+            }
+            else if (arg == L"--headless")
+                options.headless = true;
             else if (arg == L"--help")
             {
                 std::cout << "DigitalHumanSample --renderer vulkan [--asset PROFILE.json|.glb]\n"
                              "  [--width W --height H] [--smoke] [--render FILE.png]\n"
                              "  [--camera bust|front|ear|eye|hair] [--preset rembrandt|beauty|rim|outdoor]\n"
-                             "  [--debug-view lit|albedo|normal|roughness|ao|thickness|sss|specular|shadow]\n";
+                             "  [--debug-view lit|albedo|normal|roughness|ao|thickness|sss|specular|shadow]\n"
+                             "  [--agent-pipe NAME] [--agent-mode readonly|dev] [--headless]\n";
                 return EXIT_SUCCESS;
             }
             else
@@ -312,8 +508,22 @@ int wmain(int argc, wchar_t** argv)
         window.width = static_cast<int>(options.width);
         window.height = static_cast<int>(options.height);
         window.rendererOverride = options.renderer;
+        window.headless = options.headless;
+        AgentServer agentServer;
+        AgentPipeOptions agentPipe;
+        DigitalHumanApp::AgentBindingGuard agentBinding;
         if (options.Offscreen())
+        {
             window.captureFrame = [&] { return app.RunOffscreen(); };
+        }
+        else if (!options.agentPipe.empty())
+        {
+            agentServer.SetMode(options.agentReadOnly ? AgentMode::ReadOnly : AgentMode::Dev);
+            agentBinding = app.RegisterAgentSupport(agentServer);
+            agentPipe.name = options.agentPipe;
+            agentPipe.server = &agentServer;
+            window.agentPipe = &agentPipe;
+        }
         return RunWindowsApplication("", window);
     }
     catch (const std::exception& e)

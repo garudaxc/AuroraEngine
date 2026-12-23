@@ -1,4 +1,5 @@
 #include "DX11/DX11Internal.h"
+#include "Render/RhiDebug.h"
 #include "DX11/ShaderAssetsDX11.h"
 #include "Core/EngineCVars.h"
 #include "Core/Log.h"
@@ -618,6 +619,7 @@ bool RendererDx11::DispatchCompute(const ComputeDispatchDesc& desc)
 
     ImmediateContext->Dispatch(desc.groupCountX, desc.groupCountY, desc.groupCountZ);
     Profiler::Get().RecordComputeDispatch();
+    RhiDebugTracker::Get().OnDispatchCompute(desc);
 
     // Clear compute bindings immediately so subsequent graphics draws bind cleanly.
     if (!uavs.empty())

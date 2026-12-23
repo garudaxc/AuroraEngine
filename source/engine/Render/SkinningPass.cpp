@@ -189,6 +189,7 @@ bool SkinningPass::Execute(const std::shared_ptr<const ShaderAsset>& shader, Ski
         dispatch.groupCountX = (batch + ThreadsPerGroup - 1) / ThreadsPerGroup;
         dispatch.groupCountY = 1;
         dispatch.groupCountZ = 1;
+        dispatch.debugName = "SkinningCompute";
         if (!GRenderDevice->DispatchCompute(dispatch))
         {
             error = "Skinned geometry GPU buffers are unavailable or belong to a previous device.";

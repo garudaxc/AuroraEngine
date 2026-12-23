@@ -76,6 +76,7 @@ namespace Aurora
         int32 BaseVertexIndex;
         uint StartIndex;
         int32 IndexCount;
+        const char* debugName = nullptr;
     };
 
 
@@ -163,6 +164,7 @@ namespace Aurora
         bool overrideDepthStencil = false;
         DepthStencilDesc depthStencilDesc{};
         uint32 stencilRef = 0;
+        const char* debugName = nullptr;
     };
 
     struct ComputeDispatchDesc
@@ -187,6 +189,7 @@ namespace Aurora
         uint32 samplerCount = 0;
         const RayTracingTLAS* const* accelerationStructures = nullptr;
         uint32 accelerationStructureCount = 0;
+        const char* debugName = nullptr;
     };
 
     // Each image pass reads up to three SRVs and writes one distinct UAV.
@@ -350,6 +353,31 @@ namespace Aurora
         virtual bool DispatchCompute(const ComputeDispatchDesc&) { return false; }
         virtual bool ReadTexture2D(const Texture&, void*, size_t) { return false; }
         virtual RenderOutputStateSnapshot CaptureOutputState() const { return {}; }
+        virtual void PushDebugGroup(const char* /*name*/) {}
+        virtual void PopDebugGroup() {}
+    };
+
+    class ScopedDebugGroup
+    {
+    public:
+        ScopedDebugGroup(IRenderDevice* device, const char* name)
+            : device_(device)
+        {
+            if (device_ && name)
+                device_->PushDebugGroup(name);
+            else
+                device_ = nullptr;
+        }
+        ~ScopedDebugGroup()
+        {
+            if (device_)
+                device_->PopDebugGroup();
+        }
+        ScopedDebugGroup(const ScopedDebugGroup&) = delete;
+        ScopedDebugGroup& operator=(const ScopedDebugGroup&) = delete;
+
+    private:
+        IRenderDevice* device_ = nullptr;
     };
 
     class ScopedRenderPass

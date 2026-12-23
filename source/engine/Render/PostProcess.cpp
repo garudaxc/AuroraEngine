@@ -90,6 +90,7 @@ bool PostProcess::TryDrawFxaa(unsigned width, unsigned height, const Viewport& v
         scenePass.useActiveDepth = true;
         scenePass.clearColor = true;
         scenePass.clearColorValue = clearColor;
+        scenePass.debugName = "FxaaScene";
         const ScopedRenderPass sceneScope(device, scenePass);
         if (!sceneScope)
         {
@@ -103,6 +104,7 @@ bool PostProcess::TryDrawFxaa(unsigned width, unsigned height, const Viewport& v
         RenderPassDesc outputPass{};
         outputPass.useActiveColor = true;
         outputPass.resetBlendState = true;
+        outputPass.debugName = "FxaaOutput";
         const ScopedRenderPass outputScope(device, outputPass);
         if (outputScope)
         {

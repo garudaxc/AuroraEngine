@@ -50,6 +50,12 @@ target_include_directories(ga_build_config INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/tinygltf
 )
 target_compile_definitions(ga_build_config INTERFACE _CRT_SECURE_NO_WARNINGS)
+option(GA_ENABLE_AGENT_RUNTIME "Enable built-in AI Agent runtime control and introspection" ON)
+if(GA_ENABLE_AGENT_RUNTIME)
+    target_compile_definitions(ga_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=1)
+else()
+    target_compile_definitions(ga_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=0)
+endif()
 if(MSVC)
     target_compile_options(ga_build_config INTERFACE /source-charset:utf-8)
 endif()
@@ -193,6 +199,7 @@ set(GA_ENGINE_RUNTIME_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/PakFile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/ResourceManager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/AssetValidation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Primitive.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Shader/ShaderEffect.cpp

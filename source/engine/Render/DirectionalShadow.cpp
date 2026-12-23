@@ -155,6 +155,7 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         passDesc.viewportHeight = mapSize_;
         passDesc.overrideDepthStencil = true;
         passDesc.depthStencilDesc = DepthStencilDesc{};
+        passDesc.debugName = "DirectionalShadow";
 
         const ScopedRenderPass depthPass(*GRenderDevice, passDesc);
         if (!depthPass || !GRenderDevice->SetRasterizerState(rasterizer_))

@@ -174,6 +174,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         skyPass.clearColor = true;
         skyPass.clearColorValue = clearZero;
         skyPass.resetBlendState = true;
+        skyPass.debugName = "HdrSky";
         const ScopedRenderPass skyScope(*GRenderDevice, skyPass);
         if (!skyScope)
         {
@@ -197,6 +198,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         opaquePass.useActiveDepth = true;
         opaquePass.clearColor = !targetCleared;
         opaquePass.clearColorValue = clearZero;
+        opaquePass.debugName = "HdrOpaque";
         const ScopedRenderPass opaqueScope(*GRenderDevice, opaquePass);
         if (!opaqueScope)
         {
@@ -213,6 +215,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         clearPass.colorTarget = data.target.get();
         clearPass.clearColor = true;
         clearPass.clearColorValue = clearZero;
+        clearPass.debugName = "HdrClear";
         const ScopedRenderPass clearScope(*GRenderDevice, clearPass);
         if (!clearScope)
         {
@@ -238,6 +241,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     RenderPassDesc tonemapPass{};
     tonemapPass.useActiveColor = true;
     tonemapPass.resetBlendState = !blendHalo;
+    tonemapPass.debugName = "ToneMap";
     const ScopedRenderPass tonemapScope(*GRenderDevice, tonemapPass);
     if (!tonemapScope)
     {

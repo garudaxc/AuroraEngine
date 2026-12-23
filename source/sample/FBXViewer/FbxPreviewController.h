@@ -56,6 +56,7 @@ public:
     void FitView();
     void ToggleWireframe();
     void SetWireframe(WireframeMode mode);
+    void SetSurface(SurfaceMode mode);
 
     bool CanStartViewportInput() const;
     bool PointInViewport(float x, float y) const { return viewport_.Contains(x, y); }

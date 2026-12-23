@@ -1,4 +1,5 @@
 #include "vulkan/VulkanInternal.h"
+#include "Render/RhiDebug.h"
 #include "Core/EngineCVars.h"
 #if defined(_WIN32)
 #include "PlatformWin.h"
@@ -690,6 +691,7 @@ bool RenderDeviceVulkan::BeginRenderPass(const RenderPassDesc& desc)
         const int mask = (desc.clearColor ? CLEAR_FRAME_BUFFER : 0) | (desc.clearDepth ? CLEAR_DEPTH_BUFFER : 0);
         ClearOutput(mask, desc.clearColorValue, desc.clearDepthValue);
         Profiler::Get().RecordRenderPass();
+        RhiDebugTracker::Get().OnBeginRenderPass(desc, color, depth, extent_.width, extent_.height);
         return true;
     }
     catch (const std::exception& e)
@@ -709,6 +711,34 @@ void RenderDeviceVulkan::EndRenderPass()
     EndOutputPass();
     output_ = outputStack_.back();
     outputStack_.pop_back();
+    RhiDebugTracker::Get().OnEndRenderPass(*this);
+}
+
+void RenderDeviceVulkan::PushDebugGroup(const char* name)
+{
+    RhiDebugTracker::Get().OnPushDebugGroup(name);
+    if (!recording_ || !instance_ || !name)
+        return;
+    const auto beginLabel = reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
+        vkGetInstanceProcAddr(instance_, "vkCmdBeginDebugUtilsLabelEXT"));
+    if (beginLabel)
+    {
+        VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
+        label.pLabelName = name;
+        beginLabel(frame_, &label);
+    }
+}
+
+void RenderDeviceVulkan::PopDebugGroup()
+{
+    if (recording_ && instance_)
+    {
+        const auto endLabel = reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(
+            vkGetInstanceProcAddr(instance_, "vkCmdEndDebugUtilsLabelEXT"));
+        if (endLabel)
+            endLabel(frame_);
+    }
+    RhiDebugTracker::Get().OnPopDebugGroup();
 }
 
 RenderOutputStateSnapshot RenderDeviceVulkan::CaptureOutputState() const

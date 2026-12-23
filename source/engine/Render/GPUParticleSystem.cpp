@@ -66,6 +66,7 @@ bool GPUParticleSystem::Step(const void* constants, uint32 count, uint32 threads
     const GPUBuffer* params[]{constants_.get()};
     ComputeDispatchDesc dispatch{compute_.get(), read, 1, write, 2, params, 1,
         1 + (count - 1) / threadsPerGroup, 1, 1, true};
+    dispatch.debugName = "ParticleCompute";
     if (!device_->DispatchCompute(dispatch))
         return false;
     current_ ^= 1;

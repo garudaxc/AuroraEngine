@@ -1,0 +1,57 @@
+# AGENTS.md — AuroraEngine Agent 开发与验证指南
+
+本文档为 AI Agent 在 `AuroraEngine` 仓库中工作时的核心规则与导航入口。复杂任务操作细节按需查阅 [docs/agent/skills/](docs/agent/skills/)，避免一次性加载过长说明。
+
+## 1. 仓库结构与技术栈
+
+- **语言与构建**：C++17、CMake + Ninja、Windows MSVC（Release 使用 `/O1 /GL /LTCG` 控体积）。
+- **图形后端**：`DX11` 与 `Vulkan 1.1`（含 Vulkan 1.2 硬件光追 RTAO/RTShadow）解耦独立构建；另含 OpenGL/Android/HarmonyOS 平台代码。
+- **关键目录**：
+  - `source/engine/Core/`：`Engine`、`CmdSystem`/`CVar`、`Log`（含环形缓冲）、`Profiler`、`SimulationControl`、`InspectHub`、`CheckpointRegistry`、`AgentServer`。
+  - `source/engine/Scene/`：`EventDispatcher`、`InputState`、`InputInjector`、`Camera`、`ThirdPersonCamera`。
+  - `source/engine/Render/`：渲染通道、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`TextureGen/`。
+  - `source/platform/windows/`：`entry.cpp`（主循环、Headless、AgentServer 挂载）、`NamedPipe.cpp`、`FrameReadbackWin.cpp`。
+  - `source/sample/`：`FBXViewer`、`CharacterSample`、`ParticleViewer`、`DigitalHuman`。
+  - `tests/`：`GaUnitTests.cpp`、`TextureGenTest.cpp` 与测试资产。
+  - `tools/agent/`：零依赖 Python SDK（`aurora_client.py`）、CLI（`aurora_cli.py`）与双试点自动试玩套件（`playthrough_suite.py`）。
+
+## 2. 常用构建与验证命令
+
+```powershell
+# 构建（Windows，支持 DX11 / Vulkan 解耦）
+.\build.bat -Modules "Engine,FBXViewer,CharacterSample,Tests" -Config Debug -Backend Vulkan
+.\build.bat -Modules "FBXViewer,CharacterSample" -Config Release -Backend Vulkan
+.\build.bat -Modules "FBXViewer,CharacterSample" -Config Release -Backend DX11
+
+# CTest（Vulkan 构建目录位于 intermediate\windows\Vulkan\<Config>；DX11 位于 intermediate\windows\<Config>）
+ctest --test-dir intermediate\windows\Vulkan\Debug -L cpu --output-on-failure
+
+# 既有 FBXViewer IPC 回归
+powershell -ExecutionPolicy Bypass -File .\tools\fbx_viewer_ipc.ps1 -Viewer .\Binaries\FBX-vk-release\FBXViewer.exe -Renderer vulkan
+powershell -ExecutionPolicy Bypass -File .\tools\fbx_viewer_ipc.ps1 -Viewer .\Binaries\FBX-dx11-release\FBXViewer.exe -Renderer dx11
+
+# 双试点自动试玩套件
+python .\tools\agent\aurora_cli.py verify --suite playthrough --renderer vulkan --fbx-viewer .\Binaries\FBX-vk-release\FBXViewer.exe --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\agent_phase1
+```
+
+## 3. 面向 Agent 的控制平面约定
+
+- **编译期开关**：`GA_ENABLE_AGENT_RUNTIME`（默认 `ON`，Shipping 可设为 `OFF`）。
+- **权限隔离**：支持 `--agent-mode readonly|dev`。`readonly` 仅允许 `read_only` 命令，写操作返回 `permission_denied`。
+- **上下文预算**：所有支持 `detail` 的命令默认返回 `summary`（包含 `truncated` 和 `omitted`），按需传入 `detail: "full"`。
+- **防过期校验**：变更状态后 `revision` 递增；传入过期 `expected_revision` 将返回 `stale_revision` 与刷新提示。
+- **不接入嵌入式脚本**：外部编排统一使用 `tools/agent/` Python SDK/CLI；纹理/材质通道继续使用声明式 JSON 与受限字节码 DSL。
+
+## 4. 分层验证纪律
+
+- **编译通过 ≠ 单测通过 ≠ 运行正常 ≠ 画面正确**：涉及渲染、输入或状态机的修改，必须在修改后同时跑对应构建、CPU 单测以及 `smoke` / `playthrough` 实景运行验证。
+- Vulkan 验证必须确认 `logs.query(min_severity="error")` 为 0，且 stderr/stdout 无 `Validation Error`。
+- 若仓库原本缺少外部资产导致既有测试失败（如 `bust_reference.glb`），须如实报告并确认零新增失败。
+
+## 5. 按需加载的技能指南（Skills）
+
+- 构建矩阵、产物目录与 CTest 分类：[build-and-test.md](docs/agent/skills/build-and-test.md)
+- 启动 Headless、状态自省、输入注入与检查点：[runtime-inspect-and-play.md](docs/agent/skills/runtime-inspect-and-play.md)
+- `FBXViewer` 与 `CharacterSample` 自动试玩剧本：[fbxviewer-and-character-playthrough.md](docs/agent/skills/fbxviewer-and-character-playthrough.md)
+- RHI 帧诊断、RT 读回与资产校验回滚：[rhi-render-debugging.md](docs/agent/skills/rhi-render-debugging.md)
+- `TextureGraph` 程序化纹理与 PBR 纹理路由预设：[assets-and-texturegen.md](docs/agent/skills/assets-and-texturegen.md)

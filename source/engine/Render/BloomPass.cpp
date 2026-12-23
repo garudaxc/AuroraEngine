@@ -227,6 +227,7 @@ RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, 
         pass.viewportWidth = dstW;
         pass.viewportHeight = dstH;
         pass.resetBlendState = true;
+        pass.debugName = "BloomPrefilter";
         const ScopedRenderPass scope(device, pass);
         if (!scope)
         {
@@ -282,6 +283,7 @@ RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, 
         pass.viewportWidth = dstW;
         pass.viewportHeight = dstH;
         pass.resetBlendState = true;
+        pass.debugName = "BloomDownsample";
         const ScopedRenderPass scope(device, pass);
         if (!scope)
         {
@@ -333,6 +335,7 @@ RenderTarget* BloomPass::Execute(Texture& sceneColor, const Viewport& viewport, 
         pass.viewportHeight = dstH;
         pass.clearColor = false;
         pass.resetBlendState = false;
+        pass.debugName = "BloomUpsample";
         const ScopedRenderPass scope(device, pass);
         if (!scope)
         {

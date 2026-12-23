@@ -50,6 +50,36 @@ float CharacterController::HorizontalSpeed() const
     return std::hypot(velocity_.x, velocity_.y);
 }
 
+CharacterControllerState CharacterController::CaptureState() const
+{
+    return CharacterControllerState{
+        position_,
+        velocity_,
+        facingYaw_,
+        grounded_,
+        justJumped_,
+        justLanded_,
+        wantsSprint_,
+        coyoteTimer_,
+        jumpBufferTimer_,
+        landingTimer_,
+    };
+}
+
+void CharacterController::RestoreState(const CharacterControllerState& state)
+{
+    position_ = state.position;
+    velocity_ = state.velocity;
+    facingYaw_ = WrapAngle(state.facingYaw);
+    grounded_ = state.grounded;
+    justJumped_ = state.justJumped;
+    justLanded_ = state.justLanded;
+    wantsSprint_ = state.wantsSprint;
+    coyoteTimer_ = state.coyoteTimer;
+    jumpBufferTimer_ = state.jumpBufferTimer;
+    landingTimer_ = state.landingTimer;
+}
+
 void CharacterController::Update(const CharacterMoveInput& input, float dt)
 {
     justJumped_ = false;

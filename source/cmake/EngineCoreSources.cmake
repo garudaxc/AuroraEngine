@@ -20,10 +20,15 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/core/EngineCVars.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/Profiler.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/Timer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/SimulationControl.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/InspectHub.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/CheckpointRegistry.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/AgentServer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Camera.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InputState.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/InputInjector.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Mesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/CGeometry.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
@@ -63,6 +68,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProfilerOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderVisualization.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/RhiDebug.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtaoPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtShadowPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp

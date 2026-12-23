@@ -29,6 +29,8 @@ struct ParsedCommand {
     std::wstring_view output;
     PreviewShaders shaders;
     std::wstring_view pipeName;
+    bool headless = false;
+    bool agentReadOnly = false;
     std::filesystem::path config;
     std::vector<std::pair<std::string, std::string>> cvarOverrides;
     std::optional<Aurora::RendererType> rendererOverride;
@@ -37,7 +39,7 @@ struct ParsedCommand {
 void PrintUsage(std::ostream& out) {
     out << "Usage:\n"
         << "  FBXViewer.exe --help | -h\n"
-        << "  FBXViewer.exe [input.fbx] [--ipc-pipe <name>] [shader options]\n"
+        << "  FBXViewer.exe [input.fbx] [--ipc-pipe <name> | --agent-pipe <name>] [--headless] [--agent-mode readonly|dev] [shader options]\n"
         << "      [--cvar fbxviewer.FontSize=<12-32>] [--cvar fbxviewer.FontRasterizerMultiply=<0.5-2>]\n"
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
@@ -121,14 +123,25 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
 
     std::wstring_view outputPath;
     std::wstring_view pipeName;
+    bool headless = false;
+    bool agentReadOnly = false;
+    bool agentModeSet = false;
     std::filesystem::path config;
     std::vector<std::pair<std::string, std::string>> cvarOverrides;
     std::optional<PreviewStyle> renderStyle;
     std::optional<Aurora::RendererType> rendererOverride;
     PreviewShaders shaders;
-    for (int i = optionsStart; i < argc; i += 2) {
+    for (int i = optionsStart; i < argc; ) {
         const std::wstring_view option = argv[i];
+        if (option == L"--headless") {
+            if (inspect || render || headless)
+                return {Operation::Invalid, "--headless is only available once in interactive preview"};
+            headless = true;
+            i += 1;
+            continue;
+        }
         const std::wstring_view value = i + 1 < argc ? argv[i + 1] : L"";
+        i += 2;
         if (option == L"--output") {
             if ((!render && !inspect) || !outputPath.empty()) {
                 return {Operation::Invalid, "unexpected or duplicate --output"};
@@ -137,10 +150,20 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
                 return {Operation::Invalid, "expected a path after --output"};
             }
             outputPath = value;
-        } else if (option == L"--ipc-pipe") {
+        } else if (option == L"--ipc-pipe" || option == L"--agent-pipe") {
             if (inspect || render || !pipeName.empty() || !IsPath(value))
-                return {Operation::Invalid, "expected one pipe name after --ipc-pipe in interactive preview"};
+                return {Operation::Invalid, "expected one pipe name after --ipc-pipe/--agent-pipe in interactive preview"};
             pipeName = value;
+        } else if (option == L"--agent-mode") {
+            if (inspect || render || agentModeSet)
+                return {Operation::Invalid, "expected one --agent-mode readonly|dev in interactive preview"};
+            if (value == L"readonly")
+                agentReadOnly = true;
+            else if (value == L"dev")
+                agentReadOnly = false;
+            else
+                return {Operation::Invalid, "expected readonly or dev after --agent-mode"};
+            agentModeSet = true;
         } else if (option == L"--config") {
             if (inspect || !config.empty() || !IsPath(value))
                 return {Operation::Invalid, "expected one --config path in preview or render mode"};
@@ -239,7 +262,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
         return {Operation::Invalid, "missing required --output"};
     }
     return {inspect ? Operation::Inspect : (render ? Operation::Render : Operation::Preview), nullptr,
-        renderStyle, inputPath, outputPath, std::move(shaders), pipeName,
+        renderStyle, inputPath, outputPath, std::move(shaders), pipeName, headless, agentReadOnly,
         std::move(config), std::move(cvarOverrides), rendererOverride};
 }
 
@@ -443,7 +466,8 @@ int wmain(int argc, wchar_t* argv[]) {
             ConfigurePreview(command);
         const auto renderer = command.rendererOverride.value_or(Aurora::IRenderDevice::GetDefaultType());
         if (command.operation == Operation::Preview && input.empty()) {
-            return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, {}, command.pipeName);
+            return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, {},
+                command.pipeName, command.headless, command.agentReadOnly);
         }
 
         std::string importError;
@@ -461,7 +485,8 @@ int wmain(int argc, wchar_t* argv[]) {
             return 0;
         }
         if (command.operation == Operation::Preview) {
-            return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, std::move(scene), command.pipeName);
+            return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, std::move(scene),
+                command.pipeName, command.headless, command.agentReadOnly);
         }
         const PreviewStyle defaultStyle{command.shaders.materialShader.empty() ?
             SurfaceMode::Solid : SurfaceMode::Material};

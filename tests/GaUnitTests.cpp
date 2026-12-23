@@ -1,22 +1,30 @@
 #include "Animation/SkeletalAnimation.h"
 #include "Animation/SkeletonRetarget.h"
 #include "CharacterController.h"
+#include "Core/AgentServer.h"
 #include "Core/CVarConfig.h"
+#include "Core/CheckpointRegistry.h"
 #include "Core/Config.h"
+#include "Core/InspectHub.h"
+#include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/SimulationControl.h"
 #include "Core/Timer.h"
 #include "Math/MathFunction.h"
 #include "Math/Matrix.h"
 #include "Math/Quaternion.h"
 #include "Render/BloomPass.h"
+#include "Render/FrameReadback.h"
 #include "Render/RenderState.h"
 #include "Render/RenderVisualization.h"
 #include "Render/Renderer.h"
+#include "Render/RhiDebug.h"
 #include "Render/RtaoPass.h"
 #include "Render/RtShadowPass.h"
 #include "Render/ShadowRender.h"
 #include "Render/SkinSssLut.h"
 #include "Render/StudioEnvironment.h"
+#include "Resource/AssetValidation.h"
 #include "Resource/FbxAnimationLoader.h"
 #include "Resource/FileSystem.h"
 #include "Resource/GltfSceneLoader.h"
@@ -24,6 +32,8 @@
 #include "Resource/Ktx2Loader.h"
 #include "Resource/Texture.h"
 #include "Scene/AABB.h"
+#include "Scene/InputInjector.h"
+#include "Scene/InputState.h"
 #include "Scene/TangentSpace.h"
 #include "Scene/ThirdPersonCamera.h"
 #include "Shader/ShaderAsset.h"
@@ -1418,6 +1428,506 @@ void TestSkinSssAndBrdfLut()
     GA_CHECK(term.x > term.y && term.y >= term.z);
 }
 
+void TestLogRingBuffer()
+{
+    Log log;
+    log.SetCurrentFrame(7);
+    log.Info("info-one");
+    log.Warning("warn-one");
+    log.Error("err-one");
+
+    const std::uint64_t latest = log.LatestSeq();
+    GA_CHECK(latest == 3);
+
+    bool truncated = false;
+    const auto all = log.QueryLogs(0, LogSeverity::Info, 10, &truncated);
+    GA_CHECK(!truncated && all.size() == 3);
+    GA_CHECK(all[0].seq == 1 && all[0].frame == 7 && all[0].severity == LogSeverity::Info);
+    GA_CHECK(all[1].seq == 2 && all[1].severity == LogSeverity::Warning);
+    GA_CHECK(all[2].seq == 3 && all[2].severity == LogSeverity::Error);
+
+    // LogSeverity ordering: Error(0) < Warning(1) < Info(2)
+    const auto warningsAndErrors = log.QueryLogs(0, LogSeverity::Warning, 10, &truncated);
+    GA_CHECK(!truncated && warningsAndErrors.size() == 2);
+    GA_CHECK(warningsAndErrors[0].severity == LogSeverity::Warning);
+    GA_CHECK(warningsAndErrors[1].severity == LogSeverity::Error);
+
+    const auto onlyErrors = log.QueryLogs(0, LogSeverity::Error, 10, &truncated);
+    GA_CHECK(!truncated && onlyErrors.size() == 1 && onlyErrors[0].message == "err-one");
+
+    const auto incremental = log.QueryLogs(1, LogSeverity::Info, 1, &truncated);
+    GA_CHECK(truncated && incremental.size() == 1 && incremental[0].seq == 2);
+
+    // Ring buffer capacity overwrite check
+    log.ClearHistory();
+    for (std::size_t i = 0; i < Log::MaxHistoryEntries + 50; ++i)
+        log.Info("ring-%zu", i);
+    const auto capped = log.QueryLogs(0, LogSeverity::Info, Log::MaxHistoryEntries + 100, &truncated);
+    GA_CHECK(!truncated && capped.size() == Log::MaxHistoryEntries);
+    GA_CHECK(capped.front().message == "ring-50");
+    GA_CHECK(capped.back().message == "ring-" + std::to_string(Log::MaxHistoryEntries + 49));
+
+    // Concurrent writes safety check
+    log.ClearHistory();
+    std::vector<std::thread> writers;
+    for (int t = 0; t < 4; ++t)
+    {
+        writers.emplace_back([&log, t]() {
+            for (int i = 0; i < 64; ++i)
+                log.Info("t%d-%d", t, i);
+        });
+    }
+    for (auto& th : writers)
+        th.join();
+    const auto concurrent = log.QueryLogs(0, LogSeverity::Info, Log::MaxHistoryEntries);
+    GA_CHECK(concurrent.size() == 256);
+}
+
+void TestSimulationControl()
+{
+    SimulationControl& sim = SimulationControl::Get();
+    sim.Reset();
+    GA_CHECK(!sim.IsPaused() && sim.FrameIndex() == 0 && Near(static_cast<float>(sim.TotalSimTime()), 0.0f));
+
+    float dt = 0.0f;
+    GA_CHECK(sim.TryAdvanceRealtimeFrame(0.02f, dt) && Near(dt, 0.02f));
+    sim.RecordAdvancedFrame(dt);
+    GA_CHECK(sim.FrameIndex() == 1 && Near(static_cast<float>(sim.TotalSimTime()), 0.02f));
+    if (GLog)
+        GA_CHECK(GLog->LatestSeq() >= 0);
+
+    sim.SetFixedDt(0.01f);
+    sim.SetTimeScale(2.0f);
+    GA_CHECK(sim.TryAdvanceRealtimeFrame(0.5f, dt) && Near(dt, 0.02f));
+    sim.RecordAdvancedFrame(dt);
+    GA_CHECK(sim.FrameIndex() == 2 && Near(static_cast<float>(sim.TotalSimTime()), 0.04f));
+
+    sim.Pause();
+    GA_CHECK(sim.IsPaused());
+    GA_CHECK(!sim.TryAdvanceRealtimeFrame(0.016f, dt) && dt == 0.0f);
+    GA_CHECK(Near(sim.ComputeStepDt(0.0f), 0.01f));
+    GA_CHECK(Near(sim.ComputeStepDt(0.025f), 0.025f));
+
+    sim.SetRandomSeed(12345u);
+    GA_CHECK(sim.RandomSeed() == 12345u);
+    const auto snap = sim.Snapshot();
+    GA_CHECK(snap.mode == SimulationMode::Paused && snap.frameIndex == 2 && snap.randomSeed == 12345u);
+
+    sim.Resume();
+    GA_CHECK(!sim.IsPaused());
+    sim.Reset();
+}
+
+void TestAgentServerCore()
+{
+    using nlohmann::json;
+    CVar<float> agentFloat{"test.agent.Scale", 1.5f, CVarFlags::Application, {0.5f, 4.0f}, "Scale factor"};
+
+    AgentServer server;
+    server.SetMode(AgentMode::ReadOnly);
+
+    // 1. Capabilities summary vs full
+    const auto capSum = server.DispatchEnvelope(json{{"command", "agent.capabilities"}, {"detail", "summary"}});
+    GA_CHECK(capSum["ok"] == true && capSum["detail"] == "summary" && capSum["truncated"] == true);
+    GA_CHECK(!capSum["omitted"].empty());
+    GA_CHECK(!capSum["result"]["commands"][0].contains("params_schema"));
+
+    const auto capFull = server.DispatchEnvelope(json{{"command", "agent.capabilities"}, {"detail", "full"}});
+    GA_CHECK(capFull["ok"] == true && capFull["detail"] == "full" && capFull["truncated"] == false);
+    GA_CHECK(capFull["result"]["commands"][0].contains("params_schema"));
+
+    // 2. ReadOnly permission enforcement
+    const auto deniedSet = server.DispatchEnvelope(json{
+        {"command", "cvar.set"},
+        {"params", json{{"name", "test.agent.Scale"}, {"value", 2.0f}}},
+    });
+    GA_CHECK(deniedSet["ok"] == false && deniedSet["error"]["code"] == "permission_denied");
+
+    const auto statusOk = server.DispatchEnvelope(json{{"command", "agent.status"}});
+    GA_CHECK(statusOk["ok"] == true && statusOk["result"]["mode"] == "readonly");
+
+    // 3. Dev mode mutations, revision protection, and CVar describe/set
+    server.SetMode(AgentMode::Dev);
+    const std::uint64_t revBefore = server.Revision();
+
+    const auto badValue = server.DispatchEnvelope(json{
+        {"command", "cvar.set"},
+        {"params", json{{"name", "test.agent.Scale"}, {"value", 99.0f}}},
+    });
+    GA_CHECK(badValue["ok"] == false && badValue["error"]["code"] == "invalid_value");
+
+    const auto setOk = server.DispatchEnvelope(json{
+        {"command", "cvar.set"},
+        {"params", json{{"name", "test.agent.Scale"}, {"value", 2.5f}}},
+    });
+    GA_CHECK(setOk["ok"] == true && Near(setOk["result"]["value"].get<float>(), 2.5f));
+    GA_CHECK(server.Revision() > revBefore);
+
+    const auto stale = server.DispatchEnvelope(json{
+        {"command", "agent.status"},
+        {"expected_revision", revBefore},
+    });
+    GA_CHECK(stale["ok"] == false && stale["error"]["code"] == "stale_revision");
+    GA_CHECK(!stale["error"]["hint"].get<std::string>().empty());
+
+    const auto desc = server.DispatchEnvelope(json{
+        {"command", "cvar.describe"},
+        {"params", json{{"name", "test.agent.Scale"}}},
+    });
+    GA_CHECK(desc["ok"] == true && desc["result"]["type"] == "float" &&
+             Near(desc["result"]["range"]["max"].get<float>(), 4.0f));
+
+    // 4. Simulation step hook + Profiler snapshot/diff + Logs query
+    SimulationControl::Get().Reset();
+    int steppedCalls = 0;
+    float lastDt = 0.0f;
+    AgentHostHooks hooks;
+    hooks.stepOneFrame = [&](float dt) {
+        ++steppedCalls;
+        lastDt = dt;
+        SimulationControl::Get().RecordAdvancedFrame(dt);
+        return true;
+    };
+    server.SetHostHooks(hooks);
+    const auto stepResp = server.DispatchEnvelope(json{
+        {"command", "sim.step"},
+        {"params", json{{"frames", 4}, {"dt", 0.02}}},
+    });
+    GA_CHECK(stepResp["ok"] == true && steppedCalls == 4 && Near(lastDt, 0.02f));
+    GA_CHECK(stepResp["result"]["simulation"]["frame_index"] == 4);
+
+    if (GLog)
+    {
+        GLog->ClearHistory();
+        GLog->Warning("agent-test-warning");
+        const auto logsResp = server.DispatchEnvelope(json{
+            {"command", "logs.query"},
+            {"params", json{{"min_severity", "warning"}}},
+        });
+        GA_CHECK(logsResp["ok"] == true && logsResp["result"]["count"] >= 1);
+    }
+
+    const json baseProf{
+        {"summary", json{{"fps", 60.0}, {"avg_frame_ms", 16.0}}},
+        {"latest_frame", json{{"frame_time_ms", 16.0}, {"render_stats", json{{"draw_calls", 100}, {"triangles", 50000}}}}},
+    };
+    const json curProf{
+        {"summary", json{{"fps", 50.0}, {"avg_frame_ms", 20.0}}},
+        {"latest_frame", json{{"frame_time_ms", 20.0}, {"render_stats", json{{"draw_calls", 120}, {"triangles", 60000}}}}},
+    };
+    const auto diffResp = server.DispatchEnvelope(json{
+        {"command", "profiler.diff"},
+        {"params", json{{"baseline", baseProf}, {"current", curProf}}},
+    });
+    GA_CHECK(diffResp["ok"] == true && Near(diffResp["result"]["draw_calls"]["delta"].get<float>(), 20.0f));
+    GA_CHECK(Near(diffResp["result"]["frame_time_ms"]["pct"].get<float>(), 25.0f));
+
+    // 5. Custom command + alias + unregister
+    server.RegisterCommand(
+        AgentCommandSpec{"custom.ping", "app", "Ping test", json::object(), AgentPermission::ReadOnly, false},
+        [](const json&, const AgentRequestContext&) {
+            return AgentResponse::Ok(json{{"pong", true}});
+        });
+    server.RegisterAlias("ping", "custom.ping");
+    const auto pingResp = server.DispatchEnvelope(json{{"command", "ping"}});
+    GA_CHECK(pingResp["ok"] == true && pingResp["result"]["pong"] == true);
+    GA_CHECK(server.UnregisterAlias("ping"));
+    GA_CHECK(server.UnregisterCommand("custom.ping"));
+    const auto unknownResp = server.DispatchEnvelope(json{{"command", "ping"}});
+    GA_CHECK(unknownResp["ok"] == false && unknownResp["error"]["code"] == "unknown_command");
+
+    SimulationControl::Get().Reset();
+}
+
+void TestInputInjectorAndReplay()
+{
+    EventDispatcher dispatcher;
+    InputState state;
+    state.Attach(&dispatcher);
+    InputInjector injector;
+
+    unsigned int codeW = 0, codeSpace = 0, codeTab = 0;
+    GA_CHECK(ParseKeyCodeName("KeyW", codeW) && codeW == KeyEvent::KEYCODE_W);
+    GA_CHECK(ParseKeyCodeName("space", codeSpace) && codeSpace == KeyEvent::KEYCODE_SPACE);
+    GA_CHECK(ParseKeyCodeName("Tab", codeTab) && codeTab == KeyEvent::KEYCODE_TAB);
+
+    // key_tap: frame 0 down (WasKeyPressed), frame 1 up (WasKeyReleased)
+    injector.ScheduleKeyTap(codeSpace);
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(state.IsKeyDown(codeSpace) && state.WasKeyPressed(codeSpace));
+    state.BeginNextFrame();
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(!state.IsKeyDown(codeSpace) && state.WasKeyReleased(codeSpace));
+    state.BeginNextFrame();
+
+    // key_hold(3): held on frames 0, 1, 2; released on frame 3
+    injector.StartRecording(&dispatcher);
+    injector.ScheduleKeyHold(codeW, 3);
+    for (int f = 0; f < 3; ++f)
+    {
+        injector.TickFrame(&dispatcher);
+        GA_CHECK(state.IsKeyDown(codeW));
+        state.BeginNextFrame();
+    }
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(!state.IsKeyDown(codeW) && state.WasKeyReleased(codeW));
+    const auto recorded = injector.StopRecording(&dispatcher);
+    GA_CHECK(recorded.size() == 2);
+    state.BeginNextFrame();
+
+    // Replay recorded events
+    injector.Replay(recorded);
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(state.IsKeyDown(codeW) && state.WasKeyPressed(codeW));
+    state.BeginNextFrame();
+    injector.TickFrame(&dispatcher);
+    injector.TickFrame(&dispatcher);
+    state.BeginNextFrame();
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(!state.IsKeyDown(codeW) && state.WasKeyReleased(codeW));
+    state.BeginNextFrame();
+
+    // Mouse drag: right button stays down during interpolated moves, releases after last move
+    injector.ScheduleMouseDrag(1, 100, 200, 200, 200, 2);
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(state.IsMouseButtonDown(InputState::MouseButton::Right));
+    state.BeginNextFrame();
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(state.IsMouseButtonDown(InputState::MouseButton::Right) && Near(state.MoveDeltaX(), 50.0f));
+    state.BeginNextFrame();
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(state.IsMouseButtonDown(InputState::MouseButton::Right) && Near(state.MoveDeltaX(), 50.0f));
+    state.BeginNextFrame();
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(!state.IsMouseButtonDown(InputState::MouseButton::Right));
+
+    // Clear releases held keys automatically
+    injector.ScheduleKeyHold(codeTab, 10);
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(state.IsKeyDown(codeTab));
+    injector.Clear(&dispatcher);
+    GA_CHECK(!state.IsKeyDown(codeTab));
+
+    state.Detach();
+}
+
+void TestInspectHubAndWaitUntil()
+{
+    using nlohmann::json;
+    InspectHub hub;
+    int counter = 0;
+    ScopedInspectNode node(hub, "demo", "Demo node", [&counter](AgentDetailLevel) {
+        return json{
+            {"count", counter},
+            {"pos", json::array({1.0, 2.0, static_cast<double>(counter)})},
+            {"nested", json{{"flag", counter >= 3}}},
+        };
+    });
+
+    const auto list = hub.List();
+    GA_CHECK(list.size() == 1 && list[0].path == "demo");
+
+    json val;
+    std::string err;
+    GA_CHECK(hub.Query("demo.nested.flag", AgentDetailLevel::Summary, val, err) && val == false);
+    GA_CHECK(hub.Query("demo/pos/1", AgentDetailLevel::Summary, val, err) && Near(val.get<float>(), 2.0f));
+    GA_CHECK(!hub.Query("demo.missing", AgentDetailLevel::Summary, val, err));
+
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    AgentHostHooks hooks;
+    hooks.inspectHub = &hub;
+    hooks.stepOneFrame = [&counter](float dt) {
+        ++counter;
+        SimulationControl::Get().RecordAdvancedFrame(dt);
+        return true;
+    };
+    server.SetHostHooks(hooks);
+    SimulationControl::Get().Reset();
+
+    const auto waitHit = server.DispatchEnvelope(json{
+        {"command", "sim.wait_until"},
+        {"params", json{{"path", "demo.count"}, {"op", "gte"}, {"value", 3}, {"max_frames", 10}, {"dt", 0.016}}},
+    });
+    GA_CHECK(waitHit["ok"] == true && waitHit["result"]["matched"] == true &&
+             waitHit["result"]["frames_waited"] == 3);
+
+    const auto waitTimeout = server.DispatchEnvelope(json{
+        {"command", "sim.wait_until"},
+        {"params", json{{"path", "demo.count"}, {"op", "eq"}, {"value", 99}, {"max_frames", 2}, {"dt", 0.016}}},
+    });
+    GA_CHECK(waitTimeout["ok"] == true && waitTimeout["result"]["matched"] == false &&
+             waitTimeout["result"]["frames_waited"] == 2);
+
+    node.Reset();
+    GA_CHECK(hub.List().empty());
+    SimulationControl::Get().Reset();
+}
+
+void TestCheckpointRegistry()
+{
+    using nlohmann::json;
+    CheckpointRegistry registry;
+    int hp = 100;
+    ScopedCheckpointProvider prov(registry, "player", CheckpointProvider{
+        [&hp]() { return json{{"hp", hp}}; },
+        [&hp](const json& data, std::string&) { hp = data.value("hp", hp); return true; },
+    });
+
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    AgentHostHooks hooks;
+    hooks.checkpoints = &registry;
+    server.SetHostHooks(hooks);
+
+    const auto saved = server.DispatchEnvelope(json{
+        {"command", "sim.checkpoint_save"},
+        {"params", json{{"id", "cp1"}}},
+    });
+    GA_CHECK(saved["ok"] == true && saved["result"]["id"] == "cp1");
+    hp = 42;
+
+    const auto listed = server.DispatchEnvelope(json{{"command", "sim.checkpoint_list"}});
+    GA_CHECK(listed["ok"] == true && listed["result"]["count"] == 1);
+
+    const std::uint64_t revBefore = server.Revision();
+    const auto restored = server.DispatchEnvelope(json{
+        {"command", "sim.checkpoint_restore"},
+        {"params", json{{"id", "cp1"}}},
+    });
+    GA_CHECK(restored["ok"] == true && hp == 100 && server.Revision() > revBefore);
+
+    const auto missing = server.DispatchEnvelope(json{
+        {"command", "sim.checkpoint_restore"},
+        {"params", json{{"id", "nope"}}},
+    });
+    GA_CHECK(missing["ok"] == false && missing["error"]["code"] == "checkpoint_not_found");
+}
+
+void TestRhiDebugModelAndPixelDecode()
+{
+    using nlohmann::json;
+    // HalfToFloat sanity checks: 0.0, 1.0, -2.5
+    GA_CHECK(Near(HalfToFloat(0x0000u), 0.0f));
+    GA_CHECK(Near(HalfToFloat(0x3C00u), 1.0f));
+    GA_CHECK(Near(HalfToFloat(0xC100u), -2.5f));
+
+    // SampleRawTargetPixel for RGBA8, R32F, RGBA16F
+    std::vector<std::uint8_t> rgba8{255, 128, 0, 255};
+    std::array<float, 4> px{};
+    GA_CHECK(SampleRawTargetPixel(rgba8, 1, 1, Surface::FMT_R8G8B8A8, 0, 0, px));
+    GA_CHECK(Near(px[0], 1.0f) && Near(px[2], 0.0f));
+
+    float depthVal = 0.75f;
+    std::vector<std::uint8_t> r32(4);
+    std::memcpy(r32.data(), &depthVal, 4);
+    GA_CHECK(SampleRawTargetPixel(r32, 1, 1, Surface::FMT_R32F, 0, 0, px));
+    GA_CHECK(Near(px[0], 0.75f));
+
+    std::uint16_t hdr[4]{0x3C00u, 0x0000u, 0x3C00u, 0x3C00u};
+    std::vector<std::uint8_t> rgba16f(8);
+    std::memcpy(rgba16f.data(), hdr, 8);
+    FramePixels converted;
+    json stats;
+    GA_CHECK(ConvertRawTargetToRgba8(rgba16f, 1, 1, Surface::FMT_A16B16G16R16F, converted, &stats));
+    GA_CHECK(converted.rgba.size() == 4 && converted.rgba[0] > 100 && converted.rgba[1] == 0);
+    GA_CHECK(stats["non_black_ratio"].get<double>() > 0.5);
+
+    // RhiDebugTracker model recording & summary/full trimming
+    RhiDebugTracker tracker;
+    tracker.BeginFrameCapture(42, "vulkan");
+    tracker.OnPushDebugGroup("FrameRoot");
+    RenderPassDesc pass{};
+    pass.debugName = "HdrOpaque";
+    pass.useActiveColor = true;
+    tracker.OnBeginRenderPass(pass, nullptr, nullptr, 1280, 720);
+    RenderOperator op{};
+    op.PrimType = RenderOperator::PT_TRIANGLELIST;
+    op.IndexCount = 36;
+    op.InstanceCount = 1;
+    op.debugName = "CubeDraw";
+    tracker.OnDraw(op);
+    ComputeDispatchDesc disp{};
+    disp.groupCountX = 8;
+    disp.groupCountY = 8;
+    disp.groupCountZ = 1;
+    disp.debugName = "SkinningCompute";
+    tracker.OnDispatchCompute(disp);
+    // Do not call OnEndRenderPass with a real device in CPU unit test; finalize directly.
+    tracker.OnPopDebugGroup();
+    tracker.EndFrameCapture();
+
+    bool truncated = false;
+    std::vector<std::string> omitted;
+    const json sumJson = tracker.FrameToJson(AgentDetailLevel::Summary, truncated, omitted);
+    GA_CHECK(truncated && !omitted.empty() && sumJson["total_draws"] == 1 && sumJson["total_dispatches"] == 1);
+    const json fullJson = tracker.FrameToJson(AgentDetailLevel::Full, truncated, omitted);
+    GA_CHECK(fullJson["works"].size() == 2 && fullJson["passes"][0]["name"] == "HdrOpaque");
+
+    json work0;
+    GA_CHECK(tracker.WorkToJson(0, work0) && work0["debug_name"] == "CubeDraw");
+}
+
+void TestAssetValidationAndPatchRollback()
+{
+    using nlohmann::json;
+    const json validPreset{
+        {"schema_version", 1},
+        {"name", "test-fixture"},
+        {"camera", json{{"axis", "front"}, {"fov_deg", 60.0}}},
+        {"lighting", json{{"direction", json::array({0.5, -0.7, 1.0})}, {"intensity", 2.5}, {"shadows", true}}},
+        {"environment", json{{"exposure_ev", 0.0}, {"show_sky", true}, {"bloom", true}}},
+        {"display", json{{"surface", "material"}, {"wireframe", "off"}}},
+    };
+    GA_CHECK(ValidateScenePresetJson(validPreset).valid);
+
+    json invalidPreset = validPreset;
+    invalidPreset["schema_version"] = 2;
+    invalidPreset["environment"]["exposure_ev"] = 12.0;
+    const auto invalidReport = ValidateScenePresetJson(invalidPreset);
+    GA_CHECK(!invalidReport.valid && invalidReport.errors.size() >= 2);
+
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        ("aurora-asset-patch-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(tempDir);
+    const auto presetFile = tempDir / "fixture.json";
+    const std::string originalText = validPreset.dump(2) + "\n";
+    {
+        std::ofstream f(presetFile, std::ios::binary);
+        f << originalText;
+    }
+
+    AssetPatchJournal journal;
+    json result;
+    std::string error;
+    // dry_run does not modify file
+    GA_CHECK(journal.PatchJsonFile(presetFile, "scene_preset",
+        {{"set", "environment.exposure_ev", 1.5}}, true, result, error));
+    GA_CHECK(result["dry_run"] == true);
+    {
+        std::ifstream f(presetFile, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        GA_CHECK(content == originalText);
+    }
+
+    // invalid patch is rejected without writing
+    GA_CHECK(!journal.PatchJsonFile(presetFile, "scene_preset",
+        {{"set", "environment.exposure_ev", 99.0}}, false, result, error));
+
+    // real patch + rollback restores exact original bytes
+    GA_CHECK(journal.PatchJsonFile(presetFile, "scene_preset",
+        {{"set", "environment.exposure_ev", -1.25}}, false, result, error));
+    const std::string token = result["token"].get<std::string>();
+    GA_CHECK(!token.empty());
+    GA_CHECK(journal.Rollback(token, result, error));
+    {
+        std::ifstream f(presetFile, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        GA_CHECK(content == originalText);
+    }
+    std::filesystem::remove_all(tempDir);
+}
+
 } // namespace
 
 int main()
@@ -1431,6 +1941,14 @@ int main()
     TestTangentSpace();
     TestCVarConfig();
     TestConsoleCommands();
+    TestLogRingBuffer();
+    TestSimulationControl();
+    TestAgentServerCore();
+    TestInputInjectorAndReplay();
+    TestInspectHubAndWaitUntil();
+    TestCheckpointRegistry();
+    TestRhiDebugModelAndPixelDecode();
+    TestAssetValidationAndPatchRollback();
     TestProfiler();
     TestRhiDescriptorsAndShadowMath();
     TestTimer();

@@ -1,11 +1,19 @@
 #include "NamedPipe.h"
 
+#include "Core/AgentServer.h"
 #include "Core/Application.h"
+#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
+#include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/SimulationControl.h"
 #include "Core/Timer.h"
+#include "Render/FrameReadback.h"
+#include "Render/Gui.h"
+#include "Resource/AssetValidation.h"
 #include "Scene/Input.h"
+#include "Scene/InputInjector.h"
 #include "System/Platform.h"
 #include "PlatformWin.h"
 #include "imgui.h"
@@ -323,7 +331,7 @@ static bool CreateCanvas(const WindowsApplicationOptions& options)
             SetWindowPos(GMainScreen.MainHWnd, nullptr, 0, 0, dpiFrame.right - dpiFrame.left, dpiFrame.bottom - dpiFrame.top,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    if (!options.captureFrame)
+    if (!options.captureFrame && !options.headless)
     {
         ShowWindow(GMainScreen.MainHWnd, SW_SHOW);
         UpdateWindow(GMainScreen.MainHWnd);
@@ -335,10 +343,281 @@ static bool CreateCanvas(const WindowsApplicationOptions& options)
     return true;
 }
 
-static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPipe)
+static const char* RendererTypeName(RendererType type)
+{
+    switch (type)
+    {
+    case RendererType::DirectX11: return "dx11";
+    case RendererType::Vulkan: return "vulkan";
+    case RendererType::OpenGL: return "opengl";
+    }
+    return "unknown";
+}
+
+static bool ExecuteSingleFrame(Engine& engine, Application& app, float dt, NamedPipeServer* dispatchPipe)
+{
+    Profiler& profiler = Profiler::Get();
+    profiler.BeginFrame();
+    bool frameOk = true;
+    {
+        GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);
+        {
+            GA_PROFILE_SCOPE_CAT("App::OnUpdate", ProfileCategory::Update);
+            InputInjector::Get().TickFrame(GEventDisPatcher);
+            app.OnUpdate(dt);
+        }
+        if (dispatchPipe)
+            dispatchPipe->DispatchPendingRequest();
+        {
+            GA_PROFILE_SCOPE_CAT("App::OnRender", ProfileCategory::Render);
+            app.OnRender();
+        }
+        frameOk = engine.RenderOneFrame(dt);
+    }
+    if (GRenderDevice)
+    {
+        const PresentationStats ps = GRenderDevice->GetPresentationStats();
+        profiler.SetPresentationStats(ps.queued, ps.skipped);
+    }
+    profiler.EndFrame();
+    SimulationControl::Get().RecordAdvancedFrame(dt);
+    return frameOk;
+}
+
+static bool CaptureCurrentFrame(Engine& engine, Application& app, FramePixels& outPixels,
+    bool includeUi, std::string& error)
+{
+    if (!GRenderDevice)
+    {
+        error = "Render device is not available.";
+        return false;
+    }
+
+    Profiler& profiler = Profiler::Get();
+    profiler.BeginFrame();
+    bool captured = false;
+    {
+        GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);
+        {
+            GA_PROFILE_SCOPE_CAT("App::OnRender", ProfileCategory::Render);
+            app.OnRender();
+        }
+        if (includeUi)
+        {
+            {
+                GA_PROFILE_SCOPE_CAT("GuiRender", ProfileCategory::UI);
+                GuiRender();
+            }
+            GRenderDevice->FinishFrame();
+            captured = ReadRenderFrame(outPixels);
+        }
+        else
+        {
+            GRenderDevice->FinishFrame();
+            captured = ReadRenderFrame(outPixels);
+            {
+                GA_PROFILE_SCOPE_CAT("GuiRender", ProfileCategory::UI);
+                GuiRender();
+            }
+        }
+        if (!GRenderDevice->Present())
+        {
+            if (error.empty())
+                error = "Present failed after frame capture.";
+            captured = false;
+        }
+    }
+    if (GRenderDevice)
+    {
+        const PresentationStats ps = GRenderDevice->GetPresentationStats();
+        profiler.SetPresentationStats(ps.queued, ps.skipped);
+    }
+    profiler.EndFrame();
+    if (!captured && error.empty())
+        error = "Frame readback failed.";
+    (void)engine;
+    return captured;
+}
+
+static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPipe,
+    AgentServer* agentServer, bool headless)
 {
     Timer& timer = *engine.GetTimer();
     bool pausedForMinimize = false;
+    bool hasRenderedInitialFrame = false;
+
+    struct AgentHooksGuard
+    {
+        AgentServer* server = nullptr;
+        ~AgentHooksGuard()
+        {
+            if (server)
+            {
+                InputInjector::Get().Reset(GEventDisPatcher);
+                server->ClearHostHooks();
+            }
+        }
+    } hooksGuard{agentServer};
+
+    ScopedInspectNode engineInspect;
+    ScopedInspectNode simInspect;
+    ScopedCheckpointProvider simCheckpoint;
+
+    if (agentServer)
+    {
+        AgentHostHooks hooks;
+        hooks.stepOneFrame = [&](float dt) -> bool {
+            if (GMainScreen.Minimized && !headless)
+                return false;
+            const bool ok = ExecuteSingleFrame(engine, app, dt, nullptr);
+            hasRenderedInitialFrame = hasRenderedInitialFrame || ok;
+            return ok;
+        };
+        hooks.captureFrame = [&](FramePixels& outPixels, bool includeUi, std::string& error) -> bool {
+            return CaptureCurrentFrame(engine, app, outPixels, includeUi, error);
+        };
+        hooks.savePng = [](FramePixels& pixels, const std::filesystem::path& output, std::string& error) -> bool {
+            return SaveFramePixelsPng(pixels, output, error);
+        };
+        hooks.requestQuit = []() {
+            PostQuitMessage(0);
+        };
+        hooks.queryHostInfo = [headless]() -> nlohmann::json {
+            uint width = 0, height = 0;
+            if (GRenderDevice)
+                GRenderDevice->GetFrameBufferSize(width, height);
+            return nlohmann::json{
+                {"platform", "windows"},
+                {"renderer", RendererTypeName(GActiveRendererType)},
+                {"width", width},
+                {"height", height},
+                {"headless", headless},
+                {"minimized", GMainScreen.Minimized},
+                {"device_generation", GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0},
+            };
+        };
+        hooks.queryViewportSize = []() -> std::pair<int, int> {
+            uint width = 0, height = 0;
+            if (GRenderDevice)
+                GRenderDevice->GetFrameBufferSize(width, height);
+            return {static_cast<int>(width), static_cast<int>(height)};
+        };
+        hooks.renderDiagnosticFrame = [&](std::string& error) -> bool {
+            if (!GRenderDevice)
+            {
+                error = "Render device is not available.";
+                return false;
+            }
+            Profiler& profiler = Profiler::Get();
+            profiler.BeginFrame();
+            bool ok = true;
+            {
+                GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);
+                {
+                    GA_PROFILE_SCOPE_CAT("App::OnRender", ProfileCategory::Render);
+                    app.OnRender();
+                }
+                ok = engine.RenderOneFrame(0.0f);
+            }
+            if (GRenderDevice)
+            {
+                const PresentationStats ps = GRenderDevice->GetPresentationStats();
+                profiler.SetPresentationStats(ps.queued, ps.skipped);
+            }
+            profiler.EndFrame();
+            if (!ok)
+                error = "Diagnostic render frame failed.";
+            return ok;
+        };
+        hooks.validateAsset = [](std::string_view kind, const nlohmann::json& doc,
+            const std::string& rawText, const std::filesystem::path& baseDir, bool tileable) -> nlohmann::json {
+            if (kind == "texture_graph")
+                return ValidateTextureGraphJson(rawText, tileable).ToJson();
+            return ValidateScenePresetJson(doc, baseDir).ToJson();
+        };
+        hooks.patchAsset = [](const std::filesystem::path& filePath, std::string_view kind,
+            const nlohmann::json& opsJson, bool dryRun, nlohmann::json& outResult, std::string& error) -> bool {
+            std::vector<AssetPatchOp> ops;
+            ops.reserve(opsJson.size());
+            for (const auto& item : opsJson)
+            {
+                if (!item.is_object() || !item.contains("op") || !item["op"].is_string() ||
+                    !item.contains("path") || !item["path"].is_string())
+                {
+                    error = "Each patch op requires string 'op' and 'path'.";
+                    return false;
+                }
+                AssetPatchOp op;
+                op.op = item["op"].get<std::string>();
+                op.path = item["path"].get<std::string>();
+                if (item.contains("value"))
+                    op.value = item["value"];
+                ops.push_back(std::move(op));
+            }
+            return AssetPatchJournal::Get().PatchJsonFile(filePath, kind, ops, dryRun, outResult, error);
+        };
+        hooks.rollbackAsset = [](std::string_view token, nlohmann::json& outResult, std::string& error) -> bool {
+            return AssetPatchJournal::Get().Rollback(token, outResult, error);
+        };
+        hooks.eventDispatcher = GEventDisPatcher;
+        agentServer->SetHostHooks(std::move(hooks));
+
+        engineInspect = ScopedInspectNode(InspectHub::Get(), "engine", "Engine runtime and active render device info.",
+            [headless](AgentDetailLevel) -> nlohmann::json {
+                uint width = 0, height = 0;
+                if (GRenderDevice)
+                    GRenderDevice->GetFrameBufferSize(width, height);
+                return nlohmann::json{
+                    {"platform", "windows"},
+                    {"renderer", RendererTypeName(GActiveRendererType)},
+                    {"width", width},
+                    {"height", height},
+                    {"headless", headless},
+                    {"minimized", GMainScreen.Minimized},
+                    {"device_generation", GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0},
+                };
+            });
+        simInspect = ScopedInspectNode(InspectHub::Get(), "simulation", "Simulation clock, frame index, and seed.",
+            [](AgentDetailLevel) -> nlohmann::json {
+                const auto snap = SimulationControl::Get().Snapshot();
+                return nlohmann::json{
+                    {"mode", snap.mode == SimulationMode::Paused ? "paused" : "realtime"},
+                    {"frame_index", snap.frameIndex},
+                    {"total_sim_time", snap.totalSimTime},
+                    {"fixed_dt", snap.fixedDt},
+                    {"time_scale", snap.timeScale},
+                    {"random_seed", snap.randomSeed},
+                };
+            });
+        simCheckpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "simulation",
+            CheckpointProvider{
+                []() -> nlohmann::json {
+                    const auto snap = SimulationControl::Get().Snapshot();
+                    return nlohmann::json{
+                        {"paused", snap.mode == SimulationMode::Paused},
+                        {"fixed_dt", snap.fixedDt},
+                        {"time_scale", snap.timeScale},
+                        {"random_seed", snap.randomSeed},
+                    };
+                },
+                [](const nlohmann::json& data, std::string& error) -> bool {
+                    if (!data.is_object())
+                    {
+                        error = "Expected object for simulation checkpoint.";
+                        return false;
+                    }
+                    SimulationControl& sim = SimulationControl::Get();
+                    if (data.value("paused", false))
+                        sim.Pause();
+                    else
+                        sim.Resume();
+                    sim.SetFixedDt(data.value("fixed_dt", 0.0f));
+                    sim.SetTimeScale(data.value("time_scale", 1.0f));
+                    sim.SetRandomSeed(data.value("random_seed", 0u));
+                    return true;
+                },
+            });
+    }
 
     for (;;)
     {
@@ -361,7 +640,15 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
                 timer.Stop();
                 pausedForMinimize = true;
             }
-            WaitMessage();
+            if (namedPipe)
+            {
+                if (!namedPipe->DispatchPendingRequest())
+                    Sleep(5);
+            }
+            else
+            {
+                WaitMessage();
+            }
             continue;
         }
 
@@ -394,34 +681,44 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
 
         if (timer.IsStopped())
         {
-            Sleep(100);
+            if (namedPipe)
+            {
+                if (!namedPipe->DispatchPendingRequest())
+                    Sleep(5);
+            }
+            else
+            {
+                Sleep(100);
+            }
             continue;
         }
 
-        const float elapsed = timer.GetElapsedTime();
-        Profiler& profiler = Profiler::Get();
-        profiler.BeginFrame();
-        bool frameOk = true;
+        const float rawElapsed = timer.GetElapsedTime();
+        float simDt = 0.0f;
+        if (!SimulationControl::Get().TryAdvanceRealtimeFrame(rawElapsed, simDt))
         {
-            GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);
+            if (!hasRenderedInitialFrame)
             {
-                GA_PROFILE_SCOPE_CAT("App::OnUpdate", ProfileCategory::Update);
-                app.OnUpdate(elapsed);
+                if (!ExecuteSingleFrame(engine, app, 0.0f, nullptr))
+                    return EXIT_FAILURE;
+                hasRenderedInitialFrame = true;
             }
             if (namedPipe)
-                namedPipe->DispatchPendingRequest();
             {
-                GA_PROFILE_SCOPE_CAT("App::OnRender", ProfileCategory::Render);
-                app.OnRender();
+                if (!namedPipe->DispatchPendingRequest())
+                    Sleep(5);
             }
-            frameOk = engine.RenderOneFrame(elapsed);
+            else
+            {
+                Sleep(5);
+            }
+            continue;
         }
-        if (GRenderDevice)
-        {
-            const PresentationStats ps = GRenderDevice->GetPresentationStats();
-            profiler.SetPresentationStats(ps.queued, ps.skipped);
-        }
-        profiler.EndFrame();
+
+        const bool frameOk = ExecuteSingleFrame(engine, app, simDt, agentServer ? nullptr : namedPipe);
+        hasRenderedInitialFrame = true;
+        if (agentServer && namedPipe)
+            namedPipe->DispatchPendingRequest();
         if (!frameOk)
         {
             return EXIT_FAILURE;
@@ -460,18 +757,33 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
                     app->OnRender();
                     result = options.captureFrame() ? EXIT_SUCCESS : EXIT_FAILURE;
                 }
+                else if (options.agentPipe)
+                {
+                    AgentServer& server = options.agentPipe->server ? *options.agentPipe->server : GetAgentServer();
+                    NamedPipeOptions pipeOptions;
+                    pipeOptions.name = options.agentPipe->name;
+                    pipeOptions.handleEnvelope = [&](const nlohmann::json& request) {
+                        return server.DispatchEnvelope(request);
+                    };
+                    NamedPipeServer pipe(pipeOptions);
+                    const auto error = pipe.Start();
+                    if (error.empty())
+                        result = EngineLoop(*engine, *app, &pipe, &server, options.headless);
+                    else
+                        GLog->Error("Agent named pipe startup failed: %s", error.c_str());
+                }
                 else if (options.namedPipe)
                 {
                     NamedPipeServer pipe(*options.namedPipe);
                     const auto error = pipe.Start();
                     if (error.empty())
-                        result = EngineLoop(*engine, *app, &pipe);
+                        result = EngineLoop(*engine, *app, &pipe, nullptr, options.headless);
                     else
                         GLog->Error("Named pipe startup failed: %s", error.c_str());
                 }
                 else
                 {
-                    result = EngineLoop(*engine, *app, nullptr);
+                    result = EngineLoop(*engine, *app, nullptr, nullptr, options.headless);
                 }
             }
             else

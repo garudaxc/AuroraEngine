@@ -220,6 +220,8 @@ public:
     bool DispatchCompute(const ComputeDispatchDesc& desc) override;
     bool ReadTexture2D(const Texture& texture, void* destination, size_t byteSize) override;
     RenderOutputStateSnapshot CaptureOutputState() const override;
+    void PushDebugGroup(const char* name) override;
+    void PopDebugGroup() override;
     PresentationStats GetPresentationStats() const override { return presentation_; }
 
 private:

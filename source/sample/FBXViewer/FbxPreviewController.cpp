@@ -254,6 +254,11 @@ void PreviewController::SetWireframe(WireframeMode mode)
     style_.wireframe = mode;
 }
 
+void PreviewController::SetSurface(SurfaceMode mode)
+{
+    style_.surface = mode;
+}
+
 bool PreviewController::CanStartViewportInput() const
 {
     const auto* gui = ImGui::GetCurrentContext();

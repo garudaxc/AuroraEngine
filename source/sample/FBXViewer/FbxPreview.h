@@ -13,6 +13,7 @@
 
 namespace Aurora
 {
+enum class AgentMode : std::uint8_t;
 struct FramePixels;
 }
 
@@ -54,7 +55,9 @@ std::filesystem::path ExecutableDirectory();
 bool SavePreviewPng(Aurora::FramePixels& image, const std::filesystem::path& output, std::string& error);
 int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, Aurora::RendererType renderer,
     std::optional<Scene> scene = {},
-    std::wstring_view pipeName = {});
+    std::wstring_view pipeName = {},
+    bool headless = false,
+    bool agentReadOnly = false);
 int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
     PreviewShaders shaders, Aurora::RendererType renderer, const std::filesystem::path& output);
 #endif

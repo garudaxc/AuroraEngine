@@ -293,6 +293,7 @@ RtShadowFrame RtShadowPass::Execute(IShaderAssetLibrary& assets, const RayTracin
     traceDispatch.groupCountY = groupsY;
     traceDispatch.groupCountZ = 1;
     traceDispatch.recordInFrame = true;
+    traceDispatch.debugName = "RtShadowTrace";
 
     if (!GRenderDevice->DispatchCompute(traceDispatch))
     {
@@ -335,6 +336,7 @@ RtShadowFrame RtShadowPass::Execute(IShaderAssetLibrary& assets, const RayTracin
             denoiseDispatch.groupCountY = groupsY;
             denoiseDispatch.groupCountZ = 1;
             denoiseDispatch.recordInFrame = true;
+            denoiseDispatch.debugName = "RtShadowDenoise";
 
             if (!GRenderDevice->DispatchCompute(denoiseDispatch))
             {

@@ -261,6 +261,7 @@ bool RtaoPass::BeginGBufferPass(unsigned width, unsigned height, std::string& er
     pass.resetBlendState = true;
     pass.overrideDepthStencil = true;
     pass.depthStencilDesc = {true, true, CompareFunc::LessEqual, false};
+    pass.debugName = "RtaoGBuffer";
     if (!GRenderDevice->BeginRenderPass(pass))
     {
         error = "RtaoPass: failed to begin G-Buffer render pass.";
@@ -341,6 +342,7 @@ RtaoFrame RtaoPass::Execute(IShaderAssetLibrary& assets, const RayTracingTLAS& t
     traceDispatch.groupCountY = groupsY;
     traceDispatch.groupCountZ = 1;
     traceDispatch.recordInFrame = true;
+    traceDispatch.debugName = "RtaoTrace";
 
     if (!GRenderDevice->DispatchCompute(traceDispatch))
     {
@@ -383,6 +385,7 @@ RtaoFrame RtaoPass::Execute(IShaderAssetLibrary& assets, const RayTracingTLAS& t
             denoiseDispatch.groupCountY = groupsY;
             denoiseDispatch.groupCountZ = 1;
             denoiseDispatch.recordInFrame = true;
+            denoiseDispatch.debugName = "RtaoDenoise";
 
             if (!GRenderDevice->DispatchCompute(denoiseDispatch))
             {

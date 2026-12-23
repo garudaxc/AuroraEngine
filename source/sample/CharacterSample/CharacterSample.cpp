@@ -1,9 +1,12 @@
 #include "CharacterController.h"
 #include "CharacterLocomotion.h"
 
+#include "Core/AgentServer.h"
 #include "Core/Application.h"
+#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
 #include "Core/EngineCVars.h"
+#include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "PlatformWin.h"
@@ -69,6 +72,9 @@ struct Options
     std::optional<RenderVisualizationMode> vizOverride;
     std::optional<bool> rtaoOverride;
     std::optional<ShadowMode> shadowOverride;
+    std::wstring agentPipe;
+    bool headless = false;
+    bool agentReadOnly = false;
 
     bool Offscreen() const { return smoke || !pngPath.empty() || !previewPose.empty(); }
     const char* BackendName() const { return renderer == RendererType::Vulkan ? "vulkan" : "dx11"; }
@@ -272,6 +278,184 @@ public:
                 return Fail(error.empty() ? "Could not capture CharacterSample PNG." : error);
         }
         return true;
+    }
+
+    struct AgentBindingGuard
+    {
+        ScopedInspectNode inspect;
+        ScopedCheckpointProvider checkpoint;
+    };
+
+    AgentBindingGuard RegisterAgentSupport(AgentServer& server)
+    {
+        using nlohmann::json;
+        auto shadowModeName = [](ShadowMode mode) -> const char* {
+            switch (mode)
+            {
+            case ShadowMode::Off: return "off";
+            case ShadowMode::RayTraced: return "rt";
+            default: return "shadowmap";
+            }
+        };
+        auto buildStateJson = [this, shadowModeName]() -> json {
+            const Vector3f pos = controller_.Position();
+            const Vector3f vel = controller_.Velocity();
+            const Vector3f eye = camera_.GetEye();
+            const Vector3f target = camera_.GetTarget();
+            return json{
+                {"position", json::array({pos.x, pos.y, pos.z})},
+                {"velocity", json::array({vel.x, vel.y, vel.z})},
+                {"horizontal_speed", controller_.HorizontalSpeed()},
+                {"facing_yaw", controller_.FacingYaw()},
+                {"grounded", controller_.IsGrounded()},
+                {"locomotion_state", LocomotionStateName(locomotion_.State())},
+                {"camera", json{
+                    {"yaw", camera_.yaw},
+                    {"pitch", camera_.pitch},
+                    {"distance", camera_.distance},
+                    {"target_distance", camera_.targetDistance},
+                    {"eye", json::array({eye.x, eye.y, eye.z})},
+                    {"target", json::array({target.x, target.y, target.z})},
+                }},
+                {"shadow_mode", shadowModeName(shadowMode_)},
+                {"viz_mode", RenderVisualizationModeName(vizMode_)},
+                {"rtao_enabled", rtaoSettings_.enabled},
+                {"model_path", loadedModelPath_.empty() ? json(nullptr) : json(loadedModelPath_.u8string())},
+                {"clip_count", allClips_.size()},
+            };
+        };
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "character.reset",
+                "app",
+                "Reset character controller, camera, and input state to origin.",
+                json{{"type", "object"}, {"properties", json::object()}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json&, const AgentRequestContext&) -> AgentResponse {
+                controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+                locomotion_.Reset();
+                camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+                input_.ClearAll();
+                server.BumpRevision("character.reset");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "character.set_viz",
+                "app",
+                "Switch render visualization mode (lit, base-color, world-normal, etc.).",
+                json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
+                    {"mode", json{{"type", "string"}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto it = params.find("mode");
+                if (it == params.end() || !it->is_string())
+                    return AgentResponse::Fail("invalid_params", "Expected a visualization mode string.");
+                RenderVisualizationMode mode{};
+                if (!ParseRenderVisualizationMode(it->get_ref<const std::string&>(), mode))
+                    return AgentResponse::Fail("invalid_mode", "Unknown visualization mode: " + it->get_ref<const std::string&>());
+                vizMode_ = mode;
+                SetRenderVisualizationCVar(mode);
+                server.BumpRevision("character.set_viz");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "character.set_shadow",
+                "app",
+                "Switch shadow mode (off, shadowmap, rt).",
+                json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
+                    {"mode", json{{"type", "string"}, {"enum", json::array({"off", "shadowmap", "rt"})}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto it = params.find("mode");
+                if (it == params.end() || !it->is_string())
+                    return AgentResponse::Fail("invalid_params", "Expected mode off, shadowmap, or rt.");
+                const auto& mode = it->get_ref<const std::string&>();
+                if (mode == "off") shadowMode_ = ShadowMode::Off;
+                else if (mode == "shadowmap") shadowMode_ = ShadowMode::ShadowMap;
+                else if (mode == "rt") shadowMode_ = ShadowMode::RayTraced;
+                else return AgentResponse::Fail("invalid_mode", "Expected off, shadowmap, or rt.");
+                server.BumpRevision("character.set_shadow");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        AgentBindingGuard guard;
+        guard.inspect = ScopedInspectNode(InspectHub::Get(), "character",
+            "Character controller, locomotion, camera, and render state.",
+            [buildStateJson](AgentDetailLevel) -> json { return buildStateJson(); });
+        guard.checkpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "character",
+            CheckpointProvider{
+                [this]() -> json {
+                    const CharacterControllerState cs = controller_.CaptureState();
+                    return json{
+                        {"position", json::array({cs.position.x, cs.position.y, cs.position.z})},
+                        {"velocity", json::array({cs.velocity.x, cs.velocity.y, cs.velocity.z})},
+                        {"facing_yaw", cs.facingYaw},
+                        {"grounded", cs.grounded},
+                        {"just_jumped", cs.justJumped},
+                        {"just_landed", cs.justLanded},
+                        {"wants_sprint", cs.wantsSprint},
+                        {"coyote_timer", cs.coyoteTimer},
+                        {"jump_buffer_timer", cs.jumpBufferTimer},
+                        {"landing_timer", cs.landingTimer},
+                        {"camera_yaw", camera_.yaw},
+                        {"camera_pitch", camera_.pitch},
+                        {"camera_distance", camera_.distance},
+                        {"camera_target_distance", camera_.targetDistance},
+                        {"shadow_mode", static_cast<int>(shadowMode_)},
+                        {"viz_mode", static_cast<int>(vizMode_)},
+                        {"rtao_enabled", rtaoSettings_.enabled},
+                    };
+                },
+                [this](const json& data, std::string& error) -> bool {
+                    if (!data.is_object())
+                    {
+                        error = "Expected object for character checkpoint.";
+                        return false;
+                    }
+                    CharacterControllerState cs = controller_.CaptureState();
+                    if (const auto it = data.find("position"); it != data.end() && it->is_array() && it->size() == 3)
+                        cs.position = Vector3f((*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>());
+                    if (const auto it = data.find("velocity"); it != data.end() && it->is_array() && it->size() == 3)
+                        cs.velocity = Vector3f((*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>());
+                    cs.facingYaw = data.value("facing_yaw", cs.facingYaw);
+                    cs.grounded = data.value("grounded", cs.grounded);
+                    cs.justJumped = data.value("just_jumped", cs.justJumped);
+                    cs.justLanded = data.value("just_landed", cs.justLanded);
+                    cs.wantsSprint = data.value("wants_sprint", cs.wantsSprint);
+                    cs.coyoteTimer = data.value("coyote_timer", cs.coyoteTimer);
+                    cs.jumpBufferTimer = data.value("jump_buffer_timer", cs.jumpBufferTimer);
+                    cs.landingTimer = data.value("landing_timer", cs.landingTimer);
+                    controller_.RestoreState(cs);
+                    locomotion_.Reset();
+                    locomotion_.Update(controller_, 0.0f);
+                    camera_.Reset(cs.position + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+                    camera_.yaw = data.value("camera_yaw", camera_.yaw);
+                    camera_.pitch = data.value("camera_pitch", camera_.pitch);
+                    camera_.distance = data.value("camera_distance", camera_.distance);
+                    camera_.targetDistance = data.value("camera_target_distance", camera_.targetDistance);
+                    camera_.Update(cs.position + Vector3f(0.0f, 0.0f, targetAnchorHeight_), 0.0f);
+                    input_.ClearAll();
+                    shadowMode_ = static_cast<ShadowMode>(data.value("shadow_mode", static_cast<int>(shadowMode_)));
+                    vizMode_ = static_cast<RenderVisualizationMode>(data.value("viz_mode", static_cast<int>(vizMode_)));
+                    SetRenderVisualizationCVar(vizMode_);
+                    rtaoSettings_.enabled = data.value("rtao_enabled", rtaoSettings_.enabled);
+                    return true;
+                },
+            });
+        return guard;
     }
 
 private:
@@ -1287,11 +1471,26 @@ int wmain(int argc, wchar_t** argv)
                 else
                     throw std::runtime_error("Expected --shadow off|shadowmap|rt.");
             }
+            else if (arg == L"--agent-pipe" || arg == L"--ipc-pipe")
+                options.agentPipe = nextValue();
+            else if (arg == L"--agent-mode")
+            {
+                const auto v = nextValue();
+                if (v == L"readonly")
+                    options.agentReadOnly = true;
+                else if (v == L"dev")
+                    options.agentReadOnly = false;
+                else
+                    throw std::runtime_error("Expected --agent-mode readonly|dev.");
+            }
+            else if (arg == L"--headless")
+                options.headless = true;
             else if (arg == L"--help")
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
-                             "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n";
+                             "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n"
+                             "  [--agent-pipe NAME] [--agent-mode readonly|dev] [--headless]\n";
                 return EXIT_SUCCESS;
             }
             else
@@ -1306,8 +1505,22 @@ int wmain(int argc, wchar_t** argv)
         window.width = static_cast<int>(options.width);
         window.height = static_cast<int>(options.height);
         window.rendererOverride = options.renderer;
+        window.headless = options.headless;
+        AgentServer agentServer;
+        AgentPipeOptions agentPipe;
+        CharacterSampleApp::AgentBindingGuard agentBinding;
         if (options.Offscreen())
+        {
             window.captureFrame = [&] { return app.RunOffscreen(); };
+        }
+        else if (!options.agentPipe.empty())
+        {
+            agentServer.SetMode(options.agentReadOnly ? AgentMode::ReadOnly : AgentMode::Dev);
+            agentBinding = app.RegisterAgentSupport(agentServer);
+            agentPipe.name = options.agentPipe;
+            agentPipe.server = &agentServer;
+            window.agentPipe = &agentPipe;
+        }
         return RunWindowsApplication("", window);
     }
     catch (const std::exception& e)

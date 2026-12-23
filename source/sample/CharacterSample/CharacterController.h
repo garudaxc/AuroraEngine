@@ -32,6 +32,20 @@ struct CharacterMotorConfig
     float landingDuration = 0.14f;
 };
 
+struct CharacterControllerState
+{
+    Aurora::Vector3f position{0.0f, 0.0f, 0.0f};
+    Aurora::Vector3f velocity{0.0f, 0.0f, 0.0f};
+    float facingYaw = -Aurora::Mathf::HALF_PI;
+    bool grounded = true;
+    bool justJumped = false;
+    bool justLanded = false;
+    bool wantsSprint = false;
+    float coyoteTimer = 0.0f;
+    float jumpBufferTimer = 0.0f;
+    float landingTimer = 0.0f;
+};
+
 class CharacterController
 {
 public:
@@ -39,6 +53,9 @@ public:
 
     void Reset(const Aurora::Vector3f& pos = Aurora::Vector3f::ZERO, float yaw = -Aurora::Mathf::HALF_PI);
     void Update(const CharacterMoveInput& input, float dt);
+
+    CharacterControllerState CaptureState() const;
+    void RestoreState(const CharacterControllerState& state);
 
     const Aurora::Vector3f& Position() const { return position_; }
     const Aurora::Vector3f& Velocity() const { return velocity_; }

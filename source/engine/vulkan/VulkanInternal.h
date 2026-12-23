@@ -521,6 +521,8 @@ public:
     bool BeginRenderPass(const RenderPassDesc&) override;
     void EndRenderPass() override;
     RenderOutputStateSnapshot CaptureOutputState() const override;
+    void PushDebugGroup(const char* name) override;
+    void PopDebugGroup() override;
     std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc&, const Texture::InitialData&) override;
     std::unique_ptr<Texture> CreateTexture2DMips(const Texture::Desc&, const Texture::InitialData*,
         size_t mipCount, bool generateMips = false) override;

@@ -1,4 +1,5 @@
 #include "vulkan/VulkanInternal.h"
+#include "Render/RhiDebug.h"
 
 namespace Aurora
 {
@@ -415,6 +416,7 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
         else
             Upload(record);
         Profiler::Get().RecordComputeDispatch();
+        RhiDebugTracker::Get().OnDispatchCompute(desc);
         return true;
     }
     catch (const std::exception& e)
@@ -773,6 +775,7 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
             Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
                 static_cast<std::uint32_t>(op.IndexCount), 1u, false, false);
         }
+        RhiDebugTracker::Get().OnDraw(op);
         return true;
     }
     catch (const std::exception& e)

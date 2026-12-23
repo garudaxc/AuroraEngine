@@ -1,4 +1,5 @@
 #include "DX11/DX11Internal.h"
+#include <d3d11_1.h>
 #include <d3d11sdklayers.h>
 #include <cstring>
 
@@ -7,6 +8,7 @@
 #include "Core/Profiler.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "PlatformWin.h"
+#include "Render/RhiDebug.h"
 
 #pragma comment (lib, "d3d11.lib")
 #pragma comment (lib, "DXGI.lib")
@@ -416,6 +418,7 @@ bool RendererDx11::ExecuteShaderDraw(const RenderOperator& op, const GPUShaderOb
         ImmediateContext->DrawInstanced(op.IndexCount, op.InstanceCount, op.BaseVertexIndex, op.FirstInstance);
         Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
             static_cast<std::uint32_t>(op.IndexCount), op.InstanceCount, false, true);
+        RhiDebugTracker::Get().OnDraw(op);
         return true;
     }
     auto* layout = GetOrCreateVertexLayout(op.mVertexFactory->mVertexLayouts, &dxShader.Bytecode);
@@ -593,6 +596,11 @@ bool RendererDx11::BeginRenderPass(const RenderPassDesc& desc)
         ImmediateContext->ClearDepthStencilView(targetDsv, D3D11_CLEAR_DEPTH, desc.clearDepthValue, desc.clearStencilValue);
 
     Profiler::Get().RecordRenderPass();
+    uint activeW = desc.viewportWidth;
+    uint activeH = desc.viewportHeight;
+    if ((activeW == 0 || activeH == 0) && GRenderDevice)
+        GetFrameBufferSize(activeW, activeH);
+    RhiDebugTracker::Get().OnBeginRenderPass(desc, desc.colorTarget, desc.depthTarget, activeW, activeH);
     return true;
 }
 
@@ -622,6 +630,36 @@ void RendererDx11::EndRenderPass()
     ImmediateContext->OMSetBlendState(saved.blend.Get(), saved.blendFactor, saved.sampleMask);
     ImmediateContext->RSSetState(saved.rasterizer.Get());
     ImmediateContext->RSSetViewports(saved.viewportCount, saved.viewports.data());
+    RhiDebugTracker::Get().OnEndRenderPass(*this);
+}
+
+void RendererDx11::PushDebugGroup(const char* name)
+{
+    RhiDebugTracker::Get().OnPushDebugGroup(name);
+    if (!ImmediateContext || !name)
+        return;
+    ComPtr<ID3DUserDefinedAnnotation> annotation;
+    if (SUCCEEDED(ImmediateContext->QueryInterface(IID_PPV_ARGS(annotation.GetAddressOf()))) && annotation)
+    {
+        std::wstring wide;
+        while (*name)
+        {
+            wide.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*name)));
+            ++name;
+        }
+        annotation->BeginEvent(wide.c_str());
+    }
+}
+
+void RendererDx11::PopDebugGroup()
+{
+    if (ImmediateContext)
+    {
+        ComPtr<ID3DUserDefinedAnnotation> annotation;
+        if (SUCCEEDED(ImmediateContext->QueryInterface(IID_PPV_ARGS(annotation.GetAddressOf()))) && annotation)
+            annotation->EndEvent();
+    }
+    RhiDebugTracker::Get().OnPopDebugGroup();
 }
 
 RenderOutputStateSnapshot RendererDx11::CaptureOutputState() const
@@ -686,12 +724,14 @@ void RendererDx11::ExecuteOperator(const RenderOperator& op, ID3D11InputLayout* 
         ImmediateContext->DrawIndexed(op.IndexCount, op.StartIndex, op.BaseVertexIndex);
         Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
             static_cast<std::uint32_t>(op.IndexCount > 0 ? op.IndexCount : 0), 1u, true, false);
+        RhiDebugTracker::Get().OnDraw(op);
     }
     else
     {
         ImmediateContext->Draw(op.IndexCount, op.BaseVertexIndex);
         Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
             static_cast<std::uint32_t>(op.IndexCount > 0 ? op.IndexCount : 0), 1u, false, false);
+        RhiDebugTracker::Get().OnDraw(op);
     }
 }
 

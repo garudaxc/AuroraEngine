@@ -12,6 +12,13 @@ HWND    GetHWNDFromScreen(CScreen* InScreen);
 UINT    GetWindowDpi(HWND window);
 
 struct NamedPipeOptions;
+class AgentServer;
+
+struct AgentPipeOptions
+{
+    std::wstring name;
+    AgentServer* server = nullptr;
+};
 
 struct WindowsApplicationOptions
 {
@@ -21,6 +28,8 @@ struct WindowsApplicationOptions
     std::function<bool()> captureFrame;
     std::function<bool(HWND, UINT, WPARAM, LPARAM)> handleMessage;
     const NamedPipeOptions* namedPipe = nullptr;
+    const AgentPipeOptions* agentPipe = nullptr;
+    bool headless = false;
     bool perMonitorDpi = false;
     // Consume keyboard or mouse messages after the GUI backend and before engine input dispatch.
     std::function<bool(UINT, WPARAM)> captureInput;

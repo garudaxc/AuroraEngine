@@ -1,7 +1,11 @@
+#include "Core/AgentServer.h"
 #include "Core/Application.h"
+#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
+#include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/SimulationControl.h"
 #include "FbxPreview.h"
 #include "Render/FrameReadback.h"
 #include "Render/GPUParticleSystem.h"
@@ -57,6 +61,9 @@ struct Options
     uint32 seed = 42;
     std::vector<uint32> counts;
     fs::path csv, png;
+    std::wstring agentPipe;
+    bool headless = false;
+    bool agentReadOnly = false;
     bool Offscreen() const { return benchmark || smoke || !png.empty(); }
     const char* Backend() const { return renderer == RendererType::Vulkan ? "vulkan" : "dx11"; }
 };
@@ -206,6 +213,95 @@ public:
                 return Fail(error.empty() ? "Could not capture particle frame." : error);
         }
         return success;
+    }
+
+    struct AgentBindingGuard
+    {
+        ScopedInspectNode inspect;
+        ScopedCheckpointProvider checkpoint;
+    };
+
+    AgentBindingGuard RegisterAgentSupport(AgentServer& server)
+    {
+        using nlohmann::json;
+        auto buildStateJson = [this]() -> json {
+            return json{
+                {"count", count_},
+                {"gas_count", params_.gasCount},
+                {"seed", params_.seed},
+                {"sim_time", params_.time},
+                {"paused", paused_},
+                {"camera", json{
+                    {"yaw", yaw_},
+                    {"pitch", pitch_},
+                    {"distance", distance_},
+                }},
+            };
+        };
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "particles.reset",
+                "app",
+                "Reset particle simulation time and reinitialize buffers with optional seed.",
+                json{{"type", "object"}, {"properties", json{
+                    {"seed", json{{"type", "integer"}, {"minimum", 0}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                if (const auto it = params.find("seed"); it != params.end())
+                {
+                    if (!it->is_number_integer() && !it->is_number_unsigned())
+                        return AgentResponse::Fail("invalid_params", "seed must be a nonnegative integer.");
+                    const auto v = it->get<std::int64_t>();
+                    if (v < 0 || v > UINT32_MAX)
+                        return AgentResponse::Fail("invalid_params", "seed must fit in uint32.");
+                    params_.seed = static_cast<uint32>(v);
+                    SimulationControl::Get().SetRandomSeed(params_.seed);
+                }
+                params_.time = 0.0f;
+                reset_ = true;
+                server.BumpRevision("particles.reset");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        AgentBindingGuard guard;
+        guard.inspect = ScopedInspectNode(InspectHub::Get(), "particles",
+            "GPU particle simulation state and camera parameters.",
+            [buildStateJson](AgentDetailLevel) -> json { return buildStateJson(); });
+        guard.checkpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "particles",
+            CheckpointProvider{
+                [this]() -> json {
+                    return json{
+                        {"count", count_},
+                        {"seed", params_.seed},
+                        {"sim_time", params_.time},
+                        {"paused", paused_},
+                        {"yaw", yaw_},
+                        {"pitch", pitch_},
+                        {"distance", distance_},
+                    };
+                },
+                [this](const json& data, std::string& error) -> bool {
+                    if (!data.is_object())
+                    {
+                        error = "Expected object for particles checkpoint.";
+                        return false;
+                    }
+                    count_ = std::clamp(data.value("count", count_), 1, static_cast<int>(MaxParticles));
+                    params_.seed = data.value("seed", params_.seed);
+                    params_.time = data.value("sim_time", params_.time);
+                    paused_ = data.value("paused", paused_);
+                    yaw_ = data.value("yaw", yaw_);
+                    pitch_ = data.value("pitch", pitch_);
+                    distance_ = data.value("distance", distance_);
+                    reset_ = true;
+                    return true;
+                },
+            });
+        return guard;
     }
 
 private:
@@ -586,11 +682,21 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--warmup") options.warmup = Unsigned(value(), 0, 60);
             else if (arg == L"--csv") options.csv = fs::absolute(value());
             else if (arg == L"--png") options.png = fs::absolute(value());
+            else if (arg == L"--agent-pipe" || arg == L"--ipc-pipe") options.agentPipe = value();
+            else if (arg == L"--agent-mode")
+            {
+                const auto mode = value();
+                if (mode == L"readonly") options.agentReadOnly = true;
+                else if (mode == L"dev") options.agentReadOnly = false;
+                else throw std::runtime_error("Expected --agent-mode readonly|dev.");
+            }
+            else if (arg == L"--headless") options.headless = true;
             else if (arg == L"--help")
             {
                 std::cout << "ParticleViewer --renderer dx11|vulkan [--count N] [--width W --height H]\n"
                              "  --benchmark [--count N ...] [--warmup S --seconds S] [--csv FILE]\n"
-                             "  --png FILE --smoke --seed N\n";
+                             "  --png FILE --smoke --seed N\n"
+                             "  [--agent-pipe NAME] [--agent-mode readonly|dev] [--headless]\n";
                 return EXIT_SUCCESS;
             }
             else
@@ -602,8 +708,22 @@ int wmain(int argc, wchar_t** argv)
         window.width = options.width;
         window.height = options.height;
         window.rendererOverride = options.renderer;
+        window.headless = options.headless;
+        AgentServer agentServer;
+        AgentPipeOptions agentPipe;
+        ParticleViewer::AgentBindingGuard agentBinding;
         if (options.Offscreen())
+        {
             window.captureFrame = [&] { return app.RunOffscreen(); };
+        }
+        else if (!options.agentPipe.empty())
+        {
+            agentServer.SetMode(options.agentReadOnly ? AgentMode::ReadOnly : AgentMode::Dev);
+            agentBinding = app.RegisterAgentSupport(agentServer);
+            agentPipe.name = options.agentPipe;
+            agentPipe.server = &agentServer;
+            window.agentPipe = &agentPipe;
+        }
         return RunWindowsApplication("", window);
     }
     catch (const std::exception& error)

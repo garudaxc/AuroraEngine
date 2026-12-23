@@ -4,6 +4,8 @@
 #include "Core/Types.h"
 #include <algorithm>
 #include <cstring>
+#include <functional>
+#include <utility>
 namespace Aurora
 {
 
@@ -273,6 +275,16 @@ public:
         listeners.erase(std::remove(listeners.begin(), listeners.end(), listener), listeners.end());
     }
 	void				NotifyFocusLost();
+
+	using KeyObserver = std::function<void(const KeyEvent&)>;
+	using MouseObserver = std::function<void(const MouseEvent&)>;
+
+	void				InjectKeyEvent(const KeyEvent& event) { DispatchKeyEvent(event); }
+	void				InjectMouseEvent(const MouseEvent& event) { DispatchMouseEvent(event); }
+	void				InjectTouchEvent(const TouchEvent& event) { DispatchTouchEvent(event); }
+
+	void				SetKeyObserver(KeyObserver observer) { m_KeyObserver = std::move(observer); }
+	void				SetMouseObserver(MouseObserver observer) { m_MouseObserver = std::move(observer); }
 protected:
 
 	inline void			DispatchMouseEvent(const MouseEvent& event);
@@ -284,6 +296,8 @@ private:
 	std::vector<KeyEventListener*>		m_KeyEventListeners;
 	std::vector<TouchEventListener*>	m_TouchEventListeners;
 	std::vector<FocusEventListener*>	m_FocusEventListeners;
+	KeyObserver							m_KeyObserver;
+	MouseObserver						m_MouseObserver;
 };
 
 inline void EventDispatcher::AddMouseEventListener(MouseEventListener* pListener)
@@ -316,6 +330,10 @@ inline void EventDispatcher::NotifyFocusLost()
 
 inline void EventDispatcher::DispatchMouseEvent(const MouseEvent& event)
 {
+	if (m_MouseObserver)
+	{
+		m_MouseObserver(event);
+	}
 	for (std::vector<MouseEventListener*>::iterator it = m_MouseEventListeners.begin();
 		it != m_MouseEventListeners.end(); ++it)
 	{
@@ -325,6 +343,10 @@ inline void EventDispatcher::DispatchMouseEvent(const MouseEvent& event)
 
 inline void EventDispatcher::DispatchKeyEvent(const KeyEvent& event)
 {
+	if (m_KeyObserver)
+	{
+		m_KeyObserver(event);
+	}
 	for (std::vector<KeyEventListener*>::iterator it = m_KeyEventListeners.begin();
 		it != m_KeyEventListeners.end(); ++it)
 	{

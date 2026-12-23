@@ -3,8 +3,11 @@
 #include "FbxPreviewIpc.h"
 #include "NamedPipe.h"
 
+#include "Core/AgentServer.h"
 #include "Core/Application.h"
+#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
+#include "Core/InspectHub.h"
 #include "PlatformWin.h"
 #include "Render/FrameReadback.h"
 #include "Render/Gui.h"
@@ -370,6 +373,233 @@ public:
         controller_.Shutdown();
     }
 
+    struct AgentBindingGuard
+    {
+        ScopedInspectNode inspect;
+        ScopedCheckpointProvider checkpoint;
+    };
+
+    AgentBindingGuard RegisterAgentCommands(AgentServer& server)
+    {
+        auto buildStateJson = [this]() -> json {
+            static constexpr std::array<const char*, 4> SurfaceNames{"material", "solid", "checker", "vertex-color"};
+            static constexpr std::array<const char*, 3> WireframeNames{"off", "overlay", "only"};
+            const auto* model = controller_.Session().Model();
+            const auto& style = controller_.Style();
+            const auto& settings = controller_.Settings();
+            json state{
+                {"has_model", model != nullptr},
+                {"model_path", model ? json(model->path.u8string()) : json(nullptr)},
+                {"wireframe", WireframeNames[static_cast<std::size_t>(style.wireframe)]},
+                {"surface", SurfaceNames[static_cast<std::size_t>(style.surface)]},
+                {"exposure_ev", settings.exposureEv},
+                {"show_sky", settings.showSky},
+                {"fxaa", settings.fxaa},
+                {"bloom", settings.bloom.enabled},
+                {"viewport_focused", viewportFocused_},
+            };
+            if (model)
+            {
+                state["triangle_count"] = model->scene.indices.size() / 3;
+                state["vertex_count"] = model->scene.vertices.size();
+                state["node_count"] = model->scene.nodes.size();
+                state["material_count"] = model->scene.materials.size();
+            }
+            return state;
+        };
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "fbxviewer.get_state",
+                "app",
+                "Get current FBXViewer model path and display style.",
+                json{{"type", "object"}, {"properties", json::object()}},
+                AgentPermission::ReadOnly,
+                false,
+            },
+            [buildStateJson](const json&, const AgentRequestContext&) -> AgentResponse {
+                return AgentResponse::Ok(buildStateJson());
+            });
+        server.RegisterAlias("get_state", "fbxviewer.get_state");
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "fbxviewer.open_model",
+                "app",
+                "Open an FBX model file in the running viewer.",
+                json{{"type", "object"}, {"required", json::array({"path"})}, {"properties", json{
+                    {"path", json{{"type", "string"}}},
+                }}},
+                AgentPermission::ProcessControl,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto pathIt = params.find("path");
+                if (pathIt == params.end() || !pathIt->is_string())
+                    return AgentResponse::Fail("invalid_path", "Expected a model path string.");
+                const auto& utf8 = pathIt->get_ref<const std::string&>();
+                if (utf8.empty() || utf8.find('\0') != std::string::npos)
+                    return AgentResponse::Fail("invalid_path", "Expected a nonempty model path.");
+                std::error_code pathError;
+                const auto absolute = std::filesystem::absolute(std::filesystem::u8path(utf8), pathError);
+                if (pathError)
+                    return AgentResponse::Fail("invalid_path", pathError.message());
+                if (!controller_.OpenModelNow(absolute))
+                    return AgentResponse::Fail("model_load_failed", controller_.UiState().error);
+                EndDrag();
+                viewportFocused_ = true;
+                server.BumpRevision("fbxviewer.open_model");
+                return AgentResponse::Ok(buildStateJson());
+            });
+        server.RegisterAlias("open_model", "fbxviewer.open_model");
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "fbxviewer.set_wireframe",
+                "app",
+                "Set wireframe display mode to off, overlay, or only.",
+                json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
+                    {"mode", json{{"type", "string"}, {"enum", json::array({"off", "overlay", "only"})}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto modeIt = params.find("mode");
+                if (modeIt == params.end() || !modeIt->is_string())
+                    return AgentResponse::Fail("invalid_mode", "Expected mode off, overlay or only.");
+                const auto& requested = modeIt->get_ref<const std::string&>();
+                if (requested == "off")
+                    controller_.SetWireframe(WireframeMode::Off);
+                else if (requested == "overlay")
+                    controller_.SetWireframe(WireframeMode::Overlay);
+                else if (requested == "only")
+                    controller_.SetWireframe(WireframeMode::Only);
+                else
+                    return AgentResponse::Fail("invalid_mode", "Expected mode off, overlay or only.");
+                server.BumpRevision("fbxviewer.set_wireframe");
+                return AgentResponse::Ok(buildStateJson());
+            });
+        server.RegisterAlias("set_wireframe", "fbxviewer.set_wireframe");
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "fbxviewer.set_surface",
+                "app",
+                "Set surface display mode to material, solid, checker, or vertex-color.",
+                json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
+                    {"mode", json{{"type", "string"}, {"enum", json::array({"material", "solid", "checker", "vertex-color"})}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto modeIt = params.find("mode");
+                if (modeIt == params.end() || !modeIt->is_string())
+                    return AgentResponse::Fail("invalid_mode", "Expected material, solid, checker, or vertex-color.");
+                const auto& requested = modeIt->get_ref<const std::string&>();
+                if (requested == "material")
+                    controller_.SetSurface(SurfaceMode::Material);
+                else if (requested == "solid")
+                    controller_.SetSurface(SurfaceMode::Solid);
+                else if (requested == "checker")
+                    controller_.SetSurface(SurfaceMode::Checker);
+                else if (requested == "vertex-color")
+                    controller_.SetSurface(SurfaceMode::VertexColor);
+                else
+                    return AgentResponse::Fail("invalid_mode", "Expected material, solid, checker, or vertex-color.");
+                server.BumpRevision("fbxviewer.set_surface");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "fbxviewer.align_view",
+                "app",
+                "Align the viewport camera to front, back, top, bottom, left, or right.",
+                json{{"type", "object"}, {"required", json::array({"axis"})}, {"properties", json{
+                    {"axis", json{{"type", "string"}, {"enum", json::array({"front", "back", "top", "bottom", "left", "right"})}}},
+                }}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
+                const auto axisIt = params.find("axis");
+                if (axisIt == params.end() || !axisIt->is_string())
+                    return AgentResponse::Fail("invalid_params", "Expected axis string.");
+                const auto& axis = axisIt->get_ref<const std::string&>();
+                PreviewAxis target = PreviewAxis::Front;
+                if (axis == "front") target = PreviewAxis::Front;
+                else if (axis == "back") target = PreviewAxis::Back;
+                else if (axis == "top") target = PreviewAxis::Top;
+                else if (axis == "bottom") target = PreviewAxis::Bottom;
+                else if (axis == "left") target = PreviewAxis::Left;
+                else if (axis == "right") target = PreviewAxis::Right;
+                else return AgentResponse::Fail("invalid_params", "Expected front, back, top, bottom, left, or right.");
+                EndDrag();
+                controller_.AlignView(target);
+                server.BumpRevision("fbxviewer.align_view");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        server.RegisterCommand(
+            AgentCommandSpec{
+                "fbxviewer.fit_view",
+                "app",
+                "Refit the viewport camera to the currently loaded model.",
+                json{{"type", "object"}, {"properties", json::object()}},
+                AgentPermission::RuntimeMutate,
+                false,
+            },
+            [this, &server, buildStateJson](const json&, const AgentRequestContext&) -> AgentResponse {
+                EndDrag();
+                controller_.FitView();
+                server.BumpRevision("fbxviewer.fit_view");
+                return AgentResponse::Ok(buildStateJson());
+            });
+
+        AgentBindingGuard guard;
+        guard.inspect = ScopedInspectNode(InspectHub::Get(), "fbxviewer",
+            "FBXViewer loaded model stats and display settings.",
+            [buildStateJson](AgentDetailLevel) -> json { return buildStateJson(); });
+        guard.checkpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "fbxviewer",
+            CheckpointProvider{
+                [this]() -> json {
+                    const auto& style = controller_.Style();
+                    const auto& settings = controller_.Settings();
+                    return json{
+                        {"wireframe", static_cast<int>(style.wireframe)},
+                        {"surface", static_cast<int>(style.surface)},
+                        {"exposure_ev", settings.exposureEv},
+                        {"show_sky", settings.showSky},
+                        {"fxaa", settings.fxaa},
+                        {"bloom", settings.bloom.enabled},
+                    };
+                },
+                [this](const json& data, std::string& error) -> bool {
+                    if (!data.is_object())
+                    {
+                        error = "Expected object for fbxviewer checkpoint.";
+                        return false;
+                    }
+                    const int wf = data.value("wireframe", static_cast<int>(controller_.Style().wireframe));
+                    const int sf = data.value("surface", static_cast<int>(controller_.Style().surface));
+                    if (wf >= 0 && wf <= 2)
+                        controller_.SetWireframe(static_cast<WireframeMode>(wf));
+                    if (sf >= 0 && sf <= 3)
+                        controller_.SetSurface(static_cast<SurfaceMode>(sf));
+                    auto& settings = controller_.Settings();
+                    settings.exposureEv = data.value("exposure_ev", settings.exposureEv);
+                    settings.showSky = data.value("show_sky", settings.showSky);
+                    settings.fxaa = data.value("fxaa", settings.fxaa);
+                    settings.bloom.enabled = data.value("bloom", settings.bloom.enabled);
+                    EndDrag();
+                    return true;
+                },
+            });
+        return guard;
+    }
+
     NamedPipeResponse HandlePipeRequest(std::string_view command, const json& params)
     {
         const PreviewIpcHooks hooks{
@@ -428,22 +658,24 @@ private:
 } // namespace
 
 int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, RendererType renderer,
-    std::optional<Scene> scene, std::wstring_view pipeName)
+    std::optional<Scene> scene, std::wstring_view pipeName, bool headless, bool agentReadOnly)
 {
     PreviewApp app(input, true, {}, std::move(shaders), renderer, std::move(scene));
     WindowsApplicationOptions options;
     options.title = renderer == RendererType::Vulkan ? L"FBXViewer [Vulkan]" : L"FBXViewer";
     options.rendererOverride = renderer;
     options.perMonitorDpi = true;
-    NamedPipeOptions pipe;
+    options.headless = headless;
+    AgentServer agentServer;
+    AgentPipeOptions agentPipe;
+    PreviewApp::AgentBindingGuard agentBinding;
     if (!pipeName.empty())
     {
-        pipe.name = pipeName;
-        pipe.handleRequest = [&](std::string_view command, const json& params)
-        {
-            return app.HandlePipeRequest(command, params);
-        };
-        options.namedPipe = &pipe;
+        agentServer.SetMode(agentReadOnly ? AgentMode::ReadOnly : AgentMode::Dev);
+        agentBinding = app.RegisterAgentCommands(agentServer);
+        agentPipe.name = pipeName;
+        agentPipe.server = &agentServer;
+        options.agentPipe = &agentPipe;
     }
     options.handleMessage = [&](HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {

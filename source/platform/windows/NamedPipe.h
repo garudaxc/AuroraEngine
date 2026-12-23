@@ -24,6 +24,9 @@ struct NamedPipeOptions
     std::wstring name;
     // Called on the application thread with the command and its JSON parameters.
     std::function<NamedPipeResponse(std::string_view, const nlohmann::json&)> handleRequest;
+    // Optional raw JSON envelope handler. When set, receives the parsed JSON request object
+    // and returns the complete JSON response envelope directly.
+    std::function<nlohmann::json(const nlohmann::json&)> handleEnvelope;
 };
 
 class NamedPipeServer
@@ -34,7 +37,8 @@ public:
 
     // Returns an empty string on success or a startup error on failure.
     std::string Start();
-    void DispatchPendingRequest();
+    // Returns true if a pending request was dispatched.
+    bool DispatchPendingRequest();
 
 private:
     class State;

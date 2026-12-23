@@ -84,13 +84,18 @@ bool IsPipeName(std::wstring_view name)
         && name.find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") == name.npos;
 }
 
+std::string EncodeEnvelope(const json& envelope)
+{
+    return envelope.dump(-1, ' ', false, json::error_handler_t::replace) + '\n';
+}
+
 std::string EncodeResponse(const NamedPipeResponse& response)
 {
     const auto* error = std::get_if<NamedPipeError>(&response);
     const json envelope = error
         ? json{{"ok", false}, {"error", {{"code", error->code}, {"message", error->message}}}}
         : json{{"ok", true}, {"result", std::get<json>(response)}};
-    return envelope.dump(-1, ' ', false, json::error_handler_t::replace) + '\n';
+    return EncodeEnvelope(envelope);
 }
 
 } // namespace
@@ -113,7 +118,7 @@ public:
     {
         if (worker_.joinable())
             return "The named pipe server is already running.";
-        if (!IsPipeName(options_.name) || !options_.handleRequest)
+        if (!IsPipeName(options_.name) || (!options_.handleRequest && !options_.handleEnvelope))
             return "Invalid named pipe name or missing request handler.";
 
         DWORD windowsError = 0;
@@ -140,7 +145,7 @@ public:
         return {};
     }
 
-    void DispatchPendingRequest()
+    bool DispatchPendingRequest()
     {
         std::shared_ptr<Request> request;
         {
@@ -148,7 +153,29 @@ public:
             request = std::exchange(pending_, nullptr);
         }
         if (!request)
-            return;
+            return false;
+
+        if (options_.handleEnvelope)
+        {
+            json responseEnvelope;
+            try
+            {
+                responseEnvelope = options_.handleEnvelope(request->envelope);
+            }
+            catch (const std::exception& error)
+            {
+                responseEnvelope = json{
+                    {"ok", false},
+                    {"error", {{"code", "handler_error"}, {"message", error.what()}}},
+                };
+            }
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                request->rawResponse = EncodeEnvelope(responseEnvelope);
+            }
+            SetEvent(request->ready.get());
+            return true;
+        }
 
         NamedPipeResponse response;
         try
@@ -164,6 +191,7 @@ public:
             request->response = std::move(response);
         }
         SetEvent(request->ready.get());
+        return true;
     }
 
 private:
@@ -172,7 +200,9 @@ private:
         Handle ready{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
         std::string command;
         json params;
+        json envelope;
         NamedPipeResponse response;
+        std::string rawResponse;
     };
 
     OVERLAPPED BeginIo() const
@@ -249,27 +279,29 @@ private:
         return true;
     }
 
-    NamedPipeResponse HandleRequest(const std::string& message)
+    std::string HandleRequestEncoded(const std::string& message)
     {
         if (message.size() > MaxRequestBytes)
-            return NamedPipeError{"request_too_large", "The request exceeds 64 KiB."};
+            return EncodeResponse(NamedPipeError{"request_too_large", "The request exceeds 64 KiB."});
 
         const auto envelope = json::parse(message, nullptr, false);
         if (!envelope.is_object())
-            return NamedPipeError{"invalid_request", "Expected a JSON request object."};
+            return EncodeResponse(NamedPipeError{"invalid_request", "Expected a JSON request object."});
         const auto command = envelope.find("command");
         const auto params = envelope.find("params");
         if (command == envelope.end() || !command->is_string() || command->get_ref<const std::string&>().empty()
             || (params != envelope.end() && !params->is_object()))
         {
-            return NamedPipeError{"invalid_request", "Expected a command string and optional params object."};
+            return EncodeResponse(NamedPipeError{"invalid_request", "Expected a command string and optional params object."});
         }
 
         auto request = std::make_shared<Request>();
         if (!request->ready)
-            return NamedPipeError{"internal_error", "Could not create a request completion event."};
+            return EncodeResponse(NamedPipeError{"internal_error", "Could not create a request completion event."});
         request->command = command->get<std::string>();
         request->params = params == envelope.end() ? json::object() : *params;
+        if (options_.handleEnvelope)
+            request->envelope = envelope;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             pending_ = request;
@@ -279,10 +311,10 @@ private:
         const auto waited = WaitForMultipleObjects(2, events, FALSE, DispatchTimeoutMs);
         const std::lock_guard<std::mutex> lock(mutex_);
         if (waited == WAIT_OBJECT_0 + 1)
-            return std::move(request->response);
+            return options_.handleEnvelope ? std::move(request->rawResponse) : EncodeResponse(request->response);
         if (pending_ == request)
             pending_.reset();
-        return NamedPipeError{"request_timeout", "The application did not complete the request in time."};
+        return EncodeResponse(NamedPipeError{"request_timeout", "The application did not complete the request in time."});
     }
 
     void Serve()
@@ -300,7 +332,7 @@ private:
             }
 
             std::string message;
-            if (ReadRequest(message) && Write(EncodeResponse(HandleRequest(message))))
+            if (ReadRequest(message) && Write(HandleRequestEncoded(message)))
             {
                 // Let the client read the reply and close before discarding the pipe buffers.
                 char ignored;
@@ -323,6 +355,6 @@ private:
 NamedPipeServer::NamedPipeServer(const NamedPipeOptions& options) : state_(std::make_unique<State>(options)) {}
 NamedPipeServer::~NamedPipeServer() = default;
 std::string NamedPipeServer::Start() { return state_->Start(); }
-void NamedPipeServer::DispatchPendingRequest() { state_->DispatchPendingRequest(); }
+bool NamedPipeServer::DispatchPendingRequest() { return state_->DispatchPendingRequest(); }
 
 } // namespace Aurora
