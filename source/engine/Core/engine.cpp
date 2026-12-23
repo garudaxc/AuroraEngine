@@ -3,6 +3,7 @@
 #include "Render/Renderer.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/StartupProfiler.h"
 #include "Core/Timer.h"
 #include "Resource/ResourceManager.h"
 #include "Scene/Input.h"
@@ -77,11 +78,17 @@ namespace Aurora
 
 		InitPlatform();
 
-		if (!IRenderDevice::CreateDevice(*rendererOverride, InScreen))
+		bool deviceCreated = false;
+		{
+			GA_STARTUP_SCOPE("rhi.create_device", "rhi");
+			deviceCreated = IRenderDevice::CreateDevice(*rendererOverride, InScreen) != nullptr;
+		}
+		if (!deviceCreated)
 		{
 			GLog->Error("Engine initialization failed: renderer creation failed.");
 			return false;
 		}
+		GA_STARTUP_MARK("device_ready");
 
 		m_pTimer = std::make_unique<Timer>();
 

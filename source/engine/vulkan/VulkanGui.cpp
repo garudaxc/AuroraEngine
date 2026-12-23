@@ -1,4 +1,5 @@
 #include "vulkan/VulkanInternal.h"
+#include "Core/StartupProfiler.h"
 #include "imgui_impl_vulkan.h"
 #if defined(_WIN32)
 #include "PlatformWin.h"
@@ -45,6 +46,7 @@ bool RenderDeviceVulkan::EnableGui(CScreen* screen)
 
 void RenderDeviceVulkan::RebuildGuiRenderer()
 {
+    GA_STARTUP_SCOPE("ui.upload_font_atlas", "ui");
     if (guiRendererReady_)
     {
         ImGui_ImplVulkan_Shutdown();

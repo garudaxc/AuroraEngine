@@ -51,7 +51,8 @@ def _help_tree() -> Dict[str, Any]:
             "cmd": "Send an arbitrary agent command envelope.",
             "step": "Pause and step simulation deterministically by N frames.",
             "logs": "Query structured in-memory log ring buffer.",
-            "profiler": "Fetch structured profiler snapshot.",
+            "profiler": "Fetch structured profiler snapshot (--startup for startup timings).",
+            "startup-bench": "Run automated FBXViewer startup timing benchmark matrix.",
             "screenshot": "Capture current rendered frame to PNG with basic image stats.",
             "inspect": "List or query runtime inspect nodes.",
             "wait-until": "Pause and step until an inspect condition matches.",
@@ -253,6 +254,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof = sub.add_parser("profiler", help="Fetch profiler snapshot")
     _add_target_args(p_prof)
     p_prof.add_argument("--detail", choices=["summary", "full"], default="summary")
+    p_prof.add_argument("--startup", action="store_true", help="Query profiler.startup instead of profiler.snapshot")
+
+    p_sbench = sub.add_parser("startup-bench", help="Run automated FBXViewer startup benchmarks")
+    p_sbench.add_argument("--runs", type=int, default=5)
+    p_sbench.add_argument("--vk-viewer", type=Path, default=Path("Binaries/FBX-vk-release/FBXViewer.exe"))
+    p_sbench.add_argument("--dx11-viewer", type=Path, default=Path("Binaries/FBX-dx11-release/FBXViewer.exe"))
+    p_sbench.add_argument("--out-dir", type=Path, default=Path("tools/out/startup_bench"))
+    p_sbench.add_argument("--extra-model", type=Path, default=None)
+    p_sbench.add_argument("--scenarios", nargs="*", default=None)
 
     p_shot = sub.add_parser("screenshot", help="Capture screenshot to PNG")
     _add_target_args(p_shot)
@@ -356,6 +366,17 @@ def main() -> int:
             return 0
         if args.subcommand == "smoke-fbx":
             return run_smoke_fbx(args.viewer, args.model, args.renderer, args.out_dir)
+        if args.subcommand == "startup-bench":
+            from startup_benchmark import run_benchmark
+            run_benchmark(
+                vk_viewer=args.vk_viewer,
+                dx11_viewer=args.dx11_viewer,
+                runs=args.runs,
+                out_dir=args.out_dir,
+                extra_model=args.extra_model,
+                scenario_filter=args.scenarios,
+            )
+            return 0
         if args.subcommand == "verify":
             if args.suite == "android":
                 run_android_fbxviewer_suite(args.serial, args.out_dir, package=args.package)
@@ -414,7 +435,7 @@ def main() -> int:
                 _print_json(client.logs(args.since_seq, args.min_severity, args.limit, args.detail))
                 return 0
             if args.subcommand == "profiler":
-                _print_json(client.profiler_snapshot(args.detail))
+                _print_json(client.startup_profile(args.detail) if args.startup else client.profiler_snapshot(args.detail))
                 return 0
             if args.subcommand == "screenshot":
                 if isinstance(ctx, (AndroidAdbSession, HarmonyHdcSession)):

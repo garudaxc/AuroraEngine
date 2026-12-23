@@ -3,6 +3,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "Core/StartupProfiler.h"
 #include "Resource/FileSystem.h"
 #include "ufbx.h"
 #include "stb/stb_image.h"
@@ -81,6 +82,7 @@ std::string LowerExtension(const std::filesystem::path& path)
 
 const char* DecodeImage(const std::filesystem::path& path, TextureImage& image)
 {
+    GA_STARTUP_SCOPE("fbx.decode_textures", "asset");
     const auto file = Aurora::FileSystem::OpenLocalFile(path);
     if (!file)
         return "unreadable";

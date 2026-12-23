@@ -1,6 +1,7 @@
 #include "FbxPreviewController.h"
 
 #include "Core/Profiler.h"
+#include "Core/StartupProfiler.h"
 #include "Render/GizmoDraw.h"
 #include "Render/Renderer.h"
 #include "imgui.h"
@@ -58,11 +59,22 @@ bool PreviewController::Initialize(bool interactive, PreviewStyle style, Preview
 
     if (initialScene_)
     {
-        if (!session_.ReplaceModel(pendingPath_, std::move(*initialScene_), uiState_.error))
+        bool replaced = false;
+        {
+            GA_STARTUP_SCOPE("fbx.upload_model", "asset");
+            replaced = session_.ReplaceModel(pendingPath_, std::move(*initialScene_), uiState_.error);
+        }
+        if (!replaced)
         {
             error = uiState_.error;
             std::cerr << "error: " << uiState_.error << '\n';
             return false;
+        }
+        if (const auto* model = session_.Model())
+        {
+            StartupProfiler::Get().SetMetadata("triangle_count", model->scene.indices.size() / 3);
+            StartupProfiler::Get().SetMetadata("vertex_count", model->scene.vertices.size());
+            StartupProfiler::Get().SetMetadata("material_count", model->scene.materials.size());
         }
         initialScene_.reset();
         pendingPath_.clear();

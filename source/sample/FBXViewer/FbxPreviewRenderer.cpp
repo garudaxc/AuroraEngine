@@ -2,6 +2,7 @@
 
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/StartupProfiler.h"
 #include "Render/Renderer.h"
 #include "Scene/CGeometry.h"
 
@@ -178,7 +179,10 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
     {
         root = "fbxviewer.vulkan";
     }
-    assets_ = OpenShaderAssets(root, settings.pack, error);
+    {
+        GA_STARTUP_SCOPE("fbx.open_shader_assets", "shader");
+        assets_ = OpenShaderAssets(root, settings.pack, error);
+    }
     if (!assets_)
     {
         if (GLog)
@@ -189,7 +193,19 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
     // A legacy Shader root or pack may predate both fullscreen passes.
     if (assets_->Contains(HdrScene::SkyShaderId) || assets_->Contains(HdrScene::TonemapShaderId))
     {
-        if (!environment_.Create(error) || !hdrScene_.Create(*assets_, *environment_.Radiance(), error))
+        if (!environment_.Create(error))
+        {
+            if (GLog)
+                GLog->Error("PreviewRenderer::Initialize StudioEnvironment failed: %s", error.c_str());
+            std::cerr << "error: " << error << '\n';
+            return false;
+        }
+        bool hdrCreated = false;
+        {
+            GA_STARTUP_SCOPE("fbx.hdr_scene_create", "shader");
+            hdrCreated = hdrScene_.Create(*assets_, *environment_.Radiance(), error);
+        }
+        if (!hdrCreated)
         {
             if (GLog)
                 GLog->Error("PreviewRenderer::Initialize HdrScene failed: %s", error.c_str());
@@ -199,6 +215,7 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
         if (!settings.lightIntensity)
             settings.lightIntensity = 2.5f;
     }
+    GA_STARTUP_SCOPE("fbx.load_preview_programs", "shader");
     skinningShader_ = assets_->Load(SkinningPass::ShaderId, error);
     if (!skinningShader_)
     {
@@ -329,6 +346,7 @@ PreviewProgram* PreviewRenderer::LoadProgram(const std::string& id, const char* 
     const auto cached = programs_.find(id);
     if (cached != programs_.end())
         return cached->second.get();
+    GA_STARTUP_SCOPE("fbx.load_program", "shader");
     auto asset = assets_->Load(id, error);
     auto program = std::make_unique<PreviewProgram>();
     if (asset && asset->pass == HdrForwardPass && !hdrScene_)
@@ -404,6 +422,7 @@ DirectionalShadowFrame PreviewRenderer::RenderShadows(const PreviewSession& sess
     GA_PROFILE_SCOPE_CAT("PreviewRenderer::RenderShadows", ProfileCategory::Shadow);
     if (!shadowAssetLoadAttempted_)
     {
+        GA_STARTUP_SCOPE("fbx.shadow_init", "shader");
         shadowAssetLoadAttempted_ = true;
         shadowCaster_ = assets_->Load(DirectionalShadowPass::CasterShaderId, shadowAssetLoadError_);
     }
@@ -642,10 +661,11 @@ bool PreviewRenderer::DrawWithFxaa(const PreviewRenderRequest& request, const st
     const auto generation = GRenderDevice->GetDeviceGeneration();
     if (fxaaDeviceGeneration_ != generation)
     {
+        GA_STARTUP_SCOPE("fbx.fxaa_init", "shader");
         postProcess_.Reset();
         fxaaError_.clear();
         fxaaDeviceGeneration_ = generation;
-            postProcess_.Create(*assets_, error);
+        postProcess_.Create(*assets_, error);
     }
 
     const PostProcess::Viewport viewport{static_cast<unsigned>(request.sidebar), 0,

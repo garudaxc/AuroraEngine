@@ -1,4 +1,5 @@
 #include "Core/stdheader.h"
+#include "Core/StartupProfiler.h"
 #include "Render/StudioEnvironment.h"
 #include "Render/Renderer.h"
 #include "stb/stb_image.h"
@@ -299,6 +300,7 @@ uint16_t FloatToHalfCpu(float value)
 
 std::unique_ptr<Texture> CreateRadianceCube(DiffuseShProjection& diffuse, const EnvironmentSettings& settings)
 {
+    GA_STARTUP_SCOPE("studio_env.radiance_cube", "render");
     std::array<double, SkySize * SkySize> solidAngles;
     for (unsigned y = 0; y < SkySize; ++y)
         for (unsigned x = 0; x < SkySize; ++x)
@@ -437,6 +439,7 @@ bool StudioEnvironment::EnsureBrdfLut(std::string& error)
 {
     if (brdfLut_)
         return true;
+    GA_STARTUP_SCOPE("studio_env.brdf_lut", "render");
     constexpr unsigned LutSize = 128;
     std::vector<Vector4f> table;
     GenerateBrdfLutTable(LutSize, table);

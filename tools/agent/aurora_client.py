@@ -130,6 +130,9 @@ class AuroraAgentClient(ABC):
     def profiler_snapshot(self, detail: str = "summary") -> Dict[str, Any]:
         return self.request("profiler.snapshot", {}, detail=detail)
 
+    def startup_profile(self, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("profiler.startup", {}, detail=detail)
+
     def profiler_diff(self, baseline: Dict[str, Any], current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         params: Dict[str, Any] = {"baseline": baseline}
         if current is not None:

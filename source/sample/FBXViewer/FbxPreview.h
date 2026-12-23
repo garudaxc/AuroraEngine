@@ -57,9 +57,12 @@ int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, Auror
     std::optional<Scene> scene = {},
     std::wstring_view pipeName = {},
     bool headless = false,
-    bool agentReadOnly = false);
+    bool agentReadOnly = false,
+    const std::filesystem::path& startupProfile = {},
+    bool exitAfterFirstFrame = false);
 int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
-    PreviewShaders shaders, Aurora::RendererType renderer, const std::filesystem::path& output);
+    PreviewShaders shaders, Aurora::RendererType renderer, const std::filesystem::path& output,
+    const std::filesystem::path& startupProfile = {});
 #endif
 
 } // namespace FbxViewer

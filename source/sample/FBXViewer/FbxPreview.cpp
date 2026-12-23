@@ -658,7 +658,8 @@ private:
 } // namespace
 
 int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, RendererType renderer,
-    std::optional<Scene> scene, std::wstring_view pipeName, bool headless, bool agentReadOnly)
+    std::optional<Scene> scene, std::wstring_view pipeName, bool headless, bool agentReadOnly,
+    const std::filesystem::path& startupProfile, bool exitAfterFirstFrame)
 {
     PreviewApp app(input, true, {}, std::move(shaders), renderer, std::move(scene));
     WindowsApplicationOptions options;
@@ -666,6 +667,8 @@ int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, Rende
     options.rendererOverride = renderer;
     options.perMonitorDpi = true;
     options.headless = headless;
+    options.startupProfileOutput = startupProfile;
+    options.exitAfterFirstFrame = exitAfterFirstFrame;
     AgentServer agentServer;
     AgentPipeOptions agentPipe;
     PreviewApp::AgentBindingGuard agentBinding;
@@ -689,13 +692,15 @@ int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, Rende
 }
 
 int RenderPreview(const std::filesystem::path& input, Scene scene, PreviewStyle style,
-    PreviewShaders shaders, RendererType renderer, const std::filesystem::path& output)
+    PreviewShaders shaders, RendererType renderer, const std::filesystem::path& output,
+    const std::filesystem::path& startupProfile)
 {
     const auto* backend = renderer == RendererType::Vulkan ? "Vulkan" : "DX11";
     PreviewApp app(input, false, style, std::move(shaders), renderer, std::move(scene));
     WindowsApplicationOptions options;
     options.title = L"FBXViewer";
     options.rendererOverride = renderer;
+    options.startupProfileOutput = startupProfile;
     constexpr int renderFailure = 4;
     constexpr int outputFailure = 5;
     int failure = renderFailure;

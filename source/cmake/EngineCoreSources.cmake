@@ -19,6 +19,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/core/CVarConfig.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/EngineCVars.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/Profiler.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/StartupProfiler.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/Timer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/SimulationControl.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/InspectHub.cpp

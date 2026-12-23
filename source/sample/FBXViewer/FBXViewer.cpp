@@ -3,6 +3,7 @@
 
 #include "Core/CmdSystem.h"
 #include "Core/CVarConfig.h"
+#include "Core/StartupProfiler.h"
 #include "tinygltf/json.hpp"
 
 #include <fstream>
@@ -32,6 +33,8 @@ struct ParsedCommand {
     bool headless = false;
     bool agentReadOnly = false;
     std::filesystem::path config;
+    std::filesystem::path startupProfile;
+    bool exitAfterFirstFrame = false;
     std::vector<std::pair<std::string, std::string>> cvarOverrides;
     std::optional<Aurora::RendererType> rendererOverride;
 };
@@ -40,6 +43,7 @@ void PrintUsage(std::ostream& out) {
     out << "Usage:\n"
         << "  FBXViewer.exe --help | -h\n"
         << "  FBXViewer.exe [input.fbx] [--ipc-pipe <name> | --agent-pipe <name>] [--headless] [--agent-mode readonly|dev] [shader options]\n"
+        << "      [--startup-profile <output.json>] [--exit-after-first-frame]\n"
         << "      [--cvar fbxviewer.FontSize=<12-32>] [--cvar fbxviewer.FontRasterizerMultiply=<0.5-2>]\n"
         << "  FBXViewer.exe --inspect <input.fbx> --output <output.json>\n"
         << "  FBXViewer.exe --render <input.fbx> --output <output.png>\n"
@@ -127,6 +131,8 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     bool agentReadOnly = false;
     bool agentModeSet = false;
     std::filesystem::path config;
+    std::filesystem::path startupProfile;
+    bool exitAfterFirstFrame = false;
     std::vector<std::pair<std::string, std::string>> cvarOverrides;
     std::optional<PreviewStyle> renderStyle;
     std::optional<Aurora::RendererType> rendererOverride;
@@ -137,6 +143,13 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (inspect || render || headless)
                 return {Operation::Invalid, "--headless is only available once in interactive preview"};
             headless = true;
+            i += 1;
+            continue;
+        }
+        if (option == L"--exit-after-first-frame") {
+            if (inspect || render || exitAfterFirstFrame)
+                return {Operation::Invalid, "--exit-after-first-frame is only available once in interactive preview"};
+            exitAfterFirstFrame = true;
             i += 1;
             continue;
         }
@@ -170,6 +183,10 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             config = value;
             if (_wcsicmp(config.extension().c_str(), L".cfg") != 0)
                 return {Operation::Invalid, "expected a .cfg file after --config"};
+        } else if (option == L"--startup-profile") {
+            if (inspect || !startupProfile.empty() || !IsPath(value))
+                return {Operation::Invalid, "expected one --startup-profile path in preview or render mode"};
+            startupProfile = value;
         } else if (option == L"--cvar") {
             if (inspect || render)
                 return {Operation::Invalid, "--cvar is only available in interactive preview"};
@@ -263,7 +280,8 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     }
     return {inspect ? Operation::Inspect : (render ? Operation::Render : Operation::Preview), nullptr,
         renderStyle, inputPath, outputPath, std::move(shaders), pipeName, headless, agentReadOnly,
-        std::move(config), std::move(cvarOverrides), rendererOverride};
+        std::move(config), std::move(startupProfile), exitAfterFirstFrame,
+        std::move(cvarOverrides), rendererOverride};
 }
 
 const char* DescribeConfigIssue(Aurora::CVarConfigIssue issue)
@@ -442,6 +460,12 @@ bool WriteInspection(const FbxViewer::Scene& scene, const std::filesystem::path&
 
 int wmain(int argc, wchar_t* argv[]) {
     try {
+        Aurora::StartupProfiler::Get().BeginProcess("FBXViewer");
+#if defined(_DEBUG)
+        Aurora::StartupProfiler::Get().SetMetadata("build_config", "Debug");
+#else
+        Aurora::StartupProfiler::Get().SetMetadata("build_config", "Release");
+#endif
         Aurora::RegisterEngineCVars();
         FbxViewer::RegisterPreviewCVars();
         ParsedCommand command = ParseCommandLine(argc, argv);
@@ -465,13 +489,20 @@ int wmain(int argc, wchar_t* argv[]) {
         if (command.operation != Operation::Inspect)
             ConfigurePreview(command);
         const auto renderer = command.rendererOverride.value_or(Aurora::IRenderDevice::GetDefaultType());
+        Aurora::StartupProfiler::Get().SetMetadata("has_model", !input.empty());
+        Aurora::StartupProfiler::Get().SetMetadata("model_path", input.empty() ? std::string{} : input.u8string());
         if (command.operation == Operation::Preview && input.empty()) {
             return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, {},
-                command.pipeName, command.headless, command.agentReadOnly);
+                command.pipeName, command.headless, command.agentReadOnly,
+                command.startupProfile, command.exitAfterFirstFrame);
         }
 
         std::string importError;
-        auto scene = FbxViewer::LoadFbx(input, importError);
+        std::optional<FbxViewer::Scene> scene;
+        {
+            GA_STARTUP_SCOPE("fbx.load_file", "asset");
+            scene = FbxViewer::LoadFbx(input, importError);
+        }
         if (!scene) {
             std::cerr << "error: FBX import failed: " << importError << '\n';
             return 3;
@@ -486,12 +517,13 @@ int wmain(int argc, wchar_t* argv[]) {
         }
         if (command.operation == Operation::Preview) {
             return FbxViewer::RunPreview(input, std::move(command.shaders), renderer, std::move(scene),
-                command.pipeName, command.headless, command.agentReadOnly);
+                command.pipeName, command.headless, command.agentReadOnly,
+                command.startupProfile, command.exitAfterFirstFrame);
         }
         const PreviewStyle defaultStyle{command.shaders.materialShader.empty() ?
             SurfaceMode::Solid : SurfaceMode::Material};
         return FbxViewer::RenderPreview(input, std::move(*scene), command.style.value_or(defaultStyle),
-            std::move(command.shaders), renderer, output);
+            std::move(command.shaders), renderer, output, command.startupProfile);
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << '\n';
         return 3;

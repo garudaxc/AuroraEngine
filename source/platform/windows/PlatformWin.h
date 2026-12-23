@@ -3,6 +3,7 @@
 #include "System/Platform.h"
 #include "Render/Renderer.h"
 #include <Windows.h>
+#include <filesystem>
 #include <functional>
 
 namespace Aurora
@@ -34,6 +35,8 @@ struct WindowsApplicationOptions
     // Consume keyboard or mouse messages after the GUI backend and before engine input dispatch.
     std::function<bool(UINT, WPARAM)> captureInput;
     std::optional<RendererType> rendererOverride;
+    std::filesystem::path startupProfileOutput;
+    bool exitAfterFirstFrame = false;
 };
 
 // A capture callback runs after drawing the first frame, before presenting it.

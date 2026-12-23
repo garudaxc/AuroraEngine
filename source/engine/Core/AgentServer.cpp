@@ -5,6 +5,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Core/SimulationControl.h"
+#include "Core/StartupProfiler.h"
 #include "Render/FrameReadback.h"
 #include "Render/RhiDebug.h"
 #include "Scene/InputInjector.h"
@@ -1119,6 +1120,31 @@ void AgentServer::RegisterBuiltinCommands()
             bool truncated = false;
             std::vector<std::string> omitted;
             json data = BuildProfilerSnapshotJson(ctx.detail, truncated, omitted);
+            return AgentResponse::Ok(std::move(data), ctx.detail, truncated, std::move(omitted));
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
+            "profiler.startup",
+            "profiler",
+            "Get structured startup timing milestones, top-level phases, and hotspot aggregations.",
+            json{{"type", "object"}, {"properties", json::object()}},
+            AgentPermission::ReadOnly,
+            true,
+        },
+        [](const json&, const AgentRequestContext& ctx) -> AgentResponse {
+            const bool full = ctx.detail == AgentDetailLevel::Full;
+            json data = StartupProfiler::Get().ToJson(full);
+            const bool truncated = data.value("truncated", false);
+            std::vector<std::string> omitted;
+            if (const auto it = data.find("omitted"); it != data.end() && it->is_array())
+            {
+                for (const auto& item : *it)
+                {
+                    if (item.is_string())
+                        omitted.push_back(item.get<std::string>());
+                }
+            }
             return AgentResponse::Ok(std::move(data), ctx.detail, truncated, std::move(omitted));
         });
 

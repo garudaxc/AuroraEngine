@@ -1,6 +1,7 @@
 #include "Core/EngineCVars.h"
 #include "Core/CmdSystem.h"
 #include "Core/Profiler.h"
+#include "Core/StartupProfiler.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/RenderVisualization.h"
 #include "Render/RtaoPass.h"
@@ -103,6 +104,7 @@ namespace Aurora
 	void RegisterEngineCVars()
 	{
 		RegisterProfilerCVars();
+		RegisterStartupProfilerCVars();
 		RegisterDirectionalShadowCVars();
 		RegisterRenderVisualizationCVars();
 		RegisterRtaoCVars();

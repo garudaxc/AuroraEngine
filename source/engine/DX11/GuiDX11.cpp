@@ -1,6 +1,7 @@
 #include "DX11/GuiDX11.h"
 #include "DX11/DX11Internal.h"
 #include "Core/Profiler.h"
+#include "Core/StartupProfiler.h"
 #include "Render/Renderer.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -43,7 +44,15 @@ void Dx11GuiNewFrame()
 {
     if (!context)
         return;
-    ImGui_ImplDX11_NewFrame();
+    if (!ImGui::GetIO().Fonts->IsBuilt())
+    {
+        GA_STARTUP_SCOPE("ui.upload_font_atlas", "ui");
+        ImGui_ImplDX11_NewFrame();
+    }
+    else
+    {
+        ImGui_ImplDX11_NewFrame();
+    }
     ImGui_ImplWin32_NewFrame();
     uint width = 0, height = 0;
     GRenderDevice->GetFrameBufferSize(width, height);

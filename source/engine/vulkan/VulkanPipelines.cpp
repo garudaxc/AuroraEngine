@@ -1,4 +1,5 @@
 #include "vulkan/VulkanInternal.h"
+#include "Core/StartupProfiler.h"
 #include "Render/RhiDebug.h"
 
 namespace Aurora
@@ -34,8 +35,11 @@ Pipeline& RenderDeviceVulkan::PrepareComputePipeline(const ShaderVulkan& shader)
     pipeline.stage.module = shader.module;
     pipeline.stage.pName = shader.reflection.entry.c_str();
     pipeline.layout = result->layout;
-    Check(vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &result->handle),
-        "vkCreateComputePipelines");
+    {
+        GA_STARTUP_SCOPE("vulkan.create_pipeline", "rhi");
+        Check(vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &result->handle),
+            "vkCreateComputePipelines");
+    }
     return *computePipelines_.emplace(shader.serial, std::move(result)).first->second;
 }
 
@@ -557,8 +561,11 @@ Pipeline& RenderDeviceVulkan::PreparePipeline(const CVertexFactory& factory, con
     pipeline.pDynamicState = &dynamic;
     pipeline.layout = result->layout;
     pipeline.renderPass = GetRenderPass(colorFormat, depthFormat);
-    Check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &result->handle),
-        "vkCreateGraphicsPipelines");
+    {
+        GA_STARTUP_SCOPE("vulkan.create_pipeline", "rhi");
+        Check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &result->handle),
+            "vkCreateGraphicsPipelines");
+    }
     pipelines_.push_back(std::move(result));
     return *pipelines_.back();
 }

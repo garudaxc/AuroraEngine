@@ -1,4 +1,5 @@
 #include "FbxPreviewUiTheme.h"
+#include "Core/StartupProfiler.h"
 
 #include "imgui/imgui_internal.h"
 
@@ -87,6 +88,7 @@ void ApplyPreviewTheme(ImGuiStyle& style, float dpiScale)
 
 void LoadInspectorFont(float pixelSize, float coverage)
 {
+    GA_STARTUP_SCOPE("ui.load_inspector_font", "ui");
     auto& io = ImGui::GetIO();
     io.FontDefault = nullptr;
     io.Fonts->Clear();

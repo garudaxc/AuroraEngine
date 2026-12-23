@@ -8,6 +8,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Core/SimulationControl.h"
+#include "Core/StartupProfiler.h"
 #include "Core/Timer.h"
 #include "Render/FrameReadback.h"
 #include "Render/Gui.h"
@@ -440,11 +441,31 @@ static bool CaptureCurrentFrame(Engine& engine, Application& app, FramePixels& o
 }
 
 static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPipe,
-    AgentServer* agentServer, bool headless)
+    AgentServer* agentServer, const WindowsApplicationOptions& options)
 {
+    const bool headless = options.headless;
     Timer& timer = *engine.GetTimer();
     bool pausedForMinimize = false;
     bool hasRenderedInitialFrame = false;
+    bool startupFinalized = false;
+
+    auto finalizeStartup = [&]() -> bool {
+        if (startupFinalized)
+            return false;
+        startupFinalized = true;
+        StartupProfiler::Get().MarkFirstFrameComplete();
+        if (!options.startupProfileOutput.empty())
+        {
+            std::string writeError;
+            if (!StartupProfiler::Get().WriteJsonFile(options.startupProfileOutput, writeError))
+            {
+                if (GLog)
+                    GLog->Warning("Startup profile export failed: %s", writeError.c_str());
+                std::fprintf(stderr, "warning: startup profile export failed: %s\n", writeError.c_str());
+            }
+        }
+        return options.exitAfterFirstFrame;
+    };
 
     struct AgentHooksGuard
     {
@@ -461,6 +482,7 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
 
     ScopedInspectNode engineInspect;
     ScopedInspectNode simInspect;
+    ScopedInspectNode startupInspect;
     ScopedCheckpointProvider simCheckpoint;
 
     if (agentServer)
@@ -589,6 +611,10 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
                     {"random_seed", snap.randomSeed},
                 };
             });
+        startupInspect = ScopedInspectNode(InspectHub::Get(), "startup", "Startup timing milestones and hotspots.",
+            [](AgentDetailLevel detail) -> nlohmann::json {
+                return StartupProfiler::Get().ToJson(detail == AgentDetailLevel::Full);
+            });
         simCheckpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "simulation",
             CheckpointProvider{
                 []() -> nlohmann::json {
@@ -699,9 +725,17 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
         {
             if (!hasRenderedInitialFrame)
             {
-                if (!ExecuteSingleFrame(engine, app, 0.0f, nullptr))
+                bool ok = false;
+                {
+                    GA_STARTUP_MARK("first_frame_begin");
+                    GA_STARTUP_SCOPE("first_frame", "frame");
+                    ok = ExecuteSingleFrame(engine, app, 0.0f, nullptr);
+                }
+                if (!ok)
                     return EXIT_FAILURE;
                 hasRenderedInitialFrame = true;
+                if (finalizeStartup())
+                    return EXIT_SUCCESS;
             }
             if (namedPipe)
             {
@@ -715,8 +749,22 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
             continue;
         }
 
-        const bool frameOk = ExecuteSingleFrame(engine, app, simDt, agentServer ? nullptr : namedPipe);
-        hasRenderedInitialFrame = true;
+        bool frameOk = false;
+        if (!hasRenderedInitialFrame)
+        {
+            {
+                GA_STARTUP_MARK("first_frame_begin");
+                GA_STARTUP_SCOPE("first_frame", "frame");
+                frameOk = ExecuteSingleFrame(engine, app, simDt, agentServer ? nullptr : namedPipe);
+            }
+            hasRenderedInitialFrame = true;
+            if (frameOk && finalizeStartup())
+                return EXIT_SUCCESS;
+        }
+        else
+        {
+            frameOk = ExecuteSingleFrame(engine, app, simDt, agentServer ? nullptr : namedPipe);
+        }
         if (agentServer && namedPipe)
             namedPipe->DispatchPendingRequest();
         if (!frameOk)
@@ -734,28 +782,65 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
 
     const ScopedWindowDpi dpi(options.perMonitorDpi);
     GMainScreen.Options = &options;
-    if (!CreateCanvas(options))
+    bool canvasCreated = false;
+    {
+        GA_STARTUP_SCOPE("window.create", "platform");
+        canvasCreated = CreateCanvas(options);
+    }
+    if (!canvasCreated)
     {
         GMainScreen.Options = nullptr;
         OutputDebugStringA("GaEngine: failed to create the main Win32 window.\n");
         return EXIT_FAILURE;
     }
+    GA_STARTUP_MARK("window_created");
 
     std::unique_ptr<Engine> engine(Engine::Create());
     engine->mCommandLine = commandLine;
 
     int result = EXIT_FAILURE;
-    if (engine->Init(&GMainScreen, options.rendererOverride))
+    bool engineInitialized = false;
     {
+        GA_STARTUP_SCOPE("engine.init", "engine");
+        engineInitialized = engine->Init(&GMainScreen, options.rendererOverride);
+    }
+    if (engineInitialized)
+    {
+        GA_STARTUP_MARK("engine_init_done");
+        StartupProfiler::Get().SetMetadata("renderer", RendererTypeName(GActiveRendererType));
+        StartupProfiler::Get().SetMetadata("headless", options.headless);
+        StartupProfiler::Get().SetMetadata("mode", options.captureFrame ? "render" : "preview");
+
         Application* app = Application::GetCurrentApplication();
         if (app)
         {
-            if (app->OnInitApp())
+            bool appInitialized = false;
             {
+                GA_STARTUP_SCOPE("app.init", "app");
+                appInitialized = app->OnInitApp();
+            }
+            if (appInitialized)
+            {
+                GA_STARTUP_MARK("app_init_done");
                 if (options.captureFrame)
                 {
-                    app->OnRender();
-                    result = options.captureFrame() ? EXIT_SUCCESS : EXIT_FAILURE;
+                    {
+                        GA_STARTUP_MARK("first_frame_begin");
+                        GA_STARTUP_SCOPE("first_frame", "frame");
+                        app->OnRender();
+                        result = options.captureFrame() ? EXIT_SUCCESS : EXIT_FAILURE;
+                    }
+                    StartupProfiler::Get().MarkFirstFrameComplete();
+                    if (!options.startupProfileOutput.empty())
+                    {
+                        std::string writeError;
+                        if (!StartupProfiler::Get().WriteJsonFile(options.startupProfileOutput, writeError))
+                        {
+                            if (GLog)
+                                GLog->Warning("Startup profile export failed: %s", writeError.c_str());
+                            std::fprintf(stderr, "warning: startup profile export failed: %s\n", writeError.c_str());
+                        }
+                    }
                 }
                 else if (options.agentPipe)
                 {
@@ -768,7 +853,7 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
                     NamedPipeServer pipe(pipeOptions);
                     const auto error = pipe.Start();
                     if (error.empty())
-                        result = EngineLoop(*engine, *app, &pipe, &server, options.headless);
+                        result = EngineLoop(*engine, *app, &pipe, &server, options);
                     else
                         GLog->Error("Agent named pipe startup failed: %s", error.c_str());
                 }
@@ -777,13 +862,13 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
                     NamedPipeServer pipe(*options.namedPipe);
                     const auto error = pipe.Start();
                     if (error.empty())
-                        result = EngineLoop(*engine, *app, &pipe, nullptr, options.headless);
+                        result = EngineLoop(*engine, *app, &pipe, nullptr, options);
                     else
                         GLog->Error("Named pipe startup failed: %s", error.c_str());
                 }
                 else
                 {
-                    result = EngineLoop(*engine, *app, nullptr, nullptr, options.headless);
+                    result = EngineLoop(*engine, *app, nullptr, nullptr, options);
                 }
             }
             else

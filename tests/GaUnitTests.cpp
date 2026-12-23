@@ -9,6 +9,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Core/SimulationControl.h"
+#include "Core/StartupProfiler.h"
 #include "Core/Timer.h"
 #include "Math/MathFunction.h"
 #include "Math/Matrix.h"
@@ -2053,6 +2054,96 @@ void TestAssetValidationAndPatchRollback()
     std::filesystem::remove_all(tempDir);
 }
 
+void TestStartupProfiler()
+{
+    StartupProfiler& sp = StartupProfiler::Get();
+    sp.ResetForTesting();
+    GA_CHECK(!sp.IsActive());
+    sp.BeginProcess("UnitTestApp");
+    GA_CHECK(sp.IsActive());
+    sp.SetMetadata("renderer", "vulkan");
+    {
+        GA_STARTUP_SCOPE("phase.outer", "test");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        {
+            GA_STARTUP_SCOPE("phase.inner", "test");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        GA_STARTUP_MARK("mid_point");
+        {
+            GA_STARTUP_SCOPE("phase.inner", "test");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    sp.MarkFirstFrameComplete();
+    GA_CHECK(!sp.IsActive());
+    GA_CHECK(sp.IsCompleted());
+
+    // After sealing, new scopes must not be recorded.
+    {
+        GA_STARTUP_SCOPE("phase.after_seal", "test");
+    }
+
+    const auto summaryDoc = sp.ToJson(false);
+    GA_CHECK(summaryDoc["schema_version"] == 1);
+    GA_CHECK(summaryDoc["app"] == "UnitTestApp");
+    GA_CHECK(summaryDoc["completed"] == true);
+    GA_CHECK(summaryDoc["metadata"]["renderer"] == "vulkan");
+    GA_CHECK(summaryDoc["summary"]["pre_main_ms"].get<double>() >= 0.0);
+    GA_CHECK(summaryDoc["summary"]["to_first_frame_ms"].get<double>() >= 0.0);
+    GA_CHECK(summaryDoc["summary"]["total_since_process_create_ms"].get<double>() >= 0.0);
+    GA_CHECK(!summaryDoc.contains("spans"));
+
+    const auto fullDoc = sp.ToJson(true);
+    GA_CHECK(fullDoc.contains("spans"));
+    GA_CHECK(fullDoc["spans"].size() == 3);
+    bool foundOuter = false;
+    bool foundInnerAgg = false;
+    bool foundAfterSeal = false;
+    for (const auto& s : fullDoc["spans"])
+    {
+        const double dur = s["duration_ms"].get<double>();
+        const double self = s["self_ms"].get<double>();
+        GA_CHECK(dur >= 0.0 && self >= 0.0 && self <= dur + 1e-6);
+        if (s["name"] == "phase.outer")
+            foundOuter = (s["parent_id"] == -1 && s["depth"] == 0);
+        if (s["name"] == "phase.after_seal")
+            foundAfterSeal = true;
+    }
+    for (const auto& a : fullDoc["aggregated"])
+    {
+        if (a["name"] == "phase.inner")
+            foundInnerAgg = (a["call_count"] == 2);
+    }
+    GA_CHECK(foundOuter && foundInnerAgg && !foundAfterSeal);
+
+    const auto tempPath = std::filesystem::temp_directory_path() /
+        ("aurora-startup-prof-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
+    std::string writeError;
+    GA_CHECK(sp.WriteJsonFile(tempPath, writeError));
+    {
+        std::ifstream f(tempPath, std::ios::binary);
+        const auto parsed = nlohmann::json::parse(f);
+        GA_CHECK(parsed["app"] == "UnitTestApp");
+        GA_CHECK(parsed["spans"].size() == 3);
+    }
+    std::error_code ec;
+    std::filesystem::remove(tempPath, ec);
+
+    AgentServer server;
+    server.SetMode(AgentMode::ReadOnly);
+    const auto resp = server.DispatchEnvelope(nlohmann::json{
+        {"command", "profiler.startup"},
+        {"params", nlohmann::json::object()},
+        {"detail", "full"},
+    });
+    GA_CHECK(resp["ok"] == true);
+    GA_CHECK(resp["result"]["completed"] == true);
+    GA_CHECK(resp["result"]["spans"].size() == 3);
+
+    sp.ResetForTesting();
+}
+
 } // namespace
 
 int main()
@@ -2076,6 +2167,7 @@ int main()
     TestRhiDebugModelAndPixelDecode();
     TestAssetValidationAndPatchRollback();
     TestProfiler();
+    TestStartupProfiler();
     TestRhiDescriptorsAndShadowMath();
     TestTimer();
     TestPlatformThreadAndLock();
