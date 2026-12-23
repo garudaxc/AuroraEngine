@@ -1,6 +1,13 @@
 import { resourceManager } from '@kit.LocalizationKit';
 
-export const initialize: (resources: resourceManager.ResourceManager, files: string, cache: string) => boolean;
+export const initialize: (
+  resources: resourceManager.ResourceManager,
+  files: string,
+  cache: string,
+  agentMode?: string,
+  agentSocket?: string,
+  onQuit?: () => void
+) => boolean;
 export const shutdown: () => void;
 export const setForeground: (foreground: boolean) => void;
 export const surfaceCreated: (id: bigint) => void;

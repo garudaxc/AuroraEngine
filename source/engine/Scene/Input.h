@@ -278,6 +278,7 @@ public:
 
 	using KeyObserver = std::function<void(const KeyEvent&)>;
 	using MouseObserver = std::function<void(const MouseEvent&)>;
+	using TouchObserver = std::function<void(const TouchEvent&)>;
 
 	void				InjectKeyEvent(const KeyEvent& event) { DispatchKeyEvent(event); }
 	void				InjectMouseEvent(const MouseEvent& event) { DispatchMouseEvent(event); }
@@ -285,6 +286,7 @@ public:
 
 	void				SetKeyObserver(KeyObserver observer) { m_KeyObserver = std::move(observer); }
 	void				SetMouseObserver(MouseObserver observer) { m_MouseObserver = std::move(observer); }
+	void				SetTouchObserver(TouchObserver observer) { m_TouchObserver = std::move(observer); }
 protected:
 
 	inline void			DispatchMouseEvent(const MouseEvent& event);
@@ -298,6 +300,7 @@ private:
 	std::vector<FocusEventListener*>	m_FocusEventListeners;
 	KeyObserver							m_KeyObserver;
 	MouseObserver						m_MouseObserver;
+	TouchObserver						m_TouchObserver;
 };
 
 inline void EventDispatcher::AddMouseEventListener(MouseEventListener* pListener)
@@ -356,6 +359,10 @@ inline void EventDispatcher::DispatchKeyEvent(const KeyEvent& event)
 
 inline void EventDispatcher::DispatchTouchEvent(const TouchEvent& event)
 {
+	if (m_TouchObserver)
+	{
+		m_TouchObserver(event);
+	}
 	for (auto* listener : m_TouchEventListeners)
 	{
 		listener->OnTouchEvent(event);

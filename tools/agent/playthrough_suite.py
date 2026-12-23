@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
-from aurora_client import AuroraSession, compare_png
+from aurora_client import (
+    AndroidAdbSession,
+    AuroraAgentError,
+    AuroraSession,
+    HarmonyHdcSession,
+    compare_png,
+)
 
 
 def _assert(cond: bool, message: str) -> None:
@@ -323,3 +330,296 @@ def run_particle_playthrough(particle_exe: Path, renderer: str, out_dir: Path) -
         f"compute_dispatches={len(compute_works)} determinism_mae={diff['mae']:.3f}"
     )
     return {"compute_dispatches": len(compute_works), "diff": diff}
+
+
+def _run_mobile_fbxviewer_suite(
+    *,
+    platform_name: str,
+    prefix: str,
+    make_session,
+    read_device_log,
+    out_dir: Path,
+    extra_report: Optional[Dict[str, object]] = None,
+) -> Dict[str, object]:
+    out_dir = out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png_before_touch = out_dir / f"{prefix}_before_touch.png"
+    png_after_touch = out_dir / f"{prefix}_after_touch.png"
+    png_after_pinch = out_dir / f"{prefix}_after_pinch.png"
+    png_det_a = out_dir / f"{prefix}_det_a.png"
+    png_det_b = out_dir / f"{prefix}_det_b.png"
+    png_rhi = out_dir / f"{prefix}_rhi_pass.png"
+    report_path = out_dir / f"{prefix}_report.json"
+
+    report: Dict[str, object] = dict(extra_report or {})
+
+    # Phase A: Dev mode full control, inspect, checkpoint, touch drag + pinch, determinism, profiler, and RHI diagnostics
+    dev_session = make_session("dev")
+    with dev_session as client:
+        caps_sum = client.capabilities(detail="summary")
+        _assert(caps_sum["ok"] is True and caps_sum["truncated"] is True, "capabilities summary failed")
+        caps_full = client.capabilities(detail="full")
+        _assert(caps_full["ok"] is True and caps_full["truncated"] is False, "capabilities full failed")
+        cmd_names = {c["name"] for c in caps_full["result"]["commands"]}
+        for required in (
+            "agent.status", "cvar.set", "logs.query", "profiler.snapshot",
+            "sim.pause", "sim.step", "capture.screenshot",
+            "input.touch_tap", "input.touch_drag", "input.touch_pinch",
+            "rhi.capture_frame", "rhi.dump_pass_target", "rhi.pick_pixel",
+            "fbxviewer.get_state", "fbxviewer.open_sample", "fbxviewer.set_sidebar",
+            "fbxviewer.set_wireframe", "fbxviewer.set_surface", "fbxviewer.align_view", "fbxviewer.fit_view",
+        ):
+            _assert(required in cmd_names, f"missing command '{required}' on {platform_name}")
+
+        status = client.status()
+        host = status["result"]["host"]
+        _assert(host["platform"] == platform_name, f"expected platform={platform_name}, got {host}")
+        _assert(host["renderer"] == "vulkan", f"expected renderer=vulkan, got {host}")
+        _assert(host["surface_ready"] is True, f"expected surface_ready=true, got {host}")
+        initial_rev = status["revision"]
+
+        paused = client.pause()
+        _assert(paused["result"]["mode"] == "paused", "sim.pause failed")
+        client.cvar_set("prof.Enabled", True)
+
+        f0 = client.status()["result"]["simulation"]["frame_index"]
+        stepped = client.step(frames=5, dt=1.0 / 60.0)
+        _assert(stepped["result"]["stepped_frames"] == 5, "sim.step failed")
+        _assert(stepped["result"]["simulation"]["frame_index"] == f0 + 5, "frame index mismatch after sim.step")
+
+        opened_uv = client.request("fbxviewer.open_sample", {"name": "Material UV"})
+        _assert(opened_uv["ok"] is True, "open_sample Material UV failed")
+        _assert(opened_uv["revision"] > initial_rev, "expected revision bump after open_sample")
+
+        stale = client.request(
+            "fbxviewer.set_wireframe",
+            {"mode": "overlay"},
+            expected_revision=initial_rev,
+            raise_on_error=False,
+        )
+        _assert(stale["ok"] is False and stale["error"]["code"] == "stale_revision",
+                f"expected stale_revision, got {stale}")
+
+        # Switch to solid 3D Cube so touch drag/pinch keep front faces visible (no single-sided plane backface cull)
+        opened_cube = client.request("fbxviewer.open_sample", {"name": "Cube"})
+        _assert(opened_cube["ok"] is True, "open_sample Cube failed")
+        client.request("fbxviewer.set_sidebar", {"collapsed": True})
+        client.request("fbxviewer.fit_view", {})
+        client.step(frames=2, dt=1.0 / 60.0)
+
+        nodes = {n["path"] for n in client.inspect_list()["result"]["nodes"]}
+        for req_node in ("engine", "simulation", "fbxviewer"):
+            _assert(req_node in nodes, f"missing inspect node '{req_node}': {nodes}")
+        _assert(client.inspect_get("engine.platform")["result"]["value"] == platform_name, "engine.platform mismatch")
+
+        # Checkpoint save / mutate / restore
+        client.checkpoint_save(f"{prefix}_base")
+        base_state = client.inspect_get("fbxviewer")["result"]["value"]
+        rot_before = base_state["model_rotation"]
+        zoom_before = float(base_state["orbit"]["zoom"])
+
+        client.request("fbxviewer.set_wireframe", {"mode": "overlay"})
+        client.request("fbxviewer.set_surface", {"mode": "checker"})
+        client.request("fbxviewer.align_view", {"axis": "top"})
+        client.step(frames=2, dt=1.0 / 60.0)
+        mut_state = client.inspect_get("fbxviewer")["result"]["value"]
+        _assert(mut_state["wireframe"] == "overlay" and mut_state["surface"] == "checker",
+                f"mutated state mismatch: {mut_state}")
+
+        restored = client.checkpoint_restore(f"{prefix}_base")
+        _assert("fbxviewer" in restored["result"]["restored_domains"], "fbxviewer domain not restored")
+        client.step(frames=2, dt=1.0 / 60.0)
+        back_state = client.inspect_get("fbxviewer")["result"]["value"]
+        _assert(back_state["wireframe"] == base_state["wireframe"] and back_state["surface"] == base_state["surface"],
+                f"checkpoint restore mismatch: base={base_state}, back={back_state}")
+
+        # Screenshot + touch drag verification
+        shot_before = dev_session.screenshot_to_host(png_before_touch, include_ui=False)
+        _assert(png_before_touch.is_file() and png_before_touch.stat().st_size > 0, "before-touch PNG missing")
+        _assert(shot_before["result"]["stats"]["non_black_ratio"] > 0.01,
+                f"before-touch screenshot appears blank: {shot_before['result']['stats']}")
+
+        client.touch_drag([0.55, 0.50], [0.70, 0.45], frames=10, normalized=True)
+        client.step(frames=15, dt=1.0 / 60.0)
+        after_touch_state = client.inspect_get("fbxviewer")["result"]["value"]
+        rot_after = after_touch_state["model_rotation"]
+        rot_delta = max(abs(float(rot_after[i]) - float(rot_before[i])) for i in range(4))
+        _assert(rot_delta > 0.01, f"expected model_rotation change after touch_drag: {rot_before} -> {rot_after}")
+
+        shot_after = dev_session.screenshot_to_host(png_after_touch, include_ui=False)
+        _assert(png_after_touch.is_file() and png_after_touch.stat().st_size > 0, "after-touch PNG missing")
+        _assert(shot_after["result"]["stats"]["non_black_ratio"] > 0.01,
+                f"after-touch screenshot appears blank: {shot_after['result']['stats']}")
+        touch_diff = compare_png(png_before_touch, png_after_touch)
+        _assert(touch_diff["mae"] > 0.5 and touch_diff["changed_ratio"] > 0.005,
+                f"touch drag visual diff too small: {touch_diff}")
+
+        # Multi-touch pinch zoom verification
+        client.touch_pinch([0.55, 0.50], 0.18, 0.34, frames=10, normalized=True)
+        client.step(frames=15, dt=1.0 / 60.0)
+        after_pinch_state = client.inspect_get("fbxviewer")["result"]["value"]
+        zoom_after = float(after_pinch_state["orbit"]["zoom"])
+        zoom_delta = abs(zoom_after - zoom_before)
+        _assert(zoom_delta > 0.05, f"expected orbit.zoom change after touch_pinch: {zoom_before} -> {zoom_after}")
+        dev_session.screenshot_to_host(png_after_pinch, include_ui=False)
+        pinch_diff = compare_png(png_after_touch, png_after_pinch)
+        _assert(pinch_diff["mae"] > 0.2, f"touch pinch visual diff too small: {pinch_diff}")
+
+        # Determinism check
+        client.checkpoint_restore(f"{prefix}_base")
+        client.step(frames=2, dt=1.0 / 60.0)
+        dev_session.screenshot_to_host(png_det_a, include_ui=False)
+
+        client.checkpoint_restore(f"{prefix}_base")
+        client.step(frames=2, dt=1.0 / 60.0)
+        dev_session.screenshot_to_host(png_det_b, include_ui=False)
+        det_diff = compare_png(png_det_a, png_det_b)
+        _assert(det_diff["mae"] < 0.01, f"determinism check failed: {det_diff}")
+
+        # Profiler snapshot
+        prof_sum = client.profiler_snapshot(detail="summary")
+        _assert(prof_sum["ok"] is True and prof_sum["result"]["latest_frame"] is not None, "profiler summary missing frame")
+        prof_full = client.profiler_snapshot(detail="full")
+        _assert(prof_full["ok"] is True and "render_stats" in prof_full["result"]["latest_frame"], "profiler full missing render_stats")
+
+        # RHI frame diagnostics on real mobile Vulkan GPU
+        rhi_sum = client.rhi_capture_frame(detail="summary")
+        _assert(rhi_sum["ok"] is True and rhi_sum["truncated"] is True, "rhi.capture_frame summary failed")
+        rhi_full = client.rhi_capture_frame(detail="full")
+        _assert(rhi_full["ok"] is True and rhi_full["result"]["total_draws"] > 0, "rhi.capture_frame full has 0 draws")
+        passes = client.rhi_list_passes()["result"]["passes"]
+        _assert(len(passes) > 0, "no RHI passes captured")
+
+        chosen_pass = next(
+            (p for p in passes if p["name"] == "HdrOpaque" and p.get("color_width", 0) > 0),
+            next((p for p in passes if p.get("draw_count", 0) > 0 and p.get("color_width", 0) > 0), passes[0]),
+        )
+        p_idx = chosen_pass["pass_index"]
+        dumped = dev_session.dump_pass_target_to_host(p_idx, png_rhi, attachment="color")
+        _assert(png_rhi.is_file() and png_rhi.stat().st_size > 0, f"{platform_name} RHI pass PNG missing")
+
+        px = max(0, chosen_pass.get("color_width", 2) // 2)
+        py = max(0, chosen_pass.get("color_height", 2) // 2)
+        picked = client.rhi_pick_pixel(p_idx, px, py, attachment="color")
+        _assert(picked["ok"] is True and len(picked["result"]["rgba"]) == 4, f"rhi.pick_pixel failed: {picked}")
+        for val in picked["result"]["rgba"]:
+            _assert(math.isfinite(float(val)), f"non-finite pixel value: {picked['result']['rgba']}")
+
+        err_logs = client.logs(since_seq=0, min_severity="error", limit=50)
+        _assert(err_logs["result"]["count"] == 0, f"{platform_name} error logs: {err_logs['result']['entries']}")
+        device_log = read_device_log(dev_session)
+        _assert("Validation Error" not in device_log, f"Vulkan Validation Error in device log:\n{device_log}")
+
+        report["dev"] = {
+            "command_count": len(cmd_names),
+            "host": host,
+            "rot_delta": rot_delta,
+            "zoom_delta": zoom_delta,
+            "touch_diff": touch_diff,
+            "pinch_diff": pinch_diff,
+            "determinism_diff": det_diff,
+            "rhi_pass": chosen_pass["name"],
+            "rhi_total_draws": rhi_full["result"]["total_draws"],
+            "rhi_format": dumped["result"]["format"],
+            "rhi_center_rgba": picked["result"]["rgba"],
+            "error_log_count": err_logs["result"]["count"],
+        }
+
+    # Phase B: ReadOnly mode strict isolation
+    ro_session = make_session("readonly")
+    with ro_session as ro_client:
+        st_ro = ro_client.status()
+        _assert(st_ro["result"]["mode"] == "readonly", f"expected readonly mode, got {st_ro}")
+        for cmd_name, cmd_params in (
+            ("cvar.set", {"name": "fbxviewer.FontSize", "value": 24.0}),
+            ("sim.step", {"frames": 1}),
+            ("fbxviewer.set_wireframe", {"mode": "only"}),
+            ("input.touch_tap", {"x": 0.5, "y": 0.5, "normalized": True}),
+        ):
+            denied = ro_client.request(cmd_name, cmd_params, raise_on_error=False)
+            _assert(
+                denied["ok"] is False and denied["error"]["code"] == "permission_denied",
+                f"expected permission_denied for {cmd_name} in readonly mode, got {denied}",
+            )
+        report["readonly_verified"] = True
+
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(
+        f"[{prefix}:fbxviewer] PASSED: commands={len(cmd_names)} "
+        f"touch_mae={touch_diff['mae']:.2f} pinch_dz={zoom_delta:.3f} det_mae={det_diff['mae']:.4f} "
+        f"rhi_pass={chosen_pass['name']}({dumped['result']['format']}) "
+        f"center_rgba={[round(float(x), 3) for x in picked['result']['rgba']]} "
+        f"report={report_path}"
+    )
+    return report
+
+
+def run_android_fbxviewer_suite(
+    serial: Optional[str],
+    out_dir: Path,
+    package: str = "com.gaengine.app",
+) -> Dict[str, object]:
+    print(f"[android:fbxviewer] serial={serial or '<default>'} package={package}")
+    return _run_mobile_fbxviewer_suite(
+        platform_name="android",
+        prefix="android",
+        make_session=lambda mode: AndroidAdbSession(
+            serial=serial, package=package, agent_mode=mode, force_stop=True
+        ),
+        read_device_log=lambda sess: sess.read_logcat(),
+        out_dir=out_dir,
+        extra_report={"serial": serial, "package": package},
+    )
+
+
+def run_harmonyos_fbxviewer_suite(
+    serial: Optional[str],
+    out_dir: Path,
+    bundle: str = "com.gaengine.fbxviewer",
+    socket_spec: Optional[str] = None,
+) -> Dict[str, object]:
+    candidates = [socket_spec] if socket_spec else ["tcp:19801", "localabstract:aurora_agent"]
+    selected_socket: Optional[str] = None
+    last_error: Optional[BaseException] = None
+
+    for candidate in candidates:
+        print(f"[harmonyos:fbxviewer] probing socket={candidate} serial={serial or '<default>'} bundle={bundle}")
+        try:
+            probe = HarmonyHdcSession(
+                serial=serial,
+                bundle=bundle,
+                socket_spec=candidate,
+                agent_mode="dev",
+                force_stop=True,
+                startup_timeout_s=15.0,
+            )
+            with probe as client:
+                st = client.status()
+                _assert(st.get("ok") is True, f"probe status failed: {st}")
+            selected_socket = candidate
+            break
+        except AuroraAgentError as exc:
+            last_error = exc
+            print(f"[harmonyos:fbxviewer] socket '{candidate}' unreachable: {exc.code}")
+
+    if selected_socket is None:
+        raise AuroraAgentError(
+            "harmonyos_connect_failed",
+            f"Unable to connect via any HarmonyOS socket candidate {candidates}: {last_error}",
+        )
+
+    print(f"[harmonyos:fbxviewer] using socket={selected_socket}")
+    return _run_mobile_fbxviewer_suite(
+        platform_name="harmonyos",
+        prefix="harmonyos",
+        make_session=lambda mode: HarmonyHdcSession(
+            serial=serial,
+            bundle=bundle,
+            socket_spec=selected_socket,
+            agent_mode=mode,
+            force_stop=True,
+        ),
+        read_device_log=lambda sess: sess.read_hilog(),
+        out_dir=out_dir,
+        extra_report={"serial": serial, "bundle": bundle, "socket_spec": selected_socket},
+    )

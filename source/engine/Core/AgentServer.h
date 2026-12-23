@@ -23,6 +23,7 @@ struct AgentHostHooks
     std::function<bool(float dt)> stepOneFrame;
     std::function<bool(FramePixels& outPixels, bool includeUi, std::string& error)> captureFrame;
     std::function<bool(FramePixels& pixels, const std::filesystem::path& output, std::string& error)> savePng;
+    std::filesystem::path defaultOutputDir;
     std::function<void()> requestQuit;
     std::function<nlohmann::json()> queryHostInfo;
     std::function<std::pair<int, int>()> queryViewportSize;

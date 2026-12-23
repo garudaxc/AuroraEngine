@@ -72,7 +72,7 @@ void SkinSssLut::GenerateTable(unsigned size, std::vector<Vector4f>& outPixels)
 {
     outPixels.assign(static_cast<size_t>(size) * size, Vector4f(0.0f, 0.0f, 0.0f, 1.0f));
     constexpr int Steps = 180;
-    constexpr float TwoPi = 2.0f * Mathf::PI;
+    const float TwoPi = 2.0f * Mathf::PI;
     const float dPhi = TwoPi / static_cast<float>(Steps);
 
     for (unsigned y = 0; y < size; ++y)

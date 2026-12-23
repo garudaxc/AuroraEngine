@@ -1711,6 +1711,131 @@ void TestInputInjectorAndReplay()
     state.Detach();
 }
 
+void TestTouchInputInjectorAndAgentCommands()
+{
+    struct RecordingTouchListener : public TouchEventListener
+    {
+        std::vector<TouchEvent> events;
+        void OnTouchEvent(const TouchEvent& event) override { events.push_back(event); }
+    };
+
+    EventDispatcher dispatcher;
+    RecordingTouchListener listener;
+    dispatcher.AddTouchEventListener(&listener);
+    InputInjector injector;
+
+    // touch_tap + recording
+    injector.StartRecording(&dispatcher);
+    injector.ScheduleTouchTap(120, 240, 3);
+    injector.TickFrame(&dispatcher);
+    injector.TickFrame(&dispatcher);
+    const auto tapRecorded = injector.StopRecording(&dispatcher);
+    GA_CHECK(listener.events.size() == 2);
+    GA_CHECK(listener.events[0].Type == TouchEvent::TouchDown && listener.events[0].PointerId == 3);
+    GA_CHECK(listener.events[1].Type == TouchEvent::TouchUp && listener.events[1].PointerId == 3);
+    GA_CHECK(tapRecorded.size() == 2 && tapRecorded[0].kind == "touch_down" && tapRecorded[0].pointerId == 3);
+    GA_CHECK(tapRecorded[1].kind == "touch_up" && tapRecorded[1].pointerId == 3);
+
+    // replay touch events
+    listener.events.clear();
+    injector.Replay(tapRecorded);
+    injector.TickFrame(&dispatcher);
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(listener.events.size() == 2 && listener.events[0].Type == TouchEvent::TouchDown &&
+             listener.events[1].Type == TouchEvent::TouchUp);
+
+    // touch_drag: down + 2 moves + up
+    listener.events.clear();
+    injector.ScheduleTouchDrag(100, 100, 200, 150, 2, 0);
+    for (int f = 0; f < 4; ++f)
+        injector.TickFrame(&dispatcher);
+    GA_CHECK(listener.events.size() == 4);
+    GA_CHECK(listener.events[0].Type == TouchEvent::TouchDown && Near(listener.events[0].xPos, 100.0f));
+    GA_CHECK(listener.events[1].Type == TouchEvent::TouchMove && Near(listener.events[1].xPos, 150.0f));
+    GA_CHECK(listener.events[2].Type == TouchEvent::TouchMove && Near(listener.events[2].xPos, 200.0f));
+    GA_CHECK(listener.events[3].Type == TouchEvent::TouchUp && Near(listener.events[3].yPos, 150.0f));
+
+    // touch_pinch: 2 fingers down + 2 moves each + 2 fingers up = 8 events
+    listener.events.clear();
+    injector.ScheduleTouchPinch(500, 300, 100, 200, 2);
+    for (int f = 0; f < 4; ++f)
+        injector.TickFrame(&dispatcher);
+    GA_CHECK(listener.events.size() == 8);
+    GA_CHECK(listener.events[0].Type == TouchEvent::TouchDown && listener.events[0].PointerId == 0 && Near(listener.events[0].xPos, 450.0f));
+    GA_CHECK(listener.events[1].Type == TouchEvent::TouchDown && listener.events[1].PointerId == 1 && Near(listener.events[1].xPos, 550.0f));
+    GA_CHECK(listener.events[6].Type == TouchEvent::TouchUp && Near(listener.events[6].xPos, 400.0f));
+    GA_CHECK(listener.events[7].Type == TouchEvent::TouchUp && Near(listener.events[7].xPos, 600.0f));
+
+    // Clear cancels active touches
+    listener.events.clear();
+    injector.ScheduleTouchDrag(10, 20, 50, 60, 5, 2);
+    injector.TickFrame(&dispatcher);
+    GA_CHECK(listener.events.size() == 1 && listener.events[0].Type == TouchEvent::TouchDown);
+    injector.Clear(&dispatcher);
+    GA_CHECK(listener.events.size() == 2 && listener.events[1].Type == TouchEvent::TouchCancel &&
+             listener.events[1].PointerId == 2);
+
+    // AgentServer touch commands + defaultOutputDir relative path resolution
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    const std::filesystem::path tempOutDir = std::filesystem::temp_directory_path() / "aurora_agent_touch_test";
+    std::filesystem::path savedPath;
+    AgentHostHooks hooks;
+    hooks.eventDispatcher = &dispatcher;
+    hooks.inputInjector = &injector;
+    hooks.defaultOutputDir = tempOutDir;
+    hooks.queryViewportSize = []() { return std::pair<int, int>{1000, 500}; };
+    hooks.captureFrame = [](FramePixels& out, bool, std::string&) {
+        out.width = 2;
+        out.height = 2;
+        out.rgba.assign(16, 200);
+        return true;
+    };
+    hooks.savePng = [&savedPath](FramePixels&, const std::filesystem::path& p, std::string&) {
+        savedPath = p;
+        return true;
+    };
+    server.SetHostHooks(hooks);
+
+    const auto tapRes = server.DispatchEnvelope(nlohmann::json{
+        {"command", "input.touch_tap"},
+        {"params", {{"x", 0.5}, {"y", 0.4}, {"normalized", true}}},
+    });
+    GA_CHECK(tapRes.value("ok", false) && tapRes["result"]["x"] == 500 && tapRes["result"]["y"] == 200);
+
+    const auto dragRes = server.DispatchEnvelope(nlohmann::json{
+        {"command", "input.touch_drag"},
+        {"params", {{"from", {0.1, 0.5}}, {"to", {0.9, 0.5}}, {"frames", 4}, {"normalized", true}}},
+    });
+    GA_CHECK(dragRes.value("ok", false) && dragRes["result"]["from"][0] == 100 && dragRes["result"]["to"][0] == 900);
+
+    const auto pinchRes = server.DispatchEnvelope(nlohmann::json{
+        {"command", "input.touch_pinch"},
+        {"params", {{"center", {0.5, 0.5}}, {"start_distance", 0.2}, {"end_distance", 0.4}, {"frames", 6}, {"normalized", true}}},
+    });
+    GA_CHECK(pinchRes.value("ok", false) && pinchRes["result"]["start_distance"] == 100 && pinchRes["result"]["end_distance"] == 200);
+
+    const auto shotRes = server.DispatchEnvelope(nlohmann::json{
+        {"command", "capture.screenshot"},
+        {"params", {{"output", "rel_shot.png"}}},
+    });
+    GA_CHECK(shotRes.value("ok", false));
+    GA_CHECK(savedPath == std::filesystem::absolute(tempOutDir / "rel_shot.png"));
+
+    // ReadOnly mode blocks touch commands
+    server.SetMode(AgentMode::ReadOnly);
+    const auto denied = server.DispatchEnvelope(nlohmann::json{
+        {"command", "input.touch_tap"},
+        {"params", {{"x", 10}, {"y", 20}}},
+    });
+    GA_CHECK(!denied.value("ok", true) && denied["error"]["code"] == "permission_denied");
+
+    injector.Reset(&dispatcher);
+    dispatcher.RemoveTouchEventListener(&listener);
+    std::error_code ec;
+    std::filesystem::remove_all(tempOutDir, ec);
+}
+
 void TestInspectHubAndWaitUntil()
 {
     using nlohmann::json;
@@ -1945,6 +2070,7 @@ int main()
     TestSimulationControl();
     TestAgentServerCore();
     TestInputInjectorAndReplay();
+    TestTouchInputInjectorAndAgentCommands();
     TestInspectHubAndWaitUntil();
     TestCheckpointRegistry();
     TestRhiDebugModelAndPixelDecode();

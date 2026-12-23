@@ -77,6 +77,7 @@ public:
     PreviewUiState& UiState() { return uiState_; }
     const PreviewUiState& UiState() const { return uiState_; }
     PreviewShaders& Settings() { return settings_; }
+    const PreviewShaders& Settings() const { return settings_; }
     Aurora::ConsoleOverlay& Console() { return console_; }
     const Aurora::ConsoleOverlay& Console() const { return console_; }
 

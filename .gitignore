@@ -55,3 +55,7 @@ harmonyos/entry/src/main/resources/rawfile/
 *.vcxproj.user.filters
 source/build
 build
+
+# Python
+__pycache__/
+*.py[cod]

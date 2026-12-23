@@ -23,10 +23,16 @@ if(NOT EXISTS "${ga_spirv_reflect}/spirv_reflect.c")
     message(FATAL_ERROR "Vulkan SDK SPIRV-Reflect sources not found under: ${ga_spirv_reflect}")
 endif()
 
+option(GA_ENABLE_AGENT_RUNTIME "Enable AgentServer runtime control plane" ON)
+
 find_library(android-log-lib log)
 find_library(android-vulkan-lib vulkan)
+find_library(android-z-lib z)
 if(NOT android-vulkan-lib)
     message(FATAL_ERROR "NDK Vulkan library (libvulkan.so) not found; ensure ANDROID_PLATFORM >= android-24.")
+endif()
+if(NOT android-z-lib)
+    message(FATAL_ERROR "NDK zlib library (libz.so) not found.")
 endif()
 
 # Shared Android build configuration
@@ -49,6 +55,9 @@ target_compile_definitions(ga_android_build_config INTERFACE
     USE_VULKAN=1
     VK_USE_PLATFORM_ANDROID_KHR=1
 )
+if(GA_ENABLE_AGENT_RUNTIME)
+    target_compile_definitions(ga_android_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=1)
+endif()
 
 # Android third-party libraries (TinyXml, stb_image, ufbx, ImGui + Vulkan, ImGuizmo, SPIRV-Reflect)
 add_library(ga_android_thirdparty STATIC
@@ -72,6 +81,8 @@ add_library(ga_platform_android STATIC
     ${GAENGINE_SOURCE_DIR}/platform/android/PlatformAndroid.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/AndroidFileSystem.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/AndroidHost.cpp
+    ${GAENGINE_SOURCE_DIR}/platform/mobile/MobileAgentSocket.cpp
+    ${GAENGINE_SOURCE_DIR}/platform/mobile/MobileFrameReadback.cpp
     ${GAENGINE_SOURCE_DIR}/platform/android/InputAndroid.cpp
     ${GAENGINE_SOURCE_DIR}/platform/mobile/ConsoleLog.cpp
     ${GAENGINE_SOURCE_DIR}/platform/mobile/GuiTouch.cpp
@@ -82,6 +93,7 @@ target_link_libraries(ga_platform_android PUBLIC
     ga_android_build_config
     ga_android_thirdparty
     ${android-log-lib}
+    ${android-z-lib}
     android
 )
 

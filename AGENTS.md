@@ -32,6 +32,19 @@ powershell -ExecutionPolicy Bypass -File .\tools\fbx_viewer_ipc.ps1 -Viewer .\Bi
 
 # 双试点自动试玩套件
 python .\tools\agent\aurora_cli.py verify --suite playthrough --renderer vulkan --fbx-viewer .\Binaries\FBX-vk-release\FBXViewer.exe --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\agent_phase1
+
+# Android 真机构建、安装与 Agent 端到端验证
+powershell -ExecutionPolicy Bypass -File .\tools\build_android.ps1 -Mode Apk -Abi arm64-v8a -Config Debug
+adb -s <serial> install -r .\android\app\build\outputs\apk\debug\app-debug.apk
+powershell -ExecutionPolicy Bypass -File .\tools\android_adb_msg.ps1 -Serial <serial> ping
+python .\tools\agent\aurora_cli.py verify --suite android --serial <serial> --out-dir .\tools\out\agent_android
+
+# HarmonyOS 真机构建、安装与 Agent 端到端验证
+$env:DEVECO_HOME = 'E:\Program Files\DevEco Studio'
+$env:VULKAN_SDK = 'E:\VulkanSDK\1.4.363.1'
+powershell -ExecutionPolicy Bypass -File .\tools\build_harmonyos.ps1 -Mode Hap -Config Debug
+hdc -t <serial> install -r .\harmonyos\entry\build\default\outputs\default\entry-default-signed.hap
+python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --out-dir .\tools\out\agent_harmonyos
 ```
 
 ## 3. 面向 Agent 的控制平面约定
@@ -55,3 +68,5 @@ python .\tools\agent\aurora_cli.py verify --suite playthrough --renderer vulkan 
 - `FBXViewer` 与 `CharacterSample` 自动试玩剧本：[fbxviewer-and-character-playthrough.md](docs/agent/skills/fbxviewer-and-character-playthrough.md)
 - RHI 帧诊断、RT 读回与资产校验回滚：[rhi-render-debugging.md](docs/agent/skills/rhi-render-debugging.md)
 - `TextureGraph` 程序化纹理与 PBR 纹理路由预设：[assets-and-texturegen.md](docs/agent/skills/assets-and-texturegen.md)
+- Android 真机构建、Socket 转发与自动验收：[android-device-testing.md](docs/agent/skills/android-device-testing.md)
+- HarmonyOS 真机构建、HDC 转发与自动验收：[harmonyos-device-testing.md](docs/agent/skills/harmonyos-device-testing.md)

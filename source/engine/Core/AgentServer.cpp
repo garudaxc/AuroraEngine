@@ -529,6 +529,7 @@ json RecordedEventToJson(const RecordedInputEvent& ev)
         {"kind", ev.kind},
         {"key_code", ev.keyCode},
         {"button", ev.button},
+        {"pointer_id", ev.pointerId},
         {"down", ev.down},
         {"x", ev.x},
         {"y", ev.y},
@@ -550,6 +551,8 @@ bool RecordedEventFromJson(const json& obj, RecordedInputEvent& out)
         out.keyCode = it->get<unsigned int>();
     if (const auto it = obj.find("button"); it != obj.end() && it->is_number_integer())
         out.button = it->get<int>();
+    if (const auto it = obj.find("pointer_id"); it != obj.end() && it->is_number_integer())
+        out.pointerId = it->get<int>();
     if (const auto it = obj.find("down"); it != obj.end() && it->is_boolean())
         out.down = it->get<bool>();
     if (const auto it = obj.find("x"); it != obj.end() && it->is_number())
@@ -559,6 +562,14 @@ bool RecordedEventFromJson(const json& obj, RecordedInputEvent& out)
     if (const auto it = obj.find("z_delta"); it != obj.end() && it->is_number_integer())
         out.zDelta = it->get<int>();
     return true;
+}
+
+std::filesystem::path ResolveAgentOutputPath(const std::string& utf8, const AgentHostHooks& hooks, std::error_code& ec)
+{
+    std::filesystem::path requested = std::filesystem::u8path(utf8);
+    if (requested.is_relative() && !hooks.defaultOutputDir.empty())
+        requested = hooks.defaultOutputDir / requested;
+    return std::filesystem::absolute(requested, ec);
 }
 
 } // namespace
@@ -1335,7 +1346,7 @@ void AgentServer::RegisterBuiltinCommands()
             }
 
             std::error_code pathError;
-            const std::filesystem::path outputPath = std::filesystem::absolute(std::filesystem::u8path(utf8), pathError);
+            const std::filesystem::path outputPath = ResolveAgentOutputPath(utf8, hostHooks_, pathError);
             if (pathError)
                 return AgentResponse::Fail("invalid_params", pathError.message());
 
@@ -1772,6 +1783,156 @@ void AgentServer::RegisterBuiltinCommands()
 
     RegisterCommand(
         AgentCommandSpec{
+            "input.touch_tap",
+            "input",
+            "Schedule a 1-frame touch tap (down on frame N, up on frame N+1).",
+            json{{"type", "object"}, {"required", json::array({"x", "y"})}, {"properties", json{
+                {"x", json{{"type", "number"}}},
+                {"y", json{{"type", "number"}}},
+                {"pointer_id", json{{"type", "integer"}}},
+                {"normalized", json{{"type", "boolean"}}},
+                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
+            }}},
+            AgentPermission::RuntimeMutate,
+            false,
+        },
+        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (!params.contains("x") || !params["x"].is_number() ||
+                !params.contains("y") || !params["y"].is_number())
+                return AgentResponse::Fail("invalid_params", "Expected numeric x and y.");
+            const int pointerId = params.value("pointer_id", 0);
+            const bool normalized = params.value("normalized", false);
+            int delay = 0;
+            if (!ParseDelayFrames(params, delay))
+                return AgentResponse::Fail("invalid_params", "delay_frames must be an integer in [0, 600].");
+            const auto [px, py] = ResolvePointerCoord(params["x"].get<double>(), params["y"].get<double>(), normalized, hostHooks_);
+            ActiveInputInjector().ScheduleTouchTap(px, py, pointerId, delay);
+            return AgentResponse::Ok(json{{"x", px}, {"y", py}, {"pointer_id", pointerId}, {"delay_frames", delay}});
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
+            "input.touch_drag",
+            "input",
+            "Schedule a multi-frame single-finger touch drag from [x0, y0] to [x1, y1].",
+            json{{"type", "object"}, {"required", json::array({"from", "to"})}, {"properties", json{
+                {"from", json{{"type", "array"}, {"minItems", 2}, {"maxItems", 2}}},
+                {"to", json{{"type", "array"}, {"minItems", 2}, {"maxItems", 2}}},
+                {"frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 300}}},
+                {"pointer_id", json{{"type", "integer"}}},
+                {"normalized", json{{"type", "boolean"}}},
+                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
+            }}},
+            AgentPermission::RuntimeMutate,
+            false,
+        },
+        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+            const auto fromIt = params.find("from");
+            const auto toIt = params.find("to");
+            if (fromIt == params.end() || !fromIt->is_array() || fromIt->size() != 2 ||
+                !(*fromIt)[0].is_number() || !(*fromIt)[1].is_number() ||
+                toIt == params.end() || !toIt->is_array() || toIt->size() != 2 ||
+                !(*toIt)[0].is_number() || !(*toIt)[1].is_number())
+                return AgentResponse::Fail("invalid_params", "Expected from/to as [x, y] numeric arrays.");
+            int frames = 10;
+            if (const auto it = params.find("frames"); it != params.end())
+            {
+                if (!it->is_number_integer() && !it->is_number_unsigned())
+                    return AgentResponse::Fail("invalid_params", "frames must be an integer in [1, 300].");
+                const auto v = it->get<std::int64_t>();
+                if (v < 1 || v > 300)
+                    return AgentResponse::Fail("invalid_params", "frames must be in [1, 300].");
+                frames = static_cast<int>(v);
+            }
+            const int pointerId = params.value("pointer_id", 0);
+            int delay = 0;
+            if (!ParseDelayFrames(params, delay))
+                return AgentResponse::Fail("invalid_params", "delay_frames must be an integer in [0, 600].");
+            const bool normalized = params.value("normalized", false);
+            const auto [x0, y0] = ResolvePointerCoord((*fromIt)[0].get<double>(), (*fromIt)[1].get<double>(), normalized, hostHooks_);
+            const auto [x1, y1] = ResolvePointerCoord((*toIt)[0].get<double>(), (*toIt)[1].get<double>(), normalized, hostHooks_);
+            ActiveInputInjector().ScheduleTouchDrag(x0, y0, x1, y1, frames, pointerId, delay);
+            return AgentResponse::Ok(json{
+                {"from", json::array({x0, y0})},
+                {"to", json::array({x1, y1})},
+                {"frames", frames},
+                {"pointer_id", pointerId},
+                {"delay_frames", delay},
+            });
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
+            "input.touch_pinch",
+            "input",
+            "Schedule a multi-frame two-finger pinch gesture around center [cx, cy].",
+            json{{"type", "object"}, {"required", json::array({"center", "start_distance", "end_distance"})}, {"properties", json{
+                {"center", json{{"type", "array"}, {"minItems", 2}, {"maxItems", 2}}},
+                {"start_distance", json{{"type", "number"}, {"exclusiveMinimum", 0}}},
+                {"end_distance", json{{"type", "number"}, {"exclusiveMinimum", 0}}},
+                {"frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 300}}},
+                {"normalized", json{{"type", "boolean"}}},
+                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
+            }}},
+            AgentPermission::RuntimeMutate,
+            false,
+        },
+        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+            const auto centerIt = params.find("center");
+            if (centerIt == params.end() || !centerIt->is_array() || centerIt->size() != 2 ||
+                !(*centerIt)[0].is_number() || !(*centerIt)[1].is_number() ||
+                !params.contains("start_distance") || !params["start_distance"].is_number() ||
+                !params.contains("end_distance") || !params["end_distance"].is_number())
+                return AgentResponse::Fail("invalid_params", "Expected center [cx, cy] and positive start_distance/end_distance.");
+            const double rawStart = params["start_distance"].get<double>();
+            const double rawEnd = params["end_distance"].get<double>();
+            if (!std::isfinite(rawStart) || rawStart <= 0.0 || !std::isfinite(rawEnd) || rawEnd <= 0.0)
+                return AgentResponse::Fail("invalid_params", "start_distance and end_distance must be > 0.");
+            int frames = 12;
+            if (const auto it = params.find("frames"); it != params.end())
+            {
+                if (!it->is_number_integer() && !it->is_number_unsigned())
+                    return AgentResponse::Fail("invalid_params", "frames must be an integer in [1, 300].");
+                const auto v = it->get<std::int64_t>();
+                if (v < 1 || v > 300)
+                    return AgentResponse::Fail("invalid_params", "frames must be in [1, 300].");
+                frames = static_cast<int>(v);
+            }
+            int delay = 0;
+            if (!ParseDelayFrames(params, delay))
+                return AgentResponse::Fail("invalid_params", "delay_frames must be an integer in [0, 600].");
+            const bool normalized = params.value("normalized", false);
+            const auto [cx, cy] = ResolvePointerCoord((*centerIt)[0].get<double>(), (*centerIt)[1].get<double>(), normalized, hostHooks_);
+            double distScale = 1.0;
+            if (normalized)
+            {
+                int w = 1280;
+                int h = 720;
+                if (hostHooks_.queryViewportSize)
+                {
+                    const auto sz = hostHooks_.queryViewportSize();
+                    if (sz.first > 0 && sz.second > 0)
+                    {
+                        w = sz.first;
+                        h = sz.second;
+                    }
+                }
+                distScale = static_cast<double>(std::min(w, h));
+            }
+            const int startDist = std::max(1, static_cast<int>(std::lround(rawStart * distScale)));
+            const int endDist = std::max(1, static_cast<int>(std::lround(rawEnd * distScale)));
+            ActiveInputInjector().ScheduleTouchPinch(cx, cy, startDist, endDist, frames, delay);
+            return AgentResponse::Ok(json{
+                {"center", json::array({cx, cy})},
+                {"start_distance", startDist},
+                {"end_distance", endDist},
+                {"frames", frames},
+                {"delay_frames", delay},
+            });
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
             "input.clear",
             "input",
             "Clear all pending injected input events and release held keys/buttons.",
@@ -1937,8 +2098,8 @@ void AgentServer::RegisterBuiltinCommands()
                 return AgentResponse::Fail("invalid_params", "attachment must be color or depth.");
 
             std::error_code pathError;
-            const std::filesystem::path outputPath = std::filesystem::absolute(
-                std::filesystem::u8path(outIt->get_ref<const std::string&>()), pathError);
+            const std::filesystem::path outputPath = ResolveAgentOutputPath(
+                outIt->get_ref<const std::string&>(), hostHooks_, pathError);
             if (pathError)
                 return AgentResponse::Fail("invalid_params", pathError.message());
             if (outputPath.has_parent_path())

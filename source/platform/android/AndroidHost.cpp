@@ -1,15 +1,25 @@
 #include "AndroidHost.h"
 
+#include "MobileAgentSocket.h"
 #include "AndroidFileSystem.h"
+#include "Core/AgentServer.h"
+#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
 #include "Core/Config.h"
+#include "Core/InspectHub.h"
 #include "Core/Log.h"
+#include "Core/SimulationControl.h"
 #include "InputAndroid.h"
+#include "Render/FrameReadback.h"
+#include "Render/Renderer.h"
+#include "Scene/InputInjector.h"
 #include "tinygltf/json.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <exception>
+#include <filesystem>
 #include <string_view>
 #include <utility>
 
@@ -27,6 +37,40 @@ String TrimWhitespace(std::string_view text)
     }
     const auto last = text.find_last_not_of(" \t\r\n");
     return String(text.substr(first, last - first + 1));
+}
+
+String ToLowerAscii(String value)
+{
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return value;
+}
+
+AndroidMessageReply EnvelopeToAndroidReply(const nlohmann::json& env)
+{
+    using nlohmann::json;
+    if (env.is_object() && env.value("ok", false))
+    {
+        const auto resIt = env.find("result");
+        const String resultStr = resIt != env.end()
+            ? resIt->dump(-1, ' ', false, json::error_handler_t::replace)
+            : "{}";
+        return AndroidMessageReply::Ok(resultStr);
+    }
+
+    String code = "agent_error";
+    String msg = "Agent request failed.";
+    if (env.is_object())
+    {
+        const auto errIt = env.find("error");
+        if (errIt != env.end() && errIt->is_object())
+        {
+            code = errIt->value("code", code);
+            msg = errIt->value("message", msg);
+        }
+    }
+    return AndroidMessageReply::Error(std::move(code), std::move(msg));
 }
 
 }  // namespace
@@ -123,7 +167,9 @@ void AndroidHost::OnAppCreate(AAssetManager* assetManager,
                               const String& internalDataPath,
                               const String& cachePath,
                               float density,
-                              int32 dpi)
+                              int32 dpi,
+                              const String& agentMode,
+                              const String& agentSocketName)
 {
     {
         std::lock_guard<std::mutex> lock(mQueueMutex);
@@ -135,6 +181,10 @@ void AndroidHost::OnAppCreate(AAssetManager* assetManager,
         mResumed = false;
         mSurfaceReady = false;
         mWorkerRunning = true;
+        mInternalDataPath = internalDataPath;
+        mCachePath = cachePath;
+        mAgentMode = agentMode.empty() ? "dev" : agentMode;
+        mAgentSocketName = agentSocketName;
     }
 
     SetAndroidAssetManager(assetManager);
@@ -152,11 +202,21 @@ void AndroidHost::OnAppCreate(AAssetManager* assetManager,
 
 void AndroidHost::OnAppDestroy()
 {
+    if (mAgentSocket)
+    {
+        mAgentSocket->SignalStop();
+    }
+
     std::thread threadToJoin;
     {
         std::lock_guard<std::mutex> lock(mQueueMutex);
         if (!mWorkerRunning)
         {
+            if (mAgentSocket)
+            {
+                mAgentSocket->Join();
+                mAgentSocket.reset();
+            }
             return;
         }
         Command cmd;
@@ -169,6 +229,12 @@ void AndroidHost::OnAppDestroy()
     if (threadToJoin.joinable())
     {
         threadToJoin.join();
+    }
+
+    if (mAgentSocket)
+    {
+        mAgentSocket->Join();
+        mAgentSocket.reset();
     }
 
     {
@@ -339,6 +405,70 @@ AndroidMessageReply AndroidHost::SendMessage(const AndroidMessage& message, int 
     return AndroidMessageReply::Error("timeout", "Timed out waiting for AndroidHost worker thread.");
 }
 
+String AndroidHost::DispatchAgentRequestJson(const String& requestJson, int timeoutMs)
+{
+    const int clampedTimeoutMs = std::clamp(timeoutMs, 100, 60000);
+    std::shared_ptr<std::promise<String>> promise;
+    std::future<String> future;
+
+    {
+        std::unique_lock<std::mutex> lock(mQueueMutex);
+        if (!mWorkerRunning)
+        {
+            return R"({"ok":false,"error":{"code":"host_not_running","message":"AndroidHost worker is not running."}})";
+        }
+        if (std::this_thread::get_id() == mWorkerThread.get_id())
+        {
+            lock.unlock();
+            return ProcessAgentRequestJson(requestJson);
+        }
+
+        promise = std::make_shared<std::promise<String>>();
+        future = promise->get_future();
+
+        Command cmd;
+        cmd.type = CommandType::AgentRequest;
+        cmd.agentRequestJson = requestJson;
+        cmd.agentPromise = promise;
+        mQueue.push_back(std::move(cmd));
+        mQueueCond.notify_one();
+    }
+
+    if (future.wait_for(std::chrono::milliseconds(clampedTimeoutMs)) == std::future_status::ready)
+    {
+        return future.get();
+    }
+
+    return R"({"ok":false,"error":{"code":"timeout","message":"Timed out waiting for AndroidHost worker thread."}})";
+}
+
+String AndroidHost::ProcessAgentRequestJson(const String& requestJson)
+{
+    using nlohmann::json;
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+    const json envelope = json::parse(requestJson, nullptr, false);
+    if (envelope.is_discarded() || !envelope.is_object())
+    {
+        return R"({"ok":false,"error":{"code":"invalid_json","message":"Request must be a JSON object."}})";
+    }
+    const json response = GetAgentServer().DispatchEnvelope(envelope);
+    return response.dump(-1, ' ', false, json::error_handler_t::replace);
+#else
+    (void)requestJson;
+    return R"({"ok":false,"error":{"code":"unavailable","message":"Agent runtime is disabled in this build."}})";
+#endif
+}
+
+void AndroidHost::ExecuteSingleFrame(float dt)
+{
+    InputInjector::Get().TickFrame(GEventDisPatcher);
+    if (mCallbacks.onFrame)
+    {
+        mCallbacks.onFrame(dt);
+    }
+    SimulationControl::Get().RecordAdvancedFrame(dt);
+}
+
 void AndroidHost::TeardownSurface()
 {
     if (mSurfaceReady)
@@ -376,6 +506,11 @@ void AndroidHost::DrainAndReleasePendingCommands()
         {
             cmd.messagePromise->set_value(
                 AndroidMessageReply::Error("app_stopping", "AndroidHost is shutting down."));
+        }
+        if (cmd.agentPromise)
+        {
+            cmd.agentPromise->set_value(
+                R"({"ok":false,"error":{"code":"app_stopping","message":"AndroidHost is shutting down."}})");
         }
     }
 }
@@ -429,6 +564,20 @@ AndroidMessageReply AndroidHost::ProcessMessage(const AndroidMessage& rawMessage
                    loggedPayload.c_str());
     }
 
+    if (resolved.command == "agent")
+    {
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+        const json envelope = json::parse(resolved.payload, nullptr, false);
+        if (envelope.is_discarded() || !envelope.is_object())
+        {
+            return AndroidMessageReply::Error("invalid_json", "Expected JSON agent request envelope in payload.");
+        }
+        return EnvelopeToAndroidReply(GetAgentServer().DispatchEnvelope(envelope));
+#else
+        return AndroidMessageReply::Error("unavailable", "Agent runtime is disabled in this build.");
+#endif
+    }
+
     std::function<bool(const AndroidMessage&, AndroidMessageReply&)> appHandler;
     {
         std::lock_guard<std::mutex> lock(mQueueMutex);
@@ -461,6 +610,8 @@ AndroidMessageReply AndroidHost::ProcessMessage(const AndroidMessage& rawMessage
             {"height", mScreen.GetSize().Height},
             {"dpi", mScreen.GetDpi()},
             {"density", mScreen.GetDensity()},
+            {"agent_socket", mAgentSocketName},
+            {"agent_mode", mAgentMode},
         };
         return AndroidMessageReply::Ok(result.dump(-1, ' ', false, json::error_handler_t::replace));
     }
@@ -532,15 +683,37 @@ AndroidMessageReply AndroidHost::ProcessMessage(const AndroidMessage& rawMessage
     if (resolved.command == "help")
     {
         const json result{
-            {"engine_commands", {"ping", "console", "cmd", "help"}},
-            {"usage", "Send --es cmd <command> [--es payload <json>] or --es console \"<line>\"."},
+            {"engine_commands", {"ping", "console", "cmd", "agent", "help"}},
+            {"agent_socket", mAgentSocketName},
+            {"agent_mode", mAgentMode},
+            {"usage", "Send --es cmd <command> [--es payload <json>] or use localabstract:" + mAgentSocketName + " via adb forward."},
         };
         return AndroidMessageReply::Ok(result.dump(-1, ' ', false, json::error_handler_t::replace));
     }
 
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+    if (resolved.command.find('.') != String::npos)
+    {
+        json paramsObj = json::object();
+        if (!resolved.payload.empty())
+        {
+            const json parsed = json::parse(resolved.payload, nullptr, false);
+            if (!parsed.is_discarded() && parsed.is_object())
+            {
+                paramsObj = parsed;
+            }
+        }
+        const json envelope{
+            {"command", resolved.command},
+            {"params", std::move(paramsObj)},
+        };
+        return EnvelopeToAndroidReply(GetAgentServer().DispatchEnvelope(envelope));
+    }
+#endif
+
     return AndroidMessageReply::Error(
         "unknown_command",
-        "Unknown ADB command '" + resolved.command + "'. Try 'help', 'ping', or 'console'.");
+        "Unknown ADB command '" + resolved.command + "'. Try 'help', 'ping', 'agent', or 'console'.");
 }
 
 void AndroidHost::HandleCommand(Command& cmd, bool& outQuit)
@@ -653,6 +826,16 @@ void AndroidHost::HandleCommand(Command& cmd, bool& outQuit)
         break;
     }
 
+    case CommandType::AgentRequest:
+    {
+        String replyJson = ProcessAgentRequestJson(cmd.agentRequestJson);
+        if (cmd.agentPromise)
+        {
+            cmd.agentPromise->set_value(std::move(replyJson));
+        }
+        break;
+    }
+
     case CommandType::AppDestroy:
         outQuit = true;
         break;
@@ -667,9 +850,154 @@ void AndroidHost::WorkerLoop(std::shared_ptr<std::promise<void>> startupFence)
         GLog->Initialize();
         RegisterEngineCVars();
         InitPlatform();
-        GLog->Info("AndroidHost worker started (dpi=%d, density=%.2f)", mScreen.GetDpi(), mScreen.GetDensity());
+        GLog->Info("AndroidHost worker started (dpi=%d, density=%.2f, agent_mode=%s, agent_socket=%s)",
+                   mScreen.GetDpi(), mScreen.GetDensity(), mAgentMode.c_str(), mAgentSocketName.c_str());
         mCoreStarted = true;
     }
+
+    ScopedInspectNode engineInspect;
+    ScopedInspectNode simInspect;
+    ScopedCheckpointProvider simCheckpoint;
+
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+    const String agentModeLower = ToLowerAscii(mAgentMode);
+    AgentServer& agentServer = GetAgentServer();
+    agentServer.SetMode(agentModeLower == "readonly" ? AgentMode::ReadOnly : AgentMode::Dev);
+
+    const std::filesystem::path agentOutputDir = mCachePath.empty()
+        ? std::filesystem::path{}
+        : (std::filesystem::u8path(mCachePath) / "agent_out");
+
+    auto buildHostInfo = [this, agentOutputDir]() -> nlohmann::json {
+        uint width = static_cast<uint>(std::max(0, mScreen.GetSize().Width));
+        uint height = static_cast<uint>(std::max(0, mScreen.GetSize().Height));
+        if (GRenderDevice)
+        {
+            GRenderDevice->GetFrameBufferSize(width, height);
+        }
+        return nlohmann::json{
+            {"platform", "android"},
+            {"renderer", "vulkan"},
+            {"width", width},
+            {"height", height},
+            {"dpi", mScreen.GetDpi()},
+            {"density", mScreen.GetDensity()},
+            {"resumed", mResumed},
+            {"surface_ready", mSurfaceReady},
+            {"headless", false},
+            {"device_generation", GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0},
+            {"agent_socket", mAgentSocketName},
+            {"agent_output_dir", agentOutputDir.u8string()},
+            {"internal_data_path", mInternalDataPath},
+            {"cache_path", mCachePath},
+        };
+    };
+
+    AgentHostHooks hooks;
+    hooks.stepOneFrame = [this](float dt) -> bool {
+        if (!mSurfaceReady)
+            return false;
+        ExecuteSingleFrame(dt);
+        return true;
+    };
+    hooks.captureFrame = [this](FramePixels& outPixels, bool includeUi, std::string& error) -> bool {
+        if (!mSurfaceReady || !mCallbacks.onCaptureFrame)
+        {
+            error = "Android renderer surface is not ready for frame capture.";
+            return false;
+        }
+        return mCallbacks.onCaptureFrame(outPixels, includeUi, error);
+    };
+    hooks.savePng = [](FramePixels& pixels, const std::filesystem::path& output, std::string& error) -> bool {
+        return SaveFramePixelsPng(pixels, output, error);
+    };
+    hooks.defaultOutputDir = agentOutputDir;
+    hooks.requestQuit = [this]() {
+        if (mCallbacks.onRequestQuit)
+            mCallbacks.onRequestQuit();
+    };
+    hooks.queryHostInfo = buildHostInfo;
+    hooks.queryViewportSize = [this]() -> std::pair<int, int> {
+        uint width = static_cast<uint>(std::max(0, mScreen.GetSize().Width));
+        uint height = static_cast<uint>(std::max(0, mScreen.GetSize().Height));
+        if (GRenderDevice)
+            GRenderDevice->GetFrameBufferSize(width, height);
+        return {static_cast<int>(width), static_cast<int>(height)};
+    };
+    hooks.renderDiagnosticFrame = [this](std::string& error) -> bool {
+        if (!mSurfaceReady || !mCallbacks.onRenderDiagnosticFrame)
+        {
+            error = "Android renderer surface is not ready for diagnostic frame rendering.";
+            return false;
+        }
+        return mCallbacks.onRenderDiagnosticFrame(error);
+    };
+    hooks.eventDispatcher = GEventDisPatcher;
+    agentServer.SetHostHooks(std::move(hooks));
+
+    engineInspect = ScopedInspectNode(InspectHub::Get(), "engine",
+        "Engine runtime and active Android Vulkan render device info.",
+        [buildHostInfo](AgentDetailLevel) -> nlohmann::json { return buildHostInfo(); });
+
+    simInspect = ScopedInspectNode(InspectHub::Get(), "simulation",
+        "Simulation clock, frame index, and seed.",
+        [](AgentDetailLevel) -> nlohmann::json {
+            const auto snap = SimulationControl::Get().Snapshot();
+            return nlohmann::json{
+                {"mode", snap.mode == SimulationMode::Paused ? "paused" : "realtime"},
+                {"frame_index", snap.frameIndex},
+                {"total_sim_time", snap.totalSimTime},
+                {"fixed_dt", snap.fixedDt},
+                {"time_scale", snap.timeScale},
+                {"random_seed", snap.randomSeed},
+            };
+        });
+
+    simCheckpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "simulation",
+        CheckpointProvider{
+            []() -> nlohmann::json {
+                const auto snap = SimulationControl::Get().Snapshot();
+                return nlohmann::json{
+                    {"paused", snap.mode == SimulationMode::Paused},
+                    {"fixed_dt", snap.fixedDt},
+                    {"time_scale", snap.timeScale},
+                    {"random_seed", snap.randomSeed},
+                };
+            },
+            [](const nlohmann::json& data, std::string& error) -> bool {
+                if (!data.is_object())
+                {
+                    error = "Expected object for simulation checkpoint.";
+                    return false;
+                }
+                SimulationControl& sim = SimulationControl::Get();
+                if (data.value("paused", false))
+                    sim.Pause();
+                else
+                    sim.Resume();
+                sim.SetFixedDt(data.value("fixed_dt", 0.0f));
+                sim.SetTimeScale(data.value("time_scale", 1.0f));
+                sim.SetRandomSeed(data.value("random_seed", 0u));
+                return true;
+            },
+        });
+#endif
+
+    if (mCallbacks.onCoreStarted)
+    {
+        mCallbacks.onCoreStarted();
+    }
+
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+    if (!mAgentSocketName.empty())
+    {
+        mAgentSocket = std::make_unique<MobileAgentSocketServer>();
+        mAgentSocket->Start(mAgentSocketName, [this](const std::string& line) -> std::string {
+            return DispatchAgentRequestJson(line, 30000);
+        });
+    }
+#endif
+
     mTimer.Reset();
     startupFence->set_value();
 
@@ -683,6 +1011,12 @@ void AndroidHost::WorkerLoop(std::shared_ptr<std::promise<void>> startupFence)
             {
                 mQueueCond.wait(lock, [this]() {
                     return !mQueue.empty() || (mResumed && mSurfaceReady);
+                });
+            }
+            else if (SimulationControl::Get().IsPaused())
+            {
+                mQueueCond.wait_for(lock, std::chrono::milliseconds(10), [this]() {
+                    return !mQueue.empty() || !mResumed || !mSurfaceReady || !SimulationControl::Get().IsPaused();
                 });
             }
             batch.swap(mQueue);
@@ -702,18 +1036,34 @@ void AndroidHost::WorkerLoop(std::shared_ptr<std::promise<void>> startupFence)
             break;
         }
 
-        if (mResumed && mSurfaceReady)
+        if (mResumed && mSurfaceReady && !SimulationControl::Get().IsPaused())
         {
-            const float dt = std::clamp(mTimer.GetElapsedTime(), 0.0f, 0.1f);
-            if (mCallbacks.onFrame)
+            const float rawDt = std::clamp(mTimer.GetElapsedTime(), 0.0f, 0.1f);
+            float dt = rawDt;
+            if (SimulationControl::Get().TryAdvanceRealtimeFrame(rawDt, dt))
             {
-                mCallbacks.onFrame(dt);
+                ExecuteSingleFrame(dt);
             }
         }
     }
 
+    if (mAgentSocket)
+    {
+        mAgentSocket->SignalStop();
+    }
+
     TeardownSurface();
     DrainAndReleasePendingCommands();
+
+    if (mCallbacks.onCoreStopping)
+    {
+        mCallbacks.onCoreStopping();
+    }
+
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+    InputInjector::Get().Reset(GEventDisPatcher);
+    GetAgentServer().ClearHostHooks();
+#endif
 
     if (mCoreStarted)
     {

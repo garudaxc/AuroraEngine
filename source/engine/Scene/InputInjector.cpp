@@ -191,6 +191,97 @@ void InputInjector::ScheduleMouseWheel(float steps, int x, int y, int delayFrame
     Enqueue(delay, std::move(wheel));
 }
 
+void InputInjector::ScheduleTouchTap(int x, int y, int pointerId, int delayFrames)
+{
+    const std::uint64_t delay = delayFrames > 0 ? static_cast<std::uint64_t>(delayFrames) : 0ull;
+    RecordedInputEvent down{};
+    down.kind = "touch_down";
+    down.pointerId = pointerId;
+    down.down = true;
+    down.x = x;
+    down.y = y;
+    Enqueue(delay, std::move(down));
+
+    RecordedInputEvent up{};
+    up.kind = "touch_up";
+    up.pointerId = pointerId;
+    up.down = false;
+    up.x = x;
+    up.y = y;
+    Enqueue(delay + 1ull, std::move(up));
+}
+
+void InputInjector::ScheduleTouchDrag(int x0, int y0, int x1, int y1, int frames, int pointerId, int delayFrames)
+{
+    const int steps = std::max(1, frames);
+    const std::uint64_t delay = delayFrames > 0 ? static_cast<std::uint64_t>(delayFrames) : 0ull;
+
+    RecordedInputEvent down{};
+    down.kind = "touch_down";
+    down.pointerId = pointerId;
+    down.down = true;
+    down.x = x0;
+    down.y = y0;
+    Enqueue(delay, std::move(down));
+
+    for (int k = 1; k <= steps; ++k)
+    {
+        const double t = static_cast<double>(k) / static_cast<double>(steps);
+        RecordedInputEvent move{};
+        move.kind = "touch_move";
+        move.pointerId = pointerId;
+        move.down = true;
+        move.x = static_cast<int>(std::lround(static_cast<double>(x0) + (static_cast<double>(x1 - x0) * t)));
+        move.y = static_cast<int>(std::lround(static_cast<double>(y0) + (static_cast<double>(y1 - y0) * t)));
+        Enqueue(delay + static_cast<std::uint64_t>(k), std::move(move));
+    }
+
+    RecordedInputEvent up{};
+    up.kind = "touch_up";
+    up.pointerId = pointerId;
+    up.down = false;
+    up.x = x1;
+    up.y = y1;
+    Enqueue(delay + static_cast<std::uint64_t>(steps) + 1ull, std::move(up));
+}
+
+void InputInjector::ScheduleTouchPinch(int cx, int cy, int startDistance, int endDistance, int frames, int delayFrames)
+{
+    const int steps = std::max(1, frames);
+    const std::uint64_t delay = delayFrames > 0 ? static_cast<std::uint64_t>(delayFrames) : 0ull;
+    const double startHalf = 0.5 * static_cast<double>(std::max(1, startDistance));
+    const double endHalf = 0.5 * static_cast<double>(std::max(1, endDistance));
+
+    auto enqueuePair = [this](std::uint64_t frameDelay, const char* kind, bool down, int cx_, int cy_, double half) {
+        const int xLeft = static_cast<int>(std::lround(static_cast<double>(cx_) - half));
+        const int xRight = static_cast<int>(std::lround(static_cast<double>(cx_) + half));
+        RecordedInputEvent ev0{};
+        ev0.kind = kind;
+        ev0.pointerId = 0;
+        ev0.down = down;
+        ev0.x = xLeft;
+        ev0.y = cy_;
+        Enqueue(frameDelay, std::move(ev0));
+
+        RecordedInputEvent ev1{};
+        ev1.kind = kind;
+        ev1.pointerId = 1;
+        ev1.down = down;
+        ev1.x = xRight;
+        ev1.y = cy_;
+        Enqueue(frameDelay, std::move(ev1));
+    };
+
+    enqueuePair(delay, "touch_down", true, cx, cy, startHalf);
+    for (int k = 1; k <= steps; ++k)
+    {
+        const double t = static_cast<double>(k) / static_cast<double>(steps);
+        const double half = startHalf + (endHalf - startHalf) * t;
+        enqueuePair(delay + static_cast<std::uint64_t>(k), "touch_move", true, cx, cy, half);
+    }
+    enqueuePair(delay + static_cast<std::uint64_t>(steps) + 1ull, "touch_up", false, cx, cy, endHalf);
+}
+
 void InputInjector::DispatchOne(EventDispatcher& dispatcher, const ScheduledEvent& scheduled)
 {
     const RecordedInputEvent& ev = scheduled.data;
@@ -247,6 +338,46 @@ void InputInjector::DispatchOne(EventDispatcher& dispatcher, const ScheduledEven
         mouse.zDelta = ev.zDelta;
         dispatcher.InjectMouseEvent(mouse);
     }
+    else if (ev.kind == "touch_down")
+    {
+        TouchEvent touch{};
+        touch.Type = TouchEvent::TouchDown;
+        touch.PointerId = static_cast<int32>(ev.pointerId);
+        touch.xPos = static_cast<float>(ev.x);
+        touch.yPos = static_cast<float>(ev.y);
+        activeTouches_[ev.pointerId] = {ev.x, ev.y};
+        dispatcher.InjectTouchEvent(touch);
+    }
+    else if (ev.kind == "touch_move")
+    {
+        TouchEvent touch{};
+        touch.Type = TouchEvent::TouchMove;
+        touch.PointerId = static_cast<int32>(ev.pointerId);
+        touch.xPos = static_cast<float>(ev.x);
+        touch.yPos = static_cast<float>(ev.y);
+        activeTouches_[ev.pointerId] = {ev.x, ev.y};
+        dispatcher.InjectTouchEvent(touch);
+    }
+    else if (ev.kind == "touch_up")
+    {
+        TouchEvent touch{};
+        touch.Type = TouchEvent::TouchUp;
+        touch.PointerId = static_cast<int32>(ev.pointerId);
+        touch.xPos = static_cast<float>(ev.x);
+        touch.yPos = static_cast<float>(ev.y);
+        activeTouches_.erase(ev.pointerId);
+        dispatcher.InjectTouchEvent(touch);
+    }
+    else if (ev.kind == "touch_cancel")
+    {
+        TouchEvent touch{};
+        touch.Type = TouchEvent::TouchCancel;
+        touch.PointerId = static_cast<int32>(ev.pointerId);
+        touch.xPos = static_cast<float>(ev.x);
+        touch.yPos = static_cast<float>(ev.y);
+        activeTouches_.erase(ev.pointerId);
+        dispatcher.InjectTouchEvent(touch);
+    }
 
     suppressRecording_ = previousSuppress;
 }
@@ -273,10 +404,20 @@ void InputInjector::Clear(EventDispatcher* dispatcher)
             mouse.yPos = lastMouseY_;
             dispatcher->InjectMouseEvent(mouse);
         }
+        for (const auto& [pointerId, pos] : activeTouches_)
+        {
+            TouchEvent touch{};
+            touch.Type = TouchEvent::TouchCancel;
+            touch.PointerId = static_cast<int32>(pointerId);
+            touch.xPos = static_cast<float>(pos.first);
+            touch.yPos = static_cast<float>(pos.second);
+            dispatcher->InjectTouchEvent(touch);
+        }
         suppressRecording_ = previousSuppress;
     }
     heldKeys_.clear();
     heldButtons_.clear();
+    activeTouches_.clear();
 }
 
 void InputInjector::TickFrame(EventDispatcher* dispatcher)
@@ -360,6 +501,35 @@ void InputInjector::OnObservedMouse(const MouseEvent& event)
     recorded_.push_back(std::move(rec));
 }
 
+void InputInjector::OnObservedTouch(const TouchEvent& event)
+{
+    if (!recording_ || suppressRecording_)
+        return;
+    RecordedInputEvent rec{};
+    rec.frameOffset = currentTick_ >= recordStartTick_ ? (currentTick_ - recordStartTick_) : 0ull;
+    rec.pointerId = static_cast<int>(event.PointerId);
+    rec.x = static_cast<int>(std::lround(event.xPos));
+    rec.y = static_cast<int>(std::lround(event.yPos));
+    switch (event.Type)
+    {
+    case TouchEvent::TouchDown:
+        rec.kind = "touch_down"; rec.down = true;
+        break;
+    case TouchEvent::TouchMove:
+        rec.kind = "touch_move"; rec.down = true;
+        break;
+    case TouchEvent::TouchUp:
+        rec.kind = "touch_up"; rec.down = false;
+        break;
+    case TouchEvent::TouchCancel:
+        rec.kind = "touch_cancel"; rec.down = false;
+        break;
+    default:
+        return;
+    }
+    recorded_.push_back(std::move(rec));
+}
+
 void InputInjector::StartRecording(EventDispatcher* dispatcher)
 {
     recorded_.clear();
@@ -369,6 +539,7 @@ void InputInjector::StartRecording(EventDispatcher* dispatcher)
     {
         dispatcher->SetKeyObserver([this](const KeyEvent& ev) { OnObservedKey(ev); });
         dispatcher->SetMouseObserver([this](const MouseEvent& ev) { OnObservedMouse(ev); });
+        dispatcher->SetTouchObserver([this](const TouchEvent& ev) { OnObservedTouch(ev); });
     }
 }
 
@@ -379,6 +550,7 @@ std::vector<RecordedInputEvent> InputInjector::StopRecording(EventDispatcher* di
     {
         dispatcher->SetKeyObserver({});
         dispatcher->SetMouseObserver({});
+        dispatcher->SetTouchObserver({});
     }
     std::vector<RecordedInputEvent> out = std::move(recorded_);
     recorded_.clear();
@@ -399,6 +571,7 @@ void InputInjector::Reset(EventDispatcher* dispatcher)
     {
         dispatcher->SetKeyObserver({});
         dispatcher->SetMouseObserver({});
+        dispatcher->SetTouchObserver({});
     }
     Clear(dispatcher);
     currentTick_ = 0;

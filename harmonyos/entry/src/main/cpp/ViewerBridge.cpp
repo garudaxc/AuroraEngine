@@ -1,6 +1,7 @@
 #include "HarmonyHost.h"
 #include "HarmonyPlatform.h"
 #include "MobileFbxViewer.h"
+#include "Core/AgentServer.h"
 #include "Core/Log.h"
 
 #include <napi/native_api.h>
@@ -17,18 +18,24 @@ using Aurora::TouchEvent;
 FbxViewer::MobileFbxViewer viewer;
 HarmonyHost host;
 NativeResourceManager* resources = nullptr;
+napi_threadsafe_function quitTsfn = nullptr;
 
 template<size_t Count>
-std::array<napi_value, Count> Arguments(napi_env env, napi_callback_info info)
+std::array<napi_value, Count> Arguments(napi_env env, napi_callback_info info, size_t* outActual = nullptr)
 {
     std::array<napi_value, Count> args{};
     size_t actual = Count;
     napi_get_cb_info(env, info, &actual, args.data(), nullptr, nullptr);
+    if (outActual)
+        *outActual = actual;
     return args;
 }
 
 std::string StringArgument(napi_env env, napi_value arg)
 {
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, arg, &type) != napi_ok || type != napi_string)
+        return {};
     size_t size = 0;
     if (napi_get_value_string_utf8(env, arg, nullptr, 0, &size) != napi_ok)
         return {};
@@ -52,14 +59,72 @@ napi_value Boolean(napi_env env, bool result)
     return value;
 }
 
+void CallQuitJs(napi_env env, napi_value jsCallback, void*, void*)
+{
+    if (env == nullptr || jsCallback == nullptr)
+        return;
+    napi_value undefined = nullptr;
+    napi_get_undefined(env, &undefined);
+    napi_value result = nullptr;
+    napi_call_function(env, undefined, jsCallback, 0, nullptr, &result);
+}
+
+void ReleaseQuitTsfn()
+{
+    if (quitTsfn != nullptr)
+    {
+        napi_release_threadsafe_function(quitTsfn, napi_tsfn_abort);
+        quitTsfn = nullptr;
+    }
+}
+
 napi_value Initialize(napi_env env, napi_callback_info info)
 {
-    const auto args = Arguments<3>(env, info);
+    size_t actual = 0;
+    const auto args = Arguments<6>(env, info, &actual);
     if (resources)
         return Boolean(env, true);
+    if (actual < 3)
+        return Boolean(env, false);
+
+    const std::string filesDir = StringArgument(env, args[1]);
+    const std::string cacheDir = StringArgument(env, args[2]);
+    std::string agentMode = actual >= 4 ? StringArgument(env, args[3]) : std::string{};
+    std::string agentSocket = actual >= 5 ? StringArgument(env, args[4]) : std::string{};
+    if (agentMode.empty())
+        agentMode = "dev";
+    if (agentSocket.empty())
+        agentSocket = "aurora_agent";
+
+    ReleaseQuitTsfn();
+    if (actual >= 6)
+    {
+        napi_valuetype type = napi_undefined;
+        if (napi_typeof(env, args[5], &type) == napi_ok && type == napi_function)
+        {
+            napi_value resourceName = nullptr;
+            napi_create_string_utf8(env, "GaEngineQuitCallback", NAPI_AUTO_LENGTH, &resourceName);
+            if (napi_create_threadsafe_function(
+                    env, args[5], nullptr, resourceName, 0, 1,
+                    nullptr, nullptr, nullptr, CallQuitJs, &quitTsfn) != napi_ok)
+            {
+                quitTsfn = nullptr;
+            }
+        }
+    }
 
     resources = OH_ResourceManager_InitNativeResourceManager(env, args[0]);
     Aurora::HarmonyHostCallbacks callbacks;
+    callbacks.coreStarted = [] {
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+        viewer.RegisterAgentBindings(Aurora::GetAgentServer());
+#endif
+    };
+    callbacks.coreStopping = [] {
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+        viewer.UnregisterAgentBindings(Aurora::GetAgentServer());
+#endif
+    };
     callbacks.surfaceReady = [](Aurora::CScreen* screen, float density) {
         viewer.PrepareSampleAssets(Aurora::CopyHarmonyAsset);
         return viewer.OnSurfaceCreated(screen, density);
@@ -68,15 +133,26 @@ napi_value Initialize(napi_env env, napi_callback_info info)
     callbacks.surfaceLost = [] { viewer.OnSurfaceDestroyed(); };
     callbacks.cancelInput = [] { viewer.ResetTouch(); };
     callbacks.frame = [](float dt) { viewer.OnFrame(dt); };
+    callbacks.captureFrame = [](Aurora::FramePixels& outPixels, bool includeUi, std::string& error) {
+        return viewer.CaptureFrame(outPixels, includeUi, error);
+    };
+    callbacks.renderDiagnosticFrame = [](std::string& error) {
+        return viewer.RenderDiagnosticFrame(error);
+    };
+    callbacks.requestQuit = [] {
+        if (quitTsfn != nullptr)
+            napi_call_threadsafe_function(quitTsfn, nullptr, napi_tsfn_nonblocking);
+    };
     try
     {
-        if (host.Start(resources, StringArgument(env, args[1]), StringArgument(env, args[2]), std::move(callbacks)))
+        if (host.Start(resources, filesDir, cacheDir, std::move(callbacks), agentMode, agentSocket))
             return Boolean(env, true);
     }
     catch (const std::exception& error)
     {
         Aurora::GLog->Error("HarmonyOS initialization failed: %s", error.what());
     }
+    ReleaseQuitTsfn();
     if (resources)
         OH_ResourceManager_ReleaseNativeResourceManager(resources);
     resources = nullptr;
@@ -86,6 +162,7 @@ napi_value Initialize(napi_env env, napi_callback_info info)
 napi_value Shutdown(napi_env, napi_callback_info)
 {
     host.Stop();
+    ReleaseQuitTsfn();
     if (resources)
         OH_ResourceManager_ReleaseNativeResourceManager(resources);
     resources = nullptr;

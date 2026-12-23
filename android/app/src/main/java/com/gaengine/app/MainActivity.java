@@ -1,6 +1,7 @@
 package com.gaengine.app;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.AssetManager;
 import android.database.Cursor;
@@ -52,7 +53,9 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             String internalDataPath,
             String cachePath,
             float density,
-            int dpi);
+            int dpi,
+            String agentMode,
+            String agentSocketName);
 
     private native void nativeOnDestroy();
 
@@ -80,13 +83,29 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 new ActivityResultContracts.OpenDocument(),
                 this::handlePickedDocument);
 
+        Intent launchIntent = getIntent();
+        String agentMode = "dev";
+        String agentSocket = "aurora_agent";
+        if (launchIntent != null) {
+            String extraMode = launchIntent.getStringExtra("agent_mode");
+            if (extraMode != null && !extraMode.trim().isEmpty()) {
+                agentMode = extraMode.trim();
+            }
+            String extraSocket = launchIntent.getStringExtra("agent_socket");
+            if (extraSocket != null && !extraSocket.trim().isEmpty()) {
+                agentSocket = extraSocket.trim();
+            }
+        }
+
         DisplayMetrics dm = getResources().getDisplayMetrics();
         nativeOnCreate(
                 getAssets(),
                 getFilesDir().getAbsolutePath(),
                 getCacheDir().getAbsolutePath(),
                 dm.density,
-                dm.densityDpi);
+                dm.densityDpi,
+                agentMode,
+                agentSocket);
 
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
@@ -145,6 +164,10 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 openDocumentLauncher.launch(new String[]{"*/*"});
             }
         });
+    }
+
+    public void requestFinishFromNative() {
+        runOnUiThread(this::finish);
     }
 
     private void handlePickedDocument(Uri uri) {

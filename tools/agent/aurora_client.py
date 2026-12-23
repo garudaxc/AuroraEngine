@@ -1,6 +1,6 @@
-"""Lightweight Python SDK for AuroraEngine AgentServer over Windows Named Pipes.
+"""Lightweight Python SDK for AuroraEngine AgentServer over Windows Named Pipes or TCP/ADB sockets.
 
-Uses only the Python standard library. Matches Aurora::NamedPipeServer's
+Uses only the Python standard library. Matches AuroraEngine's
 one-request-per-connection UTF-8 newline-delimited JSON protocol.
 """
 
@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import posixpath
+import shutil
+import socket
 import struct
 import subprocess
 import time
 import uuid
 import zlib
+from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -31,13 +36,16 @@ class AuroraAgentError(RuntimeError):
         super().__init__(detail)
 
 
-class AuroraPipeClient:
-    """Client for a running AuroraEngine process listening on a Windows Named Pipe."""
+class AuroraAgentClient(ABC):
+    """Shared high-level AgentServer API over any single-line JSON request/reply transport."""
 
-    def __init__(self, pipe_name: str, timeout_s: float = 30.0) -> None:
-        self.pipe_name = pipe_name
-        self.pipe_path = rf"\\.\pipe\{pipe_name}"
+    def __init__(self, endpoint_label: str, timeout_s: float = 30.0) -> None:
+        self.endpoint_label = endpoint_label
         self.timeout_s = timeout_s
+
+    @abstractmethod
+    def _send_raw(self, raw_request: bytes, timeout_s: float) -> bytes:
+        raise NotImplementedError
 
     def request(
         self,
@@ -56,17 +64,19 @@ class AuroraPipeClient:
             payload["expected_revision"] = expected_revision
 
         raw_request = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        deadline = time.monotonic() + (self.timeout_s if timeout_s is None else timeout_s)
-        last_os_error: Optional[BaseException] = None
+        effective_timeout = self.timeout_s if timeout_s is None else timeout_s
+        deadline = time.monotonic() + effective_timeout
+        last_error: Optional[BaseException] = None
 
         while time.monotonic() < deadline:
+            remaining = max(0.1, deadline - time.monotonic())
             try:
-                with open(self.pipe_path, "r+b", buffering=0) as pipe:
-                    pipe.write(raw_request)
-                    pipe.flush()
-                    line = pipe.readline()
+                line = self._send_raw(raw_request, remaining)
                 if not line:
-                    raise AuroraAgentError("empty_reply", f"Pipe '{self.pipe_name}' closed before replying to '{command}'.")
+                    raise AuroraAgentError(
+                        "empty_reply",
+                        f"Endpoint '{self.endpoint_label}' closed before replying to '{command}'.",
+                    )
                 envelope = json.loads(line.decode("utf-8"))
                 if raise_on_error and not envelope.get("ok", False):
                     err = envelope.get("error") or {}
@@ -78,12 +88,12 @@ class AuroraPipeClient:
                     )
                 return envelope
             except OSError as exc:
-                last_os_error = exc
+                last_error = exc
                 time.sleep(0.025)
 
         raise AuroraAgentError(
             "connect_timeout",
-            f"Timed out connecting to pipe '{self.pipe_name}' for command '{command}': {last_os_error}",
+            f"Timed out connecting to '{self.endpoint_label}' for command '{command}': {last_error}",
         )
 
     def capabilities(self, category: Optional[str] = None, prefix: Optional[str] = None, detail: str = "summary") -> Dict[str, Any]:
@@ -138,10 +148,11 @@ class AuroraPipeClient:
             params["dt"] = dt
         return self.request("sim.step", params)
 
-    def screenshot(self, output_path: str | Path, include_ui: bool = False) -> Dict[str, Any]:
+    def screenshot(self, output_path: str | Path, include_ui: bool = False, *, resolve_local: bool = True) -> Dict[str, Any]:
+        out_str = str(Path(output_path).resolve()) if resolve_local else str(output_path)
         return self.request(
             "capture.screenshot",
-            {"output": str(Path(output_path).resolve()), "include_ui": include_ui},
+            {"output": out_str, "include_ui": include_ui},
         )
 
     def quit(self) -> Dict[str, Any]:
@@ -236,6 +247,64 @@ class AuroraPipeClient:
             {"steps": steps, "x": x, "y": y, "normalized": normalized, "delay_frames": delay_frames},
         )
 
+    def touch_tap(
+        self,
+        x: float,
+        y: float,
+        *,
+        pointer_id: int = 0,
+        normalized: bool = False,
+        delay_frames: int = 0,
+    ) -> Dict[str, Any]:
+        return self.request(
+            "input.touch_tap",
+            {"x": x, "y": y, "pointer_id": pointer_id, "normalized": normalized, "delay_frames": delay_frames},
+        )
+
+    def touch_drag(
+        self,
+        start: Sequence[float],
+        end: Sequence[float],
+        *,
+        frames: int = 10,
+        pointer_id: int = 0,
+        normalized: bool = False,
+        delay_frames: int = 0,
+    ) -> Dict[str, Any]:
+        return self.request(
+            "input.touch_drag",
+            {
+                "from": [start[0], start[1]],
+                "to": [end[0], end[1]],
+                "frames": frames,
+                "pointer_id": pointer_id,
+                "normalized": normalized,
+                "delay_frames": delay_frames,
+            },
+        )
+
+    def touch_pinch(
+        self,
+        center: Sequence[float],
+        start_distance: float,
+        end_distance: float,
+        *,
+        frames: int = 12,
+        normalized: bool = False,
+        delay_frames: int = 0,
+    ) -> Dict[str, Any]:
+        return self.request(
+            "input.touch_pinch",
+            {
+                "center": [center[0], center[1]],
+                "start_distance": start_distance,
+                "end_distance": end_distance,
+                "frames": frames,
+                "normalized": normalized,
+                "delay_frames": delay_frames,
+            },
+        )
+
     def input_clear(self) -> Dict[str, Any]:
         return self.request("input.clear")
 
@@ -262,13 +331,16 @@ class AuroraPipeClient:
         pass_index: int,
         output_path: str | Path,
         attachment: str = "color",
+        *,
+        resolve_local: bool = True,
     ) -> Dict[str, Any]:
+        out_str = str(Path(output_path).resolve()) if resolve_local else str(output_path)
         return self.request(
             "rhi.dump_pass_target",
             {
                 "pass_index": pass_index,
                 "attachment": attachment,
-                "output": str(Path(output_path).resolve()),
+                "output": out_str,
             },
         )
 
@@ -314,6 +386,473 @@ class AuroraPipeClient:
 
     def asset_rollback(self, token: str) -> Dict[str, Any]:
         return self.request("asset.rollback", {"token": token})
+
+
+class AuroraPipeClient(AuroraAgentClient):
+    """Client for a running AuroraEngine process listening on a Windows Named Pipe."""
+
+    def __init__(self, pipe_name: str, timeout_s: float = 30.0) -> None:
+        self.pipe_name = pipe_name
+        self.pipe_path = rf"\\.\pipe\{pipe_name}"
+        super().__init__(pipe_name, timeout_s=timeout_s)
+
+    def _send_raw(self, raw_request: bytes, timeout_s: float) -> bytes:
+        _ = timeout_s
+        with open(self.pipe_path, "r+b", buffering=0) as pipe:
+            pipe.write(raw_request)
+            pipe.flush()
+            return pipe.readline()
+
+
+class AuroraTcpClient(AuroraAgentClient):
+    """Client for a running AuroraEngine process reached over TCP (e.g. via adb forward)."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 0, timeout_s: float = 30.0) -> None:
+        self.host = host
+        self.port = port
+        super().__init__(f"{host}:{port}", timeout_s=timeout_s)
+
+    def _send_raw(self, raw_request: bytes, timeout_s: float) -> bytes:
+        with socket.create_connection((self.host, self.port), timeout=timeout_s) as sock:
+            sock.settimeout(timeout_s)
+            sock.sendall(raw_request)
+            chunks: List[bytes] = []
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                nl_idx = data.find(b"\n")
+                if nl_idx >= 0:
+                    chunks.append(data[:nl_idx])
+                    break
+                chunks.append(data)
+            return b"".join(chunks)
+
+
+def resolve_adb_executable(repo_root: Optional[Path] = None) -> str:
+    """Locate adb.exe using PATH, android/local.properties, env vars, or default Windows path."""
+    found = shutil.which("adb")
+    if found:
+        return found
+
+    if repo_root is None:
+        repo_root = Path(__file__).resolve().parents[2]
+    local_props = repo_root / "android" / "local.properties"
+    if local_props.is_file():
+        for line in local_props.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("sdk.dir"):
+                parts = stripped.split("=", 1)
+                if len(parts) == 2:
+                    sdk_dir = parts[1].strip().replace(r"\:", ":").replace(r"\\", "\\")
+                    candidate = Path(sdk_dir) / "platform-tools" / "adb.exe"
+                    if candidate.is_file():
+                        return str(candidate)
+
+    for env_key in ("ANDROID_SDK_ROOT", "ANDROID_HOME"):
+        val = os.environ.get(env_key)
+        if val:
+            candidate = Path(val) / "platform-tools" / "adb.exe"
+            if candidate.is_file():
+                return str(candidate)
+
+    fallback = Path(r"D:\develop\AndroidSdk\platform-tools\adb.exe")
+    if fallback.is_file():
+        return str(fallback)
+
+    raise FileNotFoundError(
+        "Cannot locate adb.exe. Add Android SDK platform-tools to PATH or configure android/local.properties."
+    )
+
+
+def _pick_free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+class AndroidAdbSession:
+    """Context manager that forwards an Android abstract Unix socket over ADB and connects AuroraTcpClient."""
+
+    def __init__(
+        self,
+        *,
+        serial: Optional[str] = None,
+        package: str = "com.gaengine.app",
+        activity: str = ".MainActivity",
+        socket_name: str = "aurora_agent",
+        agent_mode: str = "dev",
+        launch: bool = True,
+        force_stop: bool = True,
+        wait_surface_ready: bool = True,
+        startup_timeout_s: float = 35.0,
+        local_port: Optional[int] = None,
+        adb_path: Optional[str] = None,
+    ) -> None:
+        self.serial = serial
+        self.package = package
+        self.activity = activity
+        self.socket_name = socket_name
+        self.agent_mode = agent_mode
+        self.launch = launch
+        self.force_stop = force_stop
+        self.wait_surface_ready = wait_surface_ready
+        self.startup_timeout_s = startup_timeout_s
+        self.adb = adb_path or resolve_adb_executable()
+        self.local_port = local_port or _pick_free_local_port()
+        self.client = AuroraTcpClient("127.0.0.1", self.local_port, timeout_s=startup_timeout_s)
+        self._forward_created = False
+        self._agent_output_dir: Optional[str] = None
+
+    def _adb_base(self) -> List[str]:
+        args = [self.adb]
+        if self.serial:
+            args.extend(["-s", self.serial])
+        return args
+
+    def _run_adb(self, *args: str, check: bool = True, timeout_s: float = 30.0) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            self._adb_base() + list(args),
+            check=check,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+        )
+
+    def clear_logcat(self) -> None:
+        self._run_adb("logcat", "-c", check=False, timeout_s=10.0)
+
+    def read_logcat(self, filter_spec: Sequence[str] = ("GaEngine:V", "vulkan:V", "VulkanValidation:V", "AndroidRuntime:E", "*:S")) -> str:
+        proc = self._run_adb("logcat", "-d", *filter_spec, check=False, timeout_s=15.0)
+        return (proc.stdout or "") + (proc.stderr or "")
+
+    def start(self) -> AuroraTcpClient:
+        self._run_adb("forward", f"tcp:{self.local_port}", f"localabstract:{self.socket_name}")
+        self._forward_created = True
+
+        if self.launch:
+            self.clear_logcat()
+            self._run_adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False, timeout_s=10.0)
+            self._run_adb("shell", "wm", "dismiss-keyguard", check=False, timeout_s=10.0)
+            if self.force_stop:
+                self._run_adb("shell", "am", "force-stop", self.package, check=False, timeout_s=10.0)
+                time.sleep(0.25)
+            self._run_adb(
+                "shell", "am", "start", "-W",
+                "-n", f"{self.package}/{self.activity}",
+                "--es", "agent_mode", self.agent_mode,
+                "--es", "agent_socket", self.socket_name,
+                timeout_s=25.0,
+            )
+
+        deadline = time.monotonic() + self.startup_timeout_s
+        last_error: Optional[Any] = None
+        while time.monotonic() < deadline:
+            try:
+                resp = self.client.request("agent.status", timeout_s=1.0, raise_on_error=False)
+                if resp.get("ok") is True:
+                    host = (resp.get("result") or {}).get("host") or {}
+                    self._agent_output_dir = host.get("agent_output_dir")
+                    if not self.wait_surface_ready or host.get("surface_ready") is True:
+                        return self.client
+                    last_error = f"surface_ready={host.get('surface_ready')}"
+                else:
+                    last_error = resp
+            except AuroraAgentError as exc:
+                last_error = exc
+            time.sleep(0.15)
+
+        logcat_tail = self.read_logcat()[-1500:]
+        self.stop()
+        raise AuroraAgentError(
+            "startup_timeout",
+            f"Android agent socket '{self.socket_name}' not ready within {self.startup_timeout_s}s: "
+            f"{last_error}\nlogcat:\n{logcat_tail}",
+        )
+
+    def _remote_output_path(self, filename: str) -> str:
+        if not self._agent_output_dir:
+            status = self.client.status()
+            host = (status.get("result") or {}).get("host") or {}
+            self._agent_output_dir = host.get("agent_output_dir")
+        if self._agent_output_dir:
+            return posixpath.join(self._agent_output_dir.rstrip("/"), filename)
+        return filename
+
+    def pull_file(self, remote_path: str, local_path: str | Path) -> Path:
+        dest = Path(local_path).resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+
+        proc = subprocess.run(
+            self._adb_base() + ["exec-out", "run-as", self.package, "cat", remote_path],
+            capture_output=True,
+            timeout=30.0,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            dest.write_bytes(proc.stdout)
+            return dest
+
+        pull = self._run_adb("pull", remote_path, str(dest), check=False, timeout_s=30.0)
+        if pull.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+            return dest
+
+        raise AuroraAgentError(
+            "pull_failed",
+            f"Failed to pull '{remote_path}' from Android device: "
+            f"run-as rc={proc.returncode} err={proc.stderr.decode('utf-8', 'replace').strip()}; "
+            f"adb pull rc={pull.returncode} out={(pull.stdout + pull.stderr).strip()}",
+        )
+
+    def screenshot_to_host(self, local_path: str | Path, *, include_ui: bool = False) -> Dict[str, Any]:
+        dest = Path(local_path).resolve()
+        remote_name = f"shot_{uuid.uuid4().hex[:10]}_{dest.name}"
+        remote_path = self._remote_output_path(remote_name)
+        resp = self.client.screenshot(remote_path, include_ui=include_ui, resolve_local=False)
+        actual_remote = (resp.get("result") or {}).get("output") or remote_path
+        self.pull_file(actual_remote, dest)
+        resp["result"]["local_output"] = str(dest)
+        return resp
+
+    def dump_pass_target_to_host(
+        self,
+        pass_index: int,
+        local_path: str | Path,
+        *,
+        attachment: str = "color",
+    ) -> Dict[str, Any]:
+        dest = Path(local_path).resolve()
+        remote_name = f"rhi_{uuid.uuid4().hex[:10]}_{dest.name}"
+        remote_path = self._remote_output_path(remote_name)
+        resp = self.client.rhi_dump_pass_target(pass_index, remote_path, attachment=attachment, resolve_local=False)
+        actual_remote = (resp.get("result") or {}).get("output") or remote_path
+        self.pull_file(actual_remote, dest)
+        resp["result"]["local_output"] = str(dest)
+        return resp
+
+    def stop(self) -> None:
+        if self._forward_created:
+            self._run_adb("forward", "--remove", f"tcp:{self.local_port}", check=False, timeout_s=10.0)
+            self._forward_created = False
+
+    def __enter__(self) -> AuroraTcpClient:
+        return self.start()
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.stop()
+
+
+def resolve_hdc_executable() -> str:
+    """Locate hdc.exe using PATH, DEVECO_HOME, or standard DevEco Studio install directories."""
+    found = shutil.which("hdc")
+    if found:
+        return found
+
+    candidates: List[Path] = []
+    deveco = os.environ.get("DEVECO_HOME")
+    if deveco:
+        candidates.append(Path(deveco) / "sdk" / "default" / "openharmony" / "toolchains" / "hdc.exe")
+    for root in (
+        Path(r"E:\Program Files\DevEco Studio"),
+        Path(r"D:\Program Files\DevEco Studio"),
+        Path(r"C:\Program Files\DevEco Studio"),
+    ):
+        candidates.append(root / "sdk" / "default" / "openharmony" / "toolchains" / "hdc.exe")
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+
+    raise FileNotFoundError(
+        "Cannot locate hdc.exe. Add OpenHarmony toolchains to PATH or set DEVECO_HOME."
+    )
+
+
+def _normalize_ohos_socket_spec(socket_spec: str) -> str:
+    spec = socket_spec.strip()
+    if not spec:
+        return "localabstract:aurora_agent"
+    if ":" not in spec:
+        return f"localabstract:{spec}"
+    return spec
+
+
+class HarmonyHdcSession:
+    """Context manager that forwards a HarmonyOS agent socket over HDC and connects AuroraTcpClient."""
+
+    def __init__(
+        self,
+        *,
+        serial: Optional[str] = None,
+        bundle: str = "com.gaengine.fbxviewer",
+        ability: str = "EntryAbility",
+        socket_spec: str = "tcp:19801",
+        agent_mode: str = "dev",
+        launch: bool = True,
+        force_stop: bool = True,
+        wait_surface_ready: bool = True,
+        startup_timeout_s: float = 35.0,
+        local_port: Optional[int] = None,
+        hdc_path: Optional[str] = None,
+    ) -> None:
+        self.serial = serial
+        self.bundle = bundle
+        self.ability = ability
+        self.socket_spec = _normalize_ohos_socket_spec(socket_spec)
+        self.agent_mode = agent_mode
+        self.launch = launch
+        self.force_stop = force_stop
+        self.wait_surface_ready = wait_surface_ready
+        self.startup_timeout_s = startup_timeout_s
+        self.hdc = hdc_path or resolve_hdc_executable()
+        self.local_port = local_port or _pick_free_local_port()
+        self.client = AuroraTcpClient("127.0.0.1", self.local_port, timeout_s=startup_timeout_s)
+        self._forward_created = False
+        self._agent_output_dir: Optional[str] = None
+
+    def _hdc_base(self) -> List[str]:
+        args = [self.hdc]
+        if self.serial:
+            args.extend(["-t", self.serial])
+        return args
+
+    def _run_hdc(self, *args: str, check: bool = True, timeout_s: float = 30.0) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            self._hdc_base() + list(args),
+            check=check,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+        )
+
+    def clear_hilog(self) -> None:
+        self._run_hdc("shell", "hilog -r", check=False, timeout_s=10.0)
+
+    def read_hilog(self, tag: str = "GaEngine") -> str:
+        proc = self._run_hdc("shell", f"hilog -x -T {tag}", check=False, timeout_s=15.0)
+        return (proc.stdout or "") + (proc.stderr or "")
+
+    def start(self) -> AuroraTcpClient:
+        self._run_hdc("fport", f"tcp:{self.local_port}", self.socket_spec)
+        self._forward_created = True
+
+        if self.launch:
+            self.clear_hilog()
+            self._run_hdc("shell", "power-shell wakeup", check=False, timeout_s=10.0)
+            if self.force_stop:
+                self._run_hdc("shell", f"aa force-stop {self.bundle}", check=False, timeout_s=10.0)
+                time.sleep(0.3)
+            self._run_hdc(
+                "shell",
+                f"aa start -a {self.ability} -b {self.bundle} "
+                f"--ps agent_mode {self.agent_mode} --ps agent_socket {self.socket_spec}",
+                timeout_s=25.0,
+            )
+
+        deadline = time.monotonic() + self.startup_timeout_s
+        last_error: Optional[Any] = None
+        while time.monotonic() < deadline:
+            try:
+                resp = self.client.request("agent.status", timeout_s=1.0, raise_on_error=False)
+                if resp.get("ok") is True:
+                    host = (resp.get("result") or {}).get("host") or {}
+                    self._agent_output_dir = host.get("agent_output_dir")
+                    if not self.wait_surface_ready or host.get("surface_ready") is True:
+                        return self.client
+                    last_error = f"surface_ready={host.get('surface_ready')}"
+                else:
+                    last_error = resp
+            except AuroraAgentError as exc:
+                last_error = exc
+            time.sleep(0.15)
+
+        hilog_tail = self.read_hilog()[-2000:]
+        self.stop()
+        raise AuroraAgentError(
+            "startup_timeout",
+            f"HarmonyOS agent socket '{self.socket_spec}' not ready within {self.startup_timeout_s}s: "
+            f"{last_error}\nhilog:\n{hilog_tail}",
+        )
+
+    def _remote_output_path(self, filename: str) -> str:
+        if not self._agent_output_dir:
+            status = self.client.status()
+            host = (status.get("result") or {}).get("host") or {}
+            self._agent_output_dir = host.get("agent_output_dir")
+        if self._agent_output_dir:
+            return posixpath.join(self._agent_output_dir.rstrip("/"), filename)
+        return filename
+
+    def pull_file(self, remote_path: str, local_path: str | Path) -> Path:
+        dest = Path(local_path).resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            dest.unlink()
+
+        rel_sandbox = remote_path.lstrip("/")
+        if rel_sandbox.startswith("data/storage/el2/base/"):
+            rel_sandbox = rel_sandbox[len("data/storage/el2/base/"):]
+
+        attempts = [
+            ["file", "recv", "-b", self.bundle, rel_sandbox, str(dest)],
+            ["file", "recv", "-b", self.bundle, remote_path.lstrip("/"), str(dest)],
+        ]
+        if remote_path.startswith("/data/storage/el2/base/"):
+            mapped = "/data/app/el2/100/base/" + self.bundle + "/" + remote_path[len("/data/storage/el2/base/"):]
+            attempts.append(["file", "recv", mapped, str(dest)])
+        attempts.append(["file", "recv", remote_path, str(dest)])
+
+        errors: List[str] = []
+        for args in attempts:
+            proc = self._run_hdc(*args, check=False, timeout_s=30.0)
+            if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+                return dest
+            errors.append(f"{' '.join(args[:4])} rc={proc.returncode} out={(proc.stdout + proc.stderr).strip()}")
+
+        raise AuroraAgentError(
+            "pull_failed",
+            f"Failed to pull '{remote_path}' from HarmonyOS device: {'; '.join(errors)}",
+        )
+
+    def screenshot_to_host(self, local_path: str | Path, *, include_ui: bool = False) -> Dict[str, Any]:
+        dest = Path(local_path).resolve()
+        remote_name = f"shot_{uuid.uuid4().hex[:10]}_{dest.name}"
+        remote_path = self._remote_output_path(remote_name)
+        resp = self.client.screenshot(remote_path, include_ui=include_ui, resolve_local=False)
+        actual_remote = (resp.get("result") or {}).get("output") or remote_path
+        self.pull_file(actual_remote, dest)
+        resp["result"]["local_output"] = str(dest)
+        return resp
+
+    def dump_pass_target_to_host(
+        self,
+        pass_index: int,
+        local_path: str | Path,
+        *,
+        attachment: str = "color",
+    ) -> Dict[str, Any]:
+        dest = Path(local_path).resolve()
+        remote_name = f"rhi_{uuid.uuid4().hex[:10]}_{dest.name}"
+        remote_path = self._remote_output_path(remote_name)
+        resp = self.client.rhi_dump_pass_target(pass_index, remote_path, attachment=attachment, resolve_local=False)
+        actual_remote = (resp.get("result") or {}).get("output") or remote_path
+        self.pull_file(actual_remote, dest)
+        resp["result"]["local_output"] = str(dest)
+        return resp
+
+    def stop(self) -> None:
+        if self._forward_created:
+            self._run_hdc("fport", "rm", f"tcp:{self.local_port}", self.socket_spec, check=False, timeout_s=10.0)
+            self._forward_created = False
+
+    def __enter__(self) -> AuroraTcpClient:
+        return self.start()
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.stop()
 
 
 class AuroraSession:

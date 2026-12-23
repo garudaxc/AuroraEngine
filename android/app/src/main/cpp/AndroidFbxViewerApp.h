@@ -19,7 +19,6 @@ public:
 
 private:
     AndroidFbxViewerApp() = default;
-    std::string BuildStateJson() const;
 };
 
 } // namespace FbxViewer

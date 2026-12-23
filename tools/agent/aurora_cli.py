@@ -1,18 +1,30 @@
-"""CLI wrapper and Phase 0 smoke verification runner for AuroraEngine AgentServer."""
+"""CLI wrapper and automated verification runner for AuroraEngine AgentServer (Windows + Android)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
-from aurora_client import AuroraAgentError, AuroraPipeClient, AuroraSession, compare_png
+from aurora_client import (
+    AndroidAdbSession,
+    AuroraAgentClient,
+    AuroraAgentError,
+    AuroraPipeClient,
+    AuroraSession,
+    AuroraTcpClient,
+    HarmonyHdcSession,
+    compare_png,
+)
 from playthrough_suite import (
+    run_android_fbxviewer_suite,
     run_character_playthrough,
     run_cross_backend_diff_suite,
     run_fbxviewer_playthrough,
+    run_harmonyos_fbxviewer_suite,
     run_particle_playthrough,
     run_rhi_diagnostics_suite,
 )
@@ -25,7 +37,13 @@ def _print_json(data: Dict[str, Any]) -> None:
 def _help_tree() -> Dict[str, Any]:
     return {
         "name": "aurora_cli",
-        "version": "0.1.0",
+        "version": "0.2.0",
+        "transports": {
+            "pipe": "--pipe <name> (Windows Named Pipe)",
+            "tcp": "--tcp <host:port> (Direct TCP / adb or hdc forward)",
+            "android": "--android [--serial <id>] [--socket aurora_agent] [--package com.gaengine.app]",
+            "harmonyos": "--harmonyos [--serial <id>] [--socket tcp:19801|localabstract:aurora_agent] [--bundle com.gaengine.fbxviewer]",
+        },
         "commands": {
             "help": "Print CLI capability tree (--tree --json).",
             "capabilities": "Query running engine agent.capabilities.",
@@ -38,11 +56,11 @@ def _help_tree() -> Dict[str, Any]:
             "inspect": "List or query runtime inspect nodes.",
             "wait-until": "Pause and step until an inspect condition matches.",
             "checkpoint": "Save, restore, or list checkpoints.",
-            "input": "Schedule injected key/mouse input or clear.",
+            "input": "Schedule injected key/mouse/touch input or clear.",
             "diff-png": "Compare two PNG images (MAE/PSNR/changed_ratio).",
             "rhi": "Capture RHI frame model, inspect draws/dispatches, dump pass targets, or pick pixels.",
             "asset": "Validate, dry-run/apply patch, or rollback JSON assets.",
-            "verify": "Run verification suites (smoke | playthrough | rhi | cross-backend | particles | all).",
+            "verify": "Run verification suites (smoke | playthrough | rhi | cross-backend | particles | android | harmonyos | all).",
             "smoke-fbx": "Run end-to-end Phase 0 verification against FBXViewer.",
         },
     }
@@ -53,6 +71,48 @@ def _assert(cond: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def _add_target_args(p: argparse.ArgumentParser) -> None:
+    grp = p.add_mutually_exclusive_group(required=True)
+    grp.add_argument("--pipe", help="Windows Named Pipe name")
+    grp.add_argument("--tcp", help="TCP endpoint host:port")
+    grp.add_argument("--android", action="store_true", help="Attach to running Android app via adb forward")
+    grp.add_argument("--harmonyos", action="store_true", help="Attach to running HarmonyOS app via hdc fport")
+    p.add_argument("--serial", help="Device serial (with --android or --harmonyos)")
+    p.add_argument("--package", default="com.gaengine.app", help="Android package name (with --android)")
+    p.add_argument("--bundle", default="com.gaengine.fbxviewer", help="HarmonyOS bundle name (with --harmonyos)")
+    p.add_argument("--socket", help="Mobile agent socket endpoint (Android default: aurora_agent; HarmonyOS default: tcp:19801)")
+
+
+def _open_target(args: argparse.Namespace) -> Tuple[Any, AuroraAgentClient]:
+    if args.pipe:
+        client = AuroraPipeClient(args.pipe)
+        return nullcontext(client), client
+    if args.tcp:
+        host, sep, port_str = args.tcp.rpartition(":")
+        _assert(bool(sep) and bool(port_str), f"Expected host:port for --tcp, got '{args.tcp}'")
+        client = AuroraTcpClient(host or "127.0.0.1", int(port_str))
+        return nullcontext(client), client
+    if args.harmonyos:
+        session = HarmonyHdcSession(
+            serial=args.serial,
+            bundle=args.bundle,
+            socket_spec=args.socket or "tcp:19801",
+            launch=False,
+            force_stop=False,
+            wait_surface_ready=False,
+        )
+        return session, session.client
+    session = AndroidAdbSession(
+        serial=args.serial,
+        package=args.package,
+        socket_name=args.socket or "aurora_agent",
+        launch=False,
+        force_stop=False,
+        wait_surface_ready=False,
+    )
+    return session, session.client
+
+
 def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> int:
     model = model.resolve()
     out_dir = out_dir.resolve()
@@ -61,7 +121,6 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
 
     print(f"[smoke-fbx] renderer={renderer} viewer={viewer} model={model}")
 
-    # 1. Dev mode headless end-to-end flow
     session = AuroraSession(viewer, renderer=renderer, headless=True, agent_mode="dev")
     with session as client:
         caps_summary = client.capabilities(detail="summary")
@@ -83,20 +142,16 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
         _assert(host["headless"] is True, "expected headless=true")
         initial_rev = status["revision"]
 
-        # Pause simulation and verify frame stays paused before stepping
         paused = client.pause()
         _assert(paused["result"]["mode"] == "paused", "sim.pause failed")
 
-        # Enable profiler capture dynamically before stepping
         prof_enable = client.cvar_set("prof.Enabled", True)
         _assert(prof_enable["ok"] is True and prof_enable["result"]["value"] is True, "enabling prof.Enabled failed")
 
-        # Open model (bumps revision)
         opened = client.request("fbxviewer.open_model", {"path": str(model)})
         _assert(opened["ok"] is True, "fbxviewer.open_model failed")
         _assert(opened["revision"] > initial_rev, "expected revision bump after open_model")
 
-        # Verify stale_revision rejection with old revision
         stale = client.request(
             "fbxviewer.set_wireframe",
             {"mode": "overlay"},
@@ -105,7 +160,6 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
         )
         _assert(stale["ok"] is False and stale["error"]["code"] == "stale_revision", f"expected stale_revision, got {stale}")
 
-        # Mutate wireframe and step deterministically
         wf = client.request("fbxviewer.set_wireframe", {"mode": "off"})
         _assert(wf["result"]["wireframe"] == "off", "set_wireframe off failed")
 
@@ -115,25 +169,21 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
         after_frame = stepped["result"]["simulation"]["frame_index"]
         _assert(after_frame == before_frame + 5, f"expected frame {before_frame + 5}, got {after_frame}")
 
-        # CVar describe & set roundtrip
         cvar_info = client.cvar_describe("fbxviewer.FontSize")
         _assert(cvar_info["ok"] is True, "cvar.describe failed")
         cvar_updated = client.cvar_set("fbxviewer.FontSize", 20.0)
         _assert(abs(float(cvar_updated["result"]["value"]) - 20.0) < 1e-4, "cvar.set did not update FontSize")
 
-        # Capture screenshot (3D only, no UI)
         shot = client.screenshot(png_path, include_ui=False)
         _assert(png_path.is_file() and png_path.stat().st_size > 0, "screenshot PNG missing or empty")
         stats = shot["result"]["stats"]
         _assert(stats["non_black_ratio"] > 0.01, f"screenshot appears blank: {stats}")
 
-        # Profiler snapshot
         prof_sum = client.profiler_snapshot(detail="summary")
         _assert(prof_sum["ok"] is True and prof_sum["result"]["latest_frame"] is not None, "profiler.snapshot missing frame")
         prof_full = client.profiler_snapshot(detail="full")
         _assert(prof_full["ok"] is True and "hierarchy_nodes" in prof_full["result"]["latest_frame"], "profiler full missing hierarchy_nodes")
 
-        # Logs query: ensure 0 errors
         err_logs = client.logs(since_seq=0, min_severity="error", limit=50)
         _assert(err_logs["ok"] is True, "logs.query failed")
         _assert(err_logs["result"]["count"] == 0, f"unexpected error logs: {err_logs['result']['entries']}")
@@ -143,7 +193,6 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
     if renderer == "vulkan":
         _assert("Validation Error" not in (stdout + stderr), f"Vulkan validation error detected:\n{stdout}\n{stderr}")
 
-    # 2. Verify readonly mode strictly blocks mutating commands
     ro_session = AuroraSession(viewer, renderer=renderer, headless=True, agent_mode="readonly")
     with ro_session as ro_client:
         status_ro = ro_client.status()
@@ -174,49 +223,49 @@ def build_parser() -> argparse.ArgumentParser:
     p_help.add_argument("--json", action="store_true")
 
     p_caps = sub.add_parser("capabilities", help="Query agent.capabilities")
-    p_caps.add_argument("--pipe", required=True)
+    _add_target_args(p_caps)
     p_caps.add_argument("--category")
     p_caps.add_argument("--prefix")
     p_caps.add_argument("--detail", choices=["summary", "full"], default="summary")
 
     p_status = sub.add_parser("status", help="Query agent.status")
-    p_status.add_argument("--pipe", required=True)
+    _add_target_args(p_status)
 
     p_cmd = sub.add_parser("cmd", help="Invoke an arbitrary command")
-    p_cmd.add_argument("--pipe", required=True)
+    _add_target_args(p_cmd)
     p_cmd.add_argument("command")
     p_cmd.add_argument("--params", default="{}")
     p_cmd.add_argument("--detail", choices=["summary", "full"])
     p_cmd.add_argument("--expected-revision", type=int)
 
     p_step = sub.add_parser("step", help="Pause and step simulation")
-    p_step.add_argument("--pipe", required=True)
+    _add_target_args(p_step)
     p_step.add_argument("--frames", type=int, default=1)
     p_step.add_argument("--dt", type=float)
 
     p_logs = sub.add_parser("logs", help="Query log ring buffer")
-    p_logs.add_argument("--pipe", required=True)
+    _add_target_args(p_logs)
     p_logs.add_argument("--since-seq", type=int, default=0)
     p_logs.add_argument("--min-severity", choices=["error", "warning", "info"], default="info")
     p_logs.add_argument("--limit", type=int)
     p_logs.add_argument("--detail", choices=["summary", "full"], default="summary")
 
     p_prof = sub.add_parser("profiler", help="Fetch profiler snapshot")
-    p_prof.add_argument("--pipe", required=True)
+    _add_target_args(p_prof)
     p_prof.add_argument("--detail", choices=["summary", "full"], default="summary")
 
     p_shot = sub.add_parser("screenshot", help="Capture screenshot to PNG")
-    p_shot.add_argument("--pipe", required=True)
+    _add_target_args(p_shot)
     p_shot.add_argument("--output", required=True)
     p_shot.add_argument("--include-ui", action="store_true")
 
     p_ins = sub.add_parser("inspect", help="List or query runtime inspect paths")
-    p_ins.add_argument("--pipe", required=True)
+    _add_target_args(p_ins)
     p_ins.add_argument("path", nargs="?", default=None)
     p_ins.add_argument("--detail", choices=["summary", "full"], default="summary")
 
     p_wait = sub.add_parser("wait-until", help="Step until inspect path matches condition")
-    p_wait.add_argument("--pipe", required=True)
+    _add_target_args(p_wait)
     p_wait.add_argument("--path", required=True)
     p_wait.add_argument("--op", choices=["eq", "neq", "gt", "gte", "lt", "lte", "contains"], default="eq")
     p_wait.add_argument("--value", required=True, help="JSON-encoded expected value")
@@ -224,23 +273,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait.add_argument("--dt", type=float)
 
     p_cp = sub.add_parser("checkpoint", help="Manage runtime checkpoints")
-    p_cp.add_argument("--pipe", required=True)
+    _add_target_args(p_cp)
     p_cp.add_argument("action", choices=["save", "restore", "list"])
     p_cp.add_argument("--id")
 
-    p_in = sub.add_parser("input", help="Inject key or mouse input")
-    p_in.add_argument("--pipe", required=True)
-    p_in.add_argument("action", choices=["tap", "hold", "clear"])
+    p_in = sub.add_parser("input", help="Inject key, mouse, or touch input")
+    _add_target_args(p_in)
+    p_in.add_argument("action", choices=["tap", "hold", "clear", "touch-tap", "touch-drag", "touch-pinch"])
     p_in.add_argument("--key")
     p_in.add_argument("--frames", type=int, default=1)
     p_in.add_argument("--delay-frames", type=int, default=0)
+    p_in.add_argument("--x", type=float)
+    p_in.add_argument("--y", type=float)
+    p_in.add_argument("--from", dest="from_pos", nargs=2, type=float)
+    p_in.add_argument("--to", dest="to_pos", nargs=2, type=float)
+    p_in.add_argument("--center", nargs=2, type=float)
+    p_in.add_argument("--start-distance", type=float)
+    p_in.add_argument("--end-distance", type=float)
+    p_in.add_argument("--pointer-id", type=int, default=0)
+    p_in.add_argument("--normalized", action="store_true")
 
     p_diff = sub.add_parser("diff-png", help="Compare two PNG files")
     p_diff.add_argument("a", type=Path)
     p_diff.add_argument("b", type=Path)
 
     p_rhi = sub.add_parser("rhi", help="RHI frame diagnostics commands")
-    p_rhi.add_argument("--pipe", required=True)
+    _add_target_args(p_rhi)
     p_rhi.add_argument("action", choices=["capture", "passes", "work", "dump", "pick"])
     p_rhi.add_argument("--detail", choices=["summary", "full"], default="summary")
     p_rhi.add_argument("--work-index", type=int)
@@ -251,7 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rhi.add_argument("--y", type=int)
 
     p_asset = sub.add_parser("asset", help="Declarative asset validation and patch commands")
-    p_asset.add_argument("--pipe", required=True)
+    _add_target_args(p_asset)
     p_asset.add_argument("action", choices=["validate", "patch", "rollback"])
     p_asset.add_argument("--kind", default="scene_preset")
     p_asset.add_argument("--path")
@@ -260,12 +318,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_asset.add_argument("--token")
 
     p_ver = sub.add_parser("verify", help="Run automated verification suite")
-    p_ver.add_argument("--suite", choices=["smoke", "playthrough", "rhi", "cross-backend", "particles", "all"], default="playthrough")
+    p_ver.add_argument(
+        "--suite",
+        choices=["smoke", "playthrough", "rhi", "cross-backend", "particles", "android", "harmonyos", "all"],
+        default="playthrough",
+    )
     p_ver.add_argument("--renderer", choices=["vulkan", "dx11"], default="vulkan")
-    p_ver.add_argument("--fbx-viewer", required=True, type=Path)
+    p_ver.add_argument("--fbx-viewer", type=Path)
     p_ver.add_argument("--fbx-viewer-dx11", type=Path)
     p_ver.add_argument("--character-sample", type=Path)
     p_ver.add_argument("--particle-viewer", type=Path)
+    p_ver.add_argument("--serial", help="Device serial (for --suite android or harmonyos)")
+    p_ver.add_argument("--package", default="com.gaengine.app", help="Android package name (for --suite android)")
+    p_ver.add_argument("--bundle", default="com.gaengine.fbxviewer", help="HarmonyOS bundle name (for --suite harmonyos)")
+    p_ver.add_argument("--socket", help="Explicit mobile socket endpoint (e.g. localabstract:aurora_agent or tcp:19801)")
     p_ver.add_argument("--model", type=Path, default=Path("tests/assets/fbx/material-uv.fbx"))
     p_ver.add_argument("--out-dir", type=Path, default=Path("tools/out/agent_phase2"))
 
@@ -285,99 +351,21 @@ def main() -> int:
         if args.subcommand == "help":
             _print_json(_help_tree())
             return 0
-        if args.subcommand == "capabilities":
-            _print_json(AuroraPipeClient(args.pipe).capabilities(args.category, args.prefix, args.detail))
-            return 0
-        if args.subcommand == "status":
-            _print_json(AuroraPipeClient(args.pipe).status())
-            return 0
-        if args.subcommand == "cmd":
-            params = json.loads(args.params)
-            resp = AuroraPipeClient(args.pipe).request(
-                args.command,
-                params,
-                detail=args.detail,
-                expected_revision=args.expected_revision,
-                raise_on_error=False,
-            )
-            _print_json(resp)
-            return 0 if resp.get("ok") else 1
-        if args.subcommand == "step":
-            _print_json(AuroraPipeClient(args.pipe).step(frames=args.frames, dt=args.dt))
-            return 0
-        if args.subcommand == "logs":
-            _print_json(AuroraPipeClient(args.pipe).logs(args.since_seq, args.min_severity, args.limit, args.detail))
-            return 0
-        if args.subcommand == "profiler":
-            _print_json(AuroraPipeClient(args.pipe).profiler_snapshot(args.detail))
-            return 0
-        if args.subcommand == "screenshot":
-            _print_json(AuroraPipeClient(args.pipe).screenshot(args.output, include_ui=args.include_ui))
-            return 0
-        if args.subcommand == "inspect":
-            client = AuroraPipeClient(args.pipe)
-            _print_json(client.inspect_list() if args.path is None else client.inspect_get(args.path, args.detail))
-            return 0
-        if args.subcommand == "wait-until":
-            expected = json.loads(args.value)
-            _print_json(AuroraPipeClient(args.pipe).wait_until(
-                args.path, args.op, expected, max_frames=args.max_frames, dt=args.dt))
-            return 0
-        if args.subcommand == "checkpoint":
-            client = AuroraPipeClient(args.pipe)
-            if args.action == "list":
-                _print_json(client.checkpoint_list())
-            elif args.action == "save":
-                _assert(bool(args.id), "--id is required for checkpoint save")
-                _print_json(client.checkpoint_save(args.id))
-            else:
-                _assert(bool(args.id), "--id is required for checkpoint restore")
-                _print_json(client.checkpoint_restore(args.id))
-            return 0
-        if args.subcommand == "input":
-            client = AuroraPipeClient(args.pipe)
-            if args.action == "clear":
-                _print_json(client.input_clear())
-            elif args.action == "tap":
-                _assert(bool(args.key), "--key is required for input tap")
-                _print_json(client.key_tap(args.key, args.delay_frames))
-            else:
-                _assert(bool(args.key), "--key is required for input hold")
-                _print_json(client.key_hold(args.key, args.frames, args.delay_frames))
-            return 0
         if args.subcommand == "diff-png":
             _print_json(compare_png(args.a, args.b))
             return 0
-        if args.subcommand == "rhi":
-            client = AuroraPipeClient(args.pipe)
-            if args.action == "capture":
-                _print_json(client.rhi_capture_frame(args.detail))
-            elif args.action == "passes":
-                _print_json(client.rhi_list_passes())
-            elif args.action == "work":
-                _assert(args.work_index is not None, "--work-index is required")
-                _print_json(client.rhi_inspect_work(args.work_index))
-            elif args.action == "dump":
-                _assert(args.pass_index is not None and bool(args.output), "--pass-index and --output are required")
-                _print_json(client.rhi_dump_pass_target(args.pass_index, args.output, args.attachment))
-            else:
-                _assert(args.pass_index is not None and args.x is not None and args.y is not None,
-                        "--pass-index, --x, and --y are required")
-                _print_json(client.rhi_pick_pixel(args.pass_index, args.x, args.y, args.attachment))
-            return 0
-        if args.subcommand == "asset":
-            client = AuroraPipeClient(args.pipe)
-            if args.action == "validate":
-                _assert(bool(args.path), "--path is required")
-                _print_json(client.asset_validate(args.kind, path=args.path))
-            elif args.action == "patch":
-                _assert(bool(args.path), "--path is required")
-                _print_json(client.asset_patch(args.path, args.kind, json.loads(args.ops), dry_run=not args.apply))
-            else:
-                _assert(bool(args.token), "--token is required")
-                _print_json(client.asset_rollback(args.token))
-            return 0
+        if args.subcommand == "smoke-fbx":
+            return run_smoke_fbx(args.viewer, args.model, args.renderer, args.out_dir)
         if args.subcommand == "verify":
+            if args.suite == "android":
+                run_android_fbxviewer_suite(args.serial, args.out_dir, package=args.package)
+                return 0
+            if args.suite == "harmonyos":
+                run_harmonyos_fbxviewer_suite(
+                    args.serial, args.out_dir, bundle=args.bundle, socket_spec=args.socket
+                )
+                return 0
+            _assert(args.fbx_viewer is not None, f"--fbx-viewer is required for suite '{args.suite}'")
             if args.suite == "smoke":
                 return run_smoke_fbx(args.fbx_viewer, args.model, args.renderer, args.out_dir)
             if args.suite == "rhi":
@@ -399,8 +387,115 @@ def main() -> int:
                 if args.particle_viewer is not None:
                     run_particle_playthrough(args.particle_viewer, args.renderer, args.out_dir)
             return 0
-        if args.subcommand == "smoke-fbx":
-            return run_smoke_fbx(args.viewer, args.model, args.renderer, args.out_dir)
+
+        ctx, client = _open_target(args)
+        with ctx:
+            if args.subcommand == "capabilities":
+                _print_json(client.capabilities(args.category, args.prefix, args.detail))
+                return 0
+            if args.subcommand == "status":
+                _print_json(client.status())
+                return 0
+            if args.subcommand == "cmd":
+                params = json.loads(args.params)
+                resp = client.request(
+                    args.command,
+                    params,
+                    detail=args.detail,
+                    expected_revision=args.expected_revision,
+                    raise_on_error=False,
+                )
+                _print_json(resp)
+                return 0 if resp.get("ok") else 1
+            if args.subcommand == "step":
+                _print_json(client.step(frames=args.frames, dt=args.dt))
+                return 0
+            if args.subcommand == "logs":
+                _print_json(client.logs(args.since_seq, args.min_severity, args.limit, args.detail))
+                return 0
+            if args.subcommand == "profiler":
+                _print_json(client.profiler_snapshot(args.detail))
+                return 0
+            if args.subcommand == "screenshot":
+                if isinstance(ctx, (AndroidAdbSession, HarmonyHdcSession)):
+                    _print_json(ctx.screenshot_to_host(args.output, include_ui=args.include_ui))
+                else:
+                    _print_json(client.screenshot(args.output, include_ui=args.include_ui))
+                return 0
+            if args.subcommand == "inspect":
+                _print_json(client.inspect_list() if args.path is None else client.inspect_get(args.path, args.detail))
+                return 0
+            if args.subcommand == "wait-until":
+                expected = json.loads(args.value)
+                _print_json(client.wait_until(
+                    args.path, args.op, expected, max_frames=args.max_frames, dt=args.dt))
+                return 0
+            if args.subcommand == "checkpoint":
+                if args.action == "list":
+                    _print_json(client.checkpoint_list())
+                elif args.action == "save":
+                    _assert(bool(args.id), "--id is required for checkpoint save")
+                    _print_json(client.checkpoint_save(args.id))
+                else:
+                    _assert(bool(args.id), "--id is required for checkpoint restore")
+                    _print_json(client.checkpoint_restore(args.id))
+                return 0
+            if args.subcommand == "input":
+                if args.action == "clear":
+                    _print_json(client.input_clear())
+                elif args.action == "tap":
+                    _assert(bool(args.key), "--key is required for input tap")
+                    _print_json(client.key_tap(args.key, args.delay_frames))
+                elif args.action == "hold":
+                    _assert(bool(args.key), "--key is required for input hold")
+                    _print_json(client.key_hold(args.key, args.frames, args.delay_frames))
+                elif args.action == "touch-tap":
+                    _assert(args.x is not None and args.y is not None, "--x and --y are required for touch-tap")
+                    _print_json(client.touch_tap(args.x, args.y, pointer_id=args.pointer_id,
+                                                 normalized=args.normalized, delay_frames=args.delay_frames))
+                elif args.action == "touch-drag":
+                    _assert(args.from_pos is not None and args.to_pos is not None,
+                            "--from and --to are required for touch-drag")
+                    _print_json(client.touch_drag(args.from_pos, args.to_pos, frames=args.frames,
+                                                  pointer_id=args.pointer_id, normalized=args.normalized,
+                                                  delay_frames=args.delay_frames))
+                else:
+                    _assert(args.center is not None and args.start_distance is not None and args.end_distance is not None,
+                            "--center, --start-distance, and --end-distance are required for touch-pinch")
+                    _print_json(client.touch_pinch(args.center, args.start_distance, args.end_distance,
+                                                   frames=args.frames, normalized=args.normalized,
+                                                   delay_frames=args.delay_frames))
+                return 0
+            if args.subcommand == "rhi":
+                if args.action == "capture":
+                    _print_json(client.rhi_capture_frame(args.detail))
+                elif args.action == "passes":
+                    _print_json(client.rhi_list_passes())
+                elif args.action == "work":
+                    _assert(args.work_index is not None, "--work-index is required")
+                    _print_json(client.rhi_inspect_work(args.work_index))
+                elif args.action == "dump":
+                    _assert(args.pass_index is not None and bool(args.output), "--pass-index and --output are required")
+                    if isinstance(ctx, (AndroidAdbSession, HarmonyHdcSession)):
+                        _print_json(ctx.dump_pass_target_to_host(args.pass_index, args.output, attachment=args.attachment))
+                    else:
+                        _print_json(client.rhi_dump_pass_target(args.pass_index, args.output, args.attachment))
+                else:
+                    _assert(args.pass_index is not None and args.x is not None and args.y is not None,
+                            "--pass-index, --x, and --y are required")
+                    _print_json(client.rhi_pick_pixel(args.pass_index, args.x, args.y, args.attachment))
+                return 0
+            if args.subcommand == "asset":
+                if args.action == "validate":
+                    _assert(bool(args.path), "--path is required")
+                    _print_json(client.asset_validate(args.kind, path=args.path))
+                elif args.action == "patch":
+                    _assert(bool(args.path), "--path is required")
+                    _print_json(client.asset_patch(args.path, args.kind, json.loads(args.ops), dry_run=not args.apply))
+                else:
+                    _assert(bool(args.token), "--token is required")
+                    _print_json(client.asset_rollback(args.token))
+                return 0
     except (AuroraAgentError, AssertionError, json.JSONDecodeError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

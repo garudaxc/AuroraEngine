@@ -18,6 +18,9 @@
 namespace Aurora
 {
 
+class MobileAgentSocketServer;
+struct FramePixels;
+
 class CScreenAndroid : public CScreen
 {
 public:
@@ -61,10 +64,15 @@ String FormatAndroidMessageReplyJson(const AndroidMessageReply& reply);
 
 struct AndroidHostCallbacks
 {
+    std::function<void()> onCoreStarted;
+    std::function<void()> onCoreStopping;
     std::function<bool(CScreenAndroid* screen, ANativeWindow* window)> onSurfaceCreated;
     std::function<void(CScreenAndroid* screen, ANativeWindow* window, int width, int height)> onSurfaceChanged;
     std::function<void(CScreenAndroid* screen)> onSurfaceDestroyed;
     std::function<void(float dt)> onFrame;
+    std::function<bool(FramePixels& outPixels, bool includeUi, std::string& error)> onCaptureFrame;
+    std::function<bool(std::string& error)> onRenderDiagnosticFrame;
+    std::function<void()> onRequestQuit;
     // Runs on the AndroidHost worker thread; return true if handled and reply is populated.
     std::function<bool(const AndroidMessage& message, AndroidMessageReply& reply)> onMessage;
 };
@@ -80,7 +88,9 @@ public:
                      const String& internalDataPath,
                      const String& cachePath,
                      float density,
-                     int32 dpi);
+                     int32 dpi,
+                     const String& agentMode = "dev",
+                     const String& agentSocketName = "aurora_agent");
     void OnAppDestroy();
     void OnResume();
     void OnPause();
@@ -93,6 +103,7 @@ public:
     void OnTouch(const TouchEvent& event);
     void OnKey(const KeyEvent& event);
     AndroidMessageReply SendMessage(const AndroidMessage& message, int timeoutMs = 5000);
+    String DispatchAgentRequestJson(const String& requestJson, int timeoutMs = 30000);
 
 private:
     AndroidHost() = default;
@@ -111,6 +122,7 @@ private:
         Touch,
         Key,
         Message,
+        AgentRequest,
         AppDestroy,
     };
 
@@ -123,13 +135,17 @@ private:
         TouchEvent touch{};
         KeyEvent key{};
         AndroidMessage message;
+        String agentRequestJson;
         std::shared_ptr<std::promise<void>> fence;
         std::shared_ptr<std::promise<AndroidMessageReply>> messagePromise;
+        std::shared_ptr<std::promise<String>> agentPromise;
     };
 
     void WorkerLoop(std::shared_ptr<std::promise<void>> startupFence);
     void HandleCommand(Command& cmd, bool& outQuit);
+    void ExecuteSingleFrame(float dt);
     AndroidMessageReply ProcessMessage(const AndroidMessage& message);
+    String ProcessAgentRequestJson(const String& requestJson);
     void TeardownSurface();
     void DrainAndReleasePendingCommands();
 
@@ -142,6 +158,12 @@ private:
     bool mResumed = false;
     bool mSurfaceReady = false;
     bool mCoreStarted = false;
+
+    String mInternalDataPath;
+    String mCachePath;
+    String mAgentMode = "dev";
+    String mAgentSocketName = "aurora_agent";
+    std::unique_ptr<MobileAgentSocketServer> mAgentSocket;
 
     CScreenAndroid mScreen;
     Timer mTimer;

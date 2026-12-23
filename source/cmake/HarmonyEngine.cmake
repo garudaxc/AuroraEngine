@@ -13,6 +13,8 @@ if(NOT EXISTS "${reflect}/spirv_reflect.c")
     message(FATAL_ERROR "Set VULKAN_SDK or GA_VULKAN_SDK to a LunarG SDK containing Source/SPIRV-Reflect.")
 endif()
 
+option(GA_ENABLE_AGENT_RUNTIME "Enable AgentServer runtime control plane" ON)
+
 add_library(ga_ohos_build_config INTERFACE)
 target_compile_features(ga_ohos_build_config INTERFACE cxx_std_17)
 target_include_directories(ga_ohos_build_config INTERFACE
@@ -27,6 +29,9 @@ target_include_directories(ga_ohos_build_config INTERFACE
     "${GAENGINE_SOURCE_DIR}/platform/ohos")
 target_compile_definitions(ga_ohos_build_config INTERFACE
     GA_PLATFORM_OHOS=1 GA_VULKAN_LOOSE_ASSETS=1 USE_VULKAN=1 VK_USE_PLATFORM_OHOS=1)
+if(GA_ENABLE_AGENT_RUNTIME)
+    target_compile_definitions(ga_ohos_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=1)
+endif()
 
 add_library(ga_ohos_thirdparty STATIC
     ${GA_TINYXML_SOURCES}
@@ -44,10 +49,12 @@ target_compile_options(ga_ohos_thirdparty PRIVATE -w)
 add_library(ga_platform_ohos OBJECT
     "${GAENGINE_SOURCE_DIR}/platform/ohos/HarmonyPlatform.cpp"
     "${GAENGINE_SOURCE_DIR}/platform/ohos/HarmonyHost.cpp"
+    "${GAENGINE_SOURCE_DIR}/platform/mobile/MobileAgentSocket.cpp"
+    "${GAENGINE_SOURCE_DIR}/platform/mobile/MobileFrameReadback.cpp"
     "${GAENGINE_SOURCE_DIR}/platform/mobile/ConsoleLog.cpp"
     "${GAENGINE_SOURCE_DIR}/platform/mobile/GuiTouch.cpp"
     "${GAENGINE_SOURCE_DIR}/platform/mobile/VulkanEngineGlobals.cpp")
-target_link_libraries(ga_platform_ohos PUBLIC ga_ohos_build_config hilog_ndk.z native_window rawfile.z)
+target_link_libraries(ga_platform_ohos PUBLIC ga_ohos_build_config hilog_ndk.z native_window rawfile.z z)
 
 add_library(gaengine_core STATIC
     ${GA_CORE_COMMON_SOURCES}

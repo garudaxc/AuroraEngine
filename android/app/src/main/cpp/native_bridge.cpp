@@ -1,6 +1,7 @@
 ﻿#include "AndroidFbxViewerApp.h"
 #include "AndroidFileSystem.h"
 #include "AndroidHost.h"
+#include "Core/AgentServer.h"
 #include "Core/Log.h"
 #include "Scene/Input.h"
 
@@ -17,6 +18,7 @@ JavaVM* g_javaVm = nullptr;
 jobject g_activityGlobalRef = nullptr;
 jobject g_assetManagerGlobalRef = nullptr;
 jmethodID g_openPickerMethod = nullptr;
+jmethodID g_requestFinishMethod = nullptr;
 
 std::string JStringToStdString(JNIEnv* env, jstring jstr)
 {
@@ -34,9 +36,9 @@ std::string JStringToStdString(JNIEnv* env, jstring jstr)
     return result;
 }
 
-void RequestAndroidOpenFbxDialog()
+void CallActivityVoidMethod(jmethodID method)
 {
-    if (g_javaVm == nullptr || g_activityGlobalRef == nullptr || g_openPickerMethod == nullptr)
+    if (g_javaVm == nullptr || g_activityGlobalRef == nullptr || method == nullptr)
     {
         return;
     }
@@ -56,7 +58,7 @@ void RequestAndroidOpenFbxDialog()
         return;
     }
 
-    env->CallVoidMethod(g_activityGlobalRef, g_openPickerMethod);
+    env->CallVoidMethod(g_activityGlobalRef, method);
     if (env->ExceptionCheck())
     {
         env->ExceptionClear();
@@ -68,9 +70,29 @@ void RequestAndroidOpenFbxDialog()
     }
 }
 
+void RequestAndroidOpenFbxDialog()
+{
+    CallActivityVoidMethod(g_openPickerMethod);
+}
+
+void RequestAndroidFinish()
+{
+    CallActivityVoidMethod(g_requestFinishMethod);
+}
+
 Aurora::AndroidHostCallbacks BuildHostCallbacks()
 {
     Aurora::AndroidHostCallbacks cb;
+    cb.onCoreStarted = []() {
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+        FbxViewer::AndroidFbxViewerApp::Instance().RegisterAgentBindings(Aurora::GetAgentServer());
+#endif
+    };
+    cb.onCoreStopping = []() {
+#if defined(GA_ENABLE_AGENT_RUNTIME)
+        FbxViewer::AndroidFbxViewerApp::Instance().UnregisterAgentBindings(Aurora::GetAgentServer());
+#endif
+    };
     cb.onSurfaceCreated = [](Aurora::CScreenAndroid* screen, ANativeWindow* window) -> bool {
         return FbxViewer::AndroidFbxViewerApp::Instance().OnSurfaceCreated(screen, window);
     };
@@ -82,6 +104,15 @@ Aurora::AndroidHostCallbacks BuildHostCallbacks()
     };
     cb.onFrame = [](float dt) {
         FbxViewer::AndroidFbxViewerApp::Instance().OnFrame(dt);
+    };
+    cb.onCaptureFrame = [](Aurora::FramePixels& outPixels, bool includeUi, std::string& error) -> bool {
+        return FbxViewer::AndroidFbxViewerApp::Instance().CaptureFrame(outPixels, includeUi, error);
+    };
+    cb.onRenderDiagnosticFrame = [](std::string& error) -> bool {
+        return FbxViewer::AndroidFbxViewerApp::Instance().RenderDiagnosticFrame(error);
+    };
+    cb.onRequestQuit = []() {
+        RequestAndroidFinish();
     };
     cb.onMessage = [](const Aurora::AndroidMessage& message, Aurora::AndroidMessageReply& reply) -> bool {
         return FbxViewer::AndroidFbxViewerApp::Instance().OnMessage(message, reply);
@@ -103,7 +134,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnCre
                                                                                     jstring internalDataPath,
                                                                                     jstring cachePath,
                                                                                     jfloat density,
-                                                                                    jint dpi)
+                                                                                    jint dpi,
+                                                                                    jstring agentMode,
+                                                                                    jstring agentSocketName)
 {
     if (g_activityGlobalRef != nullptr)
     {
@@ -116,6 +149,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnCre
         jclass cls = env->GetObjectClass(g_activityGlobalRef);
         g_openPickerMethod = cls != nullptr
             ? env->GetMethodID(cls, "openFbxFilePicker", "()V")
+            : nullptr;
+        g_requestFinishMethod = cls != nullptr
+            ? env->GetMethodID(cls, "requestFinishFromNative", "()V")
             : nullptr;
         if (cls != nullptr)
         {
@@ -138,12 +174,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnCre
 
     const std::string internalStr = JStringToStdString(env, internalDataPath);
     const std::string cacheStr = JStringToStdString(env, cachePath);
+    const std::string modeStr = JStringToStdString(env, agentMode);
+    const std::string socketStr = JStringToStdString(env, agentSocketName);
 
     FbxViewer::AndroidFbxViewerApp::Instance().SetOpenFilePickerCallback(&RequestAndroidOpenFbxDialog);
 
     Aurora::AndroidHost& host = Aurora::AndroidHost::Instance();
     host.SetCallbacks(BuildHostCallbacks());
-    host.OnAppCreate(nativeMgr, internalStr, cacheStr, static_cast<float>(density), static_cast<Aurora::int32>(dpi));
+    host.OnAppCreate(nativeMgr, internalStr, cacheStr,
+                     static_cast<float>(density), static_cast<Aurora::int32>(dpi),
+                     modeStr.empty() ? "dev" : modeStr,
+                     socketStr.empty() ? "aurora_agent" : socketStr);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnDestroy(JNIEnv* env, jobject)
@@ -153,6 +194,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnDes
     FbxViewer::AndroidFbxViewerApp::Instance().SetOpenFilePickerCallback(nullptr);
 
     g_openPickerMethod = nullptr;
+    g_requestFinishMethod = nullptr;
     if (g_activityGlobalRef != nullptr)
     {
         env->DeleteGlobalRef(g_activityGlobalRef);
