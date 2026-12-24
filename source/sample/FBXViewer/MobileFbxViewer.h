@@ -1,7 +1,5 @@
 #pragma once
 
-#include "Core/CheckpointRegistry.h"
-#include "Core/InspectHub.h"
 #include "FbxPreviewController.h"
 #include "Scene/Input.h"
 #include "tinygltf/json.hpp"
@@ -72,7 +70,7 @@ protected:
 
     bool hasSavedCamera_ = false;
     PreviewOrbit savedOrbit_{};
-    Aurora::Quaternionf savedRotation_ = Aurora::Quaternionf::IDENTITY;
+    Aurora::Quaternionf savedRotation_{1.0f, 0.0f, 0.0f, 0.0f};
     PreviewStyle savedStyle_{};
     bool sidebarCollapsed_ = false;
 
@@ -82,9 +80,7 @@ private:
     std::unordered_map<Aurora::int32, std::pair<float, float>> pointers_;
     std::vector<Aurora::int32> pointerOrder_;
     bool uiOwnsTouch_ = false;
-
-    Aurora::ScopedInspectNode inspectNode_;
-    Aurora::ScopedCheckpointProvider checkpointProvider_;
+    Aurora::AgentServer* agentServer_ = nullptr;
 };
 
 } // namespace FbxViewer

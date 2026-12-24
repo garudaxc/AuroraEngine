@@ -336,105 +336,6 @@ namespace Aurora
     }
 
 
-    bool CGeometry::Load(const TiXmlNode* pXmlMesh)
-    {
-        const TiXmlElement* pMesh = pXmlMesh->ToElement();
-
-        int nNumVerts = 0, nNumTri = 0;
-        pMesh->Attribute("numVerts", &nNumVerts);
-        pMesh->Attribute("numTri", &nNumTri);
-
-        mNumVertex = nNumVerts;
-        mNumIndex = 3 * nNumTri;
-
-        stringstream ss;
-
-        uint32* pIndex = (uint32*)AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT);
-        string text = pMesh->FirstChild("Index")->FirstChild()->ToText()->Value();
-        ss.write(text.c_str(), text.size());
-        uint32 n;
-        for (int i = 0; i < nNumTri; i++)
-        {
-            char t;
-            ss >> n >> pIndex[0] >> pIndex[1] >> pIndex[2] >> t;
-            pIndex += 3;
-        }
-        ss.clear();
-
-        text = pMesh->FirstChild("Position")->FirstChild()->ToText()->Value();
-        Vector3f* pPos = (Vector3f*)AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3);
-        ss.write(text.c_str(), text.size());
-        for (int i = 0; i < nNumVerts; i++)
-        {
-            char t;
-            ss >> n >> pPos->x >> pPos->y >> pPos->z >> t;
-            pPos++;
-        }
-        ss.clear();
-
-        text = pMesh->FirstChild("Normal")->FirstChild()->ToText()->Value();
-        Vector3f* pNormal = (Vector3f*)AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3);
-        ss.write(text.c_str(), text.size());
-        for (int i = 0; i < nNumVerts; i++)
-        {
-            char t;
-            ss >> n >> pNormal->x >> pNormal->y >> pNormal->z >> t;
-            pNormal++;
-        }
-        ss.clear();
-
-        text = pMesh->FirstChild("Texcoord")->FirstChild()->ToText()->Value();
-        Vector2f* pUV = (Vector2f*)AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2);
-        ss.write(text.c_str(), text.size());
-        for (int i = 0; i < nNumVerts; i++)
-        {
-            char t;
-            ss >> n >> pUV->x >> pUV->y >> t;
-            pUV++;
-        }
-        ss.clear();
-
-        if (pMesh->FirstChild("BlendIndex"))
-        {
-            text = pMesh->FirstChild("BlendIndex")->FirstChild()->ToText()->Value();
-            uint8* pBlendIndex = (uint8*)AddStream(Vertex::USAGE_BLENDINDEX, Vertex::TYPE_UBYTE4_UINT);
-            ss.write(text.c_str(), text.size());
-            for (int i = 0; i < nNumVerts; i++)
-            {
-                char t;
-                ss >> n >> pBlendIndex[0] >> pBlendIndex[1] >> pBlendIndex[2] >> pBlendIndex[3] >> t;
-                pBlendIndex += 4;
-            }
-            ss.clear();
-        }
-
-        if (pMesh->FirstChild("BlendWeight"))
-        {
-            text = pMesh->FirstChild("BlendWeight")->FirstChild()->ToText()->Value();
-            Vector3f* pBlendWeight = (Vector3f*)AddStream(Vertex::USAGE_BLENDWEIGHT, Vertex::TYPE_FLOAT3);
-            ss.write(text.c_str(), text.size());
-            for (int i = 0; i < nNumVerts; i++)
-            {
-                char t;
-                float w;
-                ss >> n >> pBlendWeight->x >> pBlendWeight->y >> pBlendWeight->z >> w >> t;
-                pBlendWeight++;
-            }
-            ss.clear();
-        }
-
-        mGeometryBuffer = GRenderDevice->CreateGeometryBuffer(this, CVertexFactoryPNTT::Instance);
-
-        //if (pMesh->FirstChild("BlendIndex")) {
-        //	m_pVertexBuffer = CreateVertexBuffer(VertexLayout_PNTTBB);
-        //} else {
-        //	m_pVertexBuffer = CreateVertexBuffer(VertexLayout_PNTT);
-        //}
-
-        return true;
-    }
-
-
     void CGeometry::Load(File* file)
     {
         unsigned int magic = 0;
@@ -1128,15 +1029,6 @@ namespace Aurora
         CGeometry* pMesh = new CGeometry();
 
         string ext = Util::GetFileNameExt(pathName);
-        if (ext == "xms")
-        {
-            TiXmlDocument doc;
-            bool loadOK = doc.LoadFile(pathName.c_str());
-            assert(loadOK);
-
-            pMesh->Load(doc.FirstChild()->ToElement());
-        }
-
         if (ext == "mesh")
         {
             FilePtr file(GFileSys->OpenFile(pathName));

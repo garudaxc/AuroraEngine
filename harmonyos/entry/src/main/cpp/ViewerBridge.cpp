@@ -15,7 +15,11 @@ using Aurora::HarmonyHost;
 using Aurora::TouchEvent;
 
 // The ArkTS UI thread owns these. The host serializes engine work on its render thread.
-FbxViewer::MobileFbxViewer viewer;
+FbxViewer::MobileFbxViewer& Viewer()
+{
+    static FbxViewer::MobileFbxViewer instance;
+    return instance;
+}
 HarmonyHost host;
 NativeResourceManager* resources = nullptr;
 napi_threadsafe_function quitTsfn = nullptr;
@@ -117,27 +121,27 @@ napi_value Initialize(napi_env env, napi_callback_info info)
     Aurora::HarmonyHostCallbacks callbacks;
     callbacks.coreStarted = [] {
 #if defined(GA_ENABLE_AGENT_RUNTIME)
-        viewer.RegisterAgentBindings(Aurora::GetAgentServer());
+        Viewer().RegisterAgentBindings(Aurora::GetAgentServer());
 #endif
     };
     callbacks.coreStopping = [] {
 #if defined(GA_ENABLE_AGENT_RUNTIME)
-        viewer.UnregisterAgentBindings(Aurora::GetAgentServer());
+        Viewer().UnregisterAgentBindings(Aurora::GetAgentServer());
 #endif
     };
     callbacks.surfaceReady = [](Aurora::CScreen* screen, float density) {
-        viewer.PrepareSampleAssets(Aurora::CopyHarmonyAsset);
-        return viewer.OnSurfaceCreated(screen, density);
+        Viewer().PrepareSampleAssets(Aurora::CopyHarmonyAsset);
+        return Viewer().OnSurfaceCreated(screen, density);
     };
-    callbacks.resize = [](int width, int height) { viewer.OnSurfaceChanged(width, height); };
-    callbacks.surfaceLost = [] { viewer.OnSurfaceDestroyed(); };
-    callbacks.cancelInput = [] { viewer.ResetTouch(); };
-    callbacks.frame = [](float dt) { viewer.OnFrame(dt); };
+    callbacks.resize = [](int width, int height) { Viewer().OnSurfaceChanged(width, height); };
+    callbacks.surfaceLost = [] { Viewer().OnSurfaceDestroyed(); };
+    callbacks.cancelInput = [] { Viewer().ResetTouch(); };
+    callbacks.frame = [](float dt) { Viewer().OnFrame(dt); };
     callbacks.captureFrame = [](Aurora::FramePixels& outPixels, bool includeUi, std::string& error) {
-        return viewer.CaptureFrame(outPixels, includeUi, error);
+        return Viewer().CaptureFrame(outPixels, includeUi, error);
     };
     callbacks.renderDiagnosticFrame = [](std::string& error) {
-        return viewer.RenderDiagnosticFrame(error);
+        return Viewer().RenderDiagnosticFrame(error);
     };
     callbacks.requestQuit = [] {
         if (quitTsfn != nullptr)

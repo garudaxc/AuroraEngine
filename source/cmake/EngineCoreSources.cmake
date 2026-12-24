@@ -2,13 +2,6 @@
 
 get_filename_component(GAENGINE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
-set(GA_TINYXML_SOURCES
-    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxml.cpp
-    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxmlparser.cpp
-    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinyxmlerror.cpp
-    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml/tinystr.cpp
-)
-
 set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/core/Log.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/LogFormat.cpp
@@ -25,16 +18,20 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Core/InspectHub.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/CheckpointRegistry.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/AgentServer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Reflection.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Serialization.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/Camera.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InputState.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InputInjector.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/Mesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/CGeometry.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ThirdPersonCamera.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Transform.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponents.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneNode.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
@@ -66,12 +63,16 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/LightRig.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/ProceduralMesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProfilerOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderVisualization.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RhiDebug.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtaoPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtShadowPass.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneDynamicRenderer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneInspectorUi.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneRenderExtractor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinSssLut.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinnedModel.cpp

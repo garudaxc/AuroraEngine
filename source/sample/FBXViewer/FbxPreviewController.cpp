@@ -4,6 +4,7 @@
 #include "Core/StartupProfiler.h"
 #include "Render/GizmoDraw.h"
 #include "Render/Renderer.h"
+#include "Scene/SceneComponents.h"
 #include "imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -20,6 +21,195 @@ PreviewController::PreviewController()
 {
     settings_.fxaa = PreviewFxaaEnabledAtStartup();
     settings_.bloom.enabled = PreviewBloomEnabledAtStartup();
+    BuildDefaultScene();
+}
+
+void PreviewController::BuildDefaultScene()
+{
+    engineScene_.Clear(false);
+
+    Aurora::SceneNode& camNode = engineScene_.CreateNode("MainCamera", &engineScene_.Root(), SceneNodeFlags::Locked);
+    auto& cam = camNode.AddComponent<CameraComponent>();
+    cam.isPrimary_ = true;
+    cam.fovDeg_ = 60.0f;
+    cam.autoClipPlanes_ = true;
+    cam.rigMode_ = CameraRigMode::Orbit;
+    cam.clearColor_ = Vector4f(0.07f, 0.09f, 0.12f, 1.0f);
+
+    Aurora::SceneNode& lightNode = engineScene_.CreateNode("KeyLight", &engineScene_.Root(), SceneNodeFlags::Locked);
+    auto& light = lightNode.AddComponent<LightComponent>();
+    light.lightType_ = LightType::Directional;
+    light.priority_ = 100;
+    light.color_ = Vector3f(settings_.lightColor.data());
+    light.intensity_ = settings_.lightIntensity.value_or(2.2f);
+    light.castShadows_ = shadowsEnabled_;
+    std::string err;
+    light.SetDirectionToLight(Vector3f(settings_.lightDirection.data()), err);
+
+    Aurora::SceneNode& envNode = engineScene_.CreateNode("Environment", &engineScene_.Root(), SceneNodeFlags::Locked);
+    auto& env = envNode.AddComponent<EnvironmentComponent>();
+    env.mode_ = SceneEnvironmentMode::Studio;
+    env.showSky_ = settings_.showSky;
+
+    Aurora::SceneNode& ppNode = engineScene_.CreateNode("PostProcess", &engineScene_.Root(), SceneNodeFlags::Locked);
+    auto& pp = ppNode.AddComponent<PostProcessComponent>();
+    pp.exposureEv_ = settings_.exposureEv;
+    pp.fxaaEnabled_ = settings_.fxaa;
+    pp.bloom_ = settings_.bloom;
+    pp.shadowMode_ = shadowsEnabled_ ? SceneShadowMode::ShadowMap : SceneShadowMode::Off;
+
+    Aurora::SceneNode& modelNode = engineScene_.CreateNode("Model", &engineScene_.Root(), SceneNodeFlags::Locked);
+    auto& model = modelNode.AddComponent<ModelComponent>();
+    model.source_ = ModelSource::External;
+    model.externalKey_ = "fbx_primary";
+    BindModelCallbacks();
+}
+
+void PreviewController::BindModelCallbacks()
+{
+    if (Aurora::SceneNode* n = engineScene_.FindByPath("/Model"))
+    {
+        if (auto* m = n->GetComponent<ModelComponent>())
+        {
+            m->onLoadAsset = [this](ModelComponent&, const std::string& path, std::string& error) {
+                const bool ok = OpenModelNow(std::filesystem::u8path(path));
+                if (!ok)
+                    error = uiState_.error;
+                return ok;
+            };
+        }
+    }
+}
+
+void PreviewController::AttachAgent(AgentServer& server)
+{
+    SceneAgentHooks hooks;
+    hooks.onLoadCustomModel = [this](Aurora::SceneNode&, const std::filesystem::path& path, std::string& error) {
+        if (!OpenModelNow(path))
+        {
+            error = uiState_.error;
+            return false;
+        }
+        return true;
+    };
+    hooks.onSceneMutated = [this](std::string_view) {
+        agentMutatedScene_ = true;
+    };
+    hooks.onSceneRestored = [this](Aurora::Scene&) {
+        BindModelCallbacks();
+        agentMutatedScene_ = true;
+    };
+    agentBridge_ = std::make_unique<SceneAgentBridge>(engineScene_, std::move(hooks));
+    agentBridge_->Attach(server);
+}
+
+void PreviewController::DetachAgent()
+{
+    agentBridge_.reset();
+}
+
+void PreviewController::PushControllerToScene(float aspect)
+{
+    if (auto* cam = engineScene_.FindPrimaryCamera())
+    {
+        const auto& orbit = session_.orbit;
+        const float fovRad = cam->GetFovRadians();
+        const float dist = orbit.Distance(fovRad, aspect);
+        const Vector3f eye = orbit.Eye(dist);
+        const bool useOrbitUp = orbit.axis || std::abs(orbit.elevation) > Mathf::HALF_PI - 0.01f;
+        const Vector3f up = useOrbitUp ? orbit.Axes().up : Vector3f::UNIT_Z;
+        const Matrix4f view = Matrix4f::LookAtRH(eye, orbit.target, up);
+
+        const auto* model = session_.Model();
+        const auto world = PreviewModelMatrix(session_.modelRotation);
+        const auto bounds = model ? TransformPreviewBounds(model->displayBounds, world) : AABB{};
+        const auto clip = model ? PreviewClipPlanes(bounds, view, dist) : Vector2f{0.1f, 100.0f};
+        cam->nearPlane_ = clip.x;
+        cam->farPlane_ = clip.y;
+        cam->orbitTarget_ = cam->orbitGoalTarget_ = orbit.target;
+        cam->orbitDistance_ = cam->orbitTargetDistance_ = dist;
+        if (Aurora::SceneNode* camNode = cam->Owner())
+        {
+            Transform tx;
+            tx.LookAt(eye, orbit.target, up);
+            camNode->SetLocalTransform(tx);
+        }
+    }
+
+    if (Aurora::SceneNode* lightNode = engineScene_.FindByPath("/KeyLight"))
+    {
+        if (auto* light = lightNode->GetComponent<LightComponent>())
+        {
+            light->color_ = Vector3f(settings_.lightColor.data());
+            if (settings_.lightIntensity)
+                light->intensity_ = *settings_.lightIntensity;
+            light->castShadows_ = shadowsEnabled_;
+            std::string err;
+            light->SetDirectionToLight(Vector3f(settings_.lightDirection.data()), err);
+        }
+    }
+
+    if (auto* env = engineScene_.FindFirstComponent<EnvironmentComponent>(false))
+        env->showSky_ = settings_.showSky;
+
+    if (auto* pp = engineScene_.FindFirstComponent<PostProcessComponent>(false))
+    {
+        pp->exposureEv_ = settings_.exposureEv;
+        pp->fxaaEnabled_ = settings_.fxaa;
+        pp->bloom_ = settings_.bloom;
+        pp->shadowMode_ = shadowsEnabled_ ? SceneShadowMode::ShadowMap : SceneShadowMode::Off;
+    }
+
+    if (Aurora::SceneNode* modelNode = engineScene_.FindByPath("/Model"))
+    {
+        modelNode->SetLocalRotation(session_.modelRotation);
+        if (auto* m = modelNode->GetComponent<ModelComponent>())
+        {
+            m->surfaceMode_ = static_cast<ModelSurfaceMode>(style_.surface);
+            m->wireframeMode_ = static_cast<ModelWireframeMode>(style_.wireframe);
+            if (const auto* pm = session_.Model())
+            {
+                m->assetPath_ = pm->path.u8string();
+                m->SetStats(pm->displayBounds, pm->scene.vertices.size(), pm->scene.indices.size() / 3,
+                    pm->scene.ranges.size(), pm->scene.materials.size(), !pm->skeleton.empty());
+            }
+        }
+    }
+    lastPulledRevision_ = engineScene_.Revision();
+}
+
+void PreviewController::PullSceneToController()
+{
+    if (Aurora::SceneNode* lightNode = engineScene_.FindByPath("/KeyLight"))
+    {
+        if (const auto* light = lightNode->GetComponent<LightComponent>())
+        {
+            settings_.lightColor = {light->color_.x, light->color_.y, light->color_.z};
+            settings_.lightIntensity = light->intensity_;
+            const Vector3f d = light->DirectionToLight();
+            settings_.lightDirection = {d.x, d.y, d.z};
+            shadowsEnabled_ = light->castShadows_;
+        }
+    }
+    if (const auto* env = engineScene_.FindFirstComponent<EnvironmentComponent>(false))
+        settings_.showSky = env->showSky_;
+    if (const auto* pp = engineScene_.FindFirstComponent<PostProcessComponent>(false))
+    {
+        settings_.exposureEv = pp->exposureEv_;
+        settings_.fxaa = pp->fxaaEnabled_;
+        settings_.bloom = pp->bloom_;
+    }
+    if (Aurora::SceneNode* modelNode = engineScene_.FindByPath("/Model"))
+    {
+        session_.modelRotation = modelNode->LocalTransform().GetRotation();
+        if (const auto* m = modelNode->GetComponent<ModelComponent>())
+        {
+            style_.surface = static_cast<SurfaceMode>(m->surfaceMode_);
+            style_.wireframe = static_cast<WireframeMode>(m->wireframeMode_);
+        }
+    }
+    agentMutatedScene_ = false;
+    lastPulledRevision_ = engineScene_.Revision();
 }
 
 bool PreviewController::Initialize(bool interactive, PreviewStyle style, PreviewShaders shaders,
@@ -80,6 +270,8 @@ bool PreviewController::Initialize(bool interactive, PreviewStyle style, Preview
         pendingPath_.clear();
     }
 
+    PushControllerToScene(16.0f / 9.0f);
+
     if (interactive_)
     {
         modelCommand_.emplace(GetCommandSystem().RegisterCommand("fbxviewer.model",
@@ -99,6 +291,7 @@ bool PreviewController::Initialize(bool interactive, PreviewStyle style, Preview
 
 void PreviewController::Shutdown()
 {
+    DetachAgent();
     modelCommand_.reset();
     session_.Clear();
     renderer_.Shutdown();
@@ -127,6 +320,9 @@ bool PreviewController::OpenModelNow(const std::filesystem::path& path)
     uiState_.fitSkeleton = uiState_.showSkeleton;
     uiState_.checkerError.clear();
     renderer_.ResetModelState();
+    controllerDirty_ = true;
+    PushControllerToScene(viewport_.Empty() ? (16.0f / 9.0f)
+        : (static_cast<float>(viewport_.Width()) / static_cast<float>(viewport_.Height())));
     return true;
 }
 
@@ -135,6 +331,8 @@ void PreviewController::Update(float seconds)
     GA_PROFILE_SCOPE_CAT("PreviewController::Update", ProfileCategory::Update);
     if (!pendingPath_.empty())
         OpenModelNow(std::exchange(pendingPath_, {}));
+    if (agentMutatedScene_ || engineScene_.Revision() != lastPulledRevision_)
+        PullSceneToController();
     session_.UpdateAnimation(uiState_.scrubbingAnimation ? 0.0 : seconds);
     session_.UpdateTextureRoutes();
 }
@@ -163,6 +361,8 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
                 overlayH,
                 ui_.DpiScale()
             });
+            if (showSceneInspector_)
+                sceneInspector_.DrawWindow("Scene Inspector", engineScene_, agentBridge_.get(), &showSceneInspector_);
         }
         if (actions.wireframe)
             SetWireframe(*actions.wireframe);
@@ -192,6 +392,15 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
         ? ChosenUvIndex(uiState_, model->scene.nodes[*selectedNode]) : 0;
     const bool fitSkeleton = std::exchange(uiState_.fitSkeleton, false);
 
+    const float aspect = static_cast<float>(width - sidebar) / static_cast<float>(viewHeight);
+    if (controllerDirty_ && !agentMutatedScene_)
+    {
+        PushControllerToScene(aspect);
+        controllerDirty_ = false;
+    }
+
+    ExtractedRenderScene extracted = ExtractRenderScene(engineScene_, aspect);
+
     const PreviewRenderRequest request{
         sidebar,
         width,
@@ -210,7 +419,7 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
         selectedNode,
         selectedUv,
     };
-    const auto result = renderer_.RenderFrame(session_, camera_, request, uiState_.error);
+    const auto result = renderer_.RenderFrame(session_, extracted, request, uiState_.error);
     if (interactive_ && model && result.rendered)
     {
         const GizmoViewport viewport{static_cast<float>(sidebar), 0,
@@ -228,26 +437,33 @@ void PreviewController::ApplyDrag(PreviewDrag mode, float dx, float dy, float dp
     if (viewport_.Empty())
         return;
     const float effectiveScale = dpiScale > 0.0f ? dpiScale : ui_.DpiScale();
-    ApplyPreviewDrag(mode, dx, dy, effectiveScale, camera_.GetFov(),
+    const float fovRad = engineScene_.FindPrimaryCamera()
+        ? engineScene_.FindPrimaryCamera()->GetFovRadians()
+        : (Mathf::PI / 3.0f);
+    ApplyPreviewDrag(mode, dx, dy, effectiveScale, fovRad,
         static_cast<float>(viewport_.Width()), static_cast<float>(viewport_.Height()),
         session_.orbit, session_.modelRotation, settings_.lightDirection);
+    controllerDirty_ = true;
 }
 
 void PreviewController::Zoom(float wheelSteps)
 {
     session_.orbit.ZoomBy(wheelSteps);
+    controllerDirty_ = true;
 }
 
 void PreviewController::AlignView(PreviewAxis axis)
 {
     session_.AlignView(axis);
     uiState_.fitSkeleton = uiState_.showSkeleton;
+    controllerDirty_ = true;
 }
 
 void PreviewController::FitView()
 {
     session_.orbit.Fit();
     uiState_.fitSkeleton = uiState_.showSkeleton;
+    controllerDirty_ = true;
 }
 
 void PreviewController::ToggleWireframe()
@@ -264,11 +480,21 @@ void PreviewController::SetWireframe(WireframeMode mode)
     if (mode != WireframeMode::Only)
         previousWireframe_ = mode;
     style_.wireframe = mode;
+    if (Aurora::SceneNode* modelNode = engineScene_.FindByPath("/Model"))
+    {
+        if (auto* m = modelNode->GetComponent<ModelComponent>())
+            m->wireframeMode_ = static_cast<ModelWireframeMode>(mode);
+    }
 }
 
 void PreviewController::SetSurface(SurfaceMode mode)
 {
     style_.surface = mode;
+    if (Aurora::SceneNode* modelNode = engineScene_.FindByPath("/Model"))
+    {
+        if (auto* m = modelNode->GetComponent<ModelComponent>())
+            m->surfaceMode_ = static_cast<ModelSurfaceMode>(mode);
+    }
 }
 
 bool PreviewController::CanStartViewportInput() const

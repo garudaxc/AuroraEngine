@@ -9,10 +9,11 @@
 #include "Render/FrameReadback.h"
 #include "Render/HdrScene.h"
 #include "Render/PostProcess.h"
+#include "Render/SceneDynamicRenderer.h"
+#include "Render/SceneRenderExtractor.h"
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
 #include "Scene/AABB.h"
-#include "Scene/Camera.h"
 #include "Shader/ShaderAsset.h"
 #include "Shader/ShaderProgram.h"
 
@@ -113,8 +114,8 @@ public:
     void ResetModelState();
     void ClearDirections();
 
-    PreviewFrameResult RenderFrame(PreviewSession& session, Aurora::Camera& camera, const PreviewRenderRequest& request,
-        std::string& errorOut);
+    PreviewFrameResult RenderFrame(PreviewSession& session, Aurora::ExtractedRenderScene& extracted,
+        const PreviewRenderRequest& request, std::string& errorOut);
 
     bool HasHdrScene() const { return static_cast<bool>(hdrScene_); }
     bool SupportsWireframe() const { return supportsWireframe_; }
@@ -152,6 +153,7 @@ private:
     Aurora::StudioEnvironment environment_;
     Aurora::HdrScene hdrScene_;
     Aurora::PostProcess postProcess_;
+    Aurora::SceneDynamicRenderer dynamicRenderer_;
     Aurora::uint64 fxaaDeviceGeneration_ = 0;
     std::string fxaaError_;
     Aurora::SkinningPass skinningPass_;

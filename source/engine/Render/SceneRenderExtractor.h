@@ -1,0 +1,70 @@
+#pragma once
+
+#include "Math/Matrix.h"
+#include "Math/Vector.h"
+#include "Render/LightRig.h"
+#include "Scene/AABB.h"
+#include "Scene/Scene.h"
+#include "Scene/SceneComponents.h"
+
+#include <vector>
+
+namespace Aurora
+{
+
+struct ExtractedCamera
+{
+    NodeId nodeId = InvalidNodeId;
+    Vector3f eye = Vector3f::ZERO;
+    Vector3f forward = Vector3f::UNIT_Y;
+    Vector3f right = Vector3f::UNIT_X;
+    Vector3f up = Vector3f::UNIT_Z;
+    Matrix4f view = Matrix4f::IDENTITY;
+    Matrix4f proj = Matrix4f::IDENTITY;
+    Matrix4f viewProj = Matrix4f::IDENTITY;
+    Matrix4f clipToSky = Matrix4f::IDENTITY;
+    float fovRadians = Mathf::PI / 3.0f;
+    float nearPlane = 0.05f;
+    float farPlane = 1000.0f;
+    Vector4f clearColor{0.07f, 0.09f, 0.12f, 1.0f};
+};
+
+struct ExtractedModelDraw
+{
+    NodeId nodeId = InvalidNodeId;
+    const SceneNode* node = nullptr;
+    const ModelComponent* model = nullptr;
+    ModelComponent* mutableModel = nullptr;
+    Matrix4f world = Matrix4f::IDENTITY;
+    Matrix4f normalTransform = Matrix4f::IDENTITY;
+    AABB worldBounds;
+};
+
+struct ExtractedRenderScene
+{
+    ExtractedCamera camera;
+    bool hasCamera = false;
+
+    LightRig lightRig;
+    AnalyticLight primaryLight;
+    bool hasPrimaryLight = false;
+    bool primaryLightCastsShadow = false;
+    float shadowBoundsRadius = 4.5f;
+    float shadowNormalBias = 1.5f;
+    float shadowDepthBias = 0.00025f;
+    bool shadowTexelSnapping = true;
+
+    const EnvironmentComponent* environment = nullptr;
+    EnvironmentComponent* mutableEnvironment = nullptr;
+    const PostProcessComponent* postProcess = nullptr;
+    const ParticleSystemComponent* particles = nullptr;
+
+    std::vector<ExtractedModelDraw> dynamicModels;  // Primitive & GltfStatic
+    std::vector<ExtractedModelDraw> externalModels; // External & GltfSkinned
+    AABB sceneBounds;
+};
+
+ExtractedRenderScene ExtractRenderScene(Scene& scene, float viewportAspect);
+ExtractedRenderScene ExtractRenderScene(const Scene& scene, float viewportAspect);
+
+} // namespace Aurora

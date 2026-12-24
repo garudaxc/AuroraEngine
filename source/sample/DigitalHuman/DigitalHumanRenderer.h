@@ -1,12 +1,13 @@
 #pragma once
 
+#include "DigitalHumanComponents.h"
 #include "DigitalHumanModel.h"
-#include "DigitalHumanSession.h"
-#include "PortraitCamera.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/HdrScene.h"
 #include "Render/LightRig.h"
 #include "Render/PostProcess.h"
+#include "Render/SceneDynamicRenderer.h"
+#include "Render/SceneRenderExtractor.h"
 #include "Render/SkinSssLut.h"
 #include "Render/StudioEnvironment.h"
 #include "Shader/ShaderAsset.h"
@@ -29,9 +30,13 @@ public:
         const std::filesystem::path& hdrPath, std::string& error);
     void Reset();
 
-    bool RebuildEnvironment(EnvironmentMode mode, const std::filesystem::path& hdrPath, std::string& error);
-    bool RenderFrame(unsigned width, unsigned height, const DigitalHumanModel& model,
-        const PortraitCamera& camera, const DigitalHumanSettings& settings, std::string& error);
+    bool RebuildEnvironment(Aurora::SceneEnvironmentMode mode,
+        const std::filesystem::path& hdrPath, std::string& error);
+    bool RenderFrame(unsigned width, unsigned height,
+        const DigitalHumanModel& model,
+        const DigitalHumanMaterialComponent& matParams,
+        Aurora::ExtractedRenderScene& extracted,
+        std::string& error);
 
 private:
     struct PassShader
@@ -52,7 +57,8 @@ private:
 
         bool Load(Aurora::IShaderAssetLibrary& assets, const char* id, std::string& error);
         void BindCommonView(const Aurora::Matrix4f& vp, const Aurora::Vector3f& cam,
-            const Aurora::AnalyticLight& keyLight, const Aurora::LightRig& rig);
+            const Aurora::AnalyticLight& keyLight, const Aurora::LightRig& rig,
+            const Aurora::Matrix4f& worldMat = Aurora::Matrix4f::IDENTITY);
     };
 
     std::shared_ptr<Aurora::IShaderAssetLibrary> assets_;
@@ -63,6 +69,7 @@ private:
     Aurora::DirectionalShadowPass shadowPass_;
     Aurora::HdrScene hdrScene_;
     Aurora::PostProcess postProcess_;
+    Aurora::SceneDynamicRenderer dynamicRenderer_;
 
     PassShader skinShader_;
     PassShader teethShader_;
@@ -72,7 +79,7 @@ private:
     PassShader hairCoreShader_;
     PassShader hairFringeShader_;
 
-    EnvironmentMode currentEnvMode_ = EnvironmentMode::Hdri;
+    Aurora::SceneEnvironmentMode currentEnvMode_ = Aurora::SceneEnvironmentMode::Hdri;
     std::filesystem::path currentHdrPath_;
 };
 

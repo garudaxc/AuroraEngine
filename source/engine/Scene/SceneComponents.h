@@ -1,0 +1,301 @@
+#pragma once
+
+#include "Render/AtmosphereFog.h"
+#include "Render/BloomPass.h"
+#include "Render/InfiniteGround.h"
+#include "Render/LightRig.h"
+#include "Render/RenderVisualization.h"
+#include "Render/RtaoPass.h"
+#include "Render/RtShadowPass.h"
+#include "Render/StudioEnvironment.h"
+#include "Scene/AABB.h"
+#include "Scene/SceneComponent.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace Aurora
+{
+
+enum class CameraProjection : std::uint8_t
+{
+    Perspective = 0,
+    Orthographic = 1,
+};
+
+enum class CameraRigMode : std::uint8_t
+{
+    Free = 0,
+    Orbit = 1,
+    Follow = 2,
+};
+
+class CameraComponent final : public SceneComponent
+{
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    static const TypeDesc& StaticTypeDesc();
+    std::unique_ptr<SceneComponent> Clone() const override;
+
+    // Projection & view parameters
+    bool isPrimary_ = true;
+    CameraProjection projection_ = CameraProjection::Perspective;
+    float fovDeg_ = 60.0f;
+    float nearPlane_ = 0.05f;
+    float farPlane_ = 1000.0f;
+    float orthoWidth_ = 10.0f;
+    float orthoHeight_ = 10.0f;
+    bool autoClipPlanes_ = false;
+    Vector4f clearColor_{0.07f, 0.09f, 0.12f, 1.0f};
+
+    // Unified rig parameters (right-handed Z-up)
+    CameraRigMode rigMode_ = CameraRigMode::Free;
+    Vector3f orbitTarget_ = Vector3f::ZERO;
+    Vector3f orbitGoalTarget_ = Vector3f::ZERO;
+    float orbitDistance_ = 4.5f;
+    float orbitTargetDistance_ = 4.5f;
+    float orbitYaw_ = -Mathf::HALF_PI;
+    float orbitPitch_ = 0.3f;
+    float orbitGoalYaw_ = -Mathf::HALF_PI;
+    float orbitGoalPitch_ = 0.3f;
+    float minPitch_ = -1.55f;
+    float maxPitch_ = 1.55f;
+    float minDistance_ = 0.05f;
+    float maxDistance_ = 250.0f;
+    float minEyeZ_ = -1000.0f;
+    float smoothRate_ = 0.0f; // 0 = immediate (snap)
+
+    float GetFovRadians() const { return fovDeg_ * (Mathf::PI / 180.0f); }
+    float GetFocalLengthMm() const;
+    void SetFocalLengthMm(float mm);
+
+    Vector3f GetEye() const;
+    Vector3f GetForward() const;
+    Vector3f GetRight() const;
+    Vector3f GetUp() const;
+    Vector3f GetForwardXY() const;
+    Vector3f GetRightXY() const;
+
+    Matrix4f GetViewMatrix() const;
+    Matrix4f GetProjectionMatrix(float aspect) const;
+    Matrix4f GetViewProjectionMatrix(float aspect) const;
+    Matrix4f GetClipToSkyMatrix(float aspect) const;
+
+    void ClampRigAngles();
+    void SyncNodeFromRig();
+    void SyncRigFromNode();
+    void StepRig(float dt);
+    void AddOrbitDelta(float deltaYaw, float deltaPitch, bool immediate = true);
+    void AddZoomDelta(float wheelSteps, bool immediate = true);
+    void PanOrbit(float deltaScreenX, float deltaScreenY, float viewportWidth, float viewportHeight);
+    bool AlignAxis(std::string_view axis);
+    void FitBounds(const AABB& bounds, float aspect);
+};
+
+class LightComponent final : public SceneComponent
+{
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    static const TypeDesc& StaticTypeDesc();
+    std::unique_ptr<SceneComponent> Clone() const override;
+
+    LightType lightType_ = LightType::Directional;
+    Vector3f color_{1.0f, 1.0f, 1.0f};
+    float intensity_ = 2.5f;
+    float range_ = 15.0f;
+    float sourceRadius_ = 0.12f;
+    float innerConeDeg_ = 25.0f;
+    float outerConeDeg_ = 40.0f;
+    bool castShadows_ = false;
+    float shadowBias_ = 0.00025f;
+    float shadowNormalBias_ = 1.5f;
+    float shadowBoundsRadius_ = 4.5f;
+    bool shadowTexelSnapping_ = true;
+    int priority_ = 0;
+
+    // Direction from shaded surface toward the light (opposite of node forward +Y).
+    Vector3f DirectionToLight() const;
+    bool SetDirectionToLight(const Vector3f& dir, std::string& error);
+    AnalyticLight ToAnalyticLight() const;
+};
+
+enum class ModelSource : std::uint8_t
+{
+    Empty = 0,
+    Primitive = 1,
+    GltfStatic = 2,
+    GltfSkinned = 3,
+    External = 4,
+};
+
+enum class PrimitiveKind : std::uint8_t
+{
+    Box = 0,
+    Sphere = 1,
+    Plane = 2,
+    Cylinder = 3,
+    Cone = 4,
+};
+
+enum class ModelSurfaceMode : std::uint8_t
+{
+    Material = 0,
+    Solid = 1,
+    Checker = 2,
+    VertexColor = 3,
+};
+
+enum class ModelWireframeMode : std::uint8_t
+{
+    Off = 0,
+    Overlay = 1,
+    Only = 2,
+};
+
+class ModelComponent final : public SceneComponent
+{
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    static const TypeDesc& StaticTypeDesc();
+    std::unique_ptr<SceneComponent> Clone() const override;
+
+    bool visible_ = true;
+    ModelSource source_ = ModelSource::Empty;
+    PrimitiveKind primitiveKind_ = PrimitiveKind::Box;
+    Vector3f primitiveSize_{1.0f, 1.0f, 1.0f};
+    unsigned primitiveSegments_ = 24;
+    std::string assetPath_;
+    std::string externalKey_;
+
+    bool castShadow_ = true;
+    bool receiveShadow_ = true;
+    ModelSurfaceMode surfaceMode_ = ModelSurfaceMode::Material;
+    ModelWireframeMode wireframeMode_ = ModelWireframeMode::Off;
+
+    bool overrideMaterial_ = false;
+    Vector4f baseColor_{0.8f, 0.8f, 0.8f, 1.0f};
+    float metallic_ = 0.0f;
+    float roughness_ = 0.5f;
+    Vector3f emissive_ = Vector3f::ZERO;
+
+    // Read-only runtime bounds & mesh stats populated by loader/renderer.
+    AABB localBounds_;
+    std::uint64_t vertexCount_ = 0;
+    std::uint64_t triangleCount_ = 0;
+    std::uint64_t subMeshCount_ = 0;
+    std::uint64_t materialCount_ = 0;
+    bool hasSkeleton_ = false;
+
+    mutable bool geometryDirty_ = true;
+    mutable std::uint64_t geometryRevision_ = 1;
+
+    AABB LocalBounds() const { return localBounds_; }
+    void MarkGeometryDirty() { geometryDirty_ = true; ++geometryRevision_; }
+    void SetStats(const AABB& bounds, std::uint64_t verts, std::uint64_t tris,
+        std::uint64_t subMeshes = 1, std::uint64_t mats = 1, bool skinned = false);
+
+    // Optional host hook used by the "load_asset" action.
+    std::function<bool(ModelComponent&, const std::string& path, std::string& error)> onLoadAsset;
+};
+
+enum class SceneEnvironmentMode : std::uint8_t
+{
+    Studio = 0,
+    OutdoorDay = 1,
+    Hdri = 2,
+};
+
+class EnvironmentComponent final : public SceneComponent
+{
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    static const TypeDesc& StaticTypeDesc();
+    std::unique_ptr<SceneComponent> Clone() const override;
+
+    SceneEnvironmentMode mode_ = SceneEnvironmentMode::Studio;
+    std::string hdrPath_;
+    bool showSky_ = true;
+    EnvironmentSettings settings_;
+    FogSettings fog_;
+    bool infiniteGroundEnabled_ = false;
+    InfiniteGroundSettings ground_;
+
+    bool IsEnvironmentDirty() const { return environmentDirty_; }
+    void MarkEnvironmentDirty() { environmentDirty_ = true; }
+    bool ConsumeEnvironmentDirty();
+
+private:
+    bool environmentDirty_ = true;
+};
+
+enum class SceneShadowMode : std::uint8_t
+{
+    Off = 0,
+    ShadowMap = 1,
+    RayTraced = 2,
+};
+
+class PostProcessComponent final : public SceneComponent
+{
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    static const TypeDesc& StaticTypeDesc();
+    std::unique_ptr<SceneComponent> Clone() const override;
+
+    float exposureEv_ = 0.0f;
+    bool fxaaEnabled_ = true;
+    BloomSettings bloom_{};
+    RenderVisualizationMode visualizationMode_ = RenderVisualizationMode::Lit;
+    SceneShadowMode shadowMode_ = SceneShadowMode::ShadowMap;
+    RtaoSettings rtao_{};
+    RtShadowSettings rtShadow_{};
+};
+
+class ParticleSystemComponent final : public SceneComponent
+{
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    static const TypeDesc& StaticTypeDesc();
+    std::unique_ptr<SceneComponent> Clone() const override;
+
+    unsigned count_ = 1000000;
+    float gasRatio_ = 0.2f;
+    unsigned seed_ = 42;
+    bool paused_ = false;
+    float timeScale_ = 1.0f;
+    float gravity_ = 16.0f;
+    float innerRadius_ = 1.2f;
+    float outerRadius_ = 14.0f;
+    float disturbance_ = 0.16f;
+    float drag_ = 0.024f;
+    float thickness_ = 0.16f;
+    Vector4f gasSizeRange_{0.08f, 0.40f, 0.035f, 0.13f};
+    Vector4f dustSizeRange_{0.007f, 0.024f, 0.015f, 2.6f};
+    Vector4f gasColorLow_{0.15f, 0.075f, 0.68f, 0.68f};
+    Vector4f gasColorHigh_{0.08f, 0.57f, 1.0f, 0.95f};
+    Vector4f dustColorLow_{0.96f, 0.43f, 0.14f, 0.58f};
+    Vector4f dustColorHigh_{0.46f, 0.67f, 1.0f, 0.93f};
+    float gasOpacity_ = 1.0f;
+    float simTime_ = 0.0f;
+
+    bool resetRequested_ = true;
+    bool appearanceDirty_ = false;
+
+    void RequestReset() { resetRequested_ = true; simTime_ = 0.0f; }
+    void MarkAppearanceDirty() { appearanceDirty_ = true; }
+};
+
+// Shared enum descriptors for UI / samples / serialization.
+const EnumDesc& GetCameraProjectionEnum();
+const EnumDesc& GetCameraRigModeEnum();
+const EnumDesc& GetLightTypeEnum();
+const EnumDesc& GetModelSourceEnum();
+const EnumDesc& GetPrimitiveKindEnum();
+const EnumDesc& GetModelSurfaceModeEnum();
+const EnumDesc& GetModelWireframeModeEnum();
+const EnumDesc& GetSceneEnvironmentModeEnum();
+const EnumDesc& GetSceneShadowModeEnum();
+
+} // namespace Aurora

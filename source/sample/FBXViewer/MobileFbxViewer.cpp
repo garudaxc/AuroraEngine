@@ -104,23 +104,6 @@ std::optional<PreviewAxis> ParsePreviewAxis(const std::string& raw)
     return std::nullopt;
 }
 
-std::optional<bool> ParseBoolToken(const json& val, bool currentValue)
-{
-    if (val.is_boolean())
-        return val.get<bool>();
-    if (val.is_string())
-    {
-        const std::string v = ToLowerAscii(TrimCopy(val.get_ref<const std::string&>()));
-        if (v == "true" || v == "1" || v == "yes")
-            return true;
-        if (v == "false" || v == "0" || v == "no")
-            return false;
-        if (v == "toggle")
-            return !currentValue;
-    }
-    return std::nullopt;
-}
-
 std::filesystem::path ResolveMobileModelPath(const std::string& requested)
 {
     std::filesystem::path resolved = std::filesystem::u8path(requested);
@@ -139,28 +122,6 @@ std::filesystem::path ResolveMobileModelPath(const std::string& requested)
     }
     return resolved;
 }
-
-constexpr const char* kRegisteredCommands[] = {
-    "fbxviewer.get_state",
-    "fbxviewer.open_model",
-    "fbxviewer.open_sample",
-    "fbxviewer.set_wireframe",
-    "fbxviewer.set_surface",
-    "fbxviewer.set_sidebar",
-    "fbxviewer.align_view",
-    "fbxviewer.fit_view",
-};
-
-constexpr const char* kRegisteredAliases[] = {
-    "get_state",
-    "open_model",
-    "open_sample",
-    "set_wireframe",
-    "set_surface",
-    "set_sidebar",
-    "align_view",
-    "fit_view",
-};
 
 } // namespace
 
@@ -279,6 +240,10 @@ bool MobileFbxViewer::OnSurfaceCreated(CScreen* screen, float density)
     }
 
     initialized_ = true;
+    if (agentServer_ != nullptr)
+    {
+        controller_.AttachAgent(*agentServer_);
+    }
     if (GLog)
         GLog->Info("MobileFbxViewer: Vulkan FBXViewer ready (%dx%d)",
                    screen->GetSize().Width, screen->GetSize().Height);
@@ -727,298 +692,14 @@ std::string MobileFbxViewer::BuildStateJson() const
 
 void MobileFbxViewer::RegisterAgentBindings(AgentServer& server)
 {
-    server.RegisterCommand(
-        AgentCommandSpec{
-            "fbxviewer.get_state",
-            "app",
-            "Get current FBXViewer model path, camera orbit, and display style.",
-            json{{"type", "object"}, {"properties", json::object()}},
-            AgentPermission::ReadOnly,
-            false,
-        },
-        [this](const json&, const AgentRequestContext&) -> AgentResponse {
-            return AgentResponse::Ok(BuildStateJsonObject());
-        });
-    server.RegisterAlias("get_state", "fbxviewer.get_state");
-
-    server.RegisterCommand(
-        AgentCommandSpec{
-            "fbxviewer.open_model",
-            "app",
-            "Open an FBX model file in the running mobile viewer.",
-            json{{"type", "object"}, {"required", json::array({"path"})}, {"properties", json{
-                {"path", json{{"type", "string"}}},
-            }}},
-            AgentPermission::ProcessControl,
-            false,
-        },
-        [this, &server](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const auto pathIt = params.find("path");
-            if (pathIt == params.end() || !pathIt->is_string())
-                return AgentResponse::Fail("invalid_path", "Expected a non-empty model path string.");
-            std::string code, message;
-            if (!OpenModelPathNow(pathIt->get_ref<const std::string&>(), code, message))
-                return AgentResponse::Fail(code, message);
-            server.BumpRevision("fbxviewer.open_model");
-            return AgentResponse::Ok(BuildStateJsonObject());
-        });
-    server.RegisterAlias("open_model", "fbxviewer.open_model");
-
-    server.RegisterCommand(
-        AgentCommandSpec{
-            "fbxviewer.open_sample",
-            "app",
-            "Open a bundled sample FBX model by name or index.",
-            json{{"type", "object"}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-                {"index", json{{"type", "integer"}, {"minimum", 0}}},
-            }}},
-            AgentPermission::ProcessControl,
-            false,
-        },
-        [this, &server](const json& params, const AgentRequestContext&) -> AgentResponse {
-            std::string target;
-            if (const auto it = params.find("name"); it != params.end() && it->is_string())
-                target = it->get_ref<const std::string&>();
-            else if (const auto idxIt = params.find("index"); idxIt != params.end() && idxIt->is_number_integer())
-                target = std::to_string(idxIt->get<int>());
-            std::string code, message;
-            if (!OpenSampleTargetNow(target, code, message))
-                return AgentResponse::Fail(code, message);
-            server.BumpRevision("fbxviewer.open_sample");
-            return AgentResponse::Ok(BuildStateJsonObject());
-        });
-    server.RegisterAlias("open_sample", "fbxviewer.open_sample");
-
-    server.RegisterCommand(
-        AgentCommandSpec{
-            "fbxviewer.set_wireframe",
-            "app",
-            "Set wireframe display mode to off, overlay, or only.",
-            json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
-                {"mode", json{{"type", "string"}, {"enum", json::array({"off", "overlay", "only"})}}},
-            }}},
-            AgentPermission::RuntimeMutate,
-            false,
-        },
-        [this, &server](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const auto modeIt = params.find("mode");
-            if (modeIt == params.end() || !modeIt->is_string())
-                return AgentResponse::Fail("invalid_mode", "Expected mode off, overlay, or only.");
-            std::string message;
-            if (!SetWireframeByName(modeIt->get_ref<const std::string&>(), message))
-                return AgentResponse::Fail(initialized_ ? "invalid_mode" : "not_ready", message);
-            server.BumpRevision("fbxviewer.set_wireframe");
-            return AgentResponse::Ok(BuildStateJsonObject());
-        });
-    server.RegisterAlias("set_wireframe", "fbxviewer.set_wireframe");
-
-    server.RegisterCommand(
-        AgentCommandSpec{
-            "fbxviewer.set_surface",
-            "app",
-            "Set surface display mode to material, solid, checker, or vertex-color.",
-            json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
-                {"mode", json{{"type", "string"}, {"enum", json::array({"material", "solid", "checker", "vertex-color"})}}},
-            }}},
-            AgentPermission::RuntimeMutate,
-            false,
-        },
-        [this, &server](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const auto modeIt = params.find("mode");
-            if (modeIt == params.end() || !modeIt->is_string())
-                return AgentResponse::Fail("invalid_mode", "Expected material, solid, checker, or vertex-color.");
-            std::string message;
-            if (!SetSurfaceByName(modeIt->get_ref<const std::string&>(), message))
-                return AgentResponse::Fail(initialized_ ? "invalid_mode" : "not_ready", message);
-            server.BumpRevision("fbxviewer.set_surface");
-            return AgentResponse::Ok(BuildStateJsonObject());
-        });
-    server.RegisterAlias("set_surface", "fbxviewer.set_surface");
-
-    server.RegisterCommand(
-        AgentCommandSpec{
-            "fbxviewer.set_sidebar",
-            "app",
-            "Expand, collapse, or toggle the mobile sidebar.",
-            json{{"type", "object"}, {"required", json::array({"collapsed"})}, {"properties", json{
-                {"collapsed", json{{"description", "boolean or 'toggle'"}}},
-            }}},
-            AgentPermission::RuntimeMutate,
-            false,
-        },
-        [this, &server](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const bool current = initialized_ ? controller_.UiState().sidebarCollapsed : sidebarCollapsed_;
-            const auto it = params.find("collapsed");
-            if (it == params.end())
-                return AgentResponse::Fail("invalid_params", "Expected collapsed boolean or 'toggle'.");
-            const auto collapsed = ParseBoolToken(*it, current);
-            if (!collapsed)
-                return AgentResponse::Fail("invalid_params", "Expected collapsed boolean or 'toggle'.");
-            SetSidebarCollapsed(*collapsed);
-            server.BumpRevision("fbxviewer.set_sidebar");
-            return AgentResponse::Ok(BuildStateJsonObject());
-        });
-    server.RegisterAlias("set_sidebar", "fbxviewer.set_sidebar");
-
-    server.RegisterCommand(
-        AgentCommandSpec{
-            "fbxviewer.align_view",
-            "app",
-            "Align the viewport camera to front, back, top, bottom, left, or right.",
-            json{{"type", "object"}, {"required", json::array({"axis"})}, {"properties", json{
-                {"axis", json{{"type", "string"}, {"enum", json::array({"front", "back", "top", "bottom", "left", "right"})}}},
-            }}},
-            AgentPermission::RuntimeMutate,
-            false,
-        },
-        [this, &server](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const auto axisIt = params.find("axis");
-            if (axisIt == params.end() || !axisIt->is_string())
-                return AgentResponse::Fail("invalid_axis", "Expected axis front, back, top, bottom, left, or right.");
-            std::string message;
-            if (!AlignViewByName(axisIt->get_ref<const std::string&>(), message))
-                return AgentResponse::Fail(initialized_ ? "invalid_axis" : "not_ready", message);
-            server.BumpRevision("fbxviewer.align_view");
-            return AgentResponse::Ok(BuildStateJsonObject());
-        });
-    server.RegisterAlias("align_view", "fbxviewer.align_view");
-
-    server.RegisterCommand(
-        AgentCommandSpec{
-            "fbxviewer.fit_view",
-            "app",
-            "Refit the viewport camera to the currently loaded model.",
-            json{{"type", "object"}, {"properties", json::object()}},
-            AgentPermission::RuntimeMutate,
-            false,
-        },
-        [this, &server](const json&, const AgentRequestContext&) -> AgentResponse {
-            std::string message;
-            if (!FitViewNow(message))
-                return AgentResponse::Fail("not_ready", message);
-            server.BumpRevision("fbxviewer.fit_view");
-            return AgentResponse::Ok(BuildStateJsonObject());
-        });
-    server.RegisterAlias("fit_view", "fbxviewer.fit_view");
-
-    inspectNode_ = ScopedInspectNode(InspectHub::Get(), "fbxviewer",
-        "Mobile FBXViewer loaded model stats, orbit, and display settings.",
-        [this](AgentDetailLevel) -> json { return BuildStateJsonObject(); });
-
-    checkpointProvider_ = ScopedCheckpointProvider(CheckpointRegistry::Get(), "fbxviewer",
-        CheckpointProvider{
-            [this]() -> json {
-                const PreviewStyle style = initialized_ ? controller_.Style() : savedStyle_;
-                const bool collapsed = initialized_ ? controller_.UiState().sidebarCollapsed : sidebarCollapsed_;
-                const PreviewOrbit& orbit = initialized_ ? controller_.Session().orbit : savedOrbit_;
-                const Quaternionf& rot = initialized_ ? controller_.Session().modelRotation : savedRotation_;
-                json data{
-                    {"wireframe", static_cast<int>(style.wireframe)},
-                    {"surface", static_cast<int>(style.surface)},
-                    {"sidebar_collapsed", collapsed},
-                    {"orbit", json{
-                        {"azimuth", orbit.azimuth},
-                        {"elevation", orbit.elevation},
-                        {"zoom", orbit.zoom},
-                        {"target", json::array({orbit.target.x, orbit.target.y, orbit.target.z})},
-                    }},
-                    {"model_rotation", json::array({rot.x, rot.y, rot.z, rot.w})},
-                };
-                if (initialized_)
-                {
-                    const auto& settings = controller_.Settings();
-                    data["exposure_ev"] = settings.exposureEv;
-                    data["show_sky"] = settings.showSky;
-                    data["fxaa"] = settings.fxaa;
-                    data["bloom"] = settings.bloom.enabled;
-                }
-                return data;
-            },
-            [this](const json& data, std::string& error) -> bool {
-                if (!data.is_object())
-                {
-                    error = "Expected object for fbxviewer checkpoint.";
-                    return false;
-                }
-
-                const int wf = data.value("wireframe",
-                    static_cast<int>(initialized_ ? controller_.Style().wireframe : savedStyle_.wireframe));
-                const int sf = data.value("surface",
-                    static_cast<int>(initialized_ ? controller_.Style().surface : savedStyle_.surface));
-                if (wf >= 0 && wf <= 2)
-                {
-                    savedStyle_.wireframe = static_cast<WireframeMode>(wf);
-                    if (initialized_)
-                        controller_.SetWireframe(savedStyle_.wireframe);
-                }
-                if (sf >= 0 && sf <= 3)
-                {
-                    savedStyle_.surface = static_cast<SurfaceMode>(sf);
-                    if (initialized_)
-                        controller_.SetSurface(savedStyle_.surface);
-                }
-
-                if (const auto colIt = data.find("sidebar_collapsed"); colIt != data.end() && colIt->is_boolean())
-                {
-                    sidebarCollapsed_ = colIt->get<bool>();
-                    if (initialized_)
-                        controller_.UiState().sidebarCollapsed = sidebarCollapsed_;
-                }
-
-                if (const auto orbitIt = data.find("orbit"); orbitIt != data.end() && orbitIt->is_object())
-                {
-                    PreviewOrbit orbit = initialized_ ? controller_.Session().orbit : savedOrbit_;
-                    orbit.azimuth = orbitIt->value("azimuth", orbit.azimuth);
-                    orbit.elevation = orbitIt->value("elevation", orbit.elevation);
-                    orbit.zoom = orbitIt->value("zoom", orbit.zoom);
-                    if (const auto tgtIt = orbitIt->find("target"); tgtIt != orbitIt->end() && tgtIt->is_array() && tgtIt->size() == 3)
-                    {
-                        orbit.target = Vector3f(
-                            (*tgtIt)[0].get<float>(),
-                            (*tgtIt)[1].get<float>(),
-                            (*tgtIt)[2].get<float>());
-                    }
-                    savedOrbit_ = orbit;
-                    hasSavedCamera_ = true;
-                    if (initialized_)
-                        controller_.Session().orbit = orbit;
-                }
-
-                if (const auto rotIt = data.find("model_rotation"); rotIt != data.end() && rotIt->is_array() && rotIt->size() == 4)
-                {
-                    const Quaternionf rot(
-                        (*rotIt)[3].get<float>(),
-                        (*rotIt)[0].get<float>(),
-                        (*rotIt)[1].get<float>(),
-                        (*rotIt)[2].get<float>());
-                    savedRotation_ = rot;
-                    hasSavedCamera_ = true;
-                    if (initialized_)
-                        controller_.Session().modelRotation = rot;
-                }
-
-                if (initialized_)
-                {
-                    auto& settings = controller_.Settings();
-                    settings.exposureEv = data.value("exposure_ev", settings.exposureEv);
-                    settings.showSky = data.value("show_sky", settings.showSky);
-                    settings.fxaa = data.value("fxaa", settings.fxaa);
-                    settings.bloom.enabled = data.value("bloom", settings.bloom.enabled);
-                }
-                return true;
-            },
-        });
+    agentServer_ = &server;
+    controller_.AttachAgent(server);
 }
 
-void MobileFbxViewer::UnregisterAgentBindings(AgentServer& server)
+void MobileFbxViewer::UnregisterAgentBindings(AgentServer&)
 {
-    inspectNode_ = {};
-    checkpointProvider_ = {};
-    for (const char* alias : kRegisteredAliases)
-        server.UnregisterAlias(alias);
-    for (const char* cmd : kRegisteredCommands)
-        server.UnregisterCommand(cmd);
+    agentServer_ = nullptr;
+    controller_.DetachAgent();
 }
 
 bool MobileFbxViewer::IsUiTouchTarget(float x, float y) const

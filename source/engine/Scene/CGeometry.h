@@ -3,8 +3,6 @@
 #include "Core/Types.h"
 #include "Scene/AABB.h"
 #include "Resource/ResourceManager.h"
-#include "Scene/Mesh.h"
-#include "tinyxml.h"
 
 
 namespace Aurora
@@ -199,8 +197,6 @@ namespace Aurora
         int FindStream(Vertex::ElemUsage usage, uint8 usageIndex) const;
         uint8* GetStreamPointer(Vertex::ElemUsage usage, uint8 usageIndex);
 
-        bool Load(const TiXmlNode* pXmlMesh);
-        void Save(TiXmlNode* pXmlMesh) const;
         void Load(File* file);
 
 

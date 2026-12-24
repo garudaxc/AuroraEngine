@@ -45,7 +45,6 @@ target_compile_features(ga_build_config INTERFACE cxx_std_17)
 target_include_directories(ga_build_config INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty
-    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/TinyXml
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/tinygltf
 )
@@ -80,7 +79,6 @@ endif()
 
 # Third-party bundled libraries
 set(GA_THIRDPARTY_SOURCES
-    ${GA_TINYXML_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/adler32.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/compress.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/crc32.c
@@ -191,17 +189,12 @@ set(GA_ENGINE_RUNTIME_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/Platform.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/umconverter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/vmquery.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/HelperDraw.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/OcclusionQuery.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Render/SimpleRendering.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/FileSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialRuntime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/MaterialSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/PakFile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/ResourceManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Resource/AssetValidation.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Controller.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Scene/Primitive.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Shader/ShaderEffect.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/Shader/framework/lexer.cpp
 )
@@ -234,7 +227,6 @@ endif()
 if(WIN32 AND (USE_DX11 OR USE_VULKAN))
     add_library(ga_fbxviewer_core STATIC
         ${GA_FBXVIEWER_CORE_SOURCES}
-        sample/FBXViewer/FbxPreviewIpc.cpp
     )
     target_include_directories(ga_fbxviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sample/FBXViewer)
     target_compile_options(ga_fbxviewer_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)

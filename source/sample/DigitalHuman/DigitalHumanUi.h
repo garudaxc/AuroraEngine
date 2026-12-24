@@ -1,19 +1,22 @@
 #pragma once
 
 #include "DigitalHumanModel.h"
-#include "DigitalHumanSession.h"
-#include "PortraitCamera.h"
+#include "Render/SceneInspectorUi.h"
+#include "Scene/Scene.h"
 
 namespace DigitalHuman
 {
 
-struct UiActions
+class DigitalHumanUi
 {
-    bool cameraPresetChanged = false;
-    bool openAssetRequested = false;
-};
+public:
+    void Draw(Aurora::Scene& scene, Aurora::SceneAgentBridge* bridge,
+        const DigitalHumanModel& model, float fps, float frameMs);
+    Aurora::SceneInspectorUi& Inspector() { return inspector_; }
 
-UiActions DrawDigitalHumanUi(DigitalHumanSettings& settings, PortraitCamera& camera,
-    const DigitalHumanModel& model, float fps, float frameMs);
+private:
+    bool open_ = true;
+    Aurora::SceneInspectorUi inspector_;
+};
 
 } // namespace DigitalHuman

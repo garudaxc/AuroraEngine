@@ -8,12 +8,20 @@
 #include "Core/CmdSystem.h"
 #include "Render/ConsoleOverlay.h"
 #include "Render/ProfilerOverlay.h"
-#include "Scene/Camera.h"
+#include "Render/SceneInspectorUi.h"
+#include "Scene/Scene.h"
+#include "Scene/SceneAgentBridge.h"
 
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
+
+namespace Aurora
+{
+class AgentServer;
+}
 
 namespace FbxViewer
 {
@@ -44,6 +52,9 @@ public:
         std::optional<Scene> initialScene, std::filesystem::path initialPath, std::string& error);
     void Shutdown();
 
+    void AttachAgent(Aurora::AgentServer& server);
+    void DetachAgent();
+
     void QueueOpenModel(std::filesystem::path path);
     bool OpenModelNow(const std::filesystem::path& path);
 
@@ -55,6 +66,7 @@ public:
     void AlignView(PreviewAxis axis);
     void FitView();
     void ToggleWireframe();
+    void ToggleSceneInspector() { showSceneInspector_ = !showSceneInspector_; }
     void SetWireframe(WireframeMode mode);
     void SetSurface(SurfaceMode mode);
 
@@ -69,6 +81,8 @@ public:
 
     bool ShaderDrawFailed() const { return renderer_.ShaderDrawFailed(); }
     const PreviewStyle& Style() const { return style_; }
+    Aurora::Scene& EngineScene() { return engineScene_; }
+    const Aurora::Scene& EngineScene() const { return engineScene_; }
     PreviewSession& Session() { return session_; }
     const PreviewSession& Session() const { return session_; }
     PreviewRenderer& Renderer() { return renderer_; }
@@ -82,6 +96,10 @@ public:
     const Aurora::ConsoleOverlay& Console() const { return console_; }
 
 private:
+    void BuildDefaultScene();
+    void BindModelCallbacks();
+    void PushControllerToScene(float aspect);
+    void PullSceneToController();
     std::optional<std::size_t> SelectedNodeIndex(const PreviewModel& model) const;
 
     bool interactive_ = true;
@@ -94,12 +112,19 @@ private:
     PreviewRenderer renderer_;
     PreviewUi ui_;
     PreviewUiState uiState_;
-    Aurora::Camera camera_;
     PreviewShaders settings_;
     bool shadowsEnabled_ = false;
     Aurora::ConsoleOverlay console_;
     Aurora::ProfilerOverlay profilerOverlay_;
+    Aurora::SceneInspectorUi sceneInspector_;
+    bool showSceneInspector_ = false;
     std::optional<Aurora::ConsoleCommand> modelCommand_;
+
+    Aurora::Scene engineScene_;
+    std::unique_ptr<Aurora::SceneAgentBridge> agentBridge_;
+    std::uint64_t lastPulledRevision_ = 0;
+    bool controllerDirty_ = true;
+    bool agentMutatedScene_ = false;
 };
 
 } // namespace FbxViewer

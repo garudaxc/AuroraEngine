@@ -61,6 +61,7 @@ def _help_tree() -> Dict[str, Any]:
             "diff-png": "Compare two PNG images (MAE/PSNR/changed_ratio).",
             "rhi": "Capture RHI frame model, inspect draws/dispatches, dump pass targets, or pick pixels.",
             "asset": "Validate, dry-run/apply patch, or rollback JSON assets.",
+            "scene": "Inspect and dynamically edit 3D scene graph nodes, components, primitives, lights, and cameras.",
             "verify": "Run verification suites (smoke | playthrough | rhi | cross-backend | particles | android | harmonyos | all).",
             "smoke-fbx": "Run end-to-end Phase 0 verification against FBXViewer.",
         },
@@ -133,7 +134,9 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
         _assert(caps_full["ok"] is True and caps_full["truncated"] is False, "agent.capabilities full failed")
         cmd_names = {c["name"] for c in caps_full["result"]["commands"]}
         for required in ("agent.status", "cvar.describe", "cvar.set", "logs.query", "profiler.snapshot",
-                         "sim.pause", "sim.step", "capture.screenshot", "fbxviewer.open_model", "fbxviewer.set_wireframe"):
+                         "sim.pause", "sim.step", "capture.screenshot", "scene.schema", "scene.tree",
+                         "scene.set", "scene.batch", "scene.spawn_primitive", "scene.load_model",
+                         "scene.undo", "scene.redo"):
             _assert(required in cmd_names, f"missing command {required}")
 
         status = client.status()
@@ -149,20 +152,20 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
         prof_enable = client.cvar_set("prof.Enabled", True)
         _assert(prof_enable["ok"] is True and prof_enable["result"]["value"] is True, "enabling prof.Enabled failed")
 
-        opened = client.request("fbxviewer.open_model", {"path": str(model)})
-        _assert(opened["ok"] is True, "fbxviewer.open_model failed")
-        _assert(opened["revision"] > initial_rev, "expected revision bump after open_model")
+        opened = client.scene_load_model(model, node="/Model")
+        _assert(opened["ok"] is True, "scene.load_model failed")
+        _assert(opened["revision"] > initial_rev, "expected revision bump after scene.load_model")
 
-        stale = client.request(
-            "fbxviewer.set_wireframe",
-            {"mode": "overlay"},
+        stale = client.scene_set(
+            "/Model",
+            components={"Model": {"wireframe": "overlay"}},
             expected_revision=initial_rev,
             raise_on_error=False,
         )
         _assert(stale["ok"] is False and stale["error"]["code"] == "stale_revision", f"expected stale_revision, got {stale}")
 
-        wf = client.request("fbxviewer.set_wireframe", {"mode": "off"})
-        _assert(wf["result"]["wireframe"] == "off", "set_wireframe off failed")
+        wf = client.scene_set("/Model", components={"Model": {"wireframe": "off"}})
+        _assert(wf["result"]["components"]["Model"]["wireframe"] == "off", "scene.set wireframe off failed")
 
         before_frame = client.status()["result"]["simulation"]["frame_index"]
         stepped = client.step(frames=5, dt=1.0 / 60.0)
@@ -326,6 +329,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_asset.add_argument("--ops", default="[]")
     p_asset.add_argument("--apply", action="store_true")
     p_asset.add_argument("--token")
+
+    p_scene = sub.add_parser("scene", help="Unified 3D scene graph inspection and live editing")
+    _add_target_args(p_scene)
+    p_scene.add_argument("action", choices=[
+        "schema", "tree", "query", "get", "create", "delete", "set", "invoke",
+        "batch", "spawn", "load-model", "undo", "redo", "export", "save", "load",
+    ])
+    p_scene.add_argument("--node")
+    p_scene.add_argument("--name")
+    p_scene.add_argument("--parent")
+    p_scene.add_argument("--component")
+    p_scene.add_argument("--action-name")
+    p_scene.add_argument("--primitive", choices=["box", "sphere", "plane", "cylinder", "cone"], default="box")
+    p_scene.add_argument("--path")
+    p_scene.add_argument("--json", dest="payload", default="{}")
+    p_scene.add_argument("--detail", choices=["summary", "full"], default="summary")
+    p_scene.add_argument("--max-depth", type=int)
+    p_scene.add_argument("--force", action="store_true")
+    p_scene.add_argument("--dry-run", action="store_true")
 
     p_ver = sub.add_parser("verify", help="Run automated verification suite")
     p_ver.add_argument(
@@ -516,6 +538,85 @@ def main() -> int:
                 else:
                     _assert(bool(args.token), "--token is required")
                     _print_json(client.asset_rollback(args.token))
+                return 0
+            if args.subcommand == "scene":
+                payload = json.loads(args.payload)
+                if args.action == "schema":
+                    _print_json(client.scene_schema(args.component, args.detail))
+                elif args.action == "tree":
+                    _print_json(client.scene_tree(root=args.node, max_depth=args.max_depth, detail=args.detail))
+                elif args.action == "query":
+                    _print_json(client.scene_query(
+                        name=args.name,
+                        components=payload.get("components"),
+                        tag=payload.get("tag"),
+                        path_prefix=payload.get("path_prefix"),
+                        active_only=bool(payload.get("active_only", False)),
+                        limit=payload.get("limit"),
+                        detail=args.detail,
+                    ))
+                elif args.action == "get":
+                    _assert(bool(args.node), "--node is required")
+                    _print_json(client.scene_get_node(args.node, args.detail))
+                elif args.action == "create":
+                    _print_json(client.scene_create_node(
+                        args.name or payload.get("name", "Node"),
+                        parent=args.parent or payload.get("parent"),
+                        active=payload.get("active", True),
+                        tags=payload.get("tags"),
+                        transform=payload.get("transform"),
+                        components=payload.get("components"),
+                    ))
+                elif args.action == "delete":
+                    _assert(bool(args.node), "--node is required")
+                    _print_json(client.scene_delete_node(args.node, force=args.force))
+                elif args.action == "set":
+                    _assert(bool(args.node), "--node is required")
+                    _print_json(client.scene_set(
+                        args.node,
+                        name=args.name or payload.get("name"),
+                        active=payload.get("active"),
+                        tags=payload.get("tags"),
+                        transform=payload.get("transform"),
+                        components=payload.get("components"),
+                        dry_run=args.dry_run,
+                    ))
+                elif args.action == "invoke":
+                    _assert(bool(args.node and args.component and args.action_name),
+                            "--node, --component and --action-name are required")
+                    _print_json(client.scene_invoke(args.node, args.component, args.action_name, payload))
+                elif args.action == "batch":
+                    ops = payload if isinstance(payload, list) else payload.get("ops", [])
+                    _print_json(client.scene_batch(ops))
+                elif args.action == "spawn":
+                    _print_json(client.scene_spawn_primitive(
+                        args.primitive,
+                        name=args.name or payload.get("name"),
+                        parent=args.parent or payload.get("parent"),
+                        size=payload.get("size"),
+                        segments=payload.get("segments"),
+                        position=payload.get("position"),
+                        rotation_euler_deg=payload.get("rotation_euler_deg"),
+                        scale=payload.get("scale"),
+                        base_color=payload.get("base_color"),
+                        metallic=payload.get("metallic"),
+                        roughness=payload.get("roughness"),
+                        emissive=payload.get("emissive"),
+                    ))
+                elif args.action == "load-model":
+                    _assert(bool(args.path), "--path is required")
+                    _print_json(client.scene_load_model(args.path, node=args.node, name=args.name, parent=args.parent))
+                elif args.action == "undo":
+                    _print_json(client.scene_undo())
+                elif args.action == "redo":
+                    _print_json(client.scene_redo())
+                elif args.action == "export":
+                    _print_json(client.scene_export())
+                elif args.action == "save":
+                    _assert(bool(args.path), "--path is required")
+                    _print_json(client.scene_save(args.path))
+                else:
+                    _print_json(client.scene_load(path=args.path, document=payload if not args.path else None))
                 return 0
     except (AuroraAgentError, AssertionError, json.JSONDecodeError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)

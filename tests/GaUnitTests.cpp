@@ -8,6 +8,8 @@
 #include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/Reflection.h"
+#include "Core/Serialization.h"
 #include "Core/SimulationControl.h"
 #include "Core/StartupProfiler.h"
 #include "Core/Timer.h"
@@ -16,12 +18,14 @@
 #include "Math/Quaternion.h"
 #include "Render/BloomPass.h"
 #include "Render/FrameReadback.h"
+#include "Render/ProceduralMesh.h"
 #include "Render/RenderState.h"
 #include "Render/RenderVisualization.h"
 #include "Render/Renderer.h"
 #include "Render/RhiDebug.h"
 #include "Render/RtaoPass.h"
 #include "Render/RtShadowPass.h"
+#include "Render/SceneRenderExtractor.h"
 #include "Render/ShadowRender.h"
 #include "Render/SkinSssLut.h"
 #include "Render/StudioEnvironment.h"
@@ -35,14 +39,16 @@
 #include "Scene/AABB.h"
 #include "Scene/InputInjector.h"
 #include "Scene/InputState.h"
+#include "Scene/Scene.h"
+#include "Scene/SceneAgentBridge.h"
+#include "Scene/SceneComponents.h"
 #include "Scene/TangentSpace.h"
-#include "Scene/ThirdPersonCamera.h"
+#include "Scene/Transform.h"
 #include "Shader/ShaderAsset.h"
 #include "System/Platform.h"
 #include "System/Util.h"
 
 #if defined(GA_HAS_FBXVIEWER_CORE)
-#include "FbxPreviewIpc.h"
 #include "FbxScene.h"
 #include "FbxTextureRouting.h"
 #include "TextureChannelScript.h"
@@ -489,59 +495,6 @@ void TestFbxSceneAndIpc()
         GA_CHECK(scene->meshInstanceCount == 1);
         GA_CHECK(scene->indices.size() / 3 == 12);
     }
-
-    std::optional<std::filesystem::path> activeModel;
-    FbxViewer::WireframeMode wireframe = FbxViewer::WireframeMode::Off;
-    const FbxViewer::PreviewIpcHooks hooks{
-        [&](const std::filesystem::path& path, std::string& outError)
-        {
-            if (path.filename() == "missing.fbx")
-            {
-                outError = "file not found";
-                return false;
-            }
-            activeModel = path;
-            wireframe = FbxViewer::WireframeMode::Off;
-            return true;
-        },
-        [&](FbxViewer::WireframeMode mode) { wireframe = mode; },
-        [&]() { return activeModel; },
-        [&]() { return wireframe; },
-    };
-
-    const auto state0 = FbxViewer::HandlePreviewIpcCommand("get_state", nlohmann::json::object(), hooks);
-    GA_CHECK(std::holds_alternative<nlohmann::json>(state0));
-    if (const auto* ok = std::get_if<nlohmann::json>(&state0))
-    {
-        GA_CHECK((*ok)["model_path"].is_null());
-        GA_CHECK((*ok)["wireframe"] == "off");
-    }
-
-    const auto openBad = FbxViewer::HandlePreviewIpcCommand("open_model", {{"path", ""}}, hooks);
-    GA_CHECK(std::holds_alternative<Aurora::NamedPipeError>(openBad));
-
-    const auto openOk = FbxViewer::HandlePreviewIpcCommand(
-        "open_model", {{"path", cubePath.u8string()}}, hooks);
-    GA_CHECK(std::holds_alternative<nlohmann::json>(openOk));
-
-    const auto setWire = FbxViewer::HandlePreviewIpcCommand("set_wireframe", {{"mode", "overlay"}}, hooks);
-    GA_CHECK(std::holds_alternative<nlohmann::json>(setWire));
-    if (const auto* ok = std::get_if<nlohmann::json>(&setWire))
-    {
-        GA_CHECK((*ok)["wireframe"] == "overlay");
-    }
-
-    const auto openMissing = FbxViewer::HandlePreviewIpcCommand(
-        "open_model", {{"path", (cubePath.parent_path() / "missing.fbx").u8string()}}, hooks);
-    GA_CHECK(std::holds_alternative<Aurora::NamedPipeError>(openMissing));
-    GA_CHECK(activeModel.has_value());
-    GA_CHECK(wireframe == FbxViewer::WireframeMode::Overlay);
-
-    const auto badWire = FbxViewer::HandlePreviewIpcCommand("set_wireframe", {{"mode", "wire"}}, hooks);
-    GA_CHECK(std::holds_alternative<Aurora::NamedPipeError>(badWire));
-
-    const auto unknownCmd = FbxViewer::HandlePreviewIpcCommand("ping", nlohmann::json::object(), hooks);
-    GA_CHECK(std::holds_alternative<Aurora::NamedPipeError>(unknownCmd));
 }
 #endif
 
@@ -1049,18 +1002,28 @@ void TestGltfAndFbxCharacterAssets()
     }
 }
 
-void TestThirdPersonCameraAndCharacter()
+void TestCameraComponentAndCharacter()
 {
-    ThirdPersonCamera cam;
-    cam.Reset({0.0f, 0.0f, 1.3f});
-    cam.AddLookDelta(0.0f, -10.0f);
-    GA_CHECK(cam.pitch >= cam.minPitch - 1e-5f);
-    cam.AddLookDelta(0.0f, 10.0f);
-    GA_CHECK(cam.pitch <= cam.maxPitch + 1e-5f);
-    cam.pitch = -0.25f;
-    cam.targetDistance = cam.distance = 10.0f;
-    cam.Update({0.0f, 0.0f, 0.5f}, 0.0f);
-    GA_CHECK(cam.GetEye().z >= cam.minEyeZ - 1e-5f);
+    Scene scene;
+    SceneNode& camNode = scene.CreateNode("Cam");
+    auto& cam = camNode.AddComponent<CameraComponent>();
+    cam.rigMode_ = CameraRigMode::Follow;
+    cam.minPitch_ = -0.25f;
+    cam.maxPitch_ = 1.25f;
+    cam.minDistance_ = 1.8f;
+    cam.maxDistance_ = 12.0f;
+    cam.minEyeZ_ = 0.25f;
+    cam.orbitTarget_ = cam.orbitGoalTarget_ = {0.0f, 0.0f, 1.3f};
+    cam.orbitDistance_ = cam.orbitTargetDistance_ = 4.4f;
+    cam.AddOrbitDelta(0.0f, -10.0f, true);
+    GA_CHECK(cam.orbitPitch_ >= cam.minPitch_ - 1e-5f);
+    cam.AddOrbitDelta(0.0f, 10.0f, true);
+    GA_CHECK(cam.orbitPitch_ <= cam.maxPitch_ + 1e-5f);
+    cam.orbitPitch_ = cam.orbitGoalPitch_ = -0.25f;
+    cam.orbitDistance_ = cam.orbitTargetDistance_ = 10.0f;
+    cam.orbitTarget_ = cam.orbitGoalTarget_ = {0.0f, 0.0f, 0.5f};
+    cam.SyncNodeFromRig();
+    GA_CHECK(cam.GetEye().z >= cam.minEyeZ_ - 1e-5f);
     GA_CHECK(Near(cam.GetForwardXY().Dot(cam.GetRightXY()), 0.0f, 1e-4f));
 
     CharacterSample::CharacterController ctrl;
@@ -1088,6 +1051,238 @@ void TestThirdPersonCameraAndCharacter()
     }
     GA_CHECK(apex > 0.7f);
     GA_CHECK(ctrl.IsGrounded() && Near(ctrl.Position().z, 0.0f, 1e-4f));
+}
+
+void TestReflectionAndSerialization()
+{
+    LightComponent light;
+    light.intensity_ = 3.5f;
+    light.color_ = Vector3f(1.0f, 0.8f, 0.6f);
+
+    const nlohmann::json schema = BuildJsonSchema(light.GetTypeDesc());
+    GA_CHECK(schema["name"] == "Light");
+    GA_CHECK(schema["fields"].is_array() && schema["fields"].size() >= 10);
+
+    const nlohmann::json sumJson = light.Serialize(AgentDetailLevel::Summary);
+    GA_CHECK(sumJson.contains("intensity") && sumJson.contains("color"));
+    GA_CHECK(!sumJson.contains("shadow_bias"));
+
+    std::string err;
+    GA_CHECK(light.ApplyPatch({{"intensity", 9.0}}, true, err));
+    GA_CHECK(Near(light.intensity_, 3.5f, 1e-5f)); // dry_run must not mutate
+
+    GA_CHECK(!light.ApplyPatch({{"intensity", -1.0}}, false, err));
+    GA_CHECK(!light.ApplyPatch({{"unknown_field", 123}}, false, err));
+    GA_CHECK(!light.ApplyPatch({{"light_type", "laser"}}, false, err));
+
+    GA_CHECK(light.ApplyPatch({{"intensity", 6.25}, {"light_type", "point"}}, false, err));
+    GA_CHECK(Near(light.intensity_, 6.25f, 1e-5f));
+    GA_CHECK(light.lightType_ == LightType::Point);
+
+    // Read-only field rejection on ModelComponent
+    ModelComponent model;
+    GA_CHECK(!model.ApplyPatch({{"triangle_count", 42}}, false, err));
+    GA_CHECK(model.ApplyPatch({{"metallic", 0.9}, {"roughness", 0.2}}, false, err));
+    GA_CHECK(Near(model.metallic_, 0.9f, 1e-5f));
+    GA_CHECK(Near(model.roughness_, 0.2f, 1e-5f));
+
+    // Nested struct partial patch on PostProcessComponent
+    PostProcessComponent pp;
+    GA_CHECK(pp.ApplyPatch({{"exposure_ev", 1.5}, {"bloom", {{"intensity", 0.8}}}}, false, err));
+    GA_CHECK(Near(pp.exposureEv_, 1.5f, 1e-5f));
+    GA_CHECK(Near(pp.bloom_.intensity, 0.8f, 1e-5f));
+    GA_CHECK(pp.bloom_.enabled); // untouched field preserved
+}
+
+void TestSceneGraphAndComponents()
+{
+    // Transform SRT + LookAt + FromMatrix roundtrip
+    Transform tx;
+    tx.SetTranslation({1.0f, -2.0f, 3.0f});
+    tx.SetEulerDegrees({15.0f, -25.0f, 40.0f});
+    tx.SetScale({2.0f, 3.0f, 0.5f});
+    const Matrix4f m = tx.GetMatrix();
+    const Transform back = Transform::FromMatrix(m);
+    GA_CHECK(Near(back.GetTranslation().x, 1.0f, 1e-3f));
+    GA_CHECK(Near(back.GetTranslation().y, -2.0f, 1e-3f));
+    GA_CHECK(Near(back.GetTranslation().z, 3.0f, 1e-3f));
+    GA_CHECK(Near(back.GetScale().x, 2.0f, 1e-3f));
+    GA_CHECK(Near(back.GetScale().y, 3.0f, 1e-3f));
+    GA_CHECK(Near(back.GetScale().z, 0.5f, 1e-3f));
+    const Vector3f testPt(0.5f, 1.2f, -0.7f);
+    const Vector3f viaMat = testPt * m;
+    const Vector3f viaMethod = tx.TransformPoint(testPt);
+    GA_CHECK(Near((viaMat - viaMethod).Length(), 0.0f, 1e-3f));
+
+    Transform look;
+    look.LookAt({0.0f, -5.0f, 2.0f}, {0.0f, 0.0f, 0.0f}, Vector3f::UNIT_Z);
+    Vector3f expectedFwd(0.0f, 5.0f, -2.0f);
+    expectedFwd.Normalize();
+    GA_CHECK(Near(look.ForwardDir().Dot(expectedFwd), 1.0f, 1e-4f));
+    GA_CHECK(Near(look.RightDir().Dot(expectedFwd), 0.0f, 1e-4f));
+    GA_CHECK(Near(look.UpDir().Dot(expectedFwd), 0.0f, 1e-4f));
+
+    // 3-level hierarchy & Reparent(keepWorldTransform=true) & cycle detection
+    Scene scene;
+    SceneNode& a = scene.CreateNode("A");
+    a.SetLocalPosition({10.0f, 0.0f, 0.0f});
+    SceneNode& b = scene.CreateNode("B", &a);
+    b.SetLocalPosition({0.0f, 5.0f, 0.0f});
+    SceneNode& c = scene.CreateNode("C", &b);
+    c.SetLocalPosition({0.0f, 0.0f, 2.0f});
+    GA_CHECK(c.Path() == "/A/B/C");
+    const Vector3f cWorld0 = c.WorldPosition();
+    GA_CHECK(Near(cWorld0.x, 10.0f, 1e-4f) && Near(cWorld0.y, 5.0f, 1e-4f) && Near(cWorld0.z, 2.0f, 1e-4f));
+
+    std::string err;
+    GA_CHECK(!scene.ReparentNode(a.Id(), c.Id(), true, err)); // cycle rejected
+    GA_CHECK(scene.ReparentNode(c.Id(), scene.Root().Id(), true, err));
+    const Vector3f cWorld1 = c.WorldPosition();
+    GA_CHECK(Near((cWorld1 - cWorld0).Length(), 0.0f, 1e-3f));
+
+    // Active cascade
+    a.SetActive(false);
+    GA_CHECK(!b.IsActiveInHierarchy());
+    a.SetActive(true);
+    GA_CHECK(b.IsActiveInHierarchy());
+
+    // Light priority & extraction
+    SceneNode& lLow = scene.CreateNode("LowLight");
+    auto& ll = lLow.AddComponent<LightComponent>();
+    ll.lightType_ = LightType::Point;
+    ll.priority_ = 1;
+    ll.intensity_ = 3.0f;
+
+    SceneNode& lHigh = scene.CreateNode("KeySun");
+    auto& lh = lHigh.AddComponent<LightComponent>();
+    lh.lightType_ = LightType::Directional;
+    lh.priority_ = 50;
+    lh.intensity_ = 4.0f;
+    GA_CHECK(lh.SetDirectionToLight({0.0f, -1.0f, 1.0f}, err));
+
+    SceneNode& camNode = scene.CreateNode("MainCamera");
+    camNode.AddComponent<CameraComponent>().isPrimary_ = true;
+    const ExtractedRenderScene ext = ExtractRenderScene(scene, 16.0f / 9.0f);
+    GA_CHECK(ext.hasCamera);
+    GA_CHECK(ext.hasPrimaryLight);
+    GA_CHECK(ext.lightRig.Count() == 2);
+    GA_CHECK(Near(ext.primaryLight.intensity, 4.0f, 1e-4f));
+
+    // Procedural meshes topology & unit normals
+    const PrimitiveKind kinds[] = {
+        PrimitiveKind::Box, PrimitiveKind::Sphere, PrimitiveKind::Plane,
+        PrimitiveKind::Cylinder, PrimitiveKind::Cone,
+    };
+    for (PrimitiveKind k : kinds)
+    {
+        const ProceduralMeshData mesh = GenerateProceduralMesh(k, {2.0f, 2.0f, 2.0f}, 16);
+        GA_CHECK(!mesh.vertices.empty());
+        GA_CHECK(!mesh.indices.empty() && mesh.indices.size() % 3 == 0);
+        for (std::uint32_t idx : mesh.indices)
+            GA_CHECK(idx < mesh.vertices.size());
+        for (const auto& v : mesh.vertices)
+        {
+            const float nlen = std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
+            GA_CHECK(Near(nlen, 1.0f, 1e-3f));
+        }
+    }
+}
+
+void TestSceneAgentBridge()
+{
+    Scene scene;
+    SceneNode& camNode = scene.CreateNode("MainCamera", &scene.Root(), SceneNodeFlags::Locked);
+    camNode.AddComponent<CameraComponent>().isPrimary_ = true;
+
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    SceneAgentBridge bridge(scene);
+    bridge.Attach(server);
+
+    auto call = [&](const std::string& cmd, const nlohmann::json& params,
+        AgentDetailLevel detail = AgentDetailLevel::Full,
+        std::optional<std::uint64_t> expectedRev = std::nullopt) -> nlohmann::json {
+        nlohmann::json env{
+            {"command", cmd},
+            {"params", params},
+            {"detail", AgentDetailLevelName(detail)},
+        };
+        if (expectedRev)
+            env["expected_revision"] = *expectedRev;
+        return server.DispatchEnvelope(env);
+    };
+
+    // Schema & summary tree
+    const auto schema = call("scene.schema", nlohmann::json::object());
+    GA_CHECK(schema["ok"] == true);
+    GA_CHECK(schema["result"]["components"].contains("Light"));
+    const auto treeSum = call("scene.tree", nlohmann::json::object(), AgentDetailLevel::Summary);
+    GA_CHECK(treeSum["ok"] == true && treeSum["truncated"] == true);
+
+    // Atomic batch with $ref and failure rollback
+    const std::size_t baseCount = scene.NodeCount();
+    const auto badBatch = call("scene.batch", {{"ops", nlohmann::json::array({
+        {{"op", "spawn_primitive"}, {"ref", "tmp"}, {"name", "Tmp"}, {"primitive", "box"}},
+        {{"op", "set"}, {"node", "$tmp"}, {"components", {{"Model", {{"metallic", 5.0}}}}}},
+    })}});
+    GA_CHECK(badBatch["ok"] == false);
+    GA_CHECK(badBatch["error"]["code"] == "batch_failed");
+    GA_CHECK(scene.NodeCount() == baseCount);
+
+    const auto goodBatch = call("scene.batch", {{"ops", nlohmann::json::array({
+        {{"op", "spawn_primitive"}, {"ref", "orb"}, {"name", "Orb"}, {"primitive", "sphere"},
+         {"position", {1.0, 2.0, 3.0}}, {"metallic", 0.8}, {"roughness", 0.2}},
+        {{"op", "create_node"}, {"name", "OrbLight"}, {"parent", "$orb"},
+         {"components", {{"Light", {{"light_type", "point"}, {"intensity", 5.0}}}}}},
+    })}});
+    GA_CHECK(goodBatch["ok"] == true);
+    GA_CHECK(scene.NodeCount() == baseCount + 2);
+    GA_CHECK(scene.FindByPath("/Orb/OrbLight") != nullptr);
+
+    // Query & InspectHub
+    const auto query = call("scene.query", {{"components", nlohmann::json::array({"Light"})}});
+    GA_CHECK(query["ok"] == true && query["result"]["count"] == 1);
+    nlohmann::json inspected;
+    std::string inspectErr;
+    GA_CHECK(InspectHub::Get().Query("scene.by_name.Orb.world_position.2", AgentDetailLevel::Full, inspected, inspectErr));
+    GA_CHECK(Near(inspected.get<float>(), 3.0f, 1e-4f));
+
+    // Action invoke on Camera
+    const auto invoked = call("scene.invoke", {
+        {"node", "/MainCamera"},
+        {"component", "Camera"},
+        {"action", "look_at"},
+        {"args", {{"target", {1.0, 2.0, 3.0}}}},
+    });
+    GA_CHECK(invoked["ok"] == true);
+
+    // Stale revision rejection
+    const std::uint64_t revNow = server.Revision();
+    const auto stale = call("scene.set", {{"node", "/Orb"}, {"active", false}}, AgentDetailLevel::Full, revNow - 1);
+    GA_CHECK(stale["ok"] == false && stale["error"]["code"] == "stale_revision");
+
+    // Undo / Redo
+    GA_CHECK(call("scene.undo", nlohmann::json::object())["ok"] == true); // undo look_at
+    GA_CHECK(call("scene.undo", nlohmann::json::object())["ok"] == true); // undo batch
+    GA_CHECK(scene.NodeCount() == baseCount);
+    GA_CHECK(call("scene.redo", nlohmann::json::object())["ok"] == true); // redo batch
+    GA_CHECK(scene.NodeCount() == baseCount + 2);
+
+    // ReadOnly permission enforcement
+    server.SetMode(AgentMode::ReadOnly);
+    const auto denied = call("scene.spawn_primitive", {{"primitive", "box"}});
+    GA_CHECK(denied["ok"] == false && denied["error"]["code"] == "permission_denied");
+    server.SetMode(AgentMode::Dev);
+
+    // Save / Load roundtrip
+    const std::filesystem::path tmpFile = std::filesystem::temp_directory_path() / "aurora_scene_unit_test.json";
+    GA_CHECK(call("scene.save", {{"path", tmpFile.u8string()}})["ok"] == true);
+    scene.Clear(false);
+    GA_CHECK(scene.NodeCount() == 1);
+    GA_CHECK(call("scene.load", {{"path", tmpFile.u8string()}})["ok"] == true);
+    GA_CHECK(scene.FindByPath("/Orb/OrbLight") != nullptr);
+    std::error_code ec;
+    std::filesystem::remove(tmpFile, ec);
 }
 
 void TestProfiler()
@@ -2153,7 +2348,10 @@ int main()
     TestAnimationBlending();
     TestMixamoRetargeting();
     TestGltfAndFbxCharacterAssets();
-    TestThirdPersonCameraAndCharacter();
+    TestCameraComponentAndCharacter();
+    TestReflectionAndSerialization();
+    TestSceneGraphAndComponents();
+    TestSceneAgentBridge();
     TestTangentSpace();
     TestCVarConfig();
     TestConsoleCommands();

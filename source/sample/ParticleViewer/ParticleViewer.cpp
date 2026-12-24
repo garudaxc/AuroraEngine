@@ -1,8 +1,6 @@
 #include "Core/AgentServer.h"
 #include "Core/Application.h"
-#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
-#include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Core/SimulationControl.h"
@@ -12,13 +10,19 @@
 #include "Render/Gui.h"
 #include "Render/HdrScene.h"
 #include "Render/ProfilerOverlay.h"
+#include "Render/SceneInspectorUi.h"
+#include "Render/SceneRenderExtractor.h"
 #include "Render/TextureGen/TextureGraph.h"
+#include "Scene/Scene.h"
+#include "Scene/SceneAgentBridge.h"
+#include "Scene/SceneComponents.h"
 #include "PlatformWin.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 
@@ -73,8 +77,7 @@ class ParticleViewer final : public Application
 public:
     explicit ParticleViewer(const Options& options) : Application("ParticleViewer"), options_(options)
     {
-        params_.seed = options.seed;
-        count_ = static_cast<int>(options.counts.empty() ? 1000000 : options.counts.front());
+        BuildDefaultScene();
     }
 
     void OnConfigureStartup() override
@@ -103,7 +106,7 @@ public:
             auto graph = TextureGraph::Load(dir / "particle-clouds.json");
             TextureGenParams texture;
             texture.width = texture.height = 128;
-            texture.seed = params_.seed;
+            texture.seed = ParticlesComp().seed_;
             density_ = textures_->Generate(graph, texture);
             if (!density_)
                 return Fail("TextureGen did not generate the cloud density texture.");
@@ -117,6 +120,7 @@ public:
 
     void OnShutdownApp() override
     {
+        agentBridge_.reset();
         hdr_.Reset();
         render_ = {};
         particles_ = {};
@@ -157,6 +161,7 @@ public:
 
     bool RunOffscreen()
     {
+        auto& pc = ParticlesComp();
         if (!options_.benchmark && !options_.smoke && !Draw(true))
             return false;
         if (options_.smoke && !Smoke())
@@ -179,22 +184,23 @@ public:
             const auto counts = options_.counts.empty() ? std::vector<uint32>{100000, 1000000, 2000000} : options_.counts;
             for (const auto count : counts)
             {
-                count_ = static_cast<int>(count);
-                reset_ = true;
+                pc.count_ = count;
+                pc.RequestReset();
                 if (!Draw(true) || !GRenderDevice->FinishFrame())
                     return false;
                 RunResult warmup{}, run{};
                 if (!Measure(options_.warmup, warmup))
                     return false;
-                reset_ = true;
+                pc.RequestReset();
                 if (!Draw(true) || !GRenderDevice->FinishFrame() || !Measure(options_.seconds, run))
                     return false;
                 const double meanFps = run.frames / run.seconds;
                 const bool acceptance = count == 1000000 && width_ == 1920 && height_ == 1080 &&
                     options_.seconds >= 30 && options_.warmup >= 5;
                 const bool pass = meanFps >= 60;
-                csv << options_.Backend() << ',' << width_ << ',' << height_ << ',' << count << ',' << params_.gasCount
-                    << ',' << count - params_.gasCount << ',' << params_.seed << ',' << FixedStep << ',' << options_.warmup
+                const uint32 gasCount = static_cast<uint32>(pc.count_ * pc.gasRatio_);
+                csv << options_.Backend() << ',' << width_ << ',' << height_ << ',' << count << ',' << gasCount
+                    << ',' << count - gasCount << ',' << pc.seed_ << ',' << FixedStep << ',' << options_.warmup
                     << ',' << run.frames << ',' << run.seconds << ',' << meanFps << ',' << 1000 / meanFps << ',' << run.p95
                     << ',' << run.gpu[0] << ',' << run.gpu[1] << ',' << run.gpu[2] << ',' << particles_.AllocatedBytes()
                     << ',' << (acceptance ? (pass ? "pass" : "fail") : "measured") << '\n';
@@ -215,93 +221,15 @@ public:
         return success;
     }
 
-    struct AgentBindingGuard
+    void AttachAgent(AgentServer& server)
     {
-        ScopedInspectNode inspect;
-        ScopedCheckpointProvider checkpoint;
-    };
-
-    AgentBindingGuard RegisterAgentSupport(AgentServer& server)
-    {
-        using nlohmann::json;
-        auto buildStateJson = [this]() -> json {
-            return json{
-                {"count", count_},
-                {"gas_count", params_.gasCount},
-                {"seed", params_.seed},
-                {"sim_time", params_.time},
-                {"paused", paused_},
-                {"camera", json{
-                    {"yaw", yaw_},
-                    {"pitch", pitch_},
-                    {"distance", distance_},
-                }},
-            };
+        SceneAgentHooks hooks;
+        hooks.onSceneMutated = [this](std::string_view) {
+            SimulationControl::Get().SetRandomSeed(ParticlesComp().seed_);
         };
-
-        server.RegisterCommand(
-            AgentCommandSpec{
-                "particles.reset",
-                "app",
-                "Reset particle simulation time and reinitialize buffers with optional seed.",
-                json{{"type", "object"}, {"properties", json{
-                    {"seed", json{{"type", "integer"}, {"minimum", 0}}},
-                }}},
-                AgentPermission::RuntimeMutate,
-                false,
-            },
-            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
-                if (const auto it = params.find("seed"); it != params.end())
-                {
-                    if (!it->is_number_integer() && !it->is_number_unsigned())
-                        return AgentResponse::Fail("invalid_params", "seed must be a nonnegative integer.");
-                    const auto v = it->get<std::int64_t>();
-                    if (v < 0 || v > UINT32_MAX)
-                        return AgentResponse::Fail("invalid_params", "seed must fit in uint32.");
-                    params_.seed = static_cast<uint32>(v);
-                    SimulationControl::Get().SetRandomSeed(params_.seed);
-                }
-                params_.time = 0.0f;
-                reset_ = true;
-                server.BumpRevision("particles.reset");
-                return AgentResponse::Ok(buildStateJson());
-            });
-
-        AgentBindingGuard guard;
-        guard.inspect = ScopedInspectNode(InspectHub::Get(), "particles",
-            "GPU particle simulation state and camera parameters.",
-            [buildStateJson](AgentDetailLevel) -> json { return buildStateJson(); });
-        guard.checkpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "particles",
-            CheckpointProvider{
-                [this]() -> json {
-                    return json{
-                        {"count", count_},
-                        {"seed", params_.seed},
-                        {"sim_time", params_.time},
-                        {"paused", paused_},
-                        {"yaw", yaw_},
-                        {"pitch", pitch_},
-                        {"distance", distance_},
-                    };
-                },
-                [this](const json& data, std::string& error) -> bool {
-                    if (!data.is_object())
-                    {
-                        error = "Expected object for particles checkpoint.";
-                        return false;
-                    }
-                    count_ = std::clamp(data.value("count", count_), 1, static_cast<int>(MaxParticles));
-                    params_.seed = data.value("seed", params_.seed);
-                    params_.time = data.value("sim_time", params_.time);
-                    paused_ = data.value("paused", paused_);
-                    yaw_ = data.value("yaw", yaw_);
-                    pitch_ = data.value("pitch", pitch_);
-                    distance_ = data.value("distance", distance_);
-                    reset_ = true;
-                    return true;
-                },
-            });
-        return guard;
+        agentBridge_ = std::make_unique<SceneAgentBridge>(scene_, std::move(hooks));
+        agentBridge_->Attach(server);
+        inspector_.SelectNode(particleNodeId_);
     }
 
 private:
@@ -311,6 +239,101 @@ private:
         double seconds = 0, p95 = 0;
         std::array<double, 3> gpu{{-1, -1, -1}};
     };
+
+    void BuildDefaultScene()
+    {
+        scene_.Clear(false);
+
+        SceneNode& camNode = scene_.CreateNode("MainCamera", &scene_.Root(), SceneNodeFlags::Locked);
+        cameraNodeId_ = camNode.Id();
+        auto& cam = camNode.AddComponent<CameraComponent>();
+        cam.isPrimary_ = true;
+        cam.fovDeg_ = 0.72f * (180.0f / Mathf::PI);
+        cam.nearPlane_ = 0.08f;
+        cam.farPlane_ = 300.0f;
+        cam.clearColor_ = Vector4f(0.002f, 0.003f, 0.008f, 1.0f);
+        cam.rigMode_ = CameraRigMode::Orbit;
+        cam.orbitTarget_ = cam.orbitGoalTarget_ = Vector3f::ZERO;
+        cam.orbitDistance_ = cam.orbitTargetDistance_ = 45.0f;
+        cam.orbitYaw_ = cam.orbitGoalYaw_ = -1.22f;
+        cam.orbitPitch_ = cam.orbitGoalPitch_ = 0.68f;
+        cam.minPitch_ = 0.03f;
+        cam.maxPitch_ = 1.54f;
+        cam.minDistance_ = 2.0f;
+        cam.maxDistance_ = 120.0f;
+        cam.SyncNodeFromRig();
+
+        SceneNode& ppNode = scene_.CreateNode("PostProcess", &scene_.Root(), SceneNodeFlags::Locked);
+        postNodeId_ = ppNode.Id();
+        auto& pp = ppNode.AddComponent<PostProcessComponent>();
+        pp.exposureEv_ = 0.45f;
+        pp.fxaaEnabled_ = false;
+        pp.bloom_.enabled = true;
+        pp.bloom_.intensity = 0.25f;
+
+        SceneNode& particleNode = scene_.CreateNode("GalaxyParticles", &scene_.Root(), SceneNodeFlags::Locked);
+        particleNodeId_ = particleNode.Id();
+        auto& pc = particleNode.AddComponent<ParticleSystemComponent>();
+        pc.seed_ = options_.seed;
+        pc.count_ = options_.counts.empty() ? 1000000u : options_.counts.front();
+        pc.gasRatio_ = 0.2f;
+        pc.RequestReset();
+    }
+
+    CameraComponent& CameraComp()
+    {
+        if (SceneNode* n = scene_.FindById(cameraNodeId_))
+            if (auto* c = n->GetComponent<CameraComponent>())
+                return *c;
+        if (auto* c = scene_.FindPrimaryCamera())
+            return *c;
+        SceneNode& n = scene_.CreateNode("MainCamera", &scene_.Root(), SceneNodeFlags::Locked);
+        cameraNodeId_ = n.Id();
+        return n.AddComponent<CameraComponent>();
+    }
+
+    PostProcessComponent& PostProcessComp()
+    {
+        if (SceneNode* n = scene_.FindById(postNodeId_))
+            if (auto* p = n->GetComponent<PostProcessComponent>())
+                return *p;
+        if (auto* p = scene_.FindFirstComponent<PostProcessComponent>(false))
+            return *p;
+        SceneNode& n = scene_.CreateNode("PostProcess", &scene_.Root(), SceneNodeFlags::Locked);
+        postNodeId_ = n.Id();
+        return n.AddComponent<PostProcessComponent>();
+    }
+
+    ParticleSystemComponent& ParticlesComp()
+    {
+        if (SceneNode* n = scene_.FindById(particleNodeId_))
+            if (auto* p = n->GetComponent<ParticleSystemComponent>())
+                return *p;
+        if (auto* p = scene_.FindFirstComponent<ParticleSystemComponent>(false))
+            return *p;
+        SceneNode& n = scene_.CreateNode("GalaxyParticles", &scene_.Root(), SceneNodeFlags::Locked);
+        particleNodeId_ = n.Id();
+        return n.AddComponent<ParticleSystemComponent>();
+    }
+
+    void SyncParamsFromComponent(const ParticleSystemComponent& pc, GalaxyParams& out)
+    {
+        out.count = std::clamp(pc.count_, 1u, MaxParticles);
+        out.gasCount = static_cast<uint32>(out.count * std::clamp(pc.gasRatio_, 0.0f, 1.0f));
+        out.seed = pc.seed_;
+        out.gravity = pc.gravity_;
+        out.innerRadius = pc.innerRadius_;
+        out.outerRadius = pc.outerRadius_;
+        out.disturbance = pc.disturbance_;
+        out.drag = pc.drag_;
+        out.thickness = pc.thickness_;
+        out.gasSize = pc.gasSizeRange_;
+        out.dustSize = pc.dustSizeRange_;
+        out.gasLow = pc.gasColorLow_;
+        out.gasHigh = pc.gasColorHigh_;
+        out.dustLow = pc.dustColorLow_;
+        out.dustHigh = pc.dustColorHigh_;
+    }
 
     static bool Fail(const std::string& message)
     {
@@ -356,73 +379,73 @@ private:
 
     bool Smoke()
     {
-        struct StateGuard
+        auto& pc = ParticlesComp();
+        const ParticleSystemComponent saved = pc;
+        struct RestoreGuard
         {
             ParticleViewer& owner;
-            GalaxyParams params;
-            int count;
-            float opacity;
-            float gasRatio;
-            bool paused;
-            float frameDt;
-            float accumulator;
-            ~StateGuard()
+            ParticleSystemComponent snapshot;
+            ~RestoreGuard()
             {
-                owner.params_ = params;
-                owner.count_ = count;
-                owner.opacity_ = opacity;
-                owner.gasRatio_ = gasRatio;
-                owner.paused_ = paused;
-                owner.frameDt_ = frameDt;
-                owner.accumulator_ = accumulator;
-                owner.reset_ = true;
+                owner.ParticlesComp() = snapshot;
+                owner.ParticlesComp().RequestReset();
             }
-        } guard{*this, params_, count_, opacity_, gasRatio_, paused_, frameDt_, accumulator_};
+        } guard{*this, saved};
 
-        count_ = 8193;
-        opacity_ = 3.0f;
-        gasRatio_ = 0.2f;
-        reset_ = true;
+        pc.count_ = 8193;
+        pc.gasOpacity_ = 3.0f;
+        pc.gasRatio_ = 0.2f;
+        pc.paused_ = false;
+        pc.RequestReset();
         if (!Draw(true))
             return false;
-        std::vector<SampleParticle> first(count_), now(count_);
+
+        std::vector<SampleParticle> first(pc.count_), now(pc.count_);
         if (!particles_.ReadState(first.data(), first.size() * sizeof(SampleParticle)))
             return Fail("Could not read initial particle state.");
         for (size_t i = 0; i < first.size(); ++i)
         {
             const auto r = first[i].position.Length();
             const auto v = first[i].velocity.Length();
-            if (!(r >= params_.innerRadius && r <= params_.outerRadius * 1.001f &&
-                std::abs(v - std::sqrt(params_.gravity / r)) < 1e-4f))
+            if (!(r >= pc.innerRadius_ && r <= pc.outerRadius_ * 1.001f &&
+                std::abs(v - std::sqrt(pc.gravity_ / r)) < 1e-4f))
                 return Fail("Particle initialization differs from circular orbit.");
+            // Verify Z-up disk orientation: vertical Z extent is bounded by sin(thickness)*r.
+            const float maxZ = r * std::sin(pc.thickness_) * 1.05f + 1e-4f;
+            if (std::abs(first[i].position.z) > maxZ)
+                return Fail("Particle Z-up disk orientation check failed.");
         }
         // Raise the absorption radius to exercise regeneration quickly.
-        params_.innerRadius = params_.outerRadius * 0.58f;
+        pc.innerRadius_ = pc.outerRadius_ * 0.58f;
+        params_.innerRadius = pc.innerRadius_;
         for (int n = 0; n < 16; ++n)
             if (!Draw(true) || !GRenderDevice->FinishFrame())
                 return false;
         if (!particles_.ReadState(now.data(), now.size() * sizeof(SampleParticle)))
             return Fail("Could not read updated particle state.");
         size_t regenerated = 0;
+        const uint32 gasCount = static_cast<uint32>(pc.count_ * pc.gasRatio_);
         for (size_t i = 0; i < now.size(); ++i)
         {
             const auto r = now[i].position.Length();
             if (!std::isfinite(r) || !std::isfinite(now[i].velocity.Length()))
                 return Fail("Non-finite orbit state.");
-            if (i < params_.gasCount)
+            if (i < gasCount)
                 regenerated += now[i].generation > 0 ? 1 : 0;
             else if (now[i].generation || std::abs(r - first[i].position.Length()) > 0.005f)
                 return Fail("Unexpected solid orbit drift.");
         }
         if (!regenerated)
             return Fail("Gas particles did not regenerate.");
-        paused_ = true;
+
+        pc.paused_ = true;
         frameDt_ = 0.03f;
         accumulator_ = FixedStep;
         if (!Draw(false) || !particles_.ReadState(first.data(), first.size() * sizeof(SampleParticle)) ||
             std::memcmp(first.data(), now.data(), now.size() * sizeof(SampleParticle)) != 0)
             return Fail("Paused particle state changed.");
-        paused_ = false;
+        pc.paused_ = false;
+
         FramePixels frame;
         if (!ReadRenderFrame(frame))
             return Fail("Could not check rendered pixels.");
@@ -433,7 +456,7 @@ private:
             return Fail("Particle draw did not produce a visible image.");
         if (!CheckShortOrbits())
             return false;
-        std::cout << options_.Backend() << " smoke passed, regenerated " << regenerated
+        std::cout << options_.Backend() << " smoke passed (Z-up), regenerated " << regenerated
                   << " particles, " << colored << " colored pixels\n";
         return true;
     }
@@ -454,7 +477,6 @@ private:
             return Fail("Could not initialize short orbits.");
 
         orbit.initialize = 0;
-        // Ten simulated seconds cover multiple periods even at the outer edge.
         for (int i = 0; i < 600; ++i)
         {
             orbit.time += orbit.dt;
@@ -473,53 +495,44 @@ private:
         return true;
     }
 
-    ParticleCamera Camera() const
-    {
-        const Vector3f offset(std::sin(yaw_) * std::cos(pitch_), std::sin(pitch_),
-            -std::cos(yaw_) * std::cos(pitch_));
-        const Vector3f eye = focus_ + offset * distance_;
-        const Vector3f forward = -offset;
-        Vector3f right = Vector3f::Cross(Vector3f(0, 1, 0), forward);
-        right.Normalize();
-        const auto up = Vector3f::Cross(forward, right);
-        return {Matrix4f::LookAtLH(eye, focus_, up) *
-                    Matrix4f::PerspectiveFovLH(0.72f, float(width_) / float(height_), 0.08f, 300.0f),
-            Vector4f(right.x, right.y, right.z, 0), Vector4f(up.x, up.y, up.z, 0)};
-    }
-
     bool Draw(bool fixed)
     {
         auto& device = *GRenderDevice;
         device.GetFrameBufferSize(width_, height_);
         if (!width_ || !height_)
             return Fail("Render target has zero size.");
+
+        auto& pc = ParticlesComp();
+        const auto& pp = PostProcessComp();
+        SyncParamsFromComponent(pc, params_);
+
         device.MarkFrameStage(0);
         {
             GA_PROFILE_SCOPE_CAT("Particle::Simulate", ProfileCategory::Render);
-            if (reset_)
+            if (pc.resetRequested_)
             {
-                if (params_.count != static_cast<uint32>(count_) || !particles_.Instances())
+                if (allocatedCount_ != params_.count || !particles_.Instances())
                 {
-                    // The window loop or benchmark completes earlier draws before replacing buffers.
-                    if (!particles_.Create(device, *galaxy_, sizeof(SampleParticle), sizeof(params_), count_))
+                    if (!particles_.Create(device, *galaxy_, sizeof(SampleParticle), sizeof(params_), params_.count))
                         return Fail("Could not allocate GPU particle buffers for the requested count.");
+                    allocatedCount_ = params_.count;
                 }
-                params_.count = static_cast<uint32>(count_);
-                params_.gasCount = static_cast<uint32>(count_ * gasRatio_);
-                params_.time = 0;
+                params_.time = 0.0f;
                 params_.initialize = 1;
                 if (!particles_.Step(&params_, params_.count, 128))
                     return Fail("Particle initialization failed.");
                 params_.initialize = 0;
-                reset_ = appearanceChanged_ = false;
-                accumulator_ = 0;
+                pc.simTime_ = 0.0f;
+                pc.resetRequested_ = false;
+                pc.appearanceDirty_ = false;
+                accumulator_ = 0.0f;
             }
             else
             {
-                if (!fixed && paused_)
-                    accumulator_ = 0;
+                if (!fixed && pc.paused_)
+                    accumulator_ = 0.0f;
                 else
-                    accumulator_ += fixed ? FixedStep : frameDt_ * rate_;
+                    accumulator_ += fixed ? FixedStep : frameDt_ * pc.timeScale_;
                 for (int i = 0; i < 8 && accumulator_ >= FixedStep; ++i)
                 {
                     accumulator_ -= FixedStep;
@@ -527,30 +540,39 @@ private:
                     params_.time += FixedStep;
                     if (!particles_.Step(&params_, params_.count, 128))
                         return Fail("Particle simulation failed.");
-                    appearanceChanged_ = false;
+                    pc.simTime_ = params_.time;
+                    pc.appearanceDirty_ = false;
                 }
                 accumulator_ = (std::min)(accumulator_, FixedStep);
-                if (appearanceChanged_)
+                if (pc.appearanceDirty_)
                 {
-                    params_.dt = 0;
+                    params_.dt = 0.0f;
                     if (!particles_.Step(&params_, params_.count, 128))
                         return Fail("Particle appearance update failed.");
-                    appearanceChanged_ = false;
+                    pc.appearanceDirty_ = false;
                 }
             }
         }
 
+        const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
+        const ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
+        const ParticleCamera particleCam{
+            extracted.camera.viewProj,
+            Vector4f(extracted.camera.right.x, extracted.camera.right.y, extracted.camera.right.z, 0.0f),
+            Vector4f(extracted.camera.up.x, extracted.camera.up.y, extracted.camera.up.z, 0.0f),
+        };
+
         device.MarkFrameStage(1);
         GA_PROFILE_SCOPE_CAT("Particle::Render", ProfileCategory::Render);
-        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
-            Color(0.002f, 0.003f, 0.008f, 1));
-        const auto camera = Camera();
+        const Color clear(extracted.camera.clearColor.x, extracted.camera.clearColor.y,
+            extracted.camera.clearColor.z, 1.0f);
+        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, clear);
         bool drawn = false;
         std::string error;
-        const bool post = hdr_.Draw(width_, height_, nullptr, exposure_, bloom_, [&] {
+        const bool post = hdr_.Draw(width_, height_, nullptr, pp.exposureEv_, pp.bloom_, [&] {
             const auto& instances = *particles_.Instances();
-            drawn = render_.Draw(instances, 0, params_.gasCount, camera, density_.get(), opacity_) &&
-                render_.Draw(instances, params_.gasCount, params_.count - params_.gasCount, camera, nullptr, 1);
+            drawn = render_.Draw(instances, 0, params_.gasCount, particleCam, density_.get(), pc.gasOpacity_) &&
+                render_.Draw(instances, params_.gasCount, params_.count - params_.gasCount, particleCam, nullptr, 1.0f);
             device.MarkFrameStage(2);
         }, error);
         if (post)
@@ -564,93 +586,69 @@ private:
         auto& io = ImGui::GetIO();
         if (!io.WantCaptureMouse)
         {
+            auto& cam = CameraComp();
             if (ImGui::IsMouseDragging(0))
-            {
-                yaw_ -= io.MouseDelta.x * 0.008f;
-                pitch_ = std::clamp(pitch_ + io.MouseDelta.y * 0.008f, 0.03f, 1.54f);
-            }
+                cam.AddOrbitDelta(-io.MouseDelta.x * 0.008f, io.MouseDelta.y * 0.008f, true);
             if (ImGui::IsMouseDragging(1))
-            {
-                const auto cam = Camera();
-                focus_ += (Vector3f(cam.right.x, cam.right.y, cam.right.z) * -io.MouseDelta.x +
-                    Vector3f(cam.up.x, cam.up.y, cam.up.z) * io.MouseDelta.y) * (distance_ * 0.0015f);
-            }
-            distance_ = std::clamp(distance_ * std::exp(-io.MouseWheel * 0.12f), 2.0f, 100.0f);
+                cam.PanOrbit(io.MouseDelta.x, io.MouseDelta.y, static_cast<float>(width_), static_cast<float>(height_));
+            if (io.MouseWheel != 0.0f)
+                cam.AddZoomDelta(io.MouseWheel, true);
         }
 
-        ImGui::SetNextWindowSize(ImVec2(330, 0), ImGuiCond_FirstUseEver);
-        ImGui::Begin("ParticleViewer");
-        ImGui::Text("%s  |  %.1f FPS  |  %.2f ms", options_.Backend(),
-            frameMs_ > 0 ? 1000 / frameMs_ : 0, frameMs_);
-        if (GRenderDevice->GetFrameStageTimes(gpuTimes_))
+        ImGui::SetNextWindowSize(ImVec2(340, 540), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("ParticleViewer (Z-up Scene)"))
         {
-            hasGpuTimes_ = true;
-            static constexpr const char* kStageNames[3] = {"Simulation", "Draw", "Post"};
-            Profiler::Get().SetGpuStageTimes(kStageNames, gpuTimes_.data(), 3);
+            ImGui::Text("%s  |  %.1f FPS  |  %.2f ms", options_.Backend(),
+                frameMs_ > 0 ? 1000 / frameMs_ : 0, frameMs_);
+            if (GRenderDevice->GetFrameStageTimes(gpuTimes_))
+            {
+                hasGpuTimes_ = true;
+                static constexpr const char* kStageNames[3] = {"Simulation", "Draw", "Post"};
+                Profiler::Get().SetGpuStageTimes(kStageNames, gpuTimes_.data(), 3);
+            }
+            if (hasGpuTimes_)
+                ImGui::Text("GPU ms  %.2f sim  %.2f draw  %.2f post", gpuTimes_[0], gpuTimes_[1], gpuTimes_[2]);
+            ImGui::Text("Queued %.1f FPS  |  Skipped %llu", presentedFps_, static_cast<unsigned long long>(skipped_));
+            ImGui::Separator();
+            inspector_.DrawContents(scene_, agentBridge_.get());
         }
-        if (hasGpuTimes_)
-            ImGui::Text("GPU ms  %.2f simulation  %.2f draw  %.2f post", gpuTimes_[0], gpuTimes_[1], gpuTimes_[2]);
-        ImGui::Text("Queued %.1f FPS  |  Skipped %llu", presentedFps_, static_cast<unsigned long long>(skipped_));
-        ImGui::Checkbox("Pause", &paused_);
-        ImGui::SameLine();
-        if (ImGui::Button("Reset"))
-            reset_ = true;
-        ImGui::SliderFloat("Time scale", &rate_, 0.1f, 4.0f);
-        ImGui::Text("Changing count or gas fraction restarts the scene.");
-        ImGui::SliderInt("Particle count", &count_, 10000, MaxParticles);
-        if (ImGui::IsItemDeactivatedAfterEdit())
-            reset_ = true;
-        ImGui::SliderFloat("Gas fraction", &gasRatio_, 0, 1);
-        if (ImGui::IsItemDeactivatedAfterEdit())
-            reset_ = true;
-        ImGui::SliderFloat("Gravity", &params_.gravity, 2, 24);
-        ImGui::SliderFloat("Absorption radius", &params_.innerRadius, 0.9f, 4);
-        ImGui::SliderFloat("Gas disturbance", &params_.disturbance, 0, 0.6f);
-        ImGui::SliderFloat("Gas drag", &params_.drag, 0, 0.2f);
-        appearanceChanged_ |= ImGui::DragFloatRange2("Gas size", &params_.gasSize.x, &params_.gasSize.y,
-            0.001f, 0.002f, 0.5f);
-        appearanceChanged_ |= ImGui::DragFloatRange2("Dust size", &params_.dustSize.x, &params_.dustSize.y,
-            0.001f, 0.002f, 0.3f);
-        appearanceChanged_ |= ImGui::ColorEdit3("Gas color A", &params_.gasLow.x);
-        appearanceChanged_ |= ImGui::ColorEdit3("Gas color B", &params_.gasHigh.x);
-        appearanceChanged_ |= ImGui::ColorEdit3("Dust color A", &params_.dustLow.x);
-        appearanceChanged_ |= ImGui::ColorEdit3("Dust color B", &params_.dustHigh.x);
-        ImGui::SliderFloat("Gas opacity", &opacity_, 0, 2);
-        ImGui::SliderFloat("Exposure", &exposure_, -5, 5);
-        ImGui::SliderFloat("Bloom", &bloom_.intensity, 0, 2);
         ImGui::End();
     }
 
     Options options_;
+    Scene scene_;
+    NodeId cameraNodeId_ = InvalidNodeId;
+    NodeId postNodeId_ = InvalidNodeId;
+    NodeId particleNodeId_ = InvalidNodeId;
+    std::unique_ptr<SceneAgentBridge> agentBridge_;
+    SceneInspectorUi inspector_;
+
     GalaxyParams params_;
+    uint32 allocatedCount_ = 0;
     GPUParticleSystem particles_;
     ParticleRenderer render_;
     HdrScene hdr_;
     std::shared_ptr<const ShaderAsset> galaxy_;
     std::unique_ptr<TextureGenerator> textures_;
     std::shared_ptr<Texture> density_;
-    BloomSettings bloom_;
     uint width_ = 1920, height_ = 1080;
-    int count_ = 1000000;
-    float gasRatio_ = 0.2f, rate_ = 1, accumulator_ = 0, frameDt_ = 0, opacity_ = 1, exposure_ = 0.45f;
-    float yaw_ = 0.35f, pitch_ = 0.89f, distance_ = 45;
-    Vector3f focus_{0, 0, 0};
+    float accumulator_ = 0, frameDt_ = 0;
     std::array<double, 3> gpuTimes_{};
     ProfilerOverlay profilerOverlay_;
     double frameMs_ = 0, presentationElapsed_ = 0, presentedFps_ = 0;
     uint64 presentedBefore_ = 0, skipped_ = 0;
-    bool paused_ = false, reset_ = true, appearanceChanged_ = false, hasGpuTimes_ = false;
+    bool hasGpuTimes_ = false;
 };
 
-uint32 Unsigned(const std::wstring& value, uint32 low, uint32 high)
+unsigned ParseUnsigned(const std::wstring& value, unsigned low, unsigned high)
 {
     size_t read = 0;
     const auto number = std::stoull(value, &read);
     if (read != value.size() || number < low || number > high)
-        throw std::runtime_error("Invalid command line number.");
-    return static_cast<uint32>(number);
+        throw std::runtime_error("Invalid numeric command line argument.");
+    return static_cast<unsigned>(number);
 }
-}
+} // namespace
 
 int wmain(int argc, wchar_t** argv)
 {
@@ -674,12 +672,12 @@ int wmain(int argc, wchar_t** argv)
             }
             else if (arg == L"--benchmark") options.benchmark = true;
             else if (arg == L"--smoke") options.smoke = true;
-            else if (arg == L"--count") options.counts.push_back(Unsigned(value(), 1, MaxParticles));
-            else if (arg == L"--width") options.width = Unsigned(value(), 64, 4096);
-            else if (arg == L"--height") options.height = Unsigned(value(), 64, 4096);
-            else if (arg == L"--seed") options.seed = Unsigned(value(), 0, UINT32_MAX);
-            else if (arg == L"--seconds") options.seconds = Unsigned(value(), 1, 600);
-            else if (arg == L"--warmup") options.warmup = Unsigned(value(), 0, 60);
+            else if (arg == L"--count") options.counts.push_back(ParseUnsigned(value(), 1, MaxParticles));
+            else if (arg == L"--width") options.width = ParseUnsigned(value(), 64, 4096);
+            else if (arg == L"--height") options.height = ParseUnsigned(value(), 64, 4096);
+            else if (arg == L"--seed") options.seed = ParseUnsigned(value(), 0, UINT32_MAX);
+            else if (arg == L"--seconds") options.seconds = ParseUnsigned(value(), 1, 600);
+            else if (arg == L"--warmup") options.warmup = ParseUnsigned(value(), 0, 60);
             else if (arg == L"--csv") options.csv = fs::absolute(value());
             else if (arg == L"--png") options.png = fs::absolute(value());
             else if (arg == L"--agent-pipe" || arg == L"--ipc-pipe") options.agentPipe = value();
@@ -711,7 +709,6 @@ int wmain(int argc, wchar_t** argv)
         window.headless = options.headless;
         AgentServer agentServer;
         AgentPipeOptions agentPipe;
-        ParticleViewer::AgentBindingGuard agentBinding;
         if (options.Offscreen())
         {
             window.captureFrame = [&] { return app.RunOffscreen(); };
@@ -719,7 +716,7 @@ int wmain(int argc, wchar_t** argv)
         else if (!options.agentPipe.empty())
         {
             agentServer.SetMode(options.agentReadOnly ? AgentMode::ReadOnly : AgentMode::Dev);
-            agentBinding = app.RegisterAgentSupport(agentServer);
+            app.AttachAgent(agentServer);
             agentPipe.name = options.agentPipe;
             agentPipe.server = &agentServer;
             window.agentPipe = &agentPipe;

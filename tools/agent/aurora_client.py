@@ -390,6 +390,252 @@ class AuroraAgentClient(ABC):
     def asset_rollback(self, token: str) -> Dict[str, Any]:
         return self.request("asset.rollback", {"token": token})
 
+    # ---- Unified 3D Scene Management API ----
+
+    def scene_schema(self, component: Optional[str] = None, detail: str = "summary") -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if component:
+            params["component"] = component
+        return self.request("scene.schema", params, detail=detail)
+
+    def scene_tree(
+        self,
+        *,
+        root: Optional[int | str] = None,
+        max_depth: Optional[int] = None,
+        detail: str = "summary",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if root is not None:
+            params["root"] = root
+        if max_depth is not None:
+            params["max_depth"] = max_depth
+        return self.request("scene.tree", params, detail=detail)
+
+    def scene_query(
+        self,
+        *,
+        name: Optional[str] = None,
+        path_prefix: Optional[str] = None,
+        tag: Optional[str] = None,
+        components: Optional[Sequence[str]] = None,
+        active_only: bool = False,
+        limit: Optional[int] = None,
+        detail: str = "summary",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"active_only": active_only}
+        if name is not None:
+            params["name"] = name
+        if path_prefix is not None:
+            params["path_prefix"] = path_prefix
+        if tag is not None:
+            params["tag"] = tag
+        if components is not None:
+            params["components"] = list(components)
+        if limit is not None:
+            params["limit"] = limit
+        return self.request("scene.query", params, detail=detail)
+
+    def scene_get_node(self, node: int | str, detail: str = "full") -> Dict[str, Any]:
+        return self.request("scene.get_node", {"node": node}, detail=detail)
+
+    def scene_create_node(
+        self,
+        name: str,
+        *,
+        parent: Optional[int | str] = None,
+        active: bool = True,
+        tags: Optional[Sequence[str]] = None,
+        transform: Optional[Dict[str, Any]] = None,
+        components: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"name": name, "active": active}
+        if parent is not None:
+            params["parent"] = parent
+        if tags is not None:
+            params["tags"] = list(tags)
+        if transform is not None:
+            params["transform"] = transform
+        if components is not None:
+            params["components"] = components
+        return self.request("scene.create_node", params)
+
+    def scene_delete_node(self, node: int | str, *, force: bool = False) -> Dict[str, Any]:
+        return self.request("scene.delete_node", {"node": node, "force": force})
+
+    def scene_duplicate_node(
+        self,
+        node: int | str,
+        *,
+        name: Optional[str] = None,
+        parent: Optional[int | str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"node": node}
+        if name is not None:
+            params["name"] = name
+        if parent is not None:
+            params["parent"] = parent
+        return self.request("scene.duplicate_node", params)
+
+    def scene_reparent_node(
+        self,
+        node: int | str,
+        parent: int | str,
+        *,
+        keep_world_transform: bool = True,
+    ) -> Dict[str, Any]:
+        return self.request(
+            "scene.reparent_node",
+            {"node": node, "parent": parent, "keep_world_transform": keep_world_transform},
+        )
+
+    def scene_add_component(
+        self,
+        node: int | str,
+        component_type: str,
+        props: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"node": node, "type": component_type}
+        if props is not None:
+            params["props"] = props
+        return self.request("scene.add_component", params)
+
+    def scene_remove_component(self, node: int | str, component_type: str) -> Dict[str, Any]:
+        return self.request("scene.remove_component", {"node": node, "type": component_type})
+
+    def scene_set(
+        self,
+        node: int | str,
+        *,
+        name: Optional[str] = None,
+        active: Optional[bool] = None,
+        tags: Optional[Sequence[str]] = None,
+        transform: Optional[Dict[str, Any]] = None,
+        components: Optional[Dict[str, Any]] = None,
+        dry_run: bool = False,
+        expected_revision: Optional[int] = None,
+        raise_on_error: bool = True,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"node": node, "dry_run": dry_run}
+        if name is not None:
+            params["name"] = name
+        if active is not None:
+            params["active"] = active
+        if tags is not None:
+            params["tags"] = list(tags)
+        if transform is not None:
+            params["transform"] = transform
+        if components is not None:
+            params["components"] = components
+        return self.request(
+            "scene.set",
+            params,
+            expected_revision=expected_revision,
+            raise_on_error=raise_on_error,
+        )
+
+    def scene_invoke(
+        self,
+        node: int | str,
+        component: str,
+        action: str,
+        args: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return self.request(
+            "scene.invoke",
+            {"node": node, "component": component, "action": action, "args": args or {}},
+        )
+
+    def scene_batch(self, ops: List[Dict[str, Any]], *, raise_on_error: bool = True) -> Dict[str, Any]:
+        return self.request("scene.batch", {"ops": ops}, raise_on_error=raise_on_error)
+
+    def scene_spawn_primitive(
+        self,
+        primitive: str,
+        *,
+        name: Optional[str] = None,
+        parent: Optional[int | str] = None,
+        size: Optional[Sequence[float]] = None,
+        segments: Optional[int] = None,
+        position: Optional[Sequence[float]] = None,
+        rotation_euler_deg: Optional[Sequence[float]] = None,
+        scale: Optional[Sequence[float]] = None,
+        base_color: Optional[Sequence[float]] = None,
+        metallic: Optional[float] = None,
+        roughness: Optional[float] = None,
+        emissive: Optional[Sequence[float]] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"primitive": primitive}
+        if name is not None:
+            params["name"] = name
+        if parent is not None:
+            params["parent"] = parent
+        if size is not None:
+            params["size"] = list(size)
+        if segments is not None:
+            params["segments"] = segments
+        if position is not None:
+            params["position"] = list(position)
+        if rotation_euler_deg is not None:
+            params["rotation_euler_deg"] = list(rotation_euler_deg)
+        if scale is not None:
+            params["scale"] = list(scale)
+        if base_color is not None:
+            params["base_color"] = list(base_color)
+        if metallic is not None:
+            params["metallic"] = metallic
+        if roughness is not None:
+            params["roughness"] = roughness
+        if emissive is not None:
+            params["emissive"] = list(emissive)
+        return self.request("scene.spawn_primitive", params)
+
+    def scene_load_model(
+        self,
+        path: str | Path,
+        *,
+        node: Optional[int | str] = None,
+        name: Optional[str] = None,
+        parent: Optional[int | str] = None,
+        resolve_local: bool = True,
+    ) -> Dict[str, Any]:
+        p = str(Path(path).resolve()) if resolve_local else str(path)
+        params: Dict[str, Any] = {"path": p}
+        if node is not None:
+            params["node"] = node
+        if name is not None:
+            params["name"] = name
+        if parent is not None:
+            params["parent"] = parent
+        return self.request("scene.load_model", params)
+
+    def scene_undo(self) -> Dict[str, Any]:
+        return self.request("scene.undo")
+
+    def scene_redo(self) -> Dict[str, Any]:
+        return self.request("scene.redo")
+
+    def scene_export(self) -> Dict[str, Any]:
+        return self.request("scene.export")
+
+    def scene_save(self, path: str | Path, *, resolve_local: bool = True) -> Dict[str, Any]:
+        p = str(Path(path).resolve()) if resolve_local else str(path)
+        return self.request("scene.save", {"path": p})
+
+    def scene_load(
+        self,
+        *,
+        path: Optional[str | Path] = None,
+        document: Optional[Dict[str, Any]] = None,
+        resolve_local: bool = True,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if document is not None:
+            params["document"] = document
+        elif path is not None:
+            params["path"] = str(Path(path).resolve()) if resolve_local else str(path)
+        return self.request("scene.load", params)
+
 
 class AuroraPipeClient(AuroraAgentClient):
     """Client for a running AuroraEngine process listening on a Windows Named Pipe."""

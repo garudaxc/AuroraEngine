@@ -280,12 +280,17 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
         if (!directions_)
             return false;
     }
+    {
+        std::string dynErr;
+        dynamicRenderer_.Initialize(*assets_, dynErr);
+    }
     return true;
 }
 
 void PreviewRenderer::Shutdown()
 {
     ClearDirections();
+    dynamicRenderer_.Reset();
     skinningPass_.Reset();
     skinningShader_.reset();
     shadowPass_.Reset();
@@ -686,7 +691,7 @@ bool PreviewRenderer::DrawWithFxaa(const PreviewRenderRequest& request, const st
     return false;
 }
 
-PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera& camera,
+PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, ExtractedRenderScene& extracted,
     const PreviewRenderRequest& request, std::string& errorOut)
 {
     GA_PROFILE_SCOPE_CAT("PreviewRenderer::RenderFrame", ProfileCategory::Render);
@@ -718,39 +723,72 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Camera&
 
     GRenderDevice->SetViewport(request.sidebar, 0, request.width - request.sidebar, request.viewHeight);
     const float aspect = static_cast<float>(request.width - request.sidebar) / request.viewHeight;
-    const auto& orbit = session.orbit;
-    const float fov = camera.GetFov();
-    const float distance = orbit.Distance(fov, aspect);
-    const auto eye = orbit.Eye(distance);
-    const bool useOrbitUp = orbit.axis || std::abs(orbit.elevation) > Mathf::HALF_PI - 0.01f;
-    const auto up = useOrbitUp ? orbit.Axes().up : Vector3f::UNIT_Z;
-    camera.SetLookAt(eye, orbit.target, up);
-    auto view = orbit.axis ? Matrix4f::LookAtRH(eye, orbit.target, up) : camera.GetViewMatrix();
-    const auto clip = model ? PreviewClipPlanes(clipBounds, view, distance) : Vector2f{0.1f, 100.0f};
-    const auto projection = Matrix4f::PerspectiveFovRH(fov, aspect, clip.x, clip.y);
-    const PreviewDrawView frame{world, bounds, view * projection, eye};
+
+    Matrix4f view = extracted.camera.view;
+    Matrix4f projection = extracted.camera.proj;
+    Vector3f eye = extracted.camera.eye;
+    if (!extracted.hasCamera)
+    {
+        const auto& orbit = session.orbit;
+        const float fov = Mathf::PI / 3.0f;
+        const float distance = orbit.Distance(fov, aspect);
+        eye = orbit.Eye(distance);
+        const bool useOrbitUp = orbit.axis || std::abs(orbit.elevation) > Mathf::HALF_PI - 0.01f;
+        const auto up = useOrbitUp ? orbit.Axes().up : Vector3f::UNIT_Z;
+        view = Matrix4f::LookAtRH(eye, orbit.target, up);
+        const auto clip = model ? PreviewClipPlanes(clipBounds, view, distance) : Vector2f{0.1f, 100.0f};
+        projection = Matrix4f::PerspectiveFovRH(fov, aspect, clip.x, clip.y);
+        extracted.camera.view = view;
+        extracted.camera.proj = projection;
+        MatrixMultiply(extracted.camera.viewProj, view, projection);
+        extracted.camera.eye = eye;
+        extracted.hasCamera = true;
+    }
+
+    if (dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty())
+    {
+        std::string dynErr;
+        dynamicRenderer_.Prepare(extracted, dynErr);
+    }
+
+    const PreviewDrawView frame{world, bounds, extracted.camera.viewProj, eye};
     auto* surface = model ? &SurfaceProgram(request.style, request.interactive) : nullptr;
     const bool hdrSurface = surface && surface->linearHdr;
+    const bool hasDynamic = dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty();
     const bool showSky = hdrScene_ && request.settings.showSky;
+
+    if (surface && extracted.lightRig.Count() > 0)
+        extracted.lightRig.Bind(surface->program, surface->view);
+
     const auto drawScene = [&]
     {
-        if (showSky || hdrSurface)
+        if (showSky || hdrSurface || hasDynamic)
         {
-            // Reconstruct the world ray using the camera basis and perspective scale.
             const Matrix4f clipToSky(
                 view._11 / projection._11, view._21 / projection._11, view._31 / projection._11, 0.0f,
                 view._12 / projection._22, view._22 / projection._22, view._32 / projection._22, 0.0f,
                 0.0f, 0.0f, 0.0f, 0.0f,
                 -view._13, -view._23, -view._33, 1.0f);
             std::function<void()> opaque;
-            if (hdrSurface)
-                opaque = [&] { DrawModel(session, *model, frame, *surface, request, errorOut); };
+            if (hdrSurface || hasDynamic)
+            {
+                opaque = [&] {
+                    if (hdrSurface && model)
+                        DrawModel(session, *model, frame, *surface, request, errorOut);
+                    if (hasDynamic)
+                    {
+                        std::string dynErr;
+                        dynamicRenderer_.DrawOpaque(extracted, environment_, nullptr, nullptr,
+                            RenderVisualizationMode::Lit, dynErr);
+                    }
+                };
+            }
             std::string error;
             if (!hdrScene_.Draw(request.width, request.height, showSky ? &clipToSky : nullptr,
                     request.settings.exposureEv, request.settings.bloom, opaque, error))
                 ReportDrawFailure(error, errorOut);
         }
-        if (surface && !hdrSurface)
+        if (surface && !hdrSurface && model)
             DrawModel(session, *model, frame, *surface, request, errorOut);
     };
     if (!request.settings.fxaa || !DrawWithFxaa(request, drawScene))

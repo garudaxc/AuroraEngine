@@ -2,7 +2,6 @@ if(WIN32 AND USE_VULKAN AND TARGET ViewerShaderPacks)
     add_library(ga_digitalhuman_core STATIC
         sample/DigitalHuman/DigitalHumanProfile.cpp
         sample/DigitalHuman/DigitalHumanModel.cpp
-        sample/DigitalHuman/PortraitCamera.cpp
         sample/DigitalHuman/DigitalHumanRenderer.cpp
         sample/DigitalHuman/DigitalHumanUi.cpp
     )

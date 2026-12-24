@@ -11,7 +11,6 @@
 #include "Resource/Texture.h"
 #include "Core/Config.h"
 #include "System/dirent.h"
-#include "Scene/Mesh.h"
 #include "Render/Gui.h"
 #include "System/Platform.h"
 #include "System/Util.h"

@@ -1,4 +1,5 @@
 #include "directional.hlsli"
+#include "multi-light.hlsli"
 #include "pbr-vertex.hlsli"
 #include "pbr-lighting.hlsli"
 #include "fog.hlsli"
@@ -45,9 +46,19 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     const float shadowVisibility = RtShadowEnabled > 0.5
         ? SampleScreenShadow(input.position.xy)
         : DirectionalShadowVisibility(input.worldPosition, normal, lightDir);
+    const float3 viewDir = NormalizeOrZero(CameraPosition - input.worldPosition);
     PbrLightingResult lighting = EvaluatePbrDetailed(base, satMetallic, satRoughness, normal,
-        NormalizeOrZero(CameraPosition - input.worldPosition), lightDir,
-        DirectionalRadiance(), input.worldPosition, combinedAo, shadowVisibility);
+        viewDir, lightDir, DirectionalRadiance(), input.worldPosition, combinedAo, shadowVisibility);
+    if (PortraitLightCount > 1.5)
+    {
+        const uint lightCount = min((uint)(PortraitLightCount + 0.5), 4u);
+        for (uint li = 1u; li < lightCount; ++li)
+        {
+            const PortraitLightSample extra = EvaluatePortraitLight(li, input.worldPosition);
+            const float extraRough = AreaLightRoughness(satRoughness, extra.angularRadius);
+            lighting.direct += EvaluatePbrDirect(base, satMetallic, extraRough, normal, viewDir, extra.L, extra.radiance);
+        }
+    }
     const float3 emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
     float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct + emissive,
         input.worldPosition, CameraPosition);

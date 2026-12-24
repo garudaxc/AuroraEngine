@@ -42,7 +42,6 @@ target_include_directories(ga_android_build_config INTERFACE
     ${GAENGINE_SOURCE_DIR}/engine
     ${GAENGINE_SOURCE_DIR}/ThirdParty
     ${GAENGINE_SOURCE_DIR}/ThirdParty/tinygltf
-    ${GAENGINE_SOURCE_DIR}/ThirdParty/TinyXml
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/vulkan
     ${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx
@@ -61,7 +60,6 @@ endif()
 
 # Android third-party libraries (TinyXml, stb_image, ufbx, ImGui + Vulkan, ImGuizmo, SPIRV-Reflect)
 add_library(ga_android_thirdparty STATIC
-    ${GA_TINYXML_SOURCES}
     ${GAENGINE_SOURCE_DIR}/ThirdParty/stb/stb_image.c
     ${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx/ufbx.c
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui.cpp

@@ -1,0 +1,87 @@
+#pragma once
+
+#include "Core/Reflection.h"
+#include "Core/Serialization.h"
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace Aurora
+{
+
+class Scene;
+class SceneNode;
+
+class SceneComponent
+{
+public:
+    virtual ~SceneComponent() = default;
+
+    virtual const TypeDesc& GetTypeDesc() const = 0;
+    std::string_view TypeName() const { return GetTypeDesc().name; }
+
+    virtual nlohmann::json Serialize(AgentDetailLevel detail) const;
+    virtual bool Deserialize(const nlohmann::json& data, std::string& error);
+    virtual bool ApplyPatch(const nlohmann::json& patch, bool dryRun, std::string& error);
+    virtual nlohmann::json InvokeAction(std::string_view actionName, const nlohmann::json& params,
+        bool& ok, std::string& error);
+    virtual std::unique_ptr<SceneComponent> Clone() const = 0;
+
+    virtual void OnAttach(SceneNode& node) { owner_ = &node; }
+    virtual void OnDetach() { owner_ = nullptr; }
+
+    bool IsEnabled() const { return enabled_; }
+    void SetEnabled(bool enabled);
+
+    SceneNode* Owner() const { return owner_; }
+    Scene* OwnerScene() const;
+
+    bool enabled_ = true;
+
+protected:
+    void MarkSceneDirty(std::string_view reason = {});
+
+    SceneNode* owner_ = nullptr;
+};
+
+class SceneComponentRegistry
+{
+public:
+    using FactoryFn = std::function<std::unique_ptr<SceneComponent>()>;
+
+    static SceneComponentRegistry& Get();
+
+    void Register(std::string typeName, const TypeDesc* desc, FactoryFn factory);
+    std::unique_ptr<SceneComponent> Create(std::string_view typeName) const;
+    bool Has(std::string_view typeName) const;
+    const TypeDesc* FindTypeDesc(std::string_view typeName) const;
+    std::vector<std::string> TypeNames() const;
+    nlohmann::json DescribeAllSchemas(std::string_view filterType = {}) const;
+
+private:
+    struct Entry
+    {
+        const TypeDesc* desc = nullptr;
+        FactoryFn factory;
+    };
+
+    std::map<std::string, Entry, std::less<>> entries_;
+};
+
+template <typename ComponentT>
+void RegisterSceneComponent()
+{
+    const TypeDesc& desc = ComponentT::StaticTypeDesc();
+    TypeRegistry::Get().Register(&desc);
+    SceneComponentRegistry::Get().Register(desc.name, &desc, []() -> std::unique_ptr<SceneComponent> {
+        return std::make_unique<ComponentT>();
+    });
+}
+
+void RegisterBuiltinSceneComponents();
+
+} // namespace Aurora

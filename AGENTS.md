@@ -7,9 +7,9 @@
 - **语言与构建**：C++17、CMake + Ninja、Windows MSVC（Release 使用 `/O1 /GL /LTCG` 控体积）。
 - **图形后端**：`DX11` 与 `Vulkan 1.1`（含 Vulkan 1.2 硬件光追 RTAO/RTShadow）解耦独立构建；另含 OpenGL/Android/HarmonyOS 平台代码。
 - **关键目录**：
-  - `source/engine/Core/`：`Engine`、`CmdSystem`/`CVar`、`Log`（含环形缓冲）、`Profiler`、`SimulationControl`、`InspectHub`、`CheckpointRegistry`、`AgentServer`。
-  - `source/engine/Scene/`：`EventDispatcher`、`InputState`、`InputInjector`、`Camera`、`ThirdPersonCamera`。
-  - `source/engine/Render/`：渲染通道、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`TextureGen/`。
+  - `source/engine/Core/`：`Engine`、`CmdSystem`/`CVar`、`Log`（含环形缓冲）、`Profiler`、`SimulationControl`、`InspectHub`、`CheckpointRegistry`、`AgentServer`、`Reflection`、`Serialization`。
+  - `source/engine/Scene/`：`Scene`、`SceneNode`、`SceneComponent`、`SceneComponents`（`Camera`/`Light`/`Model`/`Environment`/`PostProcess`/`ParticleSystem`）、`SceneAgentBridge`、`Transform`、`AABB`、`EventDispatcher`、`InputState`、`InputInjector`。
+  - `source/engine/Render/`：渲染通道、`SceneRenderExtractor`、`SceneDynamicRenderer`、`SceneInspectorUi`、`ProceduralMesh`、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`TextureGen/`。
   - `source/platform/windows/`：`entry.cpp`（主循环、Headless、AgentServer 挂载）、`NamedPipe.cpp`、`FrameReadbackWin.cpp`。
   - `source/sample/`：`FBXViewer`、`CharacterSample`、`ParticleViewer`、`DigitalHuman`。
   - `tests/`：`GaUnitTests.cpp`、`TextureGenTest.cpp` 与测试资产。
@@ -26,12 +26,9 @@
 # CTest（Vulkan 构建目录位于 intermediate\windows\Vulkan\<Config>；DX11 位于 intermediate\windows\<Config>）
 ctest --test-dir intermediate\windows\Vulkan\Debug -L cpu --output-on-failure
 
-# 既有 FBXViewer IPC 回归
-powershell -ExecutionPolicy Bypass -File .\tools\fbx_viewer_ipc.ps1 -Viewer .\Binaries\FBX-vk-release\FBXViewer.exe -Renderer vulkan
-powershell -ExecutionPolicy Bypass -File .\tools\fbx_viewer_ipc.ps1 -Viewer .\Binaries\FBX-dx11-release\FBXViewer.exe -Renderer dx11
-
-# 双试点自动试玩套件
-python .\tools\agent\aurora_cli.py verify --suite playthrough --renderer vulkan --fbx-viewer .\Binaries\FBX-vk-release\FBXViewer.exe --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\agent_phase1
+# 端到端自动试玩与动态场景编辑套件（统一 scene.* 协议）
+python .\tools\agent\aurora_cli.py verify --suite playthrough --renderer vulkan --fbx-viewer .\Binaries\FBX-vk-release\FBXViewer.exe --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\agent_scene_vk
+python .\tools\agent\aurora_cli.py verify --suite playthrough --renderer dx11 --fbx-viewer .\Binaries\FBX-dx11-release\FBXViewer.exe --character-sample .\Binaries\Character-dx11-release\CharacterSample.exe --out-dir .\tools\out\agent_scene_dx11
 
 # Android 真机构建、安装与 Agent 端到端验证
 powershell -ExecutionPolicy Bypass -File .\tools\build_android.ps1 -Mode Apk -Abi arm64-v8a -Config Debug

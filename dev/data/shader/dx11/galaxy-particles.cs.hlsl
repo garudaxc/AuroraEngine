@@ -45,8 +45,9 @@ Particle Spawn(uint id, uint generation, bool outside)
         phi = arm + 2.2 * log(radius / innerRadius) + scatter + (outside ? time * 0.085 : 0);
     }
     float tilt = (Sample(p.seed + 2) * 2 - 1) * thickness;
-    float3 radial = float3(cos(phi), sin(phi) * sin(tilt), sin(phi) * cos(tilt));
-    float3 tangent = float3(-sin(phi), cos(phi) * sin(tilt), cos(phi) * cos(tilt));
+    // Right-handed Z-up: disk lies in XY plane, tilted out of plane along Z.
+    float3 radial = float3(cos(phi), sin(phi) * cos(tilt), sin(phi) * sin(tilt));
+    float3 tangent = float3(-sin(phi), cos(phi) * cos(tilt), cos(phi) * sin(tilt));
     p.position = radius * radial;
     p.velocity = sqrt(gravity / radius) * tangent;
     return p;
@@ -101,7 +102,7 @@ void Main(uint3 threadId : SV_DispatchThreadID)
     if (gas)
     {
         // A procedural density variation keeps the broad color bands visible as the gas circulates.
-        float2 plane = p.position.xz;
+        float2 plane = p.position.xy;
         float radius = length(p.position);
         float phi = atan2(plane.y, plane.x);
         float phase = 2.0 * (phi - 2.2 * log(max(radius, 0.01) / innerRadius) - time * 0.085);

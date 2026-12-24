@@ -3,12 +3,11 @@
 
 #include "Core/AgentServer.h"
 #include "Core/Application.h"
-#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
 #include "Core/EngineCVars.h"
-#include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/Reflection.h"
 #include "PlatformWin.h"
 #include "Render/AtmosphereFog.h"
 #include "Render/DirectionalShadow.h"
@@ -22,6 +21,9 @@
 #include "Render/RenderVisualization.h"
 #include "Render/RtaoPass.h"
 #include "Render/RtShadowPass.h"
+#include "Render/SceneDynamicRenderer.h"
+#include "Render/SceneInspectorUi.h"
+#include "Render/SceneRenderExtractor.h"
 #include "Render/SkinnedModel.h"
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
@@ -29,7 +31,9 @@
 #include "Resource/FbxAnimationLoader.h"
 #include "Resource/GltfSceneLoader.h"
 #include "Scene/InputState.h"
-#include "Scene/ThirdPersonCamera.h"
+#include "Scene/Scene.h"
+#include "Scene/SceneAgentBridge.h"
+#include "Scene/SceneComponents.h"
 #include "Shader/ShaderAsset.h"
 #include "Shader/ShaderProgram.h"
 #include "System/Platform.h"
@@ -52,11 +56,64 @@ namespace fs = std::filesystem;
 
 constexpr float FixedDt = 1.0f / 60.0f;
 
-enum class ShadowMode
+class CharacterControllerComponent final : public SceneComponent
 {
-    Off = 0,
-    ShadowMap = 1,
-    RayTraced = 2,
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    static const TypeDesc& StaticTypeDesc()
+    {
+        static const TypeDesc desc = TypeBuilder<CharacterControllerComponent>(
+            "CharacterController", "Third-person character physics, locomotion state, and speeds")
+            .Field("enabled", &CharacterControllerComponent::enabled_).Summary().Default(true)
+            .Field("position", &CharacterControllerComponent::position_).Summary().Unit("meters")
+                .OnChanged([](CharacterControllerComponent& c) { c.positionDirty_ = true; })
+            .Field("velocity", &CharacterControllerComponent::velocity_).ReadOnly().Unit("m/s")
+            .Field("horizontal_speed", &CharacterControllerComponent::horizontalSpeed_).Summary().ReadOnly().Unit("m/s")
+            .Field("facing_yaw", &CharacterControllerComponent::facingYaw_).Summary().Unit("radians")
+                .OnChanged([](CharacterControllerComponent& c) { c.positionDirty_ = true; })
+            .Field("grounded", &CharacterControllerComponent::grounded_).Summary().ReadOnly()
+            .Field("locomotion_state", &CharacterControllerComponent::locomotionState_).Summary().ReadOnly()
+            .Field("walk_speed", &CharacterControllerComponent::walkSpeed_).Range(1.0, 6.0).Unit("m/s").Default(2.2f)
+            .Field("run_speed", &CharacterControllerComponent::runSpeed_).Range(3.0, 12.0).Unit("m/s").Default(5.6f)
+            .Field("jump_speed", &CharacterControllerComponent::jumpSpeed_).Range(2.0, 12.0).Unit("m/s").Default(5.8f)
+            .Field("target_anchor_height", &CharacterControllerComponent::targetAnchorHeight_).Range(0.4, 2.5).Unit("meters").Default(1.25f)
+            .Field("mouse_sensitivity", &CharacterControllerComponent::mouseSensitivity_).Range(0.0005, 0.02).Default(0.0028f)
+            .Action("reset", "Reset character controller, locomotion, and camera to origin.",
+                nlohmann::json{{"type", "object"}, {"properties", nlohmann::json::object()}},
+                AgentPermission::RuntimeMutate,
+                [](CharacterControllerComponent& c, const nlohmann::json&, bool& ok, std::string&) -> nlohmann::json {
+                    c.resetRequested_ = true;
+                    if (c.onReset)
+                        c.onReset();
+                    ok = true;
+                    return c.Serialize(AgentDetailLevel::Summary);
+                })
+            .Build();
+        return desc;
+    }
+
+    std::unique_ptr<SceneComponent> Clone() const override
+    {
+        auto copy = std::make_unique<CharacterControllerComponent>(*this);
+        copy->onReset = {};
+        return copy;
+    }
+
+    Vector3f position_ = Vector3f::ZERO;
+    Vector3f velocity_ = Vector3f::ZERO;
+    float horizontalSpeed_ = 0.0f;
+    float facingYaw_ = -Mathf::HALF_PI;
+    bool grounded_ = true;
+    std::string locomotionState_ = "Idle";
+    float walkSpeed_ = 2.2f;
+    float runSpeed_ = 5.6f;
+    float jumpSpeed_ = 5.8f;
+    float targetAnchorHeight_ = 1.25f;
+    float mouseSensitivity_ = 0.0028f;
+
+    bool positionDirty_ = false;
+    bool resetRequested_ = false;
+    std::function<void()> onReset;
 };
 
 struct Options
@@ -71,7 +128,7 @@ struct Options
     std::string previewPose;
     std::optional<RenderVisualizationMode> vizOverride;
     std::optional<bool> rtaoOverride;
-    std::optional<ShadowMode> shadowOverride;
+    std::optional<SceneShadowMode> shadowOverride;
     std::wstring agentPipe;
     bool headless = false;
     bool agentReadOnly = false;
@@ -105,6 +162,8 @@ public:
     explicit CharacterSampleApp(const Options& options)
         : Application("CharacterSample"), options_(options)
     {
+        RegisterSceneComponent<CharacterControllerComponent>();
+        BuildDefaultScene();
     }
 
     void OnConfigureStartup() override
@@ -155,32 +214,36 @@ public:
             if (!CreateCharacterProgram(error))
                 return Fail(error);
 
+            std::string dynErr;
+            if (!dynamicRenderer_.Initialize(*assets_, dynErr) && GLog)
+                GLog->Warning("CharacterSample SceneDynamicRenderer unavailable: %s", dynErr.c_str());
+
             postProcess_.Create(*assets_, error);
 
             if (!LoadCharacterAndAnimations(exeDir, error))
                 return Fail(error);
 
+            auto& pp = PostProcessComp();
             if (options_.vizOverride)
             {
-                vizMode_ = *options_.vizOverride;
-                SetRenderVisualizationCVar(vizMode_);
+                pp.visualizationMode_ = *options_.vizOverride;
+                SetRenderVisualizationCVar(pp.visualizationMode_);
             }
             if (options_.rtaoOverride)
-                rtaoSettings_.enabled = *options_.rtaoOverride;
+                pp.rtao_.enabled = *options_.rtaoOverride;
 
             if (GRenderDevice && GRenderDevice->SupportsRayTracing())
                 TryInitRayTracing();
 
             const bool rtAvailable = GRenderDevice && GRenderDevice->SupportsRayTracing() && sceneTlas_ != nullptr;
             if (options_.shadowOverride)
-                shadowMode_ = *options_.shadowOverride;
+                pp.shadowMode_ = *options_.shadowOverride;
             else
-                shadowMode_ = rtAvailable ? ShadowMode::RayTraced : ShadowMode::ShadowMap;
+                pp.shadowMode_ = rtAvailable ? SceneShadowMode::RayTraced : SceneShadowMode::ShadowMap;
 
             TryInitProceduralGround(exeDir);
 
-            controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
-            camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+            ResetCharacterState();
 
             if (!options_.Offscreen())
             {
@@ -198,8 +261,10 @@ public:
 
     void OnShutdownApp() override
     {
+        agentBridge_.reset();
         SetRelativeMouseMode(false);
         input_.Detach();
+        dynamicRenderer_.Reset();
         sceneTlas_.reset();
         charBlas_.reset();
         groundBlas_.reset();
@@ -232,9 +297,12 @@ public:
         if (clampedDt > 0.0f)
             smoothedMs_ = smoothedMs_ * 0.92f + clampedDt * 1000.0f * 0.08f;
 
+        PullComponentOverrides();
         const CharacterMoveInput move = HandleInteractiveInput();
-        const float targetFov = Mathf::PI / 3.0f + (controller_.HorizontalSpeed() > 3.5f ? 0.08f : 0.0f);
-        camera_.fovRadians += (targetFov - camera_.fovRadians) * (1.0f - std::exp(-8.0f * clampedDt));
+        auto& cam = CameraComp();
+        const float targetFovDeg = (Mathf::PI / 3.0f + (controller_.HorizontalSpeed() > 3.5f ? 0.08f : 0.0f)) *
+            (180.0f / Mathf::PI);
+        cam.fovDeg_ += (targetFovDeg - cam.fovDeg_) * (1.0f - std::exp(-8.0f * clampedDt));
         StepCharacterAndCamera(clampedDt, move);
         input_.BeginNextFrame();
     }
@@ -280,185 +348,204 @@ public:
         return true;
     }
 
-    struct AgentBindingGuard
+    void AttachAgent(AgentServer& server)
     {
-        ScopedInspectNode inspect;
-        ScopedCheckpointProvider checkpoint;
-    };
-
-    AgentBindingGuard RegisterAgentSupport(AgentServer& server)
-    {
-        using nlohmann::json;
-        auto shadowModeName = [](ShadowMode mode) -> const char* {
-            switch (mode)
+        SceneAgentHooks hooks;
+        hooks.onSceneRestored = [this](Scene&) {
+            BindCharacterCallbacks();
+            if (auto* cc = CharComp())
             {
-            case ShadowMode::Off: return "off";
-            case ShadowMode::RayTraced: return "rt";
-            default: return "shadowmap";
+                controller_.Reset(cc->position_, cc->facingYaw_);
+                cc->positionDirty_ = false;
+                cc->resetRequested_ = false;
             }
+            PullComponentOverrides();
+            locomotion_.Reset();
+            locomotion_.Update(controller_, 0.0f);
+            PushCharacterToScene();
+            input_.ClearAll();
         };
-        auto buildStateJson = [this, shadowModeName]() -> json {
-            const Vector3f pos = controller_.Position();
-            const Vector3f vel = controller_.Velocity();
-            const Vector3f eye = camera_.GetEye();
-            const Vector3f target = camera_.GetTarget();
-            return json{
-                {"position", json::array({pos.x, pos.y, pos.z})},
-                {"velocity", json::array({vel.x, vel.y, vel.z})},
-                {"horizontal_speed", controller_.HorizontalSpeed()},
-                {"facing_yaw", controller_.FacingYaw()},
-                {"grounded", controller_.IsGrounded()},
-                {"locomotion_state", LocomotionStateName(locomotion_.State())},
-                {"camera", json{
-                    {"yaw", camera_.yaw},
-                    {"pitch", camera_.pitch},
-                    {"distance", camera_.distance},
-                    {"target_distance", camera_.targetDistance},
-                    {"eye", json::array({eye.x, eye.y, eye.z})},
-                    {"target", json::array({target.x, target.y, target.z})},
-                }},
-                {"shadow_mode", shadowModeName(shadowMode_)},
-                {"viz_mode", RenderVisualizationModeName(vizMode_)},
-                {"rtao_enabled", rtaoSettings_.enabled},
-                {"model_path", loadedModelPath_.empty() ? json(nullptr) : json(loadedModelPath_.u8string())},
-                {"clip_count", allClips_.size()},
-            };
+        hooks.onSceneMutated = [this](std::string_view) {
+            SetRenderVisualizationCVar(PostProcessComp().visualizationMode_);
         };
-
-        server.RegisterCommand(
-            AgentCommandSpec{
-                "character.reset",
-                "app",
-                "Reset character controller, camera, and input state to origin.",
-                json{{"type", "object"}, {"properties", json::object()}},
-                AgentPermission::RuntimeMutate,
-                false,
-            },
-            [this, &server, buildStateJson](const json&, const AgentRequestContext&) -> AgentResponse {
-                controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
-                locomotion_.Reset();
-                camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
-                input_.ClearAll();
-                server.BumpRevision("character.reset");
-                return AgentResponse::Ok(buildStateJson());
-            });
-
-        server.RegisterCommand(
-            AgentCommandSpec{
-                "character.set_viz",
-                "app",
-                "Switch render visualization mode (lit, base-color, world-normal, etc.).",
-                json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
-                    {"mode", json{{"type", "string"}}},
-                }}},
-                AgentPermission::RuntimeMutate,
-                false,
-            },
-            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
-                const auto it = params.find("mode");
-                if (it == params.end() || !it->is_string())
-                    return AgentResponse::Fail("invalid_params", "Expected a visualization mode string.");
-                RenderVisualizationMode mode{};
-                if (!ParseRenderVisualizationMode(it->get_ref<const std::string&>(), mode))
-                    return AgentResponse::Fail("invalid_mode", "Unknown visualization mode: " + it->get_ref<const std::string&>());
-                vizMode_ = mode;
-                SetRenderVisualizationCVar(mode);
-                server.BumpRevision("character.set_viz");
-                return AgentResponse::Ok(buildStateJson());
-            });
-
-        server.RegisterCommand(
-            AgentCommandSpec{
-                "character.set_shadow",
-                "app",
-                "Switch shadow mode (off, shadowmap, rt).",
-                json{{"type", "object"}, {"required", json::array({"mode"})}, {"properties", json{
-                    {"mode", json{{"type", "string"}, {"enum", json::array({"off", "shadowmap", "rt"})}}},
-                }}},
-                AgentPermission::RuntimeMutate,
-                false,
-            },
-            [this, &server, buildStateJson](const json& params, const AgentRequestContext&) -> AgentResponse {
-                const auto it = params.find("mode");
-                if (it == params.end() || !it->is_string())
-                    return AgentResponse::Fail("invalid_params", "Expected mode off, shadowmap, or rt.");
-                const auto& mode = it->get_ref<const std::string&>();
-                if (mode == "off") shadowMode_ = ShadowMode::Off;
-                else if (mode == "shadowmap") shadowMode_ = ShadowMode::ShadowMap;
-                else if (mode == "rt") shadowMode_ = ShadowMode::RayTraced;
-                else return AgentResponse::Fail("invalid_mode", "Expected off, shadowmap, or rt.");
-                server.BumpRevision("character.set_shadow");
-                return AgentResponse::Ok(buildStateJson());
-            });
-
-        AgentBindingGuard guard;
-        guard.inspect = ScopedInspectNode(InspectHub::Get(), "character",
-            "Character controller, locomotion, camera, and render state.",
-            [buildStateJson](AgentDetailLevel) -> json { return buildStateJson(); });
-        guard.checkpoint = ScopedCheckpointProvider(CheckpointRegistry::Get(), "character",
-            CheckpointProvider{
-                [this]() -> json {
-                    const CharacterControllerState cs = controller_.CaptureState();
-                    return json{
-                        {"position", json::array({cs.position.x, cs.position.y, cs.position.z})},
-                        {"velocity", json::array({cs.velocity.x, cs.velocity.y, cs.velocity.z})},
-                        {"facing_yaw", cs.facingYaw},
-                        {"grounded", cs.grounded},
-                        {"just_jumped", cs.justJumped},
-                        {"just_landed", cs.justLanded},
-                        {"wants_sprint", cs.wantsSprint},
-                        {"coyote_timer", cs.coyoteTimer},
-                        {"jump_buffer_timer", cs.jumpBufferTimer},
-                        {"landing_timer", cs.landingTimer},
-                        {"camera_yaw", camera_.yaw},
-                        {"camera_pitch", camera_.pitch},
-                        {"camera_distance", camera_.distance},
-                        {"camera_target_distance", camera_.targetDistance},
-                        {"shadow_mode", static_cast<int>(shadowMode_)},
-                        {"viz_mode", static_cast<int>(vizMode_)},
-                        {"rtao_enabled", rtaoSettings_.enabled},
-                    };
-                },
-                [this](const json& data, std::string& error) -> bool {
-                    if (!data.is_object())
-                    {
-                        error = "Expected object for character checkpoint.";
-                        return false;
-                    }
-                    CharacterControllerState cs = controller_.CaptureState();
-                    if (const auto it = data.find("position"); it != data.end() && it->is_array() && it->size() == 3)
-                        cs.position = Vector3f((*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>());
-                    if (const auto it = data.find("velocity"); it != data.end() && it->is_array() && it->size() == 3)
-                        cs.velocity = Vector3f((*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>());
-                    cs.facingYaw = data.value("facing_yaw", cs.facingYaw);
-                    cs.grounded = data.value("grounded", cs.grounded);
-                    cs.justJumped = data.value("just_jumped", cs.justJumped);
-                    cs.justLanded = data.value("just_landed", cs.justLanded);
-                    cs.wantsSprint = data.value("wants_sprint", cs.wantsSprint);
-                    cs.coyoteTimer = data.value("coyote_timer", cs.coyoteTimer);
-                    cs.jumpBufferTimer = data.value("jump_buffer_timer", cs.jumpBufferTimer);
-                    cs.landingTimer = data.value("landing_timer", cs.landingTimer);
-                    controller_.RestoreState(cs);
-                    locomotion_.Reset();
-                    locomotion_.Update(controller_, 0.0f);
-                    camera_.Reset(cs.position + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
-                    camera_.yaw = data.value("camera_yaw", camera_.yaw);
-                    camera_.pitch = data.value("camera_pitch", camera_.pitch);
-                    camera_.distance = data.value("camera_distance", camera_.distance);
-                    camera_.targetDistance = data.value("camera_target_distance", camera_.targetDistance);
-                    camera_.Update(cs.position + Vector3f(0.0f, 0.0f, targetAnchorHeight_), 0.0f);
-                    input_.ClearAll();
-                    shadowMode_ = static_cast<ShadowMode>(data.value("shadow_mode", static_cast<int>(shadowMode_)));
-                    vizMode_ = static_cast<RenderVisualizationMode>(data.value("viz_mode", static_cast<int>(vizMode_)));
-                    SetRenderVisualizationCVar(vizMode_);
-                    rtaoSettings_.enabled = data.value("rtao_enabled", rtaoSettings_.enabled);
-                    return true;
-                },
-            });
-        return guard;
+        agentBridge_ = std::make_unique<SceneAgentBridge>(scene_, std::move(hooks));
+        agentBridge_->Attach(server);
+        if (SceneNode* n = scene_.FindByPath("/Character"))
+            inspector_.SelectNode(n->Id());
     }
 
 private:
+    void BuildDefaultScene()
+    {
+        scene_.Clear(false);
+
+        SceneNode& camNode = scene_.CreateNode("MainCamera", &scene_.Root(), SceneNodeFlags::Locked);
+        auto& cam = camNode.AddComponent<CameraComponent>();
+        cam.isPrimary_ = true;
+        cam.fovDeg_ = 60.0f;
+        cam.nearPlane_ = 0.1f;
+        cam.farPlane_ = 500.0f;
+        cam.rigMode_ = CameraRigMode::Follow;
+        cam.orbitYaw_ = cam.orbitGoalYaw_ = -Mathf::HALF_PI;
+        cam.orbitPitch_ = cam.orbitGoalPitch_ = 0.28f;
+        cam.orbitDistance_ = cam.orbitTargetDistance_ = 4.4f;
+        cam.minPitch_ = -0.25f;
+        cam.maxPitch_ = 1.25f;
+        cam.minDistance_ = 1.8f;
+        cam.maxDistance_ = 12.0f;
+        cam.minEyeZ_ = 0.25f;
+        cam.smoothRate_ = 14.0f;
+        cam.orbitTarget_ = cam.orbitGoalTarget_ = Vector3f(0.0f, 0.0f, 1.25f);
+        cam.SyncNodeFromRig();
+
+        SceneNode& sunNode = scene_.CreateNode("SunLight", &scene_.Root(), SceneNodeFlags::Locked);
+        auto& sun = sunNode.AddComponent<LightComponent>();
+        sun.lightType_ = LightType::Directional;
+        sun.color_ = Vector3f(1.0f, 0.96f, 0.89f);
+        sun.intensity_ = 2.6f;
+        sun.castShadows_ = true;
+        sun.shadowBoundsRadius_ = 4.5f;
+        sun.shadowNormalBias_ = 1.5f;
+        sun.shadowBias_ = 0.00025f;
+        sun.shadowTexelSnapping_ = true;
+        sun.priority_ = 100;
+        std::string err;
+        sun.SetDirectionToLight({0.45f, -0.55f, 0.70f}, err);
+
+        SceneNode& envNode = scene_.CreateNode("Environment", &scene_.Root(), SceneNodeFlags::Locked);
+        auto& env = envNode.AddComponent<EnvironmentComponent>();
+        env.mode_ = SceneEnvironmentMode::OutdoorDay;
+        env.settings_ = MakeEnvironmentPreset(EnvironmentPreset::OutdoorDay);
+        env.settings_.sunDirection = sun.DirectionToLight();
+        env.showSky_ = true;
+        env.infiniteGroundEnabled_ = true;
+        env.MarkEnvironmentDirty();
+
+        SceneNode& ppNode = scene_.CreateNode("PostProcess", &scene_.Root(), SceneNodeFlags::Locked);
+        auto& pp = ppNode.AddComponent<PostProcessComponent>();
+        pp.exposureEv_ = -0.3f;
+        pp.fxaaEnabled_ = true;
+        pp.shadowMode_ = SceneShadowMode::ShadowMap;
+        pp.visualizationMode_ = RenderVisualizationMode::Lit;
+
+        SceneNode& charNode = scene_.CreateNode("Character", &scene_.Root(), SceneNodeFlags::Locked);
+        auto& charModel = charNode.AddComponent<ModelComponent>();
+        charModel.source_ = ModelSource::External;
+        charModel.externalKey_ = "main_character";
+        charNode.AddComponent<CharacterControllerComponent>();
+        BindCharacterCallbacks();
+    }
+
+    void BindCharacterCallbacks()
+    {
+        if (auto* cc = CharComp())
+        {
+            cc->onReset = [this]() {
+                ResetCharacterState();
+            };
+        }
+    }
+
+    CameraComponent& CameraComp()
+    {
+        if (auto* c = scene_.FindPrimaryCamera())
+            return *c;
+        SceneNode& n = scene_.CreateNode("MainCamera", &scene_.Root(), SceneNodeFlags::Locked);
+        return n.AddComponent<CameraComponent>();
+    }
+
+    LightComponent& SunComp()
+    {
+        if (SceneNode* n = scene_.FindByPath("/SunLight"))
+            if (auto* l = n->GetComponent<LightComponent>())
+                return *l;
+        if (auto* l = scene_.FindFirstComponent<LightComponent>(false))
+            return *l;
+        SceneNode& n = scene_.CreateNode("SunLight", &scene_.Root(), SceneNodeFlags::Locked);
+        return n.AddComponent<LightComponent>();
+    }
+
+    EnvironmentComponent& EnvComp()
+    {
+        if (auto* e = scene_.FindFirstComponent<EnvironmentComponent>(false))
+            return *e;
+        SceneNode& n = scene_.CreateNode("Environment", &scene_.Root(), SceneNodeFlags::Locked);
+        return n.AddComponent<EnvironmentComponent>();
+    }
+
+    PostProcessComponent& PostProcessComp()
+    {
+        if (auto* p = scene_.FindFirstComponent<PostProcessComponent>(false))
+            return *p;
+        SceneNode& n = scene_.CreateNode("PostProcess", &scene_.Root(), SceneNodeFlags::Locked);
+        return n.AddComponent<PostProcessComponent>();
+    }
+
+    CharacterControllerComponent* CharComp()
+    {
+        if (SceneNode* n = scene_.FindByPath("/Character"))
+            return n->GetComponent<CharacterControllerComponent>();
+        return scene_.FindFirstComponent<CharacterControllerComponent>(false);
+    }
+
+    void ResetCharacterState()
+    {
+        auto* cc = CharComp();
+        const float anchor = cc ? cc->targetAnchorHeight_ : 1.25f;
+        controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+        locomotion_.Reset();
+        auto& cam = CameraComp();
+        cam.orbitYaw_ = cam.orbitGoalYaw_ = -Mathf::HALF_PI;
+        cam.orbitPitch_ = cam.orbitGoalPitch_ = 0.28f;
+        cam.orbitDistance_ = cam.orbitTargetDistance_ = 4.4f;
+        cam.orbitTarget_ = cam.orbitGoalTarget_ = controller_.Position() + Vector3f(0.0f, 0.0f, anchor);
+        cam.SyncNodeFromRig();
+        input_.ClearAll();
+        PushCharacterToScene();
+    }
+
+    void PullComponentOverrides()
+    {
+        if (auto* cc = CharComp())
+        {
+            controller_.config.walkSpeed = cc->walkSpeed_;
+            controller_.config.runSpeed = cc->runSpeed_;
+            controller_.config.jumpSpeed = cc->jumpSpeed_;
+            if (cc->resetRequested_)
+            {
+                cc->resetRequested_ = false;
+                ResetCharacterState();
+            }
+            if (cc->positionDirty_)
+            {
+                cc->positionDirty_ = false;
+                CharacterControllerState cs = controller_.CaptureState();
+                cs.position = cc->position_;
+                cs.facingYaw = cc->facingYaw_;
+                controller_.RestoreState(cs);
+            }
+        }
+    }
+
+    void PushCharacterToScene()
+    {
+        if (SceneNode* charNode = scene_.FindByPath("/Character"))
+        {
+            const Vector3f pos = controller_.Position();
+            charNode->SetLocalPosition(pos);
+            charNode->SetLocalRotation(Quaternionf(Vector3f::UNIT_Z, controller_.FacingYaw() + Mathf::HALF_PI));
+            if (auto* cc = charNode->GetComponent<CharacterControllerComponent>())
+            {
+                cc->position_ = pos;
+                cc->velocity_ = controller_.Velocity();
+                cc->horizontalSpeed_ = controller_.HorizontalSpeed();
+                cc->facingYaw_ = controller_.FacingYaw();
+                cc->grounded_ = controller_.IsGrounded();
+                cc->locomotionState_ = LocomotionStateName(locomotion_.State());
+            }
+        }
+    }
+
     static bool Fail(const std::string& message)
     {
         std::cerr << message << '\n';
@@ -469,11 +556,14 @@ private:
 
     bool RebuildEnvironment(std::string& error)
     {
-        envSettings_ = MakeEnvironmentPreset(EnvironmentPreset::OutdoorDay);
-        envSettings_.sunDirection = sunDirection_;
-        envSettings_.sunDirection.Normalize();
-        if (!environment_.Create(envSettings_, error))
+        auto& env = EnvComp();
+        EnvironmentSettings settings = env.settings_;
+        settings.sunDirection = SunComp().DirectionToLight();
+        if (settings.sunDirection.LengthSQ() > 1e-6f)
+            settings.sunDirection.Normalize();
+        if (!environment_.Create(settings, error))
             return false;
+        env.ConsumeEnvironmentDirty();
         if (hdrScene_)
         {
             hdrScene_.Reset();
@@ -647,10 +737,19 @@ private:
         if (!model_.CreateFromGltf(scene, error))
             return false;
 
-        targetAnchorHeight_ = std::clamp(model_.CharacterHeight() * 0.72f, 0.8f, 1.8f);
+        if (auto* cc = CharComp())
+            cc->targetAnchorHeight_ = std::clamp(model_.CharacterHeight() * 0.72f, 0.8f, 1.8f);
+        if (SceneNode* n = scene_.FindByPath("/Character"))
+        {
+            if (auto* m = n->GetComponent<ModelComponent>())
+            {
+                m->assetPath_ = modelFile.u8string();
+                m->SetStats(model_.RestBounds(), model_.VertexCount(), model_.TotalIndexCount() / 3,
+                    model_.SubMeshCount(), 1, true);
+            }
+        }
         allClips_ = std::move(scene.animations);
 
-        // Scan external animations directory for Mixamo-compatible FBX / GLB clips
         fs::path animDir = options_.animDir;
         if (animDir.empty())
         {
@@ -747,7 +846,6 @@ private:
 
     CharacterMoveInput HandleInteractiveInput()
     {
-        // Escape / Alt releases locked mouse cursor
         const bool releaseRequested = input_.WasKeyPressed(KeyEvent::KEYCODE_ESCAPE) ||
             input_.WasKeyPressed(KeyEvent::KEYCODE_MENU);
         const bool releasedThisFrame = releaseRequested && IsRelativeMouseMode();
@@ -756,17 +854,9 @@ private:
 
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_F1))
             showHud_ = !showHud_;
-
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_R))
-        {
-            controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
-            locomotion_.Reset();
-            camera_.yaw = -Mathf::HALF_PI;
-            camera_.pitch = 0.28f;
-            camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
-        }
+            ResetCharacterState();
 
-        // Click 3D viewport to engage relative mouse look (ignore clicks over ImGui windows/headers)
         const bool imguiWantsMouse = ImGui::GetCurrentContext() &&
             (ImGui::GetIO().WantCaptureMouse || ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow));
         if (!releasedThisFrame && !IsRelativeMouseMode() && !imguiWantsMouse &&
@@ -775,27 +865,25 @@ private:
             SetRelativeMouseMode(true);
         }
 
+        auto& cam = CameraComp();
+        const float sens = CharComp() ? CharComp()->mouseSensitivity_ : 0.0028f;
         if (IsRelativeMouseMode())
         {
-            camera_.AddLookDelta(-input_.RawDeltaX() * mouseSensitivity_,
-                input_.RawDeltaY() * mouseSensitivity_);
-            camera_.AddZoomDelta(input_.WheelDelta());
+            cam.AddOrbitDelta(-input_.RawDeltaX() * sens, input_.RawDeltaY() * sens, false);
+            cam.AddZoomDelta(input_.WheelDelta(), false);
         }
         else if (!imguiWantsMouse)
         {
             if (input_.IsMouseButtonDown(InputState::MouseButton::Right))
-            {
-                camera_.AddLookDelta(-input_.MoveDeltaX() * mouseSensitivity_,
-                    input_.MoveDeltaY() * mouseSensitivity_);
-            }
-            camera_.AddZoomDelta(input_.WheelDelta());
+                cam.AddOrbitDelta(-input_.MoveDeltaX() * sens, input_.MoveDeltaY() * sens, false);
+            cam.AddZoomDelta(input_.WheelDelta(), false);
         }
 
         const bool imguiWantsKeyboard = !IsRelativeMouseMode() &&
             ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard;
         CharacterMoveInput move{};
-        move.cameraForwardXY = camera_.GetForwardXY();
-        move.cameraRightXY = camera_.GetRightXY();
+        move.cameraForwardXY = cam.GetForwardXY();
+        move.cameraRightXY = cam.GetRightXY();
         if (!imguiWantsKeyboard)
         {
             if (input_.IsKeyDown(KeyEvent::KEYCODE_W) || input_.IsKeyDown(KeyEvent::KEYCODE_UP))
@@ -809,7 +897,6 @@ private:
             move.sprint = input_.IsKeyDown(KeyEvent::KEYCODE_SHIFT);
             move.jumpPressed = input_.WasKeyPressed(KeyEvent::KEYCODE_SPACE);
         }
-
         return move;
     }
 
@@ -818,7 +905,14 @@ private:
         GA_PROFILE_SCOPE_CAT("StepCharacterAndCamera", ProfileCategory::Update);
         controller_.Update(move, dt);
         locomotion_.Update(controller_, dt);
-        camera_.Update(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_), dt);
+        PushCharacterToScene();
+        auto& cam = CameraComp();
+        if (cam.rigMode_ == CameraRigMode::Follow)
+        {
+            const float anchor = CharComp() ? CharComp()->targetAnchorHeight_ : 1.25f;
+            cam.orbitGoalTarget_ = controller_.Position() + Vector3f(0.0f, 0.0f, anchor);
+            cam.StepRig(dt);
+        }
     }
 
     Matrix4f CharacterWorldMatrix() const
@@ -839,21 +933,36 @@ private:
             return false;
         }
 
-        vizMode_ = GetRenderVisualizationCVar();
+        if (EnvComp().IsEnvironmentDirty())
+        {
+            std::string envErr;
+            if (!RebuildEnvironment(envErr) && GLog)
+                GLog->Warning("Environment rebuild failed: %s", envErr.c_str());
+        }
+
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
+        if (dynamicRenderer_.IsInitialized())
+        {
+            std::string dynErr;
+            dynamicRenderer_.Prepare(extracted, dynErr);
+        }
+
+        auto& pp = PostProcessComp();
+        const RenderVisualizationMode vizMode = pp.visualizationMode_;
+        const AnalyticLight sun = extracted.hasPrimaryLight ? extracted.primaryLight : SunComp().ToAnalyticLight();
+        const FogSettings fog = extracted.environment ? extracted.environment->fog_ : FogSettings{};
+        const InfiniteGroundSettings groundSettings = extracted.environment ? extracted.environment->ground_ : InfiniteGroundSettings{};
 
         if (!model_.UpdateSkinning(skinningPass_, skinningShader_, locomotion_.JointMatrices(), error))
             return false;
 
         const Matrix4f charWorld = CharacterWorldMatrix();
-        const float aspect = static_cast<float>(width) / static_cast<float>(height);
-        const Matrix4f view = camera_.GetViewMatrix();
-        const Matrix4f proj = camera_.GetProjectionMatrix(aspect);
-        Matrix4f viewProj;
-        MatrixMultiply(viewProj, view, proj);
+        const Matrix4f& viewProj = extracted.camera.viewProj;
         Matrix4f invViewProj;
         MatrixInverse(invViewProj, viewProj);
-        const Matrix4f clipToSky = camera_.GetClipToSkyMatrix(aspect);
-        const Vector3f eye = camera_.GetEye();
+        const Matrix4f& clipToSky = extracted.camera.clipToSky;
+        const Vector3f& eye = extracted.camera.eye;
 
         RtaoFrame rtaoFrame{};
         RtShadowFrame rtShadowFrame{};
@@ -861,8 +970,8 @@ private:
         rtShadowActiveLastFrame_ = false;
         const bool rtReady = device.SupportsRayTracing() &&
             charBlas_ && groundBlas_ && sceneTlas_ && gbufferProgram_ && groundGBufferProgram_;
-        const bool wantRtao = rtReady && rtaoSettings_.enabled;
-        const bool wantRtShadow = rtReady && shadowMode_ == ShadowMode::RayTraced;
+        const bool wantRtao = rtReady && pp.rtao_.enabled;
+        const bool wantRtShadow = rtReady && pp.shadowMode_ == SceneShadowMode::RayTraced;
         if (wantRtao || wantRtShadow)
         {
             std::string rtErr;
@@ -904,18 +1013,12 @@ private:
                     {
                         std::string rtaoErr;
                         rtaoFrame = rtaoPass_.Execute(*assets_, *sceneTlas_, invViewProj,
-                            width, height, rtaoSettings_, rtaoErr);
+                            width, height, pp.rtao_, rtaoErr);
                         rtaoActiveLastFrame_ = static_cast<bool>(rtaoFrame);
                         if (!rtaoErr.empty())
-                        {
                             rtaoStatusError_ = rtaoErr;
-                            if (GLog)
-                                GLog->Warning("RTAO frame skipped: %s", rtaoErr.c_str());
-                        }
                         else if (rtaoActiveLastFrame_)
-                        {
                             rtaoStatusError_.clear();
-                        }
                     }
 
                     if (wantRtShadow && rtaoPass_.DepthTarget() && rtaoPass_.NormalTarget())
@@ -923,52 +1026,43 @@ private:
                         std::string rtShadowErr;
                         rtShadowFrame = rtShadowPass_.Execute(*assets_, *sceneTlas_,
                             *rtaoPass_.DepthTarget(), *rtaoPass_.NormalTarget(),
-                            invViewProj, sunDirection_, width, height, rtShadowSettings_, rtShadowErr);
+                            invViewProj, sun.directionToLight, width, height, pp.rtShadow_, rtShadowErr);
                         rtShadowActiveLastFrame_ = static_cast<bool>(rtShadowFrame);
                         if (!rtShadowErr.empty())
-                        {
                             rtShadowStatusError_ = rtShadowErr;
-                            if (GLog)
-                                GLog->Warning("RT Shadow frame skipped: %s", rtShadowErr.c_str());
-                        }
                         else if (rtShadowActiveLastFrame_)
-                        {
                             rtShadowStatusError_.clear();
-                        }
                     }
                 }
-            }
-            if (!rtErr.empty())
-            {
-                if (wantRtao)
-                    rtaoStatusError_ = rtErr;
-                if (wantRtShadow)
-                    rtShadowStatusError_ = rtErr;
-                if (GLog)
-                    GLog->Warning("RT pre-pass skipped: %s", rtErr.c_str());
             }
         }
 
         DirectionalShadowFrame shadowFrame;
-        const bool useShadowMap = (shadowMode_ == ShadowMode::ShadowMap) ||
-            (shadowMode_ == ShadowMode::RayTraced && !rtShadowActiveLastFrame_);
+        const bool useShadowMap = (pp.shadowMode_ == SceneShadowMode::ShadowMap) ||
+            (pp.shadowMode_ == SceneShadowMode::RayTraced && !rtShadowActiveLastFrame_);
         if (useShadowMap)
         {
             const Vector3f p = controller_.Position();
             const Vector3f shadowCenter(p.x, p.y, 0.0f);
             AABB shadowBounds(
-                shadowCenter + Vector3f(-shadowBoundsRadius_, -shadowBoundsRadius_, -0.5f),
-                shadowCenter + Vector3f(shadowBoundsRadius_, shadowBoundsRadius_, 4.5f));
-            const auto casters = model_.BuildShadowCasters(charWorld);
+                shadowCenter + Vector3f(-extracted.shadowBoundsRadius, -extracted.shadowBoundsRadius, -0.5f),
+                shadowCenter + Vector3f(extracted.shadowBoundsRadius, extracted.shadowBoundsRadius, 4.5f));
+            shadowBounds.Merge(extracted.sceneBounds);
+            std::vector<ShadowCasterDraw> casters = model_.BuildShadowCasters(charWorld);
+            if (dynamicRenderer_.IsInitialized())
+            {
+                const auto dynCasters = dynamicRenderer_.CollectShadowCasters(extracted);
+                casters.insert(casters.end(), dynCasters.begin(), dynCasters.end());
+            }
             if (!casters.empty())
             {
                 std::string shadowErr;
-                shadowFrame = shadowPass_.Render(shadowCasterShader_, shadowBounds, sunDirection_,
-                    casters.data(), casters.size(), shadowErr, shadowTexelSnapping_);
+                shadowFrame = shadowPass_.Render(shadowCasterShader_, shadowBounds, sun.directionToLight,
+                    casters.data(), casters.size(), shadowErr, extracted.shadowTexelSnapping);
                 if (shadowFrame)
                 {
-                    shadowFrame.normalBias = shadowNormalBias_;
-                    shadowFrame.depthBias = shadowDepthBias_;
+                    shadowFrame.normalBias = extracted.shadowNormalBias;
+                    shadowFrame.depthBias = extracted.shadowDepthBias;
                 }
             }
         }
@@ -977,37 +1071,51 @@ private:
         device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
             Color(0.0f, 0.0f, 0.0f, 1.0f));
 
+        const bool showSky = !extracted.environment || extracted.environment->showSky_;
+        const bool showGround = !extracted.environment || extracted.environment->infiniteGroundEnabled_;
         bool drawOk = true;
         auto drawScene = [&]
         {
             std::string sceneErr;
-            const bool hdrOk = hdrScene_.Draw(width, height, &clipToSky, exposureEv_, bloom_, vizMode_, [&]
+            const bool hdrOk = hdrScene_.Draw(width, height, showSky ? &clipToSky : nullptr,
+                pp.exposureEv_, pp.bloom_, vizMode, [&]
             {
                 device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
-                if (!groundPass_.Draw(groundSettings_, viewProj, eye, sunDirection_, sunColor_,
-                        sunIntensity_, shadowFrame, fogSettings_, rtaoFrame, rtShadowFrame, vizMode_, sceneErr))
+                if (showGround)
                 {
-                    drawOk = false;
-                    error = sceneErr;
-                    return;
+                    if (!groundPass_.Draw(groundSettings, viewProj, eye, sun.directionToLight, sun.color,
+                            sun.intensity, shadowFrame, fog, rtaoFrame, rtShadowFrame, vizMode, sceneErr))
+                    {
+                        drawOk = false;
+                        error = sceneErr;
+                        return;
+                    }
                 }
 
                 if (pViewProj_) charView_.Set(pViewProj_, viewProj);
-                if (pLightDir_) charView_.Set(pLightDir_, sunDirection_);
-                if (pLightInt_) charView_.Set(pLightInt_, sunIntensity_);
-                if (pLightCol_) charView_.Set(pLightCol_, sunColor_);
+                if (pLightDir_) charView_.Set(pLightDir_, sun.directionToLight);
+                if (pLightInt_) charView_.Set(pLightInt_, sun.intensity);
+                if (pLightCol_) charView_.Set(pLightCol_, sun.color);
                 if (pCamPos_) charView_.Set(pCamPos_, eye);
+                extracted.lightRig.Bind(*pbrProgram_, charView_);
                 charShadow_.Apply(charView_, charMaterial_, shadowFrame);
-                charFog_.Apply(charView_, fogSettings_);
+                charFog_.Apply(charView_, fog);
                 charRtao_.Apply(charView_, charMaterial_, rtaoFrame);
                 charRtShadow_.Apply(charView_, charMaterial_, rtShadowFrame);
-                charViz_.Apply(charView_, vizMode_);
+                charViz_.Apply(charView_, vizMode);
 
                 if (!model_.Draw(*pbrProgram_, charView_, charMaterial_, charObject_, pbrHandles_,
                         pWorld_, pNormal_, charWorld))
                 {
                     drawOk = false;
                     error = "Character PBR draw failed.";
+                    return;
+                }
+
+                if (dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty())
+                {
+                    std::string dynErr;
+                    dynamicRenderer_.DrawOpaque(extracted, environment_, &shadowFrame, &fog, vizMode, dynErr);
                 }
             }, sceneErr);
             if (!hdrOk)
@@ -1018,7 +1126,7 @@ private:
         };
 
         std::string fxaaErr;
-        const bool useFxaa = fxaaEnabled_ && vizMode_ == RenderVisualizationMode::Lit;
+        const bool useFxaa = pp.fxaaEnabled_ && vizMode == RenderVisualizationMode::Lit;
         if (!(useFxaa && postProcess_ &&
             postProcess_.TryDrawFxaa(width, height, {0, 0, width, height}, Color::BLACK, drawScene, fxaaErr)))
         {
@@ -1039,167 +1147,41 @@ private:
         ImGui::Text("Mouse: %s", IsRelativeMouseMode()
             ? "LOCKED (Esc / Alt to release)"
             : "FREE (Click viewport to lock, or hold RMB)");
-        ImGui::Separator();
-
         const auto& pos = controller_.Position();
-        ImGui::Text("State: %s  |  Grounded: %s",
-            LocomotionStateName(locomotion_.State()), controller_.IsGrounded() ? "Yes" : "No");
-        ImGui::Text("Speed: %.2f m/s  |  Pos: (%.2f, %.2f, %.2f)",
+        ImGui::Text("State: %s | Grounded: %s | Speed: %.2f m/s | Pos: (%.2f, %.2f, %.2f)",
+            LocomotionStateName(locomotion_.State()), controller_.IsGrounded() ? "Yes" : "No",
             controller_.HorizontalSpeed(), pos.x, pos.y, pos.z);
-        ImGui::Text("Controls: WASD Move | Shift Run | Space Jump | Wheel Zoom | R Reset");
-
-        if (ImGui::CollapsingHeader("Character & Animations"))
+        ImGui::Text("WASD Move | Shift Run | Space Jump | Wheel Zoom | R Reset");
+        ImGui::Checkbox("Scene Inspector", &showInspector_);
+        if (proceduralGroundTex_)
         {
-            ImGui::Text("Model: %s", loadedModelPath_.filename().u8string().c_str());
-            ImGui::Text("Idle: %s", locomotion_.Clips().idleName.c_str());
-            ImGui::Text("Walk: %s", locomotion_.Clips().walkName.c_str());
-            ImGui::Text("Run : %s", locomotion_.Clips().runName.c_str());
-            ImGui::Text("Jump: %s -> %s", locomotion_.Clips().jumpStartName.c_str(),
-                locomotion_.Clips().jumpLoopName.c_str());
-            ImGui::SliderFloat("Walk Speed", &controller_.config.walkSpeed, 1.0f, 4.0f);
-            ImGui::SliderFloat("Run Speed", &controller_.config.runSpeed, 3.5f, 10.0f);
-            ImGui::SliderFloat("Jump Speed", &controller_.config.jumpSpeed, 3.0f, 10.0f);
-            if (ImGui::TreeNode("Loaded Clips"))
+            auto& ground = EnvComp().ground_;
+            bool useTex = ground.proceduralTexture != nullptr && ground.textureBlend > 0.01f;
+            if (ImGui::Checkbox("Procedural Ground Tex", &useTex))
             {
-                for (const auto& clip : allClips_)
-                {
-                    const char* src = clip.sourceFile.empty() ? "embedded" : clip.sourceFile.c_str();
-                    ImGui::BulletText("%s (%.2fs, %zu joints, %s)",
-                        clip.name.c_str(), clip.clip ? clip.clip->Duration() : 0.0,
-                        clip.matchedJoints, src);
-                }
-                ImGui::TreePop();
-            }
-        }
-
-        if (ImGui::CollapsingHeader("Render Visualization", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            const int currentIndex = static_cast<int>(vizMode_);
-            const char* currentLabel = RenderVisualizationModeLabel(vizMode_);
-            if (ImGui::BeginCombo("View Mode", currentLabel))
-            {
-                for (int i = 0; i < static_cast<int>(RenderVisualizationMode::Count); ++i)
-                {
-                    const auto mode = static_cast<RenderVisualizationMode>(i);
-                    const bool selected = (i == currentIndex);
-                    if (ImGui::Selectable(RenderVisualizationModeLabel(mode), selected))
-                    {
-                        vizMode_ = mode;
-                        SetRenderVisualizationCVar(vizMode_);
-                    }
-                    if (selected)
-                        ImGui::SetItemDefaultFocus();
-                }
-                ImGui::EndCombo();
-            }
-            if (vizMode_ == RenderVisualizationMode::RTAO && !rtaoActiveLastFrame_)
-                ImGui::TextDisabled("RTAO inactive (outputs 1.0 white).");
-        }
-
-        if (ImGui::CollapsingHeader("Ray Tracing (RTAO)"))
-        {
-            if (GRenderDevice && GRenderDevice->SupportsRayTracing() && sceneTlas_)
-            {
-                ImGui::Checkbox("Enable RTAO", &rtaoSettings_.enabled);
-                ImGui::SliderFloat("Radius (m)", &rtaoSettings_.radius, 0.05f, 4.0f, "%.2f");
-                ImGui::SliderFloat("Bias", &rtaoSettings_.bias, 0.0005f, 0.05f, "%.4f");
-                ImGui::SliderFloat("Intensity", &rtaoSettings_.intensity, 0.0f, 2.0f, "%.2f");
-                ImGui::SliderFloat("Power", &rtaoSettings_.power, 0.5f, 4.0f, "%.2f");
-                ImGui::SliderInt("Rays / Pixel", &rtaoSettings_.samplesPerPixel, 1, 16);
-                ImGui::Checkbox("Denoise", &rtaoSettings_.denoiseEnabled);
-                if (rtaoSettings_.denoiseEnabled)
-                    ImGui::SliderInt("Denoise Passes", &rtaoSettings_.denoisePasses, 0, 3);
-                if (!rtaoStatusError_.empty())
-                    ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "%s", rtaoStatusError_.c_str());
-            }
-            else
-            {
-                ImGui::TextDisabled("RTAO unavailable (requires PC Vulkan with RT-capable GPU).");
-                if (!rtaoStatusError_.empty())
-                    ImGui::TextDisabled("%s", rtaoStatusError_.c_str());
-            }
-        }
-
-        if (ImGui::CollapsingHeader("Shadows", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            const bool rtAvailable = GRenderDevice && GRenderDevice->SupportsRayTracing() && sceneTlas_ != nullptr;
-            static const char* const modeLabels[] = {"Off", "Shadow Map", "Ray Traced"};
-            int modeIndex = static_cast<int>(shadowMode_);
-            if (ImGui::Combo("Mode", &modeIndex, modeLabels, 3))
-                shadowMode_ = static_cast<ShadowMode>(modeIndex);
-
-            if (shadowMode_ == ShadowMode::RayTraced)
-            {
-                if (rtAvailable)
-                {
-                    ImGui::SliderFloat("Sun Angular Radius (deg)", &rtShadowSettings_.lightAngularRadiusDeg,
-                        0.0f, 6.0f, "%.2f");
-                    if (rtShadowSettings_.lightAngularRadiusDeg <= 0.001f)
-                    {
-                        ImGui::TextDisabled("0 deg = hard shadow (1 ray, denoise bypassed).");
-                    }
-                    else
-                    {
-                        ImGui::SliderInt("Shadow Rays / Pixel", &rtShadowSettings_.samplesPerPixel, 1, 16);
-                        ImGui::Checkbox("Denoise RT Shadow", &rtShadowSettings_.denoiseEnabled);
-                        if (rtShadowSettings_.denoiseEnabled)
-                            ImGui::SliderInt("Shadow Denoise Passes", &rtShadowSettings_.denoisePasses, 0, 3);
-                    }
-                    ImGui::SliderFloat("Shadow Bias (m)", &rtShadowSettings_.bias, 0.0005f, 0.05f, "%.4f");
-                    ImGui::SliderFloat("Max Distance (m)", &rtShadowSettings_.maxDistance, 5.0f, 200.0f, "%.1f");
-                    if (!rtShadowStatusError_.empty())
-                        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "%s", rtShadowStatusError_.c_str());
-                }
-                else
-                {
-                    ImGui::TextDisabled("RT Shadow unavailable; falling back to Shadow Map.");
-                }
-            }
-
-            if (shadowMode_ == ShadowMode::ShadowMap || (shadowMode_ == ShadowMode::RayTraced && !rtAvailable))
-            {
-                ImGui::Text("Map Size: %ux%u", shadowPass_.GetMapSize(), shadowPass_.GetMapSize());
-                ImGui::SliderFloat("Bounds Radius (m)", &shadowBoundsRadius_, 3.0f, 15.0f, "%.1f");
-                ImGui::Checkbox("Texel Snapping", &shadowTexelSnapping_);
-                ImGui::SliderFloat("Normal Bias (texels)", &shadowNormalBias_, 0.0f, 4.0f, "%.2f");
-                ImGui::SliderFloat("Depth Bias", &shadowDepthBias_, 0.0f, 0.002f, "%.5f");
-            }
-        }
-
-        if (ImGui::CollapsingHeader("Environment, Fog & Ground"))
-        {
-            ImGui::Checkbox("Atmosphere Fog", &fogSettings_.enabled);
-            ImGui::SliderFloat("Fog Density", &fogSettings_.density, 0.0f, 0.03f, "%.4f");
-            ImGui::SliderFloat("Fog Start (m)", &fogSettings_.startDistance, 0.0f, 60.0f);
-            ImGui::SliderFloat("Fog Sky Blend", &fogSettings_.skyBlend, 0.0f, 1.0f);
-            ImGui::SliderFloat("Exposure (EV)", &exposureEv_, -4.0f, 4.0f);
-            ImGui::SliderFloat("Sun Intensity", &sunIntensity_, 0.2f, 8.0f);
-            ImGui::Checkbox("FXAA", &fxaaEnabled_);
-            ImGui::SliderFloat("Grid Strength", &groundSettings_.gridStrength, 0.0f, 1.0f);
-            if (proceduralGroundTex_)
-            {
-                bool useTex = groundSettings_.proceduralTexture != nullptr && groundSettings_.textureBlend > 0.01f;
-                if (ImGui::Checkbox("Procedural Texture Ground", &useTex))
-                {
-                    groundSettings_.proceduralTexture = useTex ? proceduralGroundTex_.get() : nullptr;
-                    groundSettings_.textureBlend = useTex ? 0.65f : 0.0f;
-                }
+                ground.proceduralTexture = useTex ? proceduralGroundTex_.get() : nullptr;
+                ground.textureBlend = useTex ? 0.65f : 0.0f;
             }
         }
         ImGui::End();
+
+        if (showInspector_)
+            inspector_.DrawWindow("Scene Inspector", scene_, agentBridge_.get(), &showInspector_);
     }
 
     void SimulatePreviewPose(const std::string& pose)
     {
         controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
         locomotion_.Reset();
-        camera_.yaw = -Mathf::HALF_PI + 0.55f;
-        camera_.pitch = 0.24f;
-        camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+        auto& cam = CameraComp();
+        cam.orbitYaw_ = cam.orbitGoalYaw_ = -Mathf::HALF_PI + 0.55f;
+        cam.orbitPitch_ = cam.orbitGoalPitch_ = 0.24f;
+        cam.orbitTarget_ = cam.orbitGoalTarget_ = controller_.Position() + Vector3f(0.0f, 0.0f, 1.25f);
+        cam.SyncNodeFromRig();
 
         CharacterMoveInput move{};
-        move.cameraForwardXY = camera_.GetForwardXY();
-        move.cameraRightXY = camera_.GetRightXY();
+        move.cameraForwardXY = cam.GetForwardXY();
+        move.cameraRightXY = cam.GetRightXY();
 
         if (pose == "walk")
         {
@@ -1236,18 +1218,15 @@ private:
 
     bool RunSmokeChecks()
     {
-        controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
-        locomotion_.Reset();
-        camera_.Reset(controller_.Position() + Vector3f(0.0f, 0.0f, targetAnchorHeight_));
+        ResetCharacterState();
+        auto& cam = CameraComp();
 
-        // 1. Idle frames
         CharacterMoveInput idleInput{};
-        idleInput.cameraForwardXY = camera_.GetForwardXY();
-        idleInput.cameraRightXY = camera_.GetRightXY();
+        idleInput.cameraForwardXY = cam.GetForwardXY();
+        idleInput.cameraRightXY = cam.GetRightXY();
         for (int i = 0; i < 12; ++i)
             StepCharacterAndCamera(FixedDt, idleInput);
 
-        // 2. Walk forward
         CharacterMoveInput walkInput = idleInput;
         walkInput.moveForward = 1.0f;
         for (int i = 0; i < 35; ++i)
@@ -1256,7 +1235,6 @@ private:
         if (walkDist < 0.8f || locomotion_.State() != LocomotionState::Walk)
             return Fail("Smoke failed: walk state or displacement invalid.");
 
-        // 3. Sprint run
         CharacterMoveInput runInput = walkInput;
         runInput.sprint = true;
         for (int i = 0; i < 40; ++i)
@@ -1265,7 +1243,6 @@ private:
         if (runDist <= walkDist + 1.5f || locomotion_.State() != LocomotionState::Run)
             return Fail("Smoke failed: run state or displacement invalid.");
 
-        // 4. Jump apex & landing
         CharacterMoveInput jumpInput = runInput;
         jumpInput.jumpPressed = true;
         float maxZ = 0.0f;
@@ -1281,7 +1258,6 @@ private:
         if (!sawAirborne || maxZ < 0.6f || !controller_.IsGrounded() || controller_.Position().z > 0.001f)
             return Fail("Smoke failed: jump trajectory or landing invalid.");
 
-        // Validate finite bone matrices
         for (const auto& mat : locomotion_.JointMatrices())
         {
             for (float v : mat.m)
@@ -1291,7 +1267,6 @@ private:
             }
         }
 
-        // Render final verification frame
         std::string err;
         if (!DrawFrame(err) || !GRenderDevice->FinishFrame())
             return Fail(err.empty() ? "Smoke render failed." : err);
@@ -1316,8 +1291,11 @@ private:
     }
 
     Options options_;
+    Scene scene_;
+    std::unique_ptr<SceneAgentBridge> agentBridge_;
+    SceneInspectorUi inspector_;
+
     InputState input_;
-    ThirdPersonCamera camera_;
     CharacterController controller_;
     CharacterLocomotion locomotion_;
 
@@ -1334,12 +1312,10 @@ private:
     RtaoReceiver charRtao_;
     RtShadowReceiver charRtShadow_;
     RenderVisualizationReceiver charViz_;
-    RenderVisualizationMode vizMode_ = RenderVisualizationMode::Lit;
+    SceneDynamicRenderer dynamicRenderer_;
 
     RtaoPass rtaoPass_;
-    RtaoSettings rtaoSettings_;
     RtShadowPass rtShadowPass_;
-    RtShadowSettings rtShadowSettings_;
     std::unique_ptr<RayTracingBLAS> charBlas_;
     std::unique_ptr<RayTracingBLAS> groundBlas_;
     std::unique_ptr<RayTracingTLAS> sceneTlas_;
@@ -1356,7 +1332,6 @@ private:
     std::string rtShadowStatusError_;
 
     StudioEnvironment environment_;
-    EnvironmentSettings envSettings_;
     HdrScene hdrScene_;
     PostProcess postProcess_;
     DirectionalShadowPass shadowPass_;
@@ -1368,25 +1343,9 @@ private:
 
     std::unique_ptr<TextureGenerator> textureGen_;
     std::shared_ptr<Texture> proceduralGroundTex_;
-    InfiniteGroundSettings groundSettings_;
-    FogSettings fogSettings_;
-    BloomSettings bloom_{};
-
-    Vector3f sunDirection_{0.45f, -0.55f, 0.70f};
-    Vector3f sunColor_{1.0f, 0.96f, 0.89f};
-    float sunIntensity_ = 2.6f;
-    float exposureEv_ = -0.3f;
-    float targetAnchorHeight_ = 1.25f;
-    float mouseSensitivity_ = 0.0028f;
     float smoothedMs_ = 16.67f;
-
-    ShadowMode shadowMode_ = ShadowMode::ShadowMap;
-    float shadowBoundsRadius_ = 4.5f;
-    bool shadowTexelSnapping_ = true;
-    float shadowNormalBias_ = 1.5f;
-    float shadowDepthBias_ = 0.00025f;
-    bool fxaaEnabled_ = true;
     bool showHud_ = true;
+    bool showInspector_ = false;
     fs::path loadedModelPath_;
     std::string lastError_;
 };
@@ -1436,14 +1395,10 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--png")
                 options.pngPath = fs::absolute(nextValue());
             else if (arg == L"--pose")
-            {
-                const auto v = nextValue();
-                options.previewPose = fs::path(v).u8string();
-            }
+                options.previewPose = fs::path(nextValue()).u8string();
             else if (arg == L"--viz")
             {
-                const auto v = nextValue();
-                const std::string token = fs::path(v).u8string();
+                const std::string token = fs::path(nextValue()).u8string();
                 RenderVisualizationMode mode{};
                 if (!ParseRenderVisualizationMode(token, mode))
                     throw std::runtime_error("Invalid --viz mode.");
@@ -1452,36 +1407,26 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--rtao")
             {
                 const auto v = nextValue();
-                if (v == L"on" || v == L"1" || v == L"true")
-                    options.rtaoOverride = true;
-                else if (v == L"off" || v == L"0" || v == L"false")
-                    options.rtaoOverride = false;
-                else
-                    throw std::runtime_error("Expected --rtao on|off.");
+                if (v == L"on" || v == L"1" || v == L"true") options.rtaoOverride = true;
+                else if (v == L"off" || v == L"0" || v == L"false") options.rtaoOverride = false;
+                else throw std::runtime_error("Expected --rtao on|off.");
             }
             else if (arg == L"--shadow")
             {
                 const auto v = nextValue();
-                if (v == L"off" || v == L"0" || v == L"none")
-                    options.shadowOverride = ShadowMode::Off;
-                else if (v == L"shadowmap" || v == L"map" || v == L"sm")
-                    options.shadowOverride = ShadowMode::ShadowMap;
-                else if (v == L"rt" || v == L"raytraced" || v == L"ray-traced")
-                    options.shadowOverride = ShadowMode::RayTraced;
-                else
-                    throw std::runtime_error("Expected --shadow off|shadowmap|rt.");
+                if (v == L"off" || v == L"0" || v == L"none") options.shadowOverride = SceneShadowMode::Off;
+                else if (v == L"shadowmap" || v == L"map" || v == L"sm") options.shadowOverride = SceneShadowMode::ShadowMap;
+                else if (v == L"rt" || v == L"raytraced" || v == L"ray-traced") options.shadowOverride = SceneShadowMode::RayTraced;
+                else throw std::runtime_error("Expected --shadow off|shadowmap|rt.");
             }
             else if (arg == L"--agent-pipe" || arg == L"--ipc-pipe")
                 options.agentPipe = nextValue();
             else if (arg == L"--agent-mode")
             {
                 const auto v = nextValue();
-                if (v == L"readonly")
-                    options.agentReadOnly = true;
-                else if (v == L"dev")
-                    options.agentReadOnly = false;
-                else
-                    throw std::runtime_error("Expected --agent-mode readonly|dev.");
+                if (v == L"readonly") options.agentReadOnly = true;
+                else if (v == L"dev") options.agentReadOnly = false;
+                else throw std::runtime_error("Expected --agent-mode readonly|dev.");
             }
             else if (arg == L"--headless")
                 options.headless = true;
@@ -1508,7 +1453,6 @@ int wmain(int argc, wchar_t** argv)
         window.headless = options.headless;
         AgentServer agentServer;
         AgentPipeOptions agentPipe;
-        CharacterSampleApp::AgentBindingGuard agentBinding;
         if (options.Offscreen())
         {
             window.captureFrame = [&] { return app.RunOffscreen(); };
@@ -1516,7 +1460,7 @@ int wmain(int argc, wchar_t** argv)
         else if (!options.agentPipe.empty())
         {
             agentServer.SetMode(options.agentReadOnly ? AgentMode::ReadOnly : AgentMode::Dev);
-            agentBinding = app.RegisterAgentSupport(agentServer);
+            app.AttachAgent(agentServer);
             agentPipe.name = options.agentPipe;
             agentPipe.server = &agentServer;
             window.agentPipe = &agentPipe;
