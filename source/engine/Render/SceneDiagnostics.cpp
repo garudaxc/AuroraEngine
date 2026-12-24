@@ -22,7 +22,7 @@ struct NodeRecord
     bool active = false, model = false, enabled = false, visible = false;
     bool ready = false, casts = false, receives = false, overrideMaterial = false;
     const char* pathType = "none";
-    std::uint32_t draws = 0, solidDraws = 0;
+    std::uint32_t draws = 0, solidDraws = 0, instanceCount = 0;
     Vector4f base{0, 0, 0, 0};
     Vector3f emissive = Vector3f::ZERO;
     float metallic = 0, roughness = 0;
@@ -291,7 +291,12 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
             }
             else if (model->source_ == ModelSource::Primitive || model->source_ == ModelSource::GltfStatic)
             {
-                item.pathType = model->source_ == ModelSource::Primitive ? "primitive" : "gltf_static";
+                const auto* inst = node.GetComponent<InstanceComponent>();
+                const bool instanced = inst && inst->IsEnabled();
+                if (model->source_ == ModelSource::Primitive)
+                    item.pathType = instanced ? "primitive_instanced" : "primitive";
+                else
+                    item.pathType = instanced ? "gltf_static_instanced" : "gltf_static";
             }
             else
             {
@@ -314,6 +319,7 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
         item.ready = d.meshReady;
         item.draws = d.submittedDraws;
         item.solidDraws = d.solidDraws;
+        item.instanceCount = d.instances ? d.instanceCount : (d.submittedDraws ? 1u : 0u);
         item.casts = d.shadowCaster && info.shadowMap;
         item.receives = d.submittedDraws && info.dynamicReceivesShadow && info.shadowMap &&
             d.model && d.model->receiveShadow_;
@@ -344,7 +350,7 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
             {"hdr_active", info.hdr}, {"shadow_map_active", info.shadowMap},
             {"ray_tracing_supported", GRenderDevice && GRenderDevice->SupportsRayTracing()},
             {"rt_shadow_active", info.rtShadow}, {"rtao_active", info.rtao},
-            {"dynamic_geometry_in_tlas", false}, {"mesh_instancing", false},
+            {"dynamic_geometry_in_tlas", false}, {"mesh_instancing", true},
             {"pixel_visibility", "unknown"}, {"solid_material_texture", "cbuffer_hdr"},
             {"hdr_emissive_supported", true},
             {"infinite_ground_light_slots", info.infiniteGroundLightSlots}}, detail);
@@ -488,6 +494,7 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
         row["pixel_visible"] = "unknown";
         row["resource_ready"] = n.ready;
         row["draw_calls"] = n.draws;
+        row["instance_count"] = n.instanceCount;
         row["casts_shadow"] = n.casts;
         row["receives_shadow"] = n.receives;
         row["submission_reason"] = n.draws ? "submitted" : !n.model ? "no_model" :

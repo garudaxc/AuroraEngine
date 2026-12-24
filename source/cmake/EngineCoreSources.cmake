@@ -20,6 +20,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Core/AgentServer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/Reflection.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/Serialization.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/DeterministicRandom.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InputState.cpp
@@ -29,6 +30,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Transform.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponents.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/InstanceComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneNode.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp

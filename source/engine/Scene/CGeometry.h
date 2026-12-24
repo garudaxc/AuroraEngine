@@ -104,6 +104,8 @@ namespace Aurora
         uint8	type;
         uint8	usage;
         uint8	usageIndex;
+        uint8	inputSlot = 0;
+        uint8	instanceStepRate = 0;
     };
 
     class CVertexFactory
@@ -125,8 +127,14 @@ namespace Aurora
             return mStride;
         }
 
+        uint32 GetInstanceStride() const
+        {
+            return mInstanceStride;
+        }
+
         Array<VertexLayoutItem> mVertexLayouts;
-        uint32 mStride = 0;        
+        uint32 mStride = 0;
+        uint32 mInstanceStride = 0;
         
         Handle VertexLayout = -1;
 

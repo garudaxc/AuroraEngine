@@ -100,6 +100,7 @@ set(GA_THIRDPARTY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/zip.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/zip/zutil.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/stb/stb_image.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/pcg/pcg_basic.c
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui_draw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/imgui/imgui_widgets.cpp

@@ -396,6 +396,49 @@ bool RendererDx11::ExecuteShaderDraw(const RenderOperator& op, const GPUShaderOb
     const auto& dxShader = static_cast<const GPUShaderObjectDX11&>(vertexShader);
     if (dxShader.Bytecode.empty())
         return false;
+    if (op.InstanceBuffer && op.GeometryBuffer)
+    {
+        const auto* geometry = AsDX11Type(op.GeometryBuffer);
+        const auto* instances = AsGPUBufferDX11(op.InstanceBuffer);
+        const UINT vertexStride = op.mVertexFactory->GetStride();
+        const UINT instanceStride = op.mVertexFactory->GetInstanceStride();
+        if (!geometry || !geometry->mVertexBuffer || !geometry->mVertexBuffer->IsCurrentDevice() ||
+            !instances || !instances->IsCurrentDevice() || !vertexStride || !instanceStride ||
+            !(instances->GetDesc().bindFlags & GPU_BUFFER_BIND_VERTEX) ||
+            uint64(op.FirstInstance) + op.InstanceCount > instances->GetDesc().byteSize / instanceStride ||
+            op.IndexCount <= 0 || op.BaseVertexIndex < 0)
+            return false;
+        if (!op.InstanceCount)
+            return true;
+        auto* layout = GetOrCreateVertexLayout(op.mVertexFactory->mVertexLayouts, &dxShader.Bytecode, false);
+        if (!layout)
+            return false;
+        ID3D11Buffer* buffers[2] = {geometry->mVertexBuffer->Buffer(), instances->Buffer()};
+        const UINT strides[2] = {vertexStride, instanceStride};
+        const UINT offsets[2] = {0, 0};
+        ImmediateContext->IASetPrimitiveTopology(D3D11Mapping::PrimitiveTopology(op.PrimType));
+        ImmediateContext->IASetVertexBuffers(0, 2, buffers, strides, offsets);
+        ImmediateContext->IASetInputLayout(layout);
+        if (geometry->mIndexBuffer)
+        {
+            if (!geometry->mIndexBuffer->IsCurrentDevice())
+                return false;
+            ImmediateContext->IASetIndexBuffer(geometry->mIndexBuffer->Buffer(), DXGI_FORMAT_R32_UINT, 0);
+            ImmediateContext->DrawIndexedInstanced(static_cast<UINT>(op.IndexCount), op.InstanceCount,
+                op.StartIndex, op.BaseVertexIndex, op.FirstInstance);
+            Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                static_cast<std::uint32_t>(op.IndexCount), op.InstanceCount, true, true);
+        }
+        else
+        {
+            ImmediateContext->DrawInstanced(static_cast<UINT>(op.IndexCount), op.InstanceCount,
+                static_cast<UINT>(op.BaseVertexIndex), op.FirstInstance);
+            Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                static_cast<std::uint32_t>(op.IndexCount), op.InstanceCount, false, true);
+        }
+        RhiDebugTracker::Get().OnDraw(op);
+        return true;
+    }
     if (op.InstanceBuffer)
     {
         const auto* instances = AsGPUBufferDX11(op.InstanceBuffer);

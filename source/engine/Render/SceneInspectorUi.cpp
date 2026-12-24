@@ -257,6 +257,30 @@ bool DrawFieldGui(void* obj, const FieldDesc& field, const std::string& idSuffix
             }
         }
         break;
+    case FieldType::UInt64:
+        if (ptr)
+        {
+            std::uint64_t* u = static_cast<std::uint64_t*>(ptr);
+            changed = ImGui::DragScalar(label.c_str(), ImGuiDataType_U64, u, 1.0f);
+        }
+        break;
+    case FieldType::Vec3List:
+        if (ptr)
+        {
+            const auto* pts = static_cast<const std::vector<Vector3f>*>(ptr);
+            ImGui::TextDisabled("%s: %zu points", field.name.c_str(), pts->size());
+        }
+        break;
+    case FieldType::Json:
+        if (field.getJson)
+        {
+            const nlohmann::json cur = field.getJson(obj, AgentDetailLevel::Full);
+            if (cur.is_array())
+                ImGui::TextDisabled("%s: [%zu items]", field.name.c_str(), cur.size());
+            else
+                ImGui::TextDisabled("%s: %s", field.name.c_str(), cur.type_name());
+        }
+        break;
     case FieldType::String:
     case FieldType::Path:
         if (ptr)
@@ -308,6 +332,8 @@ bool DrawTypeInspectorGui(void* obj, const TypeDesc& desc, const char* idPrefix,
         for (const auto& action : desc.actions)
         {
             // Only auto-render parameterless actions as buttons; parameterized actions are invoked via Agent.
+            if (action.permission == AgentPermission::ReadOnly)
+                continue;
             const bool hasRequired = action.paramsSchema.is_object() &&
                 action.paramsSchema.contains("required") &&
                 action.paramsSchema["required"].is_array() &&

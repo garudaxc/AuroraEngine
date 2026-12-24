@@ -4,6 +4,7 @@
 #include "Math/Vector.h"
 #include "Render/LightRig.h"
 #include "Scene/AABB.h"
+#include "Scene/InstanceComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 
@@ -35,6 +36,8 @@ struct ExtractedModelDraw
     const SceneNode* node = nullptr;
     const ModelComponent* model = nullptr;
     ModelComponent* mutableModel = nullptr;
+    const InstanceComponent* instances = nullptr;
+    InstanceComponent* mutableInstances = nullptr;
     Matrix4f world = Matrix4f::IDENTITY;
     Matrix4f normalTransform = Matrix4f::IDENTITY;
     AABB worldBounds;
@@ -42,6 +45,7 @@ struct ExtractedModelDraw
     mutable bool shadowCaster = false;
     mutable std::uint32_t submittedDraws = 0;
     mutable std::uint32_t solidDraws = 0;
+    mutable std::uint32_t instanceCount = 0;
 };
 
 struct ExtractedRenderScene

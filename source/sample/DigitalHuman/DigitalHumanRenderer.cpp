@@ -109,6 +109,8 @@ bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> asset
     shadowCasterShader_ = assets_->Load(DirectionalShadowPass::CasterShaderId, error);
     if (!shadowCasterShader_)
         return false;
+    std::string instShadowErr;
+    instancedShadowCasterShader_ = assets_->Load(DirectionalShadowPass::InstancedCasterShaderId, instShadowErr);
 
     if (!skinShader_.Load(*assets_, "digital-human-skin", error) ||
         !teethShader_.Load(*assets_, "digital-human-teeth", error) ||
@@ -146,6 +148,7 @@ void DigitalHumanRenderer::Reset()
     skinSssLut_.Reset();
     environment_.Reset();
     shadowCasterShader_.reset();
+    instancedShadowCasterShader_.reset();
     assets_.reset();
 }
 
@@ -256,7 +259,8 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
             bounds.Merge(extracted.sceneBounds);
             std::string shErr;
             shadowFrame = shadowPass_.Render(shadowCasterShader_, bounds,
-                key.directionToLight, casters.data(), casters.size(), shErr, extracted.shadowTexelSnapping);
+                key.directionToLight, casters.data(), casters.size(), shErr, extracted.shadowTexelSnapping,
+                instancedShadowCasterShader_);
             if (!shErr.empty() && GLog)
                 GLog->Warning("Portrait shadow pass: %s", shErr.c_str());
         }

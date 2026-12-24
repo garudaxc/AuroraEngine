@@ -5,6 +5,7 @@
 #include "Core/CVarConfig.h"
 #include "Core/CheckpointRegistry.h"
 #include "Core/Config.h"
+#include "Core/DeterministicRandom.h"
 #include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
@@ -40,6 +41,7 @@
 #include "Scene/AABB.h"
 #include "Scene/InputInjector.h"
 #include "Scene/InputState.h"
+#include "Scene/InstanceComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneAgentBridge.h"
 #include "Scene/SceneComponents.h"
@@ -2817,6 +2819,218 @@ void TestStartupProfiler()
     sp.ResetForTesting();
 }
 
+void TestDeterministicRandom()
+{
+    // Bit-exact PCG32 golden reproducibility & advance parity
+    DeterministicRng a(42ull, 54ull);
+    DeterministicRng b(42ull, 54ull);
+    std::vector<std::uint32_t> seqA;
+    for (int i = 0; i < 64; ++i)
+    {
+        const auto va = a.NextUInt32();
+        const auto vb = b.NextUInt32();
+        GA_CHECK(va == vb);
+        seqA.push_back(va);
+    }
+
+    // Standard PCG32 reference first output for (42, 54)
+    GA_CHECK(seqA[0] == 0xa15c02b7u);
+    GA_CHECK(seqA[1] == 0x7b47f409u);
+
+    // Advance(k) must match stepping k times
+    DeterministicRng jumped(42ull, 54ull);
+    jumped.Advance(37ull);
+    GA_CHECK(jumped.NextUInt32() == seqA[37]);
+    GA_CHECK(jumped.NextUInt32() == seqA[38]);
+
+    // Fork creates independent streams without mutating parent state
+    DeterministicRng parent1(1337ull, 7ull);
+    DeterministicRng parent2(1337ull, 7ull);
+    DeterministicRng fPos = parent1.Fork("position");
+    DeterministicRng fCol = parent1.Fork("color");
+    GA_CHECK(parent1.NextUInt32() == parent2.NextUInt32());
+    GA_CHECK(fPos.NextUInt32() != fCol.NextUInt32());
+
+    // Distribution bounds & finite values
+    DeterministicRng dist(987654321ull, 11ull);
+    double normalSum = 0.0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        const float f = dist.NextFloat01();
+        GA_CHECK(std::isfinite(f) && f >= 0.0f && f < 1.0f);
+        const int r = dist.RangeInt(-5, 5);
+        GA_CHECK(r >= -5 && r <= 5);
+        const float n = dist.NextNormal(2.0f, 0.5f);
+        GA_CHECK(std::isfinite(n));
+        normalSum += n;
+        const Vector2f disk = dist.NextInUnitDisk();
+        GA_CHECK(disk.x * disk.x + disk.y * disk.y <= 1.0001f);
+        const Vector3f sphere = dist.NextOnUnitSphere();
+        GA_CHECK(std::fabs(sphere.Length() - 1.0f) < 1e-4f);
+    }
+    const double mean = normalSum / 1000.0;
+    GA_CHECK(mean > 1.7 && mean < 2.3);
+}
+
+void TestInstanceComponentProcedural()
+{
+    Scene scene;
+    auto& node = scene.CreateNode("Grove");
+    auto& model = node.AddComponent<ModelComponent>();
+    model.source_ = ModelSource::Primitive;
+    model.primitiveKind_ = PrimitiveKind::Box;
+    model.primitiveSize_ = Vector3f(1.0f, 1.0f, 2.0f);
+    const AABB protoBounds(Vector3f(-0.5f, -0.5f, -1.0f), Vector3f(0.5f, 0.5f, 1.0f));
+    model.SetStats(protoBounds, 24, 12);
+
+    auto& inst = node.AddComponent<InstanceComponent>();
+
+    // 1. Grid mode (centered 3x2x1 = 6 instances)
+    inst.mode_ = InstanceDistributionMode::Grid;
+    inst.gridX_ = 3u;
+    inst.gridY_ = 2u;
+    inst.gridZ_ = 1u;
+    inst.gridSpacing_ = Vector3f(2.0f, 4.0f, 1.0f);
+    inst.centered_ = true;
+    inst.pivotAlign_ = InstancePivotAlign::Bottom;
+    inst.MarkDirty();
+    inst.EnsureGenerated(protoBounds);
+    GA_CHECK(inst.InstanceCount() == 6u);
+    GA_CHECK(std::fabs(inst.Instances()[0].position.x - (-2.0f)) < 1e-4f);
+    GA_CHECK(std::fabs(inst.Instances()[0].position.y - (-2.0f)) < 1e-4f);
+    // Bottom pivot alignment lifts a [-1, 1] box by +1.0 so its base sits at z = 0
+    GA_CHECK(std::fabs(inst.Instances()[0].position.z - 1.0f) < 1e-4f);
+    GA_CHECK(std::fabs(node.LocalBounds().vMin.z - 0.0f) < 1e-4f);
+
+    // 2. Substream independence: changing color variation must NOT perturb position/rotation/scale
+    inst.mode_ = InstanceDistributionMode::ScatterDisk;
+    inst.seed_ = 7777ull;
+    inst.count_ = 120u;
+    inst.innerRadius_ = 1.0f;
+    inst.outerRadius_ = 8.0f;
+    inst.minDistance_ = 0.65f;
+    inst.clusterCount_ = 4u;
+    inst.clusterRadius_ = 2.0f;
+    inst.rotationMinDeg_ = Vector3f(-5.0f, -5.0f, 0.0f);
+    inst.rotationMaxDeg_ = Vector3f(5.0f, 5.0f, 360.0f);
+    inst.scaleMin_ = Vector3f(0.6f, 0.6f, 0.6f);
+    inst.scaleMax_ = Vector3f(1.5f, 1.5f, 1.5f);
+    inst.colorMode_ = InstanceColorMode::None;
+    inst.MarkDirty();
+    inst.EnsureGenerated(protoBounds);
+
+    const auto baseline = inst.Instances();
+    GA_CHECK(!baseline.empty());
+
+    // Hard min_distance constraint check
+    for (std::size_t i = 0; i < baseline.size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < baseline.size(); ++j)
+        {
+            const float dx = baseline[i].position.x - baseline[j].position.x;
+            const float dy = baseline[i].position.y - baseline[j].position.y;
+            GA_CHECK(std::sqrt(dx * dx + dy * dy) >= inst.minDistance_ - 1e-4f);
+        }
+    }
+
+    inst.colorMode_ = InstanceColorMode::HsvJitter;
+    inst.colorTintA_ = Vector4f(0.4f, 0.75f, 0.35f, 1.0f);
+    inst.hsvJitter_ = Vector3f(0.08f, 0.2f, 0.2f);
+    inst.MarkDirty();
+    inst.EnsureGenerated(protoBounds);
+    GA_CHECK(inst.InstanceCount() == baseline.size());
+    bool anyColorDiff = false;
+    for (std::size_t i = 0; i < baseline.size(); ++i)
+    {
+        const auto& cur = inst.Instances()[i];
+        GA_CHECK(std::fabs(cur.position.x - baseline[i].position.x) < 1e-6f);
+        GA_CHECK(std::fabs(cur.position.y - baseline[i].position.y) < 1e-6f);
+        GA_CHECK(std::fabs(cur.position.z - baseline[i].position.z) < 1e-6f);
+        GA_CHECK(std::fabs(cur.scale.x - baseline[i].scale.x) < 1e-6f);
+        if (std::fabs(cur.colorTint.x - baseline[i].colorTint.x) > 1e-3f)
+            anyColorDiff = true;
+    }
+    GA_CHECK(anyColorDiff);
+
+    // 3. Path mode
+    inst.mode_ = InstanceDistributionMode::Path;
+    inst.count_ = 5u;
+    inst.pathPoints_ = {Vector3f(0, 0, 0), Vector3f(4, 0, 0), Vector3f(4, 4, 0)};
+    inst.lateralSpread_ = 0.0f;
+    inst.positionJitter_ = Vector3f::ZERO;
+    inst.pivotAlign_ = InstancePivotAlign::None;
+    inst.MarkDirty();
+    inst.EnsureGenerated(protoBounds);
+    GA_CHECK(inst.InstanceCount() == 5u);
+    GA_CHECK(std::fabs(inst.Instances()[0].position.x - 0.0f) < 1e-4f);
+    GA_CHECK(std::fabs(inst.Instances()[2].position.x - 4.0f) < 1e-4f);
+    GA_CHECK(std::fabs(inst.Instances()[2].position.y - 0.0f) < 1e-4f);
+    GA_CHECK(std::fabs(inst.Instances()[4].position.x - 4.0f) < 1e-4f);
+    GA_CHECK(std::fabs(inst.Instances()[4].position.y - 4.0f) < 1e-4f);
+
+    // 4. GpuInstanceData packing & cofactor normal math parity with row-vector convention
+    InstanceRecord rec;
+    rec.position = Vector3f(3.0f, -2.0f, 1.5f);
+    Transform rotTr;
+    rotTr.SetEulerDegrees(Vector3f(15.0f, -25.0f, 40.0f));
+    rec.rotation = rotTr.GetRotation();
+    rec.scale = Vector3f(2.0f, 0.5f, 3.0f);
+    rec.colorTint = Vector4f(0.5f, 0.8f, 1.0f, 1.0f);
+
+    const Matrix4f localMat = BuildInstanceLocalMatrix(rec);
+    const GpuInstanceData gpu = PackGpuInstanceData(rec);
+    const Vector3f testPos(1.25f, -0.75f, 2.5f);
+    const Vector3f expectedPos = testPos * localMat;
+    const Vector3f shaderPos(
+        testPos.x * gpu.row0[0] + testPos.y * gpu.row0[1] + testPos.z * gpu.row0[2] + gpu.row0[3],
+        testPos.x * gpu.row1[0] + testPos.y * gpu.row1[1] + testPos.z * gpu.row1[2] + gpu.row1[3],
+        testPos.x * gpu.row2[0] + testPos.y * gpu.row2[1] + testPos.z * gpu.row2[2] + gpu.row2[3]);
+    GA_CHECK((expectedPos - shaderPos).Length() < 1e-4f);
+
+    // Cross-check shader cofactor normal transform against orthogonality with transformed tangents
+    const Vector3f r0(gpu.row0[0], gpu.row1[0], gpu.row2[0]);
+    const Vector3f r1(gpu.row0[1], gpu.row1[1], gpu.row2[1]);
+    const Vector3f r2(gpu.row0[2], gpu.row1[2], gpu.row2[2]);
+    const Vector3f c0 = Vector3f::Cross(r1, r2);
+    const Vector3f c1 = Vector3f::Cross(r2, r0);
+    const Vector3f c2 = Vector3f::Cross(r0, r1);
+    Vector3f localN(0.3f, -0.6f, 0.74f);
+    localN.Normalize();
+    Vector3f localT = Vector3f::Cross(localN, Vector3f::UNIT_X);
+    localT.Normalize();
+    const Vector3f worldT = r0 * localT.x + r1 * localT.y + r2 * localT.z;
+    Vector3f worldN = c0 * localN.x + c1 * localN.y + c2 * localN.z;
+    worldN.Normalize();
+    GA_CHECK(std::fabs(Vector3f::Dot(worldT, worldN)) < 1e-4f);
+
+    // 5. Actions: bake_to_explicit, query_instances pagination, Scene serialize/deserialize roundtrip
+    bool ok = false;
+    std::string err;
+    const auto baked = inst.InvokeAction("bake_to_explicit", nlohmann::json::object(), ok, err);
+    GA_CHECK(ok && err.empty());
+    GA_CHECK(inst.mode_ == InstanceDistributionMode::Explicit);
+    GA_CHECK(inst.explicitInstances_.size() == 5u);
+
+    const auto page = inst.InvokeAction("query_instances", nlohmann::json{{"offset", 1}, {"limit", 2}}, ok, err);
+    GA_CHECK(ok && page["total"] == 5 && page["count"] == 2 && page["next_offset"] == 3);
+
+    const nlohmann::json saved = scene.Serialize(AgentDetailLevel::Full);
+    Scene restored;
+    std::string loadErr;
+    GA_CHECK(restored.Deserialize(saved, loadErr));
+    const auto* restoredNode = restored.FindFirstByName("Grove");
+    GA_CHECK(restoredNode != nullptr);
+    const auto* restoredInst = restoredNode ? restoredNode->GetComponent<InstanceComponent>() : nullptr;
+    GA_CHECK(restoredInst != nullptr && restoredInst->InstanceCount() == 5u);
+
+    // 6. SceneRenderExtractor picks up enabled InstanceComponent and falls back when disabled
+    const auto extracted1 = ExtractRenderScene(scene, 16.0f / 9.0f);
+    GA_CHECK(extracted1.dynamicModels.size() == 1 && extracted1.dynamicModels[0].instances == &inst);
+    inst.SetEnabled(false);
+    const auto extracted2 = ExtractRenderScene(scene, 16.0f / 9.0f);
+    GA_CHECK(extracted2.dynamicModels.size() == 1 && extracted2.dynamicModels[0].instances == nullptr);
+}
+
 } // namespace
 
 int TestCameraProjection();
@@ -2831,6 +3045,8 @@ int main()
     TestGltfAndFbxCharacterAssets();
     TestCameraComponentAndCharacter();
     TestReflectionAndSerialization();
+    TestDeterministicRandom();
+    TestInstanceComponentProcedural();
     TestSceneGraphAndComponents();
     TestSceneAgentBridge();
     TestSceneAgentQueriesAndBatch();

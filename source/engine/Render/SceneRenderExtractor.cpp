@@ -88,7 +88,7 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect)
     out.particles = scenePtr->template FindFirstComponent<ParticleSystemComponent>(true);
 
     // Collect models
-    auto collectNode = [&](auto& node) {
+    auto collectNode = [&out](auto& node) {
         if (!node.IsActiveInHierarchy())
             return;
         auto* model = node.template GetComponent<ModelComponent>();
@@ -101,6 +101,15 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect)
         draw.model = model;
         if constexpr (!std::is_const_v<std::remove_reference_t<decltype(node)>>)
             draw.mutableModel = model;
+        auto* inst = node.template GetComponent<InstanceComponent>();
+        if (inst && inst->IsEnabled())
+        {
+            draw.instances = inst;
+            if constexpr (!std::is_const_v<std::remove_reference_t<decltype(node)>>)
+                draw.mutableInstances = inst;
+            inst->EnsureGenerated(model->LocalBounds());
+            draw.instanceCount = inst->InstanceCount();
+        }
         draw.world = node.WorldMatrix();
         draw.normalTransform = node.WorldNormalMatrix();
         draw.worldBounds = node.WorldBounds(false);

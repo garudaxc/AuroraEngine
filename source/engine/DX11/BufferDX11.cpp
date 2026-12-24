@@ -480,7 +480,8 @@ ID3D11InputLayout* RendererDx11::GetOrCreateVertexLayout(const vector<VertexLayo
             std::equal(cached.items.begin(), cached.items.end(), items.begin(), items.end(),
             [](const VertexLayoutItem& a, const VertexLayoutItem& b)
             {
-                return a.type == b.type && a.usage == b.usage && a.usageIndex == b.usageIndex;
+                return a.type == b.type && a.usage == b.usage && a.usageIndex == b.usageIndex &&
+                    a.inputSlot == b.inputSlot && a.instanceStepRate == b.instanceStepRate;
             }))
             return cached.layout.Get();
     }
@@ -493,9 +494,11 @@ ID3D11InputLayout* RendererDx11::GetOrCreateVertexLayout(const vector<VertexLayo
             ? "POSITION" : MapDX11SemanticName(static_cast<Vertex::ElemUsage>(item.usage));
         desc.SemanticIndex = item.usageIndex;
         desc.Format = MapDX11VertexElemType(static_cast<Vertex::ElemType>(item.type));
+        desc.InputSlot = perInstance ? 0u : static_cast<UINT>(item.inputSlot);
         desc.AlignedByteOffset = D3D11_APPEND_ALIGNED_ELEMENT;
-        desc.InputSlotClass = perInstance ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
-        desc.InstanceDataStepRate = perInstance ? 1 : 0;
+        const bool isInstanceElem = perInstance || item.instanceStepRate > 0 || item.inputSlot > 0;
+        desc.InputSlotClass = isInstanceElem ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
+        desc.InstanceDataStepRate = isInstanceElem ? (item.instanceStepRate > 0 ? item.instanceStepRate : 1u) : 0u;
         elements.push_back(desc);
     }
 

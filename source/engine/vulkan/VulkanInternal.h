@@ -254,13 +254,18 @@ struct ShaderVulkan final : GPUShaderObject
 struct VertexInput
 {
     uint32 stride = 0;
+    uint32 instanceStride = 0;
     bool perInstance = false;
+    bool hasInstanceStream = false;
     std::vector<VkVertexInputAttributeDescription> fields;
     bool operator==(const VertexInput& rhs) const
     {
-        return stride == rhs.stride && perInstance == rhs.perInstance && fields.size() == rhs.fields.size() &&
+        return stride == rhs.stride && instanceStride == rhs.instanceStride &&
+            perInstance == rhs.perInstance && hasInstanceStream == rhs.hasInstanceStream &&
+            fields.size() == rhs.fields.size() &&
             std::equal(fields.begin(), fields.end(), rhs.fields.begin(), [](const auto& a, const auto& b) {
-                return a.location == b.location && a.format == b.format && a.offset == b.offset;
+                return a.location == b.location && a.binding == b.binding &&
+                    a.format == b.format && a.offset == b.offset;
             });
     }
 };
@@ -273,12 +278,15 @@ inline VertexInput DescribeVertex(const CVertexFactory& factory, const ShaderVul
         VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
         VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16_UINT, VK_FORMAT_R32_UINT,
     };
-    VertexInput result{factory.GetStride(), false, {}};
-    uint32 offset = 0;
+    VertexInput result{factory.GetStride(), factory.GetInstanceStride(), false, false, {}};
+    uint32 offsets[2]{0, 0};
     for (const auto& item : factory.mVertexLayouts)
     {
-        if (item.type >= std::size(formats) || item.usage >= std::size(semantics))
+        if (item.type >= std::size(formats) || item.usage >= std::size(semantics) || item.inputSlot > 1)
             throw std::runtime_error("unsupported Vulkan vertex attribute");
+        const uint32 slot = item.inputSlot;
+        if (slot == 1 || item.instanceStepRate > 0)
+            result.hasInstanceStream = true;
         const std::string name = semantics[item.usage];
         const auto indexed = name + std::to_string(item.usageIndex);
         const auto& inputs = shader.reflection.inputs;
@@ -286,10 +294,11 @@ inline VertexInput DescribeVertex(const CVertexFactory& factory, const ShaderVul
             return in.semantic == indexed || (!item.usageIndex && in.semantic == name);
         });
         if (found != inputs.end())
-            result.fields.push_back({found->location, 0, formats[item.type], offset});
-        offset += CGeometry::GetSizeOfType(static_cast<Vertex::ElemType>(item.type));
+            result.fields.push_back({found->location, slot, formats[item.type], offsets[slot]});
+        offsets[slot] += CGeometry::GetSizeOfType(static_cast<Vertex::ElemType>(item.type));
     }
-    if (offset > result.stride || result.fields.size() != shader.reflection.inputs.size())
+    if (offsets[0] > result.stride || (result.hasInstanceStream && offsets[1] > result.instanceStride) ||
+        result.fields.size() != shader.reflection.inputs.size())
         throw std::runtime_error("vertex layout does not match SPIR-V inputs");
     return result;
 }

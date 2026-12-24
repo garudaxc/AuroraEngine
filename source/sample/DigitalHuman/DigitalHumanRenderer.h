@@ -79,6 +79,7 @@ private:
 
     std::shared_ptr<Aurora::IShaderAssetLibrary> assets_;
     std::shared_ptr<const Aurora::ShaderAsset> shadowCasterShader_;
+    std::shared_ptr<const Aurora::ShaderAsset> instancedShadowCasterShader_;
 
     Aurora::StudioEnvironment environment_;
     Aurora::SkinSssLut skinSssLut_;

@@ -1,4 +1,5 @@
 #include "Scene/SceneNode.h"
+#include "Scene/InstanceComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 
@@ -329,7 +330,17 @@ AABB SceneNode::LocalBounds() const
     if (const auto* model = GetComponent<ModelComponent>())
     {
         if (model->IsEnabled() && model->visible_)
+        {
+            if (const auto* inst = GetComponent<InstanceComponent>())
+            {
+                if (inst->IsEnabled())
+                {
+                    inst->EnsureGenerated(model->LocalBounds());
+                    return inst->LocalBounds();
+                }
+            }
             return model->LocalBounds();
+        }
     }
     return AABB();
 }

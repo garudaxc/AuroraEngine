@@ -1,0 +1,117 @@
+{
+  "ops": [
+    {
+      "op": "create_node",
+      "name": "InstancedGrove",
+      "ref": "grove"
+    },
+    {
+      "op": "create_node",
+      "name": "StonePillars",
+      "parent": "$grove",
+      "components": {
+        "Model": {
+          "source": "primitive",
+          "primitive_kind": "cylinder",
+          "primitive_size": [0.35, 0.35, 1.8],
+          "primitive_segments": 16,
+          "override_material": true,
+          "base_color": [0.85, 0.82, 0.76, 1.0],
+          "metallic": 0.05,
+          "roughness": 0.65,
+          "cast_shadow": true,
+          "receive_shadow": true
+        },
+        "Instance": {
+          "mode": "radial",
+          "seed": 2026,
+          "count": 24,
+          "inner_radius": 5.5,
+          "outer_radius": 5.5,
+          "align_to_direction": true,
+          "uniform_scale": false,
+          "scale_min": [0.85, 0.85, 0.75],
+          "scale_max": [1.15, 1.15, 1.35],
+          "pivot_align": "bottom",
+          "color_mode": "tint_range",
+          "color_tint_a": [0.82, 0.78, 0.72, 1.0],
+          "color_tint_b": [1.0, 0.96, 0.88, 1.0]
+        }
+      }
+    },
+    {
+      "op": "create_node",
+      "name": "ScatteredStones",
+      "parent": "$grove",
+      "components": {
+        "Model": {
+          "source": "primitive",
+          "primitive_kind": "box",
+          "primitive_size": [0.32, 0.26, 0.18],
+          "override_material": true,
+          "base_color": [0.75, 0.78, 0.72, 1.0],
+          "metallic": 0.0,
+          "roughness": 0.82,
+          "cast_shadow": true,
+          "receive_shadow": true
+        },
+        "Instance": {
+          "mode": "scatter_disk",
+          "seed": 4242,
+          "count": 400,
+          "inner_radius": 1.8,
+          "outer_radius": 9.0,
+          "min_distance": 0.42,
+          "cluster_count": 10,
+          "cluster_radius": 1.8,
+          "rotation_min_deg": [-10.0, -10.0, 0.0],
+          "rotation_max_deg": [10.0, 10.0, 360.0],
+          "uniform_scale": true,
+          "scale_min": [0.45, 0.45, 0.45],
+          "scale_max": [1.8, 1.8, 1.8],
+          "scale_falloff": 0.35,
+          "pivot_align": "bottom",
+          "color_mode": "hsv_jitter",
+          "color_tint_a": [0.68, 0.74, 0.62, 1.0],
+          "hsv_jitter": [0.06, 0.15, 0.18]
+        }
+      }
+    },
+    {
+      "op": "create_node",
+      "name": "PathLanterns",
+      "parent": "$grove",
+      "components": {
+        "Model": {
+          "source": "primitive",
+          "primitive_kind": "sphere",
+          "primitive_size": [0.22, 0.22, 0.22],
+          "primitive_segments": 16,
+          "override_material": true,
+          "base_color": [1.0, 0.9, 0.65, 1.0],
+          "emissive": [1.8, 1.1, 0.35],
+          "metallic": 0.0,
+          "roughness": 0.35,
+          "cast_shadow": false,
+          "receive_shadow": false
+        },
+        "Instance": {
+          "mode": "path",
+          "seed": 9001,
+          "count": 16,
+          "path_points": [
+            [-4.5, -5.0, 0.55],
+            [-2.2, -1.5, 0.55],
+            [2.2, 1.5, 0.55],
+            [4.5, 5.0, 0.55]
+          ],
+          "lateral_spread": 0.25,
+          "align_to_direction": true,
+          "color_mode": "tint_range",
+          "color_tint_a": [1.0, 0.72, 0.38, 1.0],
+          "color_tint_b": [0.55, 0.88, 1.0, 1.0]
+        }
+      }
+    }
+  ]
+}

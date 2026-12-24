@@ -477,11 +477,14 @@ Pipeline& RenderDeviceVulkan::PreparePipeline(const CVertexFactory& factory, con
     }
     CreatePipelineLayout(*result, bindings);
 
-    const VkVertexInputBindingDescription stream{0, result->input.stride,
-        perInstance ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputBindingDescription streams[2]{
+        {0, result->input.stride,
+            perInstance ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX},
+        {1, result->input.instanceStride, VK_VERTEX_INPUT_RATE_INSTANCE},
+    };
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    input.vertexBindingDescriptionCount = 1;
-    input.pVertexBindingDescriptions = &stream;
+    input.vertexBindingDescriptionCount = (!perInstance && result->input.hasInstanceStream) ? 2u : 1u;
+    input.pVertexBindingDescriptions = streams;
     input.vertexAttributeDescriptionCount = static_cast<uint32>(result->input.fields.size());
     input.pVertexAttributeDescriptions = result->input.fields.data();
     constexpr VkPrimitiveTopology topologies[]{
@@ -713,7 +716,33 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
         return false;
     const auto* geometry = dynamic_cast<const GeometryVulkan*>(op.GeometryBuffer);
     const auto* instances = dynamic_cast<const BufferVulkan*>(op.InstanceBuffer);
-    if (op.InstanceBuffer)
+    const bool dualStreamInstanced = (op.GeometryBuffer != nullptr && op.InstanceBuffer != nullptr);
+    const bool singleStreamInstanced = (op.GeometryBuffer == nullptr && op.InstanceBuffer != nullptr);
+    if (dualStreamInstanced)
+    {
+        const auto instanceStride = op.mVertexFactory->GetInstanceStride();
+        if (!geometry || !geometry->vertices || !instances || !instances->storage ||
+            instances->storage->device != device_ ||
+            !(instances->GetDesc().bindFlags & GPU_BUFFER_BIND_VERTEX) || !instanceStride ||
+            uint64(op.FirstInstance) + op.InstanceCount > instances->GetDesc().byteSize / instanceStride ||
+            op.BaseVertexIndex < 0)
+            return false;
+        if (geometry->indices)
+        {
+            if (op.StartIndex > geometry->indexCount ||
+                static_cast<uint32>(op.IndexCount) > geometry->indexCount - op.StartIndex)
+                return false;
+        }
+        else
+        {
+            if (static_cast<uint32>(op.BaseVertexIndex) > geometry->vertexCount ||
+                static_cast<uint32>(op.IndexCount) > geometry->vertexCount - static_cast<uint32>(op.BaseVertexIndex))
+                return false;
+        }
+        if (!op.InstanceCount)
+            return true;
+    }
+    else if (singleStreamInstanced)
     {
         const auto stride = op.mVertexFactory->GetStride();
         if (!instances || !instances->storage || instances->storage->device != device_ ||
@@ -741,7 +770,7 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
     try
     {
         BeginOutputPass();
-        const auto& pipeline = PreparePipeline(*op.mVertexFactory, *vertex_, op.PrimType, instances != nullptr);
+        const auto& pipeline = PreparePipeline(*op.mVertexFactory, *vertex_, op.PrimType, singleStreamInstanced);
         vkCmdBindPipeline(frame_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
         BindDrawDescriptors(pipeline);
         // A negative height preserves D3D's framebuffer orientation.
@@ -758,29 +787,57 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
             {static_cast<uint32>(right - x), static_cast<uint32>(bottom - y)}};
         vkCmdSetScissor(frame_, 0, 1, &scissor);
         vkCmdSetBlendConstants(frame_, output_.blendFactor.Ptr());
-        const auto vertex = instances ? instances->storage->buffer :
-            static_cast<const BufferVulkan&>(*geometry->vertices).storage->buffer;
-        const VkDeviceSize start = 0;
-        vkCmdBindVertexBuffers(frame_, 0, 1, &vertex, &start);
-        if (instances)
+        if (dualStreamInstanced)
         {
+            const VkBuffer buffers[2]{
+                static_cast<const BufferVulkan&>(*geometry->vertices).storage->buffer,
+                instances->storage->buffer,
+            };
+            const VkDeviceSize starts[2]{0, 0};
+            vkCmdBindVertexBuffers(frame_, 0, 2, buffers, starts);
+            if (geometry->indices)
+            {
+                const auto index = static_cast<const BufferVulkan&>(*geometry->indices).storage->buffer;
+                vkCmdBindIndexBuffer(frame_, index, 0, geometry->indexType);
+                vkCmdDrawIndexed(frame_, op.IndexCount, op.InstanceCount, op.StartIndex, op.BaseVertexIndex, op.FirstInstance);
+                Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                    static_cast<std::uint32_t>(op.IndexCount), op.InstanceCount, true, true);
+            }
+            else
+            {
+                vkCmdDraw(frame_, op.IndexCount, op.InstanceCount, static_cast<uint32>(op.BaseVertexIndex), op.FirstInstance);
+                Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                    static_cast<std::uint32_t>(op.IndexCount), op.InstanceCount, false, true);
+            }
+        }
+        else if (singleStreamInstanced)
+        {
+            const auto vertex = instances->storage->buffer;
+            const VkDeviceSize start = 0;
+            vkCmdBindVertexBuffers(frame_, 0, 1, &vertex, &start);
             vkCmdDraw(frame_, op.IndexCount, op.InstanceCount, static_cast<uint32>(op.BaseVertexIndex), op.FirstInstance);
             Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
                 static_cast<std::uint32_t>(op.IndexCount), op.InstanceCount, false, true);
         }
-        else if (geometry->indices)
-        {
-            const auto index = static_cast<const BufferVulkan&>(*geometry->indices).storage->buffer;
-            vkCmdBindIndexBuffer(frame_, index, 0, geometry->indexType);
-            vkCmdDrawIndexed(frame_, op.IndexCount, 1, op.StartIndex, op.BaseVertexIndex, 0);
-            Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
-                static_cast<std::uint32_t>(op.IndexCount), 1u, true, false);
-        }
         else
         {
-            vkCmdDraw(frame_, op.IndexCount, 1, static_cast<uint32>(op.BaseVertexIndex), 0);
-            Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
-                static_cast<std::uint32_t>(op.IndexCount), 1u, false, false);
+            const auto vertex = static_cast<const BufferVulkan&>(*geometry->vertices).storage->buffer;
+            const VkDeviceSize start = 0;
+            vkCmdBindVertexBuffers(frame_, 0, 1, &vertex, &start);
+            if (geometry->indices)
+            {
+                const auto index = static_cast<const BufferVulkan&>(*geometry->indices).storage->buffer;
+                vkCmdBindIndexBuffer(frame_, index, 0, geometry->indexType);
+                vkCmdDrawIndexed(frame_, op.IndexCount, 1, op.StartIndex, op.BaseVertexIndex, 0);
+                Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                    static_cast<std::uint32_t>(op.IndexCount), 1u, true, false);
+            }
+            else
+            {
+                vkCmdDraw(frame_, op.IndexCount, 1, static_cast<uint32>(op.BaseVertexIndex), 0);
+                Profiler::Get().RecordDrawCall(static_cast<std::int8_t>(op.PrimType),
+                    static_cast<std::uint32_t>(op.IndexCount), 1u, false, false);
+            }
         }
         RhiDebugTracker::Get().OnDraw(op);
         return true;

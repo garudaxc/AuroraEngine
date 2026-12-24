@@ -42,6 +42,8 @@ DirectionalShadowCVars& GetDirectionalShadowCVars()
 bool CanCast(const ShadowCasterDraw& caster)
 {
     const auto& draw = caster.draw;
+    if (draw.InstanceBuffer && draw.InstanceCount == 0)
+        return false;
     return draw.GeometryBuffer && draw.mVertexFactory && draw.IndexCount > 0 &&
         (draw.PrimType == RenderOperator::PT_TRIANGLELIST || draw.PrimType == RenderOperator::PT_TRIANGLESTRIP);
 }
@@ -56,11 +58,17 @@ struct DirectionalShadowPass::Resources
 {
     uint64 deviceGeneration = 0;
     std::shared_ptr<const ShaderAsset> asset;
+    std::shared_ptr<const ShaderAsset> instancedAsset;
     std::unique_ptr<RenderTarget> depth;
     ShaderProgram program;
     ShaderProgram::Parameters view, material, object;
     ShaderProgram::Parameter lightProjection, world;
     ShaderProgram::Parameter opacity, cutoff;
+
+    bool hasInstancedProgram = false;
+    ShaderProgram instancedProgram;
+    ShaderProgram::Parameters instancedView, instancedMaterial, instancedObject;
+    ShaderProgram::Parameter instancedLightProjection, instancedWorld;
 };
 
 DirectionalShadowPass::DirectionalShadowPass()
@@ -86,7 +94,8 @@ void DirectionalShadowPass::Reset()
 DirectionalShadowFrame DirectionalShadowPass::Render(
     const std::shared_ptr<const ShaderAsset>& casterShader, const AABB& sceneBounds,
     const Vector3f& directionToLight, const ShadowCasterDraw* casters, size_t count,
-    std::string& error, bool snapToTexels)
+    std::string& error, bool snapToTexels,
+    const std::shared_ptr<const ShaderAsset>& instancedCasterShader)
 {
     GA_PROFILE_SCOPE_CAT("DirectionalShadowPass::Render", ProfileCategory::Shadow);
     error.clear();
@@ -145,7 +154,33 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
     }
 
     auto& data = *resources_;
+    if (instancedCasterShader && instancedCasterShader->pass == ShadowCasterPass &&
+        data.instancedAsset != instancedCasterShader)
+    {
+        std::string instErr;
+        ShaderProgram instProg;
+        if (instProg.Create(instancedCasterShader, instErr))
+        {
+            data.instancedAsset = instancedCasterShader;
+            data.instancedProgram = std::move(instProg);
+            data.instancedView = data.instancedProgram.MakeParameters(ShaderScope::View);
+            data.instancedMaterial = data.instancedProgram.MakeParameters(ShaderScope::Material);
+            data.instancedObject = data.instancedProgram.MakeParameters(ShaderScope::Draw);
+            data.instancedLightProjection = data.instancedProgram.Find(ShaderScope::View, "ShadowWorldToClip");
+            data.instancedWorld = data.instancedProgram.Find(ShaderScope::Draw, "World");
+            data.hasInstancedProgram = data.instancedView.Set(data.instancedLightProjection, frame.worldToClip) &&
+                data.instancedObject.Set(data.instancedWorld, Matrix4f::IDENTITY);
+        }
+        else
+        {
+            data.hasInstancedProgram = false;
+            data.instancedAsset.reset();
+        }
+    }
+
     data.view.Set(data.lightProjection, frame.worldToClip);
+    if (data.hasInstancedProgram)
+        data.instancedView.Set(data.instancedLightProjection, frame.worldToClip);
     {
         RenderPassDesc passDesc{};
         passDesc.depthTarget = data.depth.get();
@@ -167,6 +202,18 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         {
             if (!CanCast(*caster))
                 continue;
+            if (caster->draw.InstanceBuffer)
+            {
+                if (!data.hasInstancedProgram)
+                    continue;
+                data.instancedObject.Set(data.instancedWorld, caster->world);
+                if (!data.instancedProgram.Draw(caster->draw, data.instancedView, data.instancedMaterial, data.instancedObject))
+                {
+                    error = "Could not submit an instanced shadow caster draw.";
+                    return {};
+                }
+                continue;
+            }
             data.object.Set(data.world, caster->world);
             if (data.opacity && (!caster->opacity || !data.material.SetTexture(data.opacity, caster->opacity) ||
                 !data.material.Set(data.cutoff, caster->cutoff)))

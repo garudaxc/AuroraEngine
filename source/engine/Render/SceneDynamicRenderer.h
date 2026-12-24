@@ -75,54 +75,88 @@ private:
         std::uint64_t lastUseFrame = 0;
     };
 
+    struct GpuInstanceEntry
+    {
+        std::unique_ptr<GPUBuffer> buffer;
+        std::uint64_t generationRevision = 0;
+        std::uint32_t instanceCount = 0;
+        std::uint64_t lastUseFrame = 0;
+    };
+
+    struct PbrProgramState
+    {
+        std::unique_ptr<ShaderProgram> program;
+        ShaderProgram::Parameters view;
+        ShaderProgram::Parameters material;
+        ShaderProgram::Parameters object;
+        DirectionalShadowReceiver shadow;
+        AtmosphereFogReceiver fog;
+        RenderVisualizationReceiver viz;
+
+        ShaderProgram::Parameter viewProj;
+        ShaderProgram::Parameter lightDir;
+        ShaderProgram::Parameter lightIntensity;
+        ShaderProgram::Parameter lightColor;
+        ShaderProgram::Parameter camPos;
+        ShaderProgram::Parameter world;
+        ShaderProgram::Parameter normalTransform;
+
+        ShaderProgram::Parameter baseTexture;
+        ShaderProgram::Parameter normalMap;
+        ShaderProgram::Parameter metallicMap;
+        ShaderProgram::Parameter roughnessMap;
+        ShaderProgram::Parameter emissiveMap;
+        ShaderProgram::Parameter aoMap;
+        ShaderProgram::Parameter opacityMap;
+        ShaderProgram::Parameter alphaCutoff;
+        ShaderProgram::Parameter useMaterialFactors;
+        ShaderProgram::Parameter metallicFactor;
+        ShaderProgram::Parameter roughnessFactor;
+        ShaderProgram::Parameter baseColorFactor;
+        ShaderProgram::Parameter emissiveFactor;
+        ShaderProgram::Parameter disableShadowReceive;
+        ShaderProgram::Parameter baseSampler;
+
+        bool Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error);
+        void Reset();
+    };
+
     bool BindProgramHandles(std::string& error);
+    bool BindCommonViewState(PbrProgramState& state,
+        const ExtractedRenderScene& extracted,
+        const StudioEnvironment& environment,
+        const DirectionalShadowFrame* shadowFrame,
+        const FogSettings* fog,
+        RenderVisualizationMode vizMode,
+        std::string& error);
+    void DrawModelEntry(PbrProgramState& state,
+        const ExtractedModelDraw& draw,
+        const GpuMeshEntry& entry,
+        const GPUBuffer* instanceBuffer,
+        std::uint32_t instanceCount,
+        CVertexFactory& factory);
     std::string BuildPrimitiveKey(const ModelComponent& model) const;
     GpuMeshEntry* GetOrCreatePrimitive(const ModelComponent& model, std::string& error);
     GpuMeshEntry* GetOrCreateGltf(const ModelComponent& model, std::string& error);
+    GpuInstanceEntry* UpdateInstanceBuffer(NodeId nodeId, const InstanceComponent& instances);
     void EvictUnusedMeshes();
     void EnsureDefaults();
 
     bool initialized_ = false;
     std::uint64_t deviceGeneration_ = 0;
     std::shared_ptr<const ShaderAsset> shaderAsset_;
+    std::shared_ptr<const ShaderAsset> instancedShaderAsset_;
     CVertexFactory vertexFactory_;
-    std::unique_ptr<ShaderProgram> program_;
-    ShaderProgram::Parameters view_;
-    ShaderProgram::Parameters material_;
-    ShaderProgram::Parameters object_;
-    DirectionalShadowReceiver shadow_;
-    AtmosphereFogReceiver fog_;
-    RenderVisualizationReceiver viz_;
-
-    ShaderProgram::Parameter viewProj_;
-    ShaderProgram::Parameter lightDir_;
-    ShaderProgram::Parameter lightIntensity_;
-    ShaderProgram::Parameter lightColor_;
-    ShaderProgram::Parameter camPos_;
-    ShaderProgram::Parameter world_;
-    ShaderProgram::Parameter normalTransform_;
-
-    ShaderProgram::Parameter baseTexture_;
-    ShaderProgram::Parameter normalMap_;
-    ShaderProgram::Parameter metallicMap_;
-    ShaderProgram::Parameter roughnessMap_;
-    ShaderProgram::Parameter emissiveMap_;
-    ShaderProgram::Parameter aoMap_;
-    ShaderProgram::Parameter opacityMap_;
-    ShaderProgram::Parameter alphaCutoff_;
-    ShaderProgram::Parameter useMaterialFactors_;
-    ShaderProgram::Parameter metallicFactor_;
-    ShaderProgram::Parameter roughnessFactor_;
-    ShaderProgram::Parameter baseColorFactor_;
-    ShaderProgram::Parameter emissiveFactor_;
-    ShaderProgram::Parameter disableShadowReceive_;
-    ShaderProgram::Parameter baseSampler_;
+    CVertexFactory instancedVertexFactory_;
+    PbrProgramState standard_;
+    PbrProgramState instanced_;
 
     std::unique_ptr<Texture> whiteTex_;
     std::unique_ptr<Texture> blackTex_;
     std::unique_ptr<Texture> flatNormalTex_;
     std::unordered_map<std::string, GpuMeshEntry> meshCache_;
     std::unordered_map<std::string, std::uint64_t> failedGltfCache_;
+    std::unordered_map<NodeId, GpuInstanceEntry> instanceCache_;
     std::uint64_t frameCounter_ = 0;
 };
 

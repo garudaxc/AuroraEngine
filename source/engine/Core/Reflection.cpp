@@ -36,6 +36,8 @@ const char* FieldTypeName(FieldType type)
     case FieldType::AABB: return "aabb";
     case FieldType::Struct: return "struct";
     case FieldType::StringList: return "string_list";
+    case FieldType::Vec3List: return "vec3_list";
+    case FieldType::Json: return "json";
     }
     return "unknown";
 }
@@ -219,6 +221,34 @@ bool ParseStringList(const nlohmann::json& v, std::vector<std::string>& out, std
             return false;
         }
         parsed.push_back(item.get<std::string>());
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+bool ParseVec3List(const nlohmann::json& v, std::vector<Vector3f>& out, std::string& error)
+{
+    if (!v.is_array())
+    {
+        error = "Expected array of 3D vectors.";
+        return false;
+    }
+    if (v.size() > 4096)
+    {
+        error = "Vector list exceeds maximum length of 4096.";
+        return false;
+    }
+    std::vector<Vector3f> parsed;
+    parsed.reserve(v.size());
+    for (std::size_t i = 0; i < v.size(); ++i)
+    {
+        Vector3f pt;
+        if (!ParseVec3(v[i], pt, std::nullopt, std::nullopt, error))
+        {
+            error = "Element " + std::to_string(i) + ": " + error;
+            return false;
+        }
+        parsed.push_back(pt);
     }
     out = std::move(parsed);
     return true;

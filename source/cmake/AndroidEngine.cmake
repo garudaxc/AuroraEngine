@@ -63,6 +63,7 @@ endif()
 # Android third-party libraries (stb_image, ufbx, ImGui + Vulkan, ImGuizmo, SPIRV-Reflect)
 add_library(ga_android_thirdparty STATIC
     ${GAENGINE_SOURCE_DIR}/ThirdParty/stb/stb_image.c
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/pcg/pcg_basic.c
     ${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx/ufbx.c
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui.cpp
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui_draw.cpp

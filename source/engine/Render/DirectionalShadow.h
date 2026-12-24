@@ -25,6 +25,7 @@ class DirectionalShadowPass
 public:
     static constexpr unsigned MapSize = 1024;
     static constexpr char CasterShaderId[] = "directional-shadow-caster";
+    static constexpr char InstancedCasterShaderId[] = "directional-shadow-caster-instanced";
 
     DirectionalShadowPass();
     explicit DirectionalShadowPass(unsigned mapSizeOverride);
@@ -32,7 +33,8 @@ public:
     unsigned GetMapSize() const { return mapSize_; }
     DirectionalShadowFrame Render(const std::shared_ptr<const ShaderAsset>& casterShader,
         const AABB& sceneBounds, const Vector3f& directionToLight, const ShadowCasterDraw* casters,
-        size_t count, std::string& error, bool snapToTexels = true);
+        size_t count, std::string& error, bool snapToTexels = true,
+        const std::shared_ptr<const ShaderAsset>& instancedCasterShader = nullptr);
     void Reset();
 
 private:

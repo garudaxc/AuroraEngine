@@ -45,6 +45,8 @@ enum class FieldType : std::uint8_t
     AABB,
     Struct,
     StringList,
+    Vec3List,
+    Json,
 };
 
 const char* FieldTypeName(FieldType type);
@@ -153,6 +155,7 @@ bool ParseDouble(const nlohmann::json& v, double& out,
     std::optional<double> minV, std::optional<double> maxV, std::string& error);
 bool ParseString(const nlohmann::json& v, std::string& out, std::string& error);
 bool ParseStringList(const nlohmann::json& v, std::vector<std::string>& out, std::string& error);
+bool ParseVec3List(const nlohmann::json& v, std::vector<Vector3f>& out, std::string& error);
 bool ParseVec2(const nlohmann::json& v, Vector2f& out,
     std::optional<double> minV, std::optional<double> maxV, std::string& error);
 bool ParseVec3(const nlohmann::json& v, Vector3f& out,
@@ -303,6 +306,24 @@ template <> struct FieldTraits<std::vector<std::string>>
         std::optional<double>, std::optional<double>, std::string& err)
     {
         return ParseStringList(j, out, err);
+    }
+};
+
+template <> struct FieldTraits<std::vector<Vector3f>>
+{
+    static constexpr bool Supported = true;
+    static constexpr FieldType Type = FieldType::Vec3List;
+    static nlohmann::json ToJson(const std::vector<Vector3f>& v)
+    {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& p : v)
+            arr.push_back(nlohmann::json::array({p.x, p.y, p.z}));
+        return arr;
+    }
+    static bool FromJson(const nlohmann::json& j, std::vector<Vector3f>& out,
+        std::optional<double>, std::optional<double>, std::string& err)
+    {
+        return ParseVec3List(j, out, err);
     }
 };
 
@@ -574,6 +595,41 @@ public:
             }
             return true;
         };
+        desc_.fields.push_back(std::move(f));
+        return *this;
+    }
+
+    TypeBuilder& JsonProperty(std::string name,
+        std::function<nlohmann::json(const T&, AgentDetailLevel)> getter,
+        std::function<bool(T&, const nlohmann::json&, std::string&)> setter = {},
+        std::function<bool(const nlohmann::json&, std::string&)> validator = {})
+    {
+        FieldDesc f;
+        f.name = std::move(name);
+        f.type = FieldType::Json;
+        if (!setter)
+            f.flags |= FieldFlags::ReadOnly;
+        f.getJson = [getter](const void* obj, AgentDetailLevel detail) -> nlohmann::json {
+            return getter(*static_cast<const T*>(obj), detail);
+        };
+        if (setter)
+        {
+            f.setJson = [setter](void* obj, const FieldDesc&, const nlohmann::json& val, std::string& err) -> bool {
+                return setter(*static_cast<T*>(obj), val, err);
+            };
+        }
+        if (validator)
+        {
+            f.validateJson = [validator](const FieldDesc&, const nlohmann::json& val, std::string& err) -> bool {
+                return validator(val, err);
+            };
+        }
+        else
+        {
+            f.validateJson = [](const FieldDesc&, const nlohmann::json&, std::string&) -> bool {
+                return true;
+            };
+        }
         desc_.fields.push_back(std::move(f));
         return *this;
     }

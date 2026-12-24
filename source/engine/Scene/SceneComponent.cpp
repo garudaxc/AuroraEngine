@@ -1,4 +1,5 @@
 #include "Scene/SceneComponent.h"
+#include "Scene/InstanceComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 #include "Scene/SceneNode.h"
@@ -174,6 +175,7 @@ void RegisterBuiltinSceneComponents(SceneComponentRegistry* registry)
         RegisterSceneComponent<EnvironmentComponent>(&target);
         RegisterSceneComponent<PostProcessComponent>(&target);
         RegisterSceneComponent<ParticleSystemComponent>(&target);
+        RegisterSceneComponent<InstanceComponent>(&target);
     });
 }
 

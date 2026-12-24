@@ -207,6 +207,8 @@ public:
 
             skinningShader_ = assets_->Load(SkinningPass::ShaderId, error);
             shadowCasterShader_ = assets_->Load(DirectionalShadowPass::CasterShaderId, error);
+            std::string instShadowErr;
+            instancedShadowCasterShader_ = assets_->Load(DirectionalShadowPass::InstancedCasterShaderId, instShadowErr);
             pbrShader_ = assets_->Load("forward-pbr", error);
             if (!skinningShader_ || !shadowCasterShader_ || !pbrShader_)
                 return Fail(error.empty() ? "Required character shaders are missing." : error);
@@ -287,6 +289,7 @@ public:
         pbrProgram_.reset();
         skinningShader_.reset();
         shadowCasterShader_.reset();
+        instancedShadowCasterShader_.reset();
         pbrShader_.reset();
         assets_.reset();
     }
@@ -1076,7 +1079,8 @@ private:
             {
                 std::string shadowErr;
                 shadowFrame = shadowPass_.Render(shadowCasterShader_, shadowBounds, sun.directionToLight,
-                    casters.data(), casters.size(), shadowErr, extracted.shadowTexelSnapping);
+                    casters.data(), casters.size(), shadowErr, extracted.shadowTexelSnapping,
+                    instancedShadowCasterShader_);
                 if (shadowFrame)
                 {
                     shadowFrame.normalBias = extracted.shadowNormalBias;
@@ -1351,6 +1355,7 @@ private:
     std::unique_ptr<IShaderAssetLibrary> assets_;
     std::shared_ptr<const ShaderAsset> skinningShader_;
     std::shared_ptr<const ShaderAsset> shadowCasterShader_;
+    std::shared_ptr<const ShaderAsset> instancedShadowCasterShader_;
     std::shared_ptr<const ShaderAsset> pbrShader_;
     std::unique_ptr<ShaderProgram> pbrProgram_;
     ShaderProgram::Parameters charView_, charMaterial_, charObject_;
