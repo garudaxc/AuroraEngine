@@ -1,9 +1,11 @@
 #include "Scene/SceneAgentBridge.h"
+#include "Render/SceneDiagnostics.h"
 #include "Scene/SceneComponents.h"
 
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <limits>
 #include <unordered_map>
 
 namespace Aurora
@@ -49,6 +51,136 @@ bool ParseNodeFlags(const json& v, SceneNodeFlags& out, std::string& error)
     return true;
 }
 
+// Compile explicit field paths once per request. Preserve the hierarchy in the reply.
+struct NodeProjection
+{
+    std::vector<json::json_pointer> paths;
+    bool needsFull = false;
+    bool needsWorldPosition = false;
+
+    bool Parse(const json& fields, std::string& error)
+    {
+        std::vector<std::string> names;
+        if (!ReflectionDetail::ParseStringList(fields, names, error) || names.empty())
+        {
+            error = "fields must be a non-empty array of dotted paths.";
+            return false;
+        }
+        for (const auto& name : names)
+        {
+            const auto dot = name.find('.');
+            const auto key = name.substr(0, dot);
+            const bool nested = key == "transform" || key == "components" || key == "world_bounds";
+            if (name.empty() || name.back() == '.' || name.find("..") != std::string::npos ||
+                name.find_first_of("/~") != std::string::npos || std::count(name.begin(), name.end(), '.') > 16 ||
+                (!nested && (dot != std::string::npos ||
+                    (key != "id" && key != "name" && key != "path" && key != "parent_id" &&
+                     key != "active" && key != "locked" && key != "tags" && key != "flags" &&
+                     key != "world_position"))))
+            {
+                error = "Unknown or invalid node field: " + name;
+                return false;
+            }
+            needsFull |= nested || key == "flags" || key == "tags";
+            needsWorldPosition |= key == "world_position";
+            std::string pointer = "/" + name;
+            std::replace(pointer.begin(), pointer.end(), '.', '/');
+            paths.emplace_back(pointer);
+        }
+        return true;
+    }
+
+    json Select(const SceneNode& node, AgentDetailLevel detail) const
+    {
+        if (paths.empty())
+            return node.SerializeNode(detail, false);
+        json data = node.SerializeNode(needsFull ? AgentDetailLevel::Full : AgentDetailLevel::Summary, false);
+        if (needsWorldPosition && !needsFull)
+        {
+            const Vector3f wp = node.WorldPosition();
+            data["world_position"] = {wp.x, wp.y, wp.z};
+        }
+        json result = json::object();
+        for (const auto& path : paths)
+        {
+            if (data.contains(path))
+                result[path] = data.at(path);
+        }
+        return result;
+    }
+};
+
+AgentResponse QueryScene(const Scene& scene, const json& params, const AgentRequestContext& ctx)
+{
+    for (const auto* key : {"name", "path_prefix", "tag"})
+        if (params.contains(key) && !params[key].is_string())
+            return AgentResponse::Fail("invalid_params", std::string(key) + " must be a string.");
+    for (const auto* key : {"active_only", "count_only"})
+        if (params.contains(key) && !params[key].is_boolean())
+            return AgentResponse::Fail("invalid_params", std::string(key) + " must be a boolean.");
+    for (const auto* key : {"offset", "limit"})
+    {
+        if (!params.contains(key))
+            continue;
+        const auto& value = params[key];
+        if (!value.is_number_integer() || value < 0 ||
+            value.get<std::uint64_t>() > (std::numeric_limits<std::size_t>::max)())
+            return AgentResponse::Fail("invalid_params", std::string(key) + " must be a nonnegative integer.");
+    }
+    SceneQueryFilter filter;
+    filter.namePattern = params.value("name", std::string{});
+    filter.pathPrefix = params.value("path_prefix", std::string{});
+    filter.activeOnly = params.value("active_only", false);
+    if (params.contains("tag"))
+        filter.requiredTags.push_back(params["tag"].get<std::string>());
+    std::string error;
+    if (params.contains("components") &&
+        !ReflectionDetail::ParseStringList(params["components"], filter.requiredComponents, error))
+        return AgentResponse::Fail("invalid_params", error);
+    if (params.contains("bounds_contains_point") && !ReflectionDetail::ParseVec3(
+            params["bounds_contains_point"], filter.boundsContainsPoint.emplace(), std::nullopt, std::nullopt, error))
+        return AgentResponse::Fail("invalid_params", error);
+    if (params.contains("bounds_intersects"))
+    {
+        AABB& box = filter.boundsIntersects.emplace();
+        if (!ReflectionDetail::ParseAABB(params["bounds_intersects"], box, error))
+            return AgentResponse::Fail("invalid_params", error);
+        if (box.vMin.x > box.vMax.x || box.vMin.y > box.vMax.y || box.vMin.z > box.vMax.z)
+            return AgentResponse::Fail("invalid_params", "bounds_intersects must have min <= max on each axis.");
+    }
+    NodeProjection projection;
+    if (params.contains("fields") && !projection.Parse(params["fields"], error))
+        return AgentResponse::Fail("invalid_params", error);
+
+    // Query once for the total, serializing only the requested window.
+    const auto matches = scene.QueryNodes(filter);
+    const auto total = matches.size();
+    if (params.value("count_only", false))
+        return AgentResponse::Ok(json{{"count", total}, {"total", total}}, ctx.detail, true, {"nodes"});
+    const auto offset = params.value("offset", std::size_t{0});
+    const auto limit = params.value("limit", std::size_t{0});
+    const auto first = (std::min)(offset, total);
+    const auto end = limit ? first + (std::min)(limit, total - first) : total;
+    json nodes = json::array();
+    for (std::size_t i = first; i < end; ++i)
+        nodes.push_back(projection.Select(*matches[i], ctx.detail));
+    json result{{"count", nodes.size()}, {"total", total}, {"offset", offset}, {"nodes", std::move(nodes)}};
+    std::vector<std::string> omitted;
+    if (first > 0 || end < total)
+        omitted.push_back("nodes.outside_page");
+    if (end < total)
+        result["next_offset"] = end;
+    if (!projection.paths.empty())
+        omitted.push_back("nodes.unselected_fields");
+    else if (ctx.detail == AgentDetailLevel::Summary)
+    {
+        omitted.push_back("nodes.transform");
+        omitted.push_back("nodes.component_fields");
+    }
+    const bool truncated = !omitted.empty();
+    return AgentResponse::Ok(std::move(result), ctx.detail, truncated, std::move(omitted));
+}
+
 } // namespace
 
 SceneAgentBridge::SceneAgentBridge(Scene& scene, SceneAgentHooks hooks)
@@ -63,9 +195,9 @@ SceneAgentBridge::~SceneAgentBridge()
     Detach();
 }
 
-void SceneAgentBridge::PushUndoSnapshot(const json& snapshot)
+void SceneAgentBridge::PushUndoSnapshot(json&& snapshot)
 {
-    undoStack_.push_back(snapshot);
+    undoStack_.push_back(std::move(snapshot));
     while (undoStack_.size() > MaxHistoryDepth)
         undoStack_.pop_front();
     redoStack_.clear();
@@ -79,38 +211,109 @@ void SceneAgentBridge::NotifyMutated(std::string_view reason)
         hooks_.onSceneMutated(reason);
 }
 
-bool SceneAgentBridge::Undo(std::string& error)
+// A history entry is either a full scene document or a list of inverse property
+// patches. Only use the latter for independent, reflected fields. Host-defined
+// components, camera rigs and computed light directions can also change transforms
+// or external state and require the normal scene restoration hooks.
+static bool CaptureFields(const json& values, const json& patch, json& inverse)
 {
-    if (undoStack_.empty())
+    if (!patch.is_object() || !values.is_object())
+        return false;
+    inverse = json::object();
+    for (auto it = patch.begin(); it != patch.end(); ++it)
     {
-        error = "Undo stack is empty.";
+        const auto value = values.find(it.key());
+        if (value == values.end())
+            return false;
+        if (it->is_object())
+        {
+            if (!CaptureFields(*value, *it, inverse[it.key()]))
+                return false;
+        }
+        else
+            inverse[it.key()] = *value;
+    }
+    return true;
+}
+
+json SceneAgentBridge::CaptureBeforeEdit(const json& edits) const
+{
+    json inverse = json::array();
+    auto capture = [&](const json& edit) {
+        if (!edit.is_object() || !edit.contains("node") ||
+            !edit.contains("components") || !edit["components"].is_object() ||
+            edit.contains("transform") || edit.contains("tags") || edit.contains("active") ||
+            edit.contains("name") || (edits.is_array() && (!edit.contains("op") || edit["op"] != "set")))
+            return false;
+        std::string error;
+        auto* node = scene_.ResolveNode(edit["node"], error);
+        if (!node)
+            return false;
+        json fields = json::object();
+        for (auto it = edit["components"].begin(); it != edit["components"].end(); ++it)
+        {
+            const auto& name = it.key();
+            if (name != "Model" && name != "Environment" && name != "PostProcess" &&
+                !(name == "Light" && !it->contains("direction_to_light")))
+                return false;
+            auto* component = node->GetComponentByType(name);
+            if (!component || !component->ApplyPatch(*it, true, error) ||
+                !CaptureFields(component->Serialize(AgentDetailLevel::Full), *it, fields[name]) ||
+                !component->ApplyPatch(fields[name], true, error))
+                return false;
+        }
+        inverse.push_back({{"op", "set"}, {"node", node->Id()}, {"components", std::move(fields)}});
+        return true;
+    };
+    const bool simple = edits.is_array() ? std::all_of(edits.begin(), edits.end(), capture) : capture(edits);
+    if (!simple)
+        return scene_.Serialize(AgentDetailLevel::Full);
+    return inverse;
+}
+
+bool SceneAgentBridge::RestoreEdit(const json& snapshot, std::string& error)
+{
+    if (!snapshot.is_array())
+        return scene_.Deserialize(snapshot, error);
+    // Validate the entire patch before touching any node, e.g. after an Inspector edit.
+    for (const bool dryRun : {true, false})
+    {
+        for (const auto& edit : snapshot)
+        {
+            SceneNode* node = scene_.ResolveNode(edit.at("node"), error);
+            if (!node || !ApplyComponentsPatch(*node, edit.at("components"), false, dryRun, error))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool SceneAgentBridge::TransferHistory(std::deque<json>& from, std::deque<json>& to,
+    std::string_view reason, std::string& error)
+{
+    if (from.empty())
+    {
+        error = reason == "scene.undo" ? "Undo stack is empty." : "Redo stack is empty.";
         return false;
     }
-    const json current = scene_.Serialize(AgentDetailLevel::Full);
-    const json previous = std::move(undoStack_.back());
-    undoStack_.pop_back();
-    if (!scene_.Deserialize(previous, error))
+    const json& snapshot = from.back();
+    json current = snapshot.is_array() ? CaptureBeforeEdit(snapshot) : scene_.Serialize(AgentDetailLevel::Full);
+    if (!RestoreEdit(snapshot, error))
         return false;
-    redoStack_.push_back(current);
-    NotifyMutated("scene.undo");
+    from.pop_back();
+    to.push_back(std::move(current));
+    NotifyMutated(reason);
     return true;
+}
+
+bool SceneAgentBridge::Undo(std::string& error)
+{
+    return TransferHistory(undoStack_, redoStack_, "scene.undo", error);
 }
 
 bool SceneAgentBridge::Redo(std::string& error)
 {
-    if (redoStack_.empty())
-    {
-        error = "Redo stack is empty.";
-        return false;
-    }
-    const json current = scene_.Serialize(AgentDetailLevel::Full);
-    const json next = std::move(redoStack_.back());
-    redoStack_.pop_back();
-    if (!scene_.Deserialize(next, error))
-        return false;
-    undoStack_.push_back(current);
-    NotifyMutated("scene.redo");
-    return true;
+    return TransferHistory(redoStack_, undoStack_, "scene.redo", error);
 }
 
 bool SceneAgentBridge::ApplyTransformPatch(SceneNode& node, const json& txJson, bool dryRun, std::string& error)
@@ -283,7 +486,15 @@ SceneNode* SceneAgentBridge::ResolveNodeOrRef(const json& token,
         const std::string& s = token.get_ref<const std::string&>();
         if (!s.empty() && s.front() == '$')
         {
-            const auto it = refs.find(s.substr(1));
+            // Exact names take precedence because earlier batches allowed '/' in a ref.
+            auto it = refs.find(s.substr(1));
+            auto slash = std::string::npos;
+            if (it == refs.end())
+            {
+                slash = s.find('/');
+                if (slash != std::string::npos)
+                    it = refs.find(s.substr(1, slash - 1));
+            }
             if (it == refs.end())
             {
                 error = "Unknown batch node reference: " + s;
@@ -291,7 +502,39 @@ SceneNode* SceneAgentBridge::ResolveNodeOrRef(const json& token,
             }
             SceneNode* found = scene_.FindById(it->second);
             if (!found)
+            {
                 error = "Referenced node no longer exists: " + s;
+                return nullptr;
+            }
+            while (slash != std::string::npos)
+            {
+                const auto start = slash + 1;
+                slash = s.find('/', start);
+                const auto segment = std::string_view(s).substr(start, slash - start);
+                if (segment.empty() || segment == "." || segment == "..")
+                {
+                    error = "Invalid child path in batch reference: " + s;
+                    return nullptr;
+                }
+                SceneNode* match = nullptr;
+                for (SceneNode* child : found->Children())
+                {
+                    if (!child || child->Name() != segment)
+                        continue;
+                    if (match)
+                    {
+                        error = "Ambiguous child in batch reference: " + s;
+                        return nullptr;
+                    }
+                    match = child;
+                }
+                if (!match)
+                {
+                    error = "Child not found in batch reference: " + s;
+                    return nullptr;
+                }
+                found = match;
+            }
             return found;
         }
     }
@@ -307,6 +550,41 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         return false;
     }
     const std::string& kind = op["op"].get_ref<const std::string&>();
+    if (const auto it = op.find("ref"); it != op.end())
+    {
+        if (kind != "create_node" && kind != "duplicate_node" && kind != "spawn_primitive" && kind != "load_model")
+        {
+            error = "'ref' is only supported when creating or loading a node.";
+            return false;
+        }
+        if (!it->is_string() || it->get_ref<const std::string&>().empty())
+        {
+            error = "ref must be a non-empty string.";
+            return false;
+        }
+        const auto& ref = it->get_ref<const std::string&>();
+        if (ref.front() == '$' || refs.count(ref))
+        {
+            error = "Expected a unique ref without the '$' prefix, got: " + ref;
+            return false;
+        }
+    }
+    for (const auto* field : {"active", "force", "keep_world_transform"})
+    {
+        if (op.contains(field) && !op[field].is_boolean())
+        {
+            error = std::string(field) + " must be a boolean.";
+            return false;
+        }
+    }
+    for (const auto* field : {"name", "primitive"})
+    {
+        if (op.contains(field) && !op[field].is_string())
+        {
+            error = std::string(field) + " must be a string.";
+            return false;
+        }
+    }
 
     if (kind == "create_node")
     {
@@ -489,34 +767,41 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         outOpResult = json{{"op", kind}, {"id", node->Id()}};
         return true;
     }
-    if (kind == "set")
+    if (kind == "set" || kind == "duplicate_node")
     {
+        if (kind == "set" && !op.contains("name") && !op.contains("tags") && !op.contains("active") &&
+            !op.contains("components") && !op.contains("transform"))
+        {
+            error = "set requires at least one node property, transform or component patch.";
+            return false;
+        }
         if (!op.contains("node"))
         {
-            error = "set requires 'node'.";
+            error = kind + " requires 'node'.";
             return false;
         }
         SceneNode* node = ResolveNodeOrRef(op["node"], refs, error);
         if (!node)
             return false;
+        if (kind == "duplicate_node")
+        {
+            SceneNode* parent = nullptr;
+            if (op.contains("parent") && !op["parent"].is_null())
+            {
+                parent = ResolveNodeOrRef(op["parent"], refs, error);
+                if (!parent)
+                    return false;
+            }
+            node = scene_.DuplicateNode(node->Id(), parent, error);
+            if (!node)
+                return false;
+            if (const auto it = op.find("ref"); it != op.end())
+                refs.emplace(it->get<std::string>(), node->Id());
+        }
         if (const auto it = op.find("name"); it != op.end())
-        {
-            if (!it->is_string())
-            {
-                error = "name must be a string.";
-                return false;
-            }
             node->SetName(it->get<std::string>());
-        }
         if (const auto it = op.find("active"); it != op.end())
-        {
-            if (!it->is_boolean())
-            {
-                error = "active must be a boolean.";
-                return false;
-            }
             node->SetActive(it->get<bool>());
-        }
         if (const auto it = op.find("tags"); it != op.end())
         {
             std::vector<std::string> tags;
@@ -587,16 +872,17 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
     return false;
 }
 
-json SceneAgentBridge::BuildInspectValue(AgentDetailLevel detail) const
+json SceneAgentBridge::BuildInspectValue(AgentDetailLevel detail, std::string_view subPath) const
 {
-    json byName = json::object();
-    std::string primaryCamPath;
-    scene_.VisitPreOrder([&](const SceneNode& node) {
-        if (node.Id() == scene_.Root().Id())
-            return;
-        if (const auto* cam = node.GetComponent<CameraComponent>(); cam && cam->isPrimary_ && primaryCamPath.empty())
-            primaryCamPath = node.Path();
+    const auto rootField = subPath.substr(0, subPath.find_first_of("./"));
+    const bool wantNodes = rootField.empty() || rootField == "by_name";
+    const bool wantCamera = rootField.empty() || rootField == "primary_camera";
+    const auto first = subPath.find_first_not_of("./", rootField.size());
+    const auto name = first == std::string_view::npos ? std::string_view{} :
+        subPath.substr(first, subPath.find_first_of("./", first) - first);
 
+    json byName = json::object();
+    auto addNode = [&](const SceneNode& node) {
         const Vector3f wp = node.WorldPosition();
         json comps = json::object();
         for (const auto& c : node.Components())
@@ -611,7 +897,31 @@ json SceneAgentBridge::BuildInspectValue(AgentDetailLevel detail) const
             {"world_position", json::array({wp.x, wp.y, wp.z})},
             {"components", std::move(comps)},
         };
-    });
+    };
+
+    std::string primaryCamPath;
+    if (wantNodes || wantCamera)
+    {
+        const SceneNode* match = nullptr;
+        scene_.VisitPreOrder([&](const SceneNode& node) {
+            if (node.Id() == scene_.Root().Id())
+                return;
+            if (wantCamera && primaryCamPath.empty())
+            {
+                if (const auto* cam = node.GetComponent<CameraComponent>(); cam && cam->isPrimary_)
+                    primaryCamPath = node.Path();
+            }
+            if (wantNodes)
+            {
+                if (name.empty())
+                    addNode(node);
+                else if (node.Name() == name)
+                    match = &node; // by_name historically keeps the last node with that name.
+            }
+        });
+        if (match)
+            addNode(*match);
+    }
 
     return json{
         {"revision", scene_.Revision()},
@@ -627,6 +937,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 {
     Detach();
     server_ = &server;
+    diagnostics_ = std::make_unique<SceneDiagnostics>(server, scene_, registeredCommands_);
 
     auto registerCmd = [&](AgentCommandSpec spec, AgentCommandHandler handler) {
         registeredCommands_.push_back(spec.name);
@@ -638,11 +949,17 @@ void SceneAgentBridge::Attach(AgentServer& server)
             json{{"type", "object"}, {"properties", json{{"component", json{{"type", "string"}}}}}},
             AgentPermission::ReadOnly, true},
         [](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            if (params.contains("component") && !params["component"].is_string())
+                return AgentResponse::Fail("invalid_params", "component must be a string.");
             const std::string filter = params.value("component", std::string{});
-            json schemas = SceneComponentRegistry::Get().DescribeAllSchemas(filter);
+            json schemas = SceneComponentRegistry::Get().DescribeAllSchemas(filter, ctx.detail);
             if (!filter.empty() && schemas.empty())
                 return AgentResponse::Fail("not_found", "Unknown component type: " + filter);
-            return AgentResponse::Ok(json{{"components", std::move(schemas)}}, ctx.detail);
+            const bool summary = ctx.detail == AgentDetailLevel::Summary;
+            std::vector<std::string> omitted;
+            if (summary)
+                omitted = {"components.non_summary_fields", "fields.constraints", "actions.params_schema"};
+            return AgentResponse::Ok(json{{"components", std::move(schemas)}}, ctx.detail, summary, std::move(omitted));
         });
 
     registerCmd(
@@ -682,31 +999,15 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"components", json{{"type", "array"}}},
                 {"active_only", json{{"type", "boolean"}}},
                 {"limit", json{{"type", "integer"}}},
+                {"offset", json{{"type", "integer"}}},
+                {"count_only", json{{"type", "boolean"}}},
+                {"fields", json{{"type", "array"}, {"items", json{{"type", "string"}}}}},
+                {"bounds_contains_point", json{{"type", "array"}}},
+                {"bounds_intersects", json{{"type", "object"}}},
             }}},
             AgentPermission::ReadOnly, true},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
-            SceneQueryFilter filter;
-            filter.namePattern = params.value("name", std::string{});
-            filter.pathPrefix = params.value("path_prefix", std::string{});
-            filter.activeOnly = params.value("active_only", false);
-            if (const auto it = params.find("tag"); it != params.end() && it->is_string())
-                filter.requiredTags.push_back(it->get<std::string>());
-            if (const auto it = params.find("components"); it != params.end())
-            {
-                std::string err;
-                if (!ReflectionDetail::ParseStringList(*it, filter.requiredComponents, err))
-                    return AgentResponse::Fail("invalid_params", err);
-            }
-            const std::size_t reqLimit = params.value("limit", std::size_t{0});
-            filter.limit = reqLimit;
-            const auto matches = scene_.QueryNodes(filter);
-            json nodes = json::array();
-            for (const SceneNode* n : matches)
-                nodes.push_back(n->SerializeNode(ctx.detail, false));
-            return AgentResponse::Ok(json{
-                {"count", nodes.size()},
-                {"nodes", std::move(nodes)},
-            }, ctx.detail);
+            return QueryScene(scene_, params, ctx);
         });
 
     registerCmd(
@@ -723,6 +1024,63 @@ void SceneAgentBridge::Attach(AgentServer& server)
             return AgentResponse::Ok(node->SerializeNode(ctx.detail, false), ctx.detail);
         });
 
+    const auto rollback = [this](const json& before, std::string& error) {
+        try
+        {
+            return RestoreEdit(before, error);
+        }
+        catch (const std::exception& e)
+        {
+            error = e.what();
+            return false;
+        }
+    };
+
+    // Node-producing commands share the same validation and mutation path as a batch.
+    // A failed override (including a throwing component) must not leave a partial subtree.
+    const auto singleNodeOp = [this, rollback](json op, const char* kind, const char* failure) -> AgentResponse {
+        if (op.contains("dry_run") && op["dry_run"] != false)
+            return AgentResponse::Fail("invalid_params", "This operation does not support dry_run.");
+        op["op"] = kind;
+        const auto initialCount = scene_.NodeCount();
+        json before = scene_.Serialize(AgentDetailLevel::Full);
+        std::unordered_map<std::string, NodeId> refs;
+        json result;
+        std::string err;
+        bool ok = false;
+        try
+        {
+            if (ExecuteBatchOp(op, refs, result, err))
+            {
+                const SceneNode* node = scene_.FindById(result.at("id").get<NodeId>());
+                if (node)
+                    result = node->SerializeNode(AgentDetailLevel::Full, false);
+                ok = true;
+            }
+        }
+        catch (const std::exception& e)
+        {
+            err = e.what();
+        }
+        if (!ok)
+        {
+            // A duplicate rejected before allocation has not touched the source or its hierarchy.
+            if (op["op"] == "duplicate_node" && scene_.NodeCount() == initialCount)
+                return AgentResponse::Fail(failure, err);
+            std::string rbErr;
+            if (!rollback(before, rbErr))
+            {
+                NotifyMutated("scene.rollback_failed");
+                return AgentResponse::Fail("rollback_failed", err, "Refresh scene state before editing.",
+                    json{{"rollback_error", rbErr}});
+            }
+            return AgentResponse::Fail(failure, err);
+        }
+        PushUndoSnapshot(std::move(before));
+        NotifyMutated(std::string("scene.") + kind);
+        return AgentResponse::Ok(std::move(result), AgentDetailLevel::Full);
+    };
+
     registerCmd(
         AgentCommandSpec{"scene.create_node", "scene", "Create a node with optional transform and components.",
             json{{"type", "object"}, {"properties", json{
@@ -734,24 +1092,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"components", json{{"type", "object"}}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
-            json op = params;
-            op["op"] = "create_node";
-            std::unordered_map<std::string, NodeId> refs;
-            json opRes;
-            std::string err;
-            if (!ExecuteBatchOp(op, refs, opRes, err))
-            {
-                std::string rbErr;
-                scene_.Deserialize(before, rbErr);
-                return AgentResponse::Fail("scene_edit_failed", err);
-            }
-            PushUndoSnapshot(before);
-            NotifyMutated("scene.create_node");
-            const SceneNode* node = scene_.FindById(opRes["id"].get<NodeId>());
-            return AgentResponse::Ok(node ? node->SerializeNode(AgentDetailLevel::Full, false) : opRes,
-                AgentDetailLevel::Full);
+        [singleNodeOp](const json& params, const AgentRequestContext&) -> AgentResponse {
+            return singleNodeOp(params, "create_node", "scene_edit_failed");
         });
 
     registerCmd(
@@ -768,44 +1110,42 @@ void SceneAgentBridge::Attach(AgentServer& server)
             SceneNode* node = scene_.ResolveNode(params["node"], err);
             if (!node)
                 return AgentResponse::Fail("node_not_found", err);
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
+            json before = scene_.Serialize(AgentDetailLevel::Full);
             const NodeId id = node->Id();
             if (!scene_.DeleteNode(id, params.value("force", false), err))
                 return AgentResponse::Fail("scene_edit_failed", err);
-            PushUndoSnapshot(before);
+            PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.delete_node");
             return AgentResponse::Ok(json{{"deleted_id", id}, {"node_count", scene_.NodeCount()}});
         });
 
     registerCmd(
-        AgentCommandSpec{"scene.duplicate_node", "scene", "Deep-copy a node subtree.",
+        AgentCommandSpec{"scene.duplicate_node", "scene", "Deep-copy a subtree and override properties of the copy's root.",
             json{{"type", "object"}, {"required", json::array({"node"})}, {"properties", json{
                 {"node", json{}},
                 {"parent", json{}},
                 {"name", json{{"type", "string"}}},
+                {"active", json{{"type", "boolean"}}},
+                {"tags", json{{"type", "array"}}},
+                {"transform", json{{"type", "object"}}},
+                {"components", json{{"type", "object"}}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+        [this, singleNodeOp](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
             SceneNode* src = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
             if (!src)
                 return AgentResponse::Fail("node_not_found", err.empty() ? "Expected 'node'." : err);
-            SceneNode* parent = nullptr;
+            json op = params;
+            op["node"] = src->Id();
             if (params.contains("parent") && !params["parent"].is_null())
             {
-                parent = scene_.ResolveNode(params["parent"], err);
+                const SceneNode* parent = scene_.ResolveNode(params["parent"], err);
                 if (!parent)
                     return AgentResponse::Fail("node_not_found", err);
+                op["parent"] = parent->Id();
             }
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
-            SceneNode* copy = scene_.DuplicateNode(src->Id(), parent, err);
-            if (!copy)
-                return AgentResponse::Fail("scene_edit_failed", err);
-            if (const auto it = params.find("name"); it != params.end() && it->is_string())
-                copy->SetName(it->get<std::string>());
-            PushUndoSnapshot(before);
-            NotifyMutated("scene.duplicate_node");
-            return AgentResponse::Ok(copy->SerializeNode(AgentDetailLevel::Full, false), AgentDetailLevel::Full);
+            return singleNodeOp(std::move(op), "duplicate_node", "scene_edit_failed");
         });
 
     registerCmd(
@@ -822,10 +1162,10 @@ void SceneAgentBridge::Attach(AgentServer& server)
             SceneNode* parent = (node && params.contains("parent")) ? scene_.ResolveNode(params["parent"], err) : nullptr;
             if (!node || !parent)
                 return AgentResponse::Fail("node_not_found", err.empty() ? "Expected 'node' and 'parent'." : err);
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
+            json before = scene_.Serialize(AgentDetailLevel::Full);
             if (!scene_.ReparentNode(node->Id(), parent->Id(), params.value("keep_world_transform", true), err))
                 return AgentResponse::Fail("scene_edit_failed", err);
-            PushUndoSnapshot(before);
+            PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.reparent_node");
             return AgentResponse::Ok(node->SerializeNode(AgentDetailLevel::Full, false), AgentDetailLevel::Full);
         });
@@ -843,7 +1183,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
             SceneNode* node = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
             if (!node || !params.contains("type") || !params["type"].is_string())
                 return AgentResponse::Fail("invalid_params", err.empty() ? "Expected 'node' and string 'type'." : err);
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
+            json before = scene_.Serialize(AgentDetailLevel::Full);
             SceneComponent* comp = node->AddComponentByType(params["type"].get_ref<const std::string&>(), err);
             if (!comp)
                 return AgentResponse::Fail("unknown_component", err);
@@ -853,7 +1193,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 scene_.Deserialize(before, rbErr);
                 return AgentResponse::Fail("invalid_patch", err);
             }
-            PushUndoSnapshot(before);
+            PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.add_component");
             return AgentResponse::Ok(node->SerializeNode(AgentDetailLevel::Full, false), AgentDetailLevel::Full);
         });
@@ -870,10 +1210,10 @@ void SceneAgentBridge::Attach(AgentServer& server)
             SceneNode* node = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
             if (!node || !params.contains("type") || !params["type"].is_string())
                 return AgentResponse::Fail("invalid_params", err.empty() ? "Expected 'node' and string 'type'." : err);
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
+            json before = scene_.Serialize(AgentDetailLevel::Full);
             if (!node->RemoveComponentByType(params["type"].get_ref<const std::string&>()))
                 return AgentResponse::Fail("component_not_found", "Component not attached to node.");
-            PushUndoSnapshot(before);
+            PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.remove_component");
             return AgentResponse::Ok(node->SerializeNode(AgentDetailLevel::Full, false), AgentDetailLevel::Full);
         });
@@ -914,7 +1254,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
             if (dryRun)
                 return AgentResponse::Ok(json{{"valid", true}, {"dry_run", true}, {"node", node->Path()}});
 
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
+            json before = CaptureBeforeEdit(params);
             if (params.contains("name"))
                 node->SetName(params["name"].get<std::string>());
             if (params.contains("active"))
@@ -924,16 +1264,16 @@ void SceneAgentBridge::Attach(AgentServer& server)
             if (params.contains("transform") && !ApplyTransformPatch(*node, params["transform"], false, err))
             {
                 std::string rbErr;
-                scene_.Deserialize(before, rbErr);
+                RestoreEdit(before, rbErr);
                 return AgentResponse::Fail("invalid_transform", err);
             }
             if (params.contains("components") && !ApplyComponentsPatch(*node, params["components"], false, false, err))
             {
                 std::string rbErr;
-                scene_.Deserialize(before, rbErr);
+                RestoreEdit(before, rbErr);
                 return AgentResponse::Fail("invalid_patch", err);
             }
-            PushUndoSnapshot(before);
+            PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.set");
             return AgentResponse::Ok(node->SerializeNode(AgentDetailLevel::Full, false), AgentDetailLevel::Full);
         });
@@ -957,7 +1297,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
             SceneComponent* comp = node->GetComponentByType(compName);
             if (!comp)
                 return AgentResponse::Fail("component_not_found", "Component '" + compName + "' not found on " + node->Path());
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
+            json before = scene_.Serialize(AgentDetailLevel::Full);
             bool ok = false;
             const json args = params.contains("args") ? params["args"] : json::object();
             json res = comp->InvokeAction(actionName, args, ok, err);
@@ -967,7 +1307,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 scene_.Deserialize(before, rbErr);
                 return AgentResponse::Fail("action_failed", err);
             }
-            PushUndoSnapshot(before);
+            PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.invoke:" + compName + "." + actionName);
             return AgentResponse::Ok(json{
                 {"node", node->Path()},
@@ -978,39 +1318,64 @@ void SceneAgentBridge::Attach(AgentServer& server)
         });
 
     registerCmd(
-        AgentCommandSpec{"scene.batch", "scene", "Execute multiple scene operations atomically with $ref support and rollback.",
+        AgentCommandSpec{"scene.batch", "scene", "Apply scene edits atomically, including duplicate_node, $ref and $ref/child paths.",
             json{{"type", "object"}, {"required", json::array({"ops"})}, {"properties", json{
                 {"ops", json{{"type", "array"}}},
+                {"compact", json{{"type", "boolean"}}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
-            if (!params.contains("ops") || !params["ops"].is_array())
-                return AgentResponse::Fail("invalid_params", "Expected array 'ops'.");
+        [this, rollback](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            if (!params.contains("ops") || !params["ops"].is_array() || params["ops"].empty())
+                return AgentResponse::Fail("invalid_params", "Expected non-empty array 'ops'.");
+            if (params.contains("compact") && !params["compact"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "compact must be a boolean.");
+            if (params.contains("dry_run"))
+                return AgentResponse::Fail("invalid_params", "scene.batch does not support dry_run.");
+            const bool compact = params.value("compact", false);
             const json& ops = params["ops"];
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
+            json before = CaptureBeforeEdit(ops);
             std::unordered_map<std::string, NodeId> refs;
             json results = json::array();
             for (std::size_t i = 0; i < ops.size(); ++i)
             {
                 json opRes;
                 std::string err;
-                if (!ExecuteBatchOp(ops[i], refs, opRes, err))
+                try
                 {
-                    std::string rbErr;
-                    scene_.Deserialize(before, rbErr);
-                    return AgentResponse::Fail("batch_failed", err,
-                        "All operations in this batch were rolled back.",
-                        json{{"failed_index", i}});
+                    if (ops[i].contains("dry_run"))
+                        err = "Batch operations do not support dry_run.";
+                    else if (ExecuteBatchOp(ops[i], refs, opRes, err))
+                    {
+                        if (!compact)
+                            results.push_back(std::move(opRes));
+                        continue;
+                    }
                 }
-                results.push_back(std::move(opRes));
+                catch (const std::exception& e)
+                {
+                    // Conversion failures or a throwing application hook must not commit a prefix.
+                    err = e.what();
+                }
+                std::string rbErr;
+                if (!rollback(before, rbErr))
+                {
+                    NotifyMutated("scene.batch.rollback_failed");
+                    return AgentResponse::Fail("rollback_failed", err, "Refresh scene state before editing.",
+                        json{{"failed_index", i}, {"rollback_error", rbErr}});
+                }
+                return AgentResponse::Fail("batch_failed", err,
+                    "All operations in this batch were rolled back.", json{{"failed_index", i}});
             }
-            PushUndoSnapshot(before);
+            PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.batch");
-            return AgentResponse::Ok(json{
-                {"applied_count", results.size()},
-                {"results", std::move(results)},
-                {"revision", scene_.Revision()},
-            });
+            json result{{"applied_count", ops.size()}, {"revision", scene_.Revision()}};
+            if (compact)
+            {
+                result["refs"] = refs;
+                return AgentResponse::Ok(std::move(result), ctx.detail, true, {"results"});
+            }
+            result["results"] = std::move(results);
+            return AgentResponse::Ok(std::move(result), ctx.detail);
         });
 
     registerCmd(
@@ -1030,24 +1395,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"emissive", json{{"type", "array"}}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
-            json op = params;
-            op["op"] = "spawn_primitive";
-            std::unordered_map<std::string, NodeId> refs;
-            json opRes;
-            std::string err;
-            if (!ExecuteBatchOp(op, refs, opRes, err))
-            {
-                std::string rbErr;
-                scene_.Deserialize(before, rbErr);
-                return AgentResponse::Fail("spawn_failed", err);
-            }
-            PushUndoSnapshot(before);
-            NotifyMutated("scene.spawn_primitive");
-            const SceneNode* node = scene_.FindById(opRes["id"].get<NodeId>());
-            return AgentResponse::Ok(node ? node->SerializeNode(AgentDetailLevel::Full, false) : opRes,
-                AgentDetailLevel::Full);
+        [singleNodeOp](const json& params, const AgentRequestContext&) -> AgentResponse {
+            return singleNodeOp(params, "spawn_primitive", "spawn_failed");
         });
 
     registerCmd(
@@ -1059,24 +1408,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"parent", json{}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
-            json op = params;
-            op["op"] = "load_model";
-            std::unordered_map<std::string, NodeId> refs;
-            json opRes;
-            std::string err;
-            if (!ExecuteBatchOp(op, refs, opRes, err))
-            {
-                std::string rbErr;
-                scene_.Deserialize(before, rbErr);
-                return AgentResponse::Fail("model_load_failed", err);
-            }
-            PushUndoSnapshot(before);
-            NotifyMutated("scene.load_model");
-            const SceneNode* node = scene_.FindById(opRes["id"].get<NodeId>());
-            return AgentResponse::Ok(node ? node->SerializeNode(AgentDetailLevel::Full, false) : opRes,
-                AgentDetailLevel::Full);
+        [singleNodeOp](const json& params, const AgentRequestContext&) -> AgentResponse {
+            return singleNodeOp(params, "load_model", "model_load_failed");
         });
 
     registerCmd(
@@ -1141,7 +1474,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
             }}},
             AgentPermission::RuntimeMutate, false},
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
-            const json before = scene_.Serialize(AgentDetailLevel::Full);
+            json before = scene_.Serialize(AgentDetailLevel::Full);
             std::string err;
             bool ok = false;
             if (params.contains("document"))
@@ -1152,7 +1485,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 return AgentResponse::Fail("invalid_params", "Expected 'path' or 'document'.");
             if (!ok)
                 return AgentResponse::Fail("load_failed", err);
-            PushUndoSnapshot(before);
+            PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.load");
             return AgentResponse::Ok(json{
                 {"node_count", scene_.NodeCount()},
@@ -1162,7 +1495,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     inspectNode_ = ScopedInspectNode(InspectHub::Get(), "scene",
         "Unified 3D scene hierarchy, nodes, components, and world transforms.",
-        [this](AgentDetailLevel detail) -> json { return BuildInspectValue(detail); });
+        [this](AgentDetailLevel detail) -> json { return BuildInspectValue(detail); },
+        [this](AgentDetailLevel detail, std::string_view path) -> json { return BuildInspectValue(detail, path); });
 
     checkpointProvider_ = ScopedCheckpointProvider(CheckpointRegistry::Get(), "scene",
         CheckpointProvider{
@@ -1170,6 +1504,9 @@ void SceneAgentBridge::Attach(AgentServer& server)
             [this](const json& data, std::string& error) -> bool {
                 if (!scene_.Deserialize(data, error))
                     return false;
+                // Saved node IDs may refer to different objects after a checkpoint restore.
+                undoStack_.clear();
+                redoStack_.clear();
                 if (hooks_.onSceneMutated)
                     hooks_.onSceneMutated("checkpoint.restore");
                 return true;
@@ -1187,6 +1524,7 @@ void SceneAgentBridge::Detach()
             server_->UnregisterCommand(cmd);
     }
     registeredCommands_.clear();
+    diagnostics_.reset();
     server_ = nullptr;
 }
 

@@ -292,6 +292,7 @@ include(cmake/CharacterSample.cmake)
 include(cmake/DigitalHuman.cmake)
 
 add_executable(GaUnitTests
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/CameraProjectionTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sample/CharacterSample/CharacterController.cpp)
 target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)

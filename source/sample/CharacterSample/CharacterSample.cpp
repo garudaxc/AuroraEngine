@@ -11,6 +11,7 @@
 #include "PlatformWin.h"
 #include "Render/AtmosphereFog.h"
 #include "Render/DirectionalShadow.h"
+#include "Render/SceneDiagnostics.h"
 #include "Render/FrameReadback.h"
 #include "Render/Gui.h"
 #include "Render/HdrScene.h"
@@ -353,6 +354,8 @@ public:
         SceneAgentHooks hooks;
         hooks.onSceneRestored = [this](Scene&) {
             BindCharacterCallbacks();
+            // Runtime mesh metadata is deliberately not restored by the scene loader.
+            UpdateCharacterMeshStats();
             if (auto* cc = CharComp())
             {
                 controller_.Reset(cc->position_, cc->facingYaw_);
@@ -742,12 +745,9 @@ private:
         if (SceneNode* n = scene_.FindByPath("/Character"))
         {
             if (auto* m = n->GetComponent<ModelComponent>())
-            {
                 m->assetPath_ = modelFile.u8string();
-                m->SetStats(model_.RestBounds(), model_.VertexCount(), model_.TotalIndexCount() / 3,
-                    model_.SubMeshCount(), 1, true);
-            }
         }
+        UpdateCharacterMeshStats();
         allClips_ = std::move(scene.animations);
 
         fs::path animDir = options_.animDir;
@@ -915,6 +915,14 @@ private:
         }
     }
 
+    void UpdateCharacterMeshStats()
+    {
+        if (auto* node = scene_.FindByPath("/Character"))
+            if (auto* model = node->GetComponent<ModelComponent>())
+                model->SetStats(model_.RestBounds(), model_.VertexCount(), model_.TotalIndexCount() / 3,
+                    model_.SubMeshCount(), 1, true);
+    }
+
     Matrix4f CharacterWorldMatrix() const
     {
         const Vector3f pos = controller_.Position() + Vector3f(0.0f, 0.0f, model_.GroundOffsetZ());
@@ -941,6 +949,8 @@ private:
         }
 
         const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        ScopedSceneCounters counters(agentBridge_ != nullptr);
+        std::uint32_t characterDraws = 0;
         ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
         if (dynamicRenderer_.IsInitialized())
         {
@@ -1104,6 +1114,7 @@ private:
                 charRtShadow_.Apply(charView_, charMaterial_, rtShadowFrame);
                 charViz_.Apply(charView_, vizMode);
 
+                const auto beforeCharacter = counters.draws;
                 if (!model_.Draw(*pbrProgram_, charView_, charMaterial_, charObject_, pbrHandles_,
                         pWorld_, pNormal_, charWorld))
                 {
@@ -1111,6 +1122,7 @@ private:
                     error = "Character PBR draw failed.";
                     return;
                 }
+                characterDraws += counters.draws - beforeCharacter;
 
                 if (dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty())
                 {
@@ -1131,6 +1143,25 @@ private:
             postProcess_.TryDrawFxaa(width, height, {0, 0, width, height}, Color::BLACK, drawScene, fxaaErr)))
         {
             drawScene();
+        }
+        if (agentBridge_ && drawOk)
+        {
+            SceneFrameInfo info;
+            info.characterSample = true;
+            info.width = static_cast<int>(width);
+            info.height = static_cast<int>(height);
+            info.hdr = true;
+            info.hdrAvailable = static_cast<bool>(hdrScene_);
+            info.shadowMap = static_cast<bool>(shadowFrame);
+            info.rtShadow = rtShadowActiveLastFrame_;
+            info.rtao = rtaoActiveLastFrame_;
+            info.externalDraws = characterDraws;
+            info.externalReady = model_.GeometryBuffer() != nullptr;
+            std::vector<Vector3f> corners;
+            model_.RestBounds().GetVertexPos(corners);
+            for (const auto& p : corners)
+                info.externalBounds.Merge(p * charWorld);
+            agentBridge_->Diagnostics().Publish(extracted, info, counters);
         }
         return drawOk;
     }

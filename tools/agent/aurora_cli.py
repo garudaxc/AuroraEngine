@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+import agent_sessions
 from aurora_client import (
     AndroidAdbSession,
     AuroraAgentClient,
@@ -18,6 +19,7 @@ from aurora_client import (
     AuroraTcpClient,
     HarmonyHdcSession,
     compare_png,
+    scene_operations,
 )
 from playthrough_suite import (
     run_android_fbxviewer_suite,
@@ -37,15 +39,17 @@ def _print_json(data: Dict[str, Any]) -> None:
 def _help_tree() -> Dict[str, Any]:
     return {
         "name": "aurora_cli",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "transports": {
             "pipe": "--pipe <name> (Windows Named Pipe)",
+            "session": "--session <name> (saved Windows session)",
             "tcp": "--tcp <host:port> (Direct TCP / adb or hdc forward)",
             "android": "--android [--serial <id>] [--socket aurora_agent] [--package com.gaengine.app]",
             "harmonyos": "--harmonyos [--serial <id>] [--socket tcp:19801|localabstract:aurora_agent] [--bundle com.gaengine.fbxviewer]",
         },
         "commands": {
             "help": "Print CLI capability tree (--tree --json).",
+            "session": "Start, attach, list, inspect, detach or stop Windows sessions across CLI invocations.",
             "capabilities": "Query running engine agent.capabilities.",
             "status": "Query running engine agent.status.",
             "cmd": "Send an arbitrary agent command envelope.",
@@ -61,7 +65,9 @@ def _help_tree() -> Dict[str, Any]:
             "diff-png": "Compare two PNG images (MAE/PSNR/changed_ratio).",
             "rhi": "Capture RHI frame model, inspect draws/dispatches, dump pass targets, or pick pixels.",
             "asset": "Validate, dry-run/apply patch, or rollback JSON assets.",
-            "scene": "Inspect and dynamically edit 3D scene graph nodes, components, primitives, lights, and cameras.",
+            "scene": "Query, duplicate, export-template, expand offline, or batch --file FILE [--capture PNG --check-errors].",
+            "render": "Query capabilities, lights, node-status, material-status, visibility or stats for the last rendered scene.",
+            "camera": "Project, screen-ray, unproject, screen-bounds or frustum using the rendered viewport.",
             "verify": "Run verification suites (smoke | playthrough | rhi | cross-backend | particles | android | harmonyos | all).",
             "smoke-fbx": "Run end-to-end Phase 0 verification against FBXViewer.",
         },
@@ -73,8 +79,9 @@ def _assert(cond: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def _add_target_args(p: argparse.ArgumentParser) -> None:
-    grp = p.add_mutually_exclusive_group(required=True)
+def _add_target_args(p: argparse.ArgumentParser, *, required: bool = True) -> None:
+    grp = p.add_mutually_exclusive_group(required=required)
+    grp.add_argument("--session", help="Saved Windows agent session name")
     grp.add_argument("--pipe", help="Windows Named Pipe name")
     grp.add_argument("--tcp", help="TCP endpoint host:port")
     grp.add_argument("--android", action="store_true", help="Attach to running Android app via adb forward")
@@ -86,6 +93,9 @@ def _add_target_args(p: argparse.ArgumentParser) -> None:
 
 
 def _open_target(args: argparse.Namespace) -> Tuple[Any, AuroraAgentClient]:
+    if args.session:
+        client = agent_sessions.connect(args.session)
+        return nullcontext(client), client
     if args.pipe:
         client = AuroraPipeClient(args.pipe)
         return nullcontext(client), client
@@ -218,9 +228,118 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
     return 0
 
 
+def _read_json(args: argparse.Namespace) -> Any:
+    if args.file == "-":
+        raw = sys.stdin.buffer.read().decode("utf-8-sig")
+    elif args.file is not None:
+        raw = Path(args.file).read_text(encoding="utf-8-sig")
+    else:
+        raw = args.payload if args.payload is not None else "{}"
+    return json.loads(raw)
+
+
+def _diagnostic_payload(args: argparse.Namespace) -> Dict[str, Any]:
+    payload = _read_json(args)
+    if not isinstance(payload, dict):
+        raise ValueError("Expected a JSON object")
+    if args.node:
+        payload["nodes"] = [int(n) if n.isdecimal() else n for n in args.node]
+    if args.fields is not None:
+        payload["fields"] = [s.strip() for s in args.fields.split(",")]
+    for key in ("offset", "limit"):
+        if getattr(args, key) is not None:
+            payload[key] = getattr(args, key)
+    for key in ("warnings_only", "count_only"):
+        if getattr(args, key):
+            payload[key] = True
+    if args.self_only:
+        payload["include_children"] = False
+    return payload
+
+
+def _output_document(document: dict, output: str | None) -> None:
+    if output is None:
+        _print_json(document)
+        return
+    path = Path(output).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    result = {"output": str(path)}
+    if "ops" in document:
+        result["operation_count"] = len(document["ops"])
+    _print_json({"ok": True, "result": result})
+
+
+def _scene_payload(args: argparse.Namespace) -> Any:
+    """Validate local input before connecting, especially options that would silently change an edit."""
+    if args.action != "query" and (
+        args.active_only or args.count_only or any(getattr(args, flag) is not None
+            for flag in ("tag", "path_prefix", "limit", "offset", "fields"))
+    ):
+        raise ValueError("Query filters, pagination and field selection require scene query")
+    if args.file is not None or args.payload is not None:
+        if args.action not in ("batch", "expand", "query", "create", "duplicate", "set", "invoke", "spawn", "load"):
+            raise ValueError(f"scene {args.action} does not accept --file or --json")
+        if args.action == "load" and args.path:
+            raise ValueError("Use either --path or a local JSON document for scene load")
+    if args.include_ui and not args.capture:
+        raise ValueError("--include-ui requires --capture")
+    if not 0 <= args.settle_frames <= 600:
+        raise ValueError("--settle-frames must be between 0 and 600")
+    if args.output and args.action not in ("expand", "export-template"):
+        raise ValueError("--output requires expand or export-template")
+    payload = _read_json(args)
+    if args.dry_run and args.action != "set":
+        raise ValueError("--dry-run is supported only by scene set")
+    if args.expected_revision is not None and args.action not in ("set", "batch", "duplicate"):
+        raise ValueError("--expected-revision requires scene set, duplicate or batch")
+    if args.component and args.action not in ("query", "invoke", "schema"):
+        raise ValueError("--component requires scene query, invoke or schema")
+    if args.action != "query" and args.component and len(args.component) != 1:
+        raise ValueError("Only scene query accepts repeated --component")
+    if args.action != "batch" and (args.capture or args.settle_frames or args.check_errors or args.include_ui):
+        raise ValueError("Preview options require scene batch")
+    if args.action in ("expand", "batch"):
+        base = Path(args.file).resolve().parent if args.file and args.file != "-" else Path.cwd()
+        return scene_operations(payload, base_dir=base)
+    if not isinstance(payload, dict):
+        raise ValueError("Expected a JSON object")
+    if args.action in ("set", "duplicate"):
+        unknown = set(payload) - {"name", "active", "tags", "transform", "components"}
+        if args.action == "duplicate":
+            unknown.discard("parent")
+        if unknown:
+            raise ValueError(f"Unknown scene {args.action} fields: {', '.join(sorted(unknown))}")
+        if args.action == "set" and not args.name and not any(value is not None for value in payload.values()):
+            raise ValueError("scene set requires a patch or --name")
+    if args.action != "query":
+        return payload
+
+    allowed = {"name", "tag", "path_prefix", "active_only", "components", "limit", "offset", "fields",
+               "count_only", "bounds_contains_point", "bounds_intersects"}
+    unknown = set(payload) - allowed
+    if unknown:
+        raise ValueError(f"Unknown query fields: {', '.join(sorted(unknown))}")
+    for key in ("name", "tag", "path_prefix", "limit", "offset"):
+        if getattr(args, key) is not None:
+            payload[key] = getattr(args, key)
+    for key in ("active_only", "count_only"):
+        if getattr(args, key):
+            payload[key] = True
+    if args.component:
+        payload["components"] = args.component
+    if args.fields is not None:
+        payload["fields"] = [item.strip() for item in args.fields.split(",")]
+    for key in ("components", "fields", "bounds_contains_point"):
+        if key in payload and not isinstance(payload[key], list):
+            raise ValueError(f"{key} must be an array")
+    return payload
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="aurora_cli", description="AuroraEngine Agent CLI")
     sub = parser.add_subparsers(dest="subcommand", required=True)
+    agent_sessions.add_parser(sub)
 
     p_help = sub.add_parser("help", help="Show CLI capability tree")
     p_help.add_argument("--tree", action="store_true")
@@ -330,20 +449,55 @@ def build_parser() -> argparse.ArgumentParser:
     p_asset.add_argument("--apply", action="store_true")
     p_asset.add_argument("--token")
 
+    for group, actions in (
+        ("render", ["capabilities", "stats", "lights", "node-status", "material-status", "visibility"]),
+        ("camera", ["project", "screen-ray", "unproject", "screen-bounds", "frustum"]),
+    ):
+        diag = sub.add_parser(group, help="Inspect the last rendered scene and actual viewport")
+        _add_target_args(diag)
+        diag.add_argument("action", choices=actions)
+        data = diag.add_mutually_exclusive_group()
+        data.add_argument("--json", dest="payload", help="JSON parameters such as points, pixels, depth or plane")
+        data.add_argument("--file", help="UTF-8 JSON parameters, or - for stdin")
+        diag.add_argument("--node", action="append", help="Node ID, path or name. Repeat for a batch")
+        diag.add_argument("--fields", help="Comma-separated row fields")
+        diag.add_argument("--limit", type=int)
+        diag.add_argument("--offset", type=int)
+        diag.add_argument("--count-only", action="store_true")
+        diag.add_argument("--self-only", action="store_true", help="Exclude descendants from projected bounds")
+        diag.add_argument("--warnings-only", action="store_true", help="Only material-status rows with warnings")
+        diag.add_argument("--detail", choices=["summary", "full"], default="summary")
+
     p_scene = sub.add_parser("scene", help="Unified 3D scene graph inspection and live editing")
-    _add_target_args(p_scene)
+    _add_target_args(p_scene, required=False)
     p_scene.add_argument("action", choices=[
         "schema", "tree", "query", "get", "create", "delete", "set", "invoke",
         "batch", "spawn", "load-model", "undo", "redo", "export", "save", "load",
+        "duplicate", "expand", "export-template",
     ])
     p_scene.add_argument("--node")
     p_scene.add_argument("--name")
     p_scene.add_argument("--parent")
-    p_scene.add_argument("--component")
+    p_scene.add_argument("--component", action="append", help="Component type (repeat for query AND filters)")
+    p_scene.add_argument("--tag")
+    p_scene.add_argument("--path-prefix")
+    p_scene.add_argument("--active-only", action="store_true")
+    p_scene.add_argument("--fields", help="Comma-separated query fields, e.g. id,name,components.Light.intensity")
+    p_scene.add_argument("--count-only", action="store_true", help="Return matching count without nodes")
+    p_scene.add_argument("--limit", type=int)
+    p_scene.add_argument("--offset", type=int)
     p_scene.add_argument("--action-name")
     p_scene.add_argument("--primitive", choices=["box", "sphere", "plane", "cylinder", "cone"], default="box")
     p_scene.add_argument("--path")
-    p_scene.add_argument("--json", dest="payload", default="{}")
+    source = p_scene.add_mutually_exclusive_group()
+    source.add_argument("--json", dest="payload")
+    source.add_argument("--file", help="Read local UTF-8 JSON instead of --json, or - for stdin")
+    p_scene.add_argument("--expected-revision", type=int, help="Agent revision guard for batch/set/duplicate")
+    p_scene.add_argument("--output", help="Write expanded batch or exported template to a local JSON file")
+    p_scene.add_argument("--capture", help="Save PNG after successful batch")
+    p_scene.add_argument("--include-ui", action="store_true", help="Include UI in batch capture")
+    p_scene.add_argument("--settle-frames", type=int, default=0, help="Step after batch, restoring the initial simulation mode")
+    p_scene.add_argument("--check-errors", action="store_true", help="Fail on new engine errors after batch")
     p_scene.add_argument("--detail", choices=["summary", "full"], default="summary")
     p_scene.add_argument("--max-depth", type=int)
     p_scene.add_argument("--force", action="store_true")
@@ -380,6 +534,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.subcommand == "session":
+            _print_json(agent_sessions.run(args))
+            return 0
         if args.subcommand == "help":
             _print_json(_help_tree())
             return 0
@@ -431,8 +588,22 @@ def main() -> int:
                     run_particle_playthrough(args.particle_viewer, args.renderer, args.out_dir)
             return 0
 
+        if args.subcommand == "scene":
+            payload = _scene_payload(args)
+            if args.action == "expand":
+                _output_document({"ops": payload}, args.output)
+                return 0
+            if not any((args.pipe, args.session, args.android, args.tcp, args.harmonyos)):
+                raise ValueError("A scene command requires a target such as --session NAME (except expand)")
+        if args.subcommand in ("render", "camera"):
+            payload = _diagnostic_payload(args)
         ctx, client = _open_target(args)
         with ctx:
+            if args.subcommand in ("render", "camera"):
+                command = args.subcommand + "." + args.action.replace("-", "_")
+                response = client.request(command, payload, detail=args.detail, raise_on_error=False)
+                _print_json(response)
+                return 0 if response["ok"] else 1
             if args.subcommand == "capabilities":
                 _print_json(client.capabilities(args.category, args.prefix, args.detail))
                 return 0
@@ -540,21 +711,13 @@ def main() -> int:
                     _print_json(client.asset_rollback(args.token))
                 return 0
             if args.subcommand == "scene":
-                payload = json.loads(args.payload)
+                component = args.component[0] if args.component else None
                 if args.action == "schema":
-                    _print_json(client.scene_schema(args.component, args.detail))
+                    _print_json(client.scene_schema(component, args.detail))
                 elif args.action == "tree":
                     _print_json(client.scene_tree(root=args.node, max_depth=args.max_depth, detail=args.detail))
                 elif args.action == "query":
-                    _print_json(client.scene_query(
-                        name=args.name,
-                        components=payload.get("components"),
-                        tag=payload.get("tag"),
-                        path_prefix=payload.get("path_prefix"),
-                        active_only=bool(payload.get("active_only", False)),
-                        limit=payload.get("limit"),
-                        detail=args.detail,
-                    ))
+                    _print_json(client.scene_query(detail=args.detail, **payload))
                 elif args.action == "get":
                     _assert(bool(args.node), "--node is required")
                     _print_json(client.scene_get_node(args.node, args.detail))
@@ -567,6 +730,16 @@ def main() -> int:
                         transform=payload.get("transform"),
                         components=payload.get("components"),
                     ))
+                elif args.action == "export-template":
+                    _assert(bool(args.node), "--node is required")
+                    _output_document(client.scene_export_template(args.node, args.name), args.output)
+                elif args.action == "duplicate":
+                    _assert(bool(args.node), "--node is required")
+                    if args.parent:
+                        payload["parent"] = args.parent
+                    if args.name:
+                        payload["name"] = args.name
+                    _print_json(client.scene_duplicate_node(args.node, expected_revision=args.expected_revision, **payload))
                 elif args.action == "delete":
                     _assert(bool(args.node), "--node is required")
                     _print_json(client.scene_delete_node(args.node, force=args.force))
@@ -580,14 +753,20 @@ def main() -> int:
                         transform=payload.get("transform"),
                         components=payload.get("components"),
                         dry_run=args.dry_run,
+                        expected_revision=args.expected_revision,
                     ))
                 elif args.action == "invoke":
                     _assert(bool(args.node and args.component and args.action_name),
                             "--node, --component and --action-name are required")
-                    _print_json(client.scene_invoke(args.node, args.component, args.action_name, payload))
+                    _print_json(client.scene_invoke(args.node, component, args.action_name, payload))
                 elif args.action == "batch":
-                    ops = payload if isinstance(payload, list) else payload.get("ops", [])
-                    _print_json(client.scene_batch(ops))
+                    resp = client.scene_batch_preview(
+                        payload, compact=args.detail == "summary", expected_revision=args.expected_revision,
+                        capture=args.capture, include_ui=args.include_ui, settle_frames=args.settle_frames,
+                        check_errors=args.check_errors, screenshot_to_host=getattr(ctx, "screenshot_to_host", None),
+                    )
+                    _print_json(resp)
+                    return 0 if resp["ok"] else 1
                 elif args.action == "spawn":
                     _print_json(client.scene_spawn_primitive(
                         args.primitive,
@@ -618,7 +797,7 @@ def main() -> int:
                 else:
                     _print_json(client.scene_load(path=args.path, document=payload if not args.path else None))
                 return 0
-    except (AuroraAgentError, AssertionError, json.JSONDecodeError, FileNotFoundError) as exc:
+    except (AuroraAgentError, AssertionError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

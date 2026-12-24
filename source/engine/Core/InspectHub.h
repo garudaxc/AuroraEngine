@@ -14,6 +14,8 @@ namespace Aurora
 {
 
 using InspectProvider = std::function<nlohmann::json(AgentDetailLevel detail)>;
+// Optional sparse root for nested reads. The hub still handles JSON traversal and array indices.
+using InspectProjection = std::function<nlohmann::json(AgentDetailLevel, std::string_view subPath)>;
 
 struct InspectNodeInfo
 {
@@ -28,7 +30,8 @@ public:
 
     InspectHub() = default;
 
-    void Register(std::string path, std::string description, InspectProvider provider);
+    void Register(std::string path, std::string description, InspectProvider provider,
+        InspectProjection projection = {});
     bool Unregister(std::string_view path);
 
     std::vector<InspectNodeInfo> List() const;
@@ -39,6 +42,7 @@ private:
     {
         std::string description;
         InspectProvider provider;
+        InspectProjection projection;
     };
 
     std::map<std::string, NodeEntry, std::less<>> nodes_;
@@ -48,10 +52,11 @@ class ScopedInspectNode
 {
 public:
     ScopedInspectNode() = default;
-    ScopedInspectNode(InspectHub& hub, std::string path, std::string description, InspectProvider provider)
+    ScopedInspectNode(InspectHub& hub, std::string path, std::string description, InspectProvider provider,
+        InspectProjection projection = {})
         : hub_(&hub), path_(std::move(path))
     {
-        hub_->Register(path_, std::move(description), std::move(provider));
+        hub_->Register(path_, std::move(description), std::move(provider), std::move(projection));
     }
     ~ScopedInspectNode() { Reset(); }
 

@@ -19,7 +19,8 @@ using nlohmann::json;
 using Clock = std::chrono::steady_clock;
 constexpr DWORD IoTimeoutMs = 5000;
 constexpr DWORD DispatchTimeoutMs = 30000;
-constexpr std::size_t MaxRequestBytes = 64 * 1024;
+constexpr DWORD ShutdownReplyTimeoutMs = 1000;
+constexpr DWORD PipeBufferBytes = 64 * 1024;
 
 struct CloseHandleDeleter
 {
@@ -69,7 +70,8 @@ Handle CreateUserPipe(const std::wstring& path, DWORD& error)
     SECURITY_ATTRIBUTES security{sizeof(security), &descriptor, FALSE};
     const HANDLE pipe = CreateNamedPipeW(path.c_str(),
         PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, &security);
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1,
+        PipeBufferBytes, PipeBufferBytes, 0, &security);
     if (pipe == INVALID_HANDLE_VALUE)
     {
         error = GetLastError();
@@ -109,6 +111,9 @@ public:
     {
         if (worker_.joinable())
         {
+            // sim.quit posts WM_QUIT while its reply is still in flight. Allow the worker
+            // to send it and the reader to close, but never wait indefinitely on a peer.
+            WaitForSingleObject(replyDrained_.get(), ShutdownReplyTimeoutMs);
             SetEvent(stopping_.get());
             worker_.join();
         }
@@ -127,7 +132,8 @@ public:
             return "Could not create the named pipe (Windows error " + std::to_string(windowsError) + ").";
         stopping_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         ioReady_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-        if (!stopping_ || !ioReady_)
+        replyDrained_.reset(CreateEventW(nullptr, TRUE, TRUE, nullptr));
+        if (!stopping_ || !ioReady_ || !replyDrained_)
         {
             pipe_.reset();
             return "Could not create named pipe events.";
@@ -151,6 +157,8 @@ public:
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             request = std::exchange(pending_, nullptr);
+            if (request)
+                ResetEvent(replyDrained_.get());
         }
         if (!request)
             return false;
@@ -260,8 +268,8 @@ private:
     bool ReadRequest(std::string& message) const
     {
         const auto deadline = Clock::now() + std::chrono::milliseconds(IoTimeoutMs);
-        char buffer[4096];
-        while (message.size() <= MaxRequestBytes)
+        char buffer[PipeBufferBytes];
+        for (;;)
         {
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
             DWORD transferred = 0;
@@ -272,7 +280,16 @@ private:
             }
             const std::string_view chunk(buffer, transferred);
             const auto end = chunk.find('\n');
-            message.append(chunk.substr(0, end));
+            // Drain an oversized request through its newline so that a synchronous
+            // writer can finish and read the error. Keep only the over-limit marker.
+            if (message.size() <= MaxRequestBytes)
+            {
+                const auto part = chunk.substr(0, end);
+                if (part.size() > MaxRequestBytes - message.size())
+                    message.resize(MaxRequestBytes + 1);
+                else
+                    message.append(part);
+            }
             if (end != chunk.npos)
                 break;
         }
@@ -282,9 +299,9 @@ private:
     std::string HandleRequestEncoded(const std::string& message)
     {
         if (message.size() > MaxRequestBytes)
-            return EncodeResponse(NamedPipeError{"request_too_large", "The request exceeds 64 KiB."});
+            return EncodeResponse(NamedPipeError{"request_too_large", "The request exceeds 4 MiB."});
 
-        const auto envelope = json::parse(message, nullptr, false);
+        auto envelope = json::parse(message, nullptr, false);
         if (!envelope.is_object())
             return EncodeResponse(NamedPipeError{"invalid_request", "Expected a JSON request object."});
         const auto command = envelope.find("command");
@@ -298,10 +315,13 @@ private:
         auto request = std::make_shared<Request>();
         if (!request->ready)
             return EncodeResponse(NamedPipeError{"internal_error", "Could not create a request completion event."});
-        request->command = command->get<std::string>();
-        request->params = params == envelope.end() ? json::object() : *params;
         if (options_.handleEnvelope)
-            request->envelope = envelope;
+            request->envelope = std::move(envelope);
+        else
+        {
+            request->command = command->get<std::string>();
+            request->params = params == envelope.end() ? json::object() : std::move(*params);
+        }
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             pending_ = request;
@@ -340,6 +360,7 @@ private:
                 Read(&ignored, 1, IoTimeoutMs, transferred);
             }
             DisconnectNamedPipe(pipe_.get());
+            SetEvent(replyDrained_.get());
         }
     }
 
@@ -347,6 +368,7 @@ private:
     Handle pipe_;
     Handle stopping_;
     Handle ioReady_;
+    Handle replyDrained_;
     std::mutex mutex_;
     std::shared_ptr<Request> pending_;
     std::thread worker_;

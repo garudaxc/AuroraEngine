@@ -77,12 +77,13 @@ InspectHub& InspectHub::Get()
     return instance;
 }
 
-void InspectHub::Register(std::string path, std::string description, InspectProvider provider)
+void InspectHub::Register(std::string path, std::string description, InspectProvider provider,
+    InspectProjection projection)
 {
     const std::string_view trimmed = TrimSeparators(path);
     if (trimmed.empty() || !provider)
         return;
-    nodes_[std::string(trimmed)] = NodeEntry{std::move(description), std::move(provider)};
+    nodes_[std::string(trimmed)] = NodeEntry{std::move(description), std::move(provider), std::move(projection)};
 }
 
 bool InspectHub::Unregister(std::string_view path)
@@ -142,8 +143,9 @@ bool InspectHub::Query(std::string_view path, AgentDetailLevel detail, json& out
         return false;
     }
 
-    const json base = bestEntry->provider(detail);
-    return TraverseJson(base, trimmed.substr(bestLen + 1), outValue, error);
+    const auto subPath = TrimSeparators(trimmed.substr(bestLen + 1));
+    const json base = bestEntry->projection ? bestEntry->projection(detail, subPath) : bestEntry->provider(detail);
+    return TraverseJson(base, subPath, outValue, error);
 }
 
 } // namespace Aurora

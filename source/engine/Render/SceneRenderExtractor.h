@@ -38,6 +38,10 @@ struct ExtractedModelDraw
     Matrix4f world = Matrix4f::IDENTITY;
     Matrix4f normalTransform = Matrix4f::IDENTITY;
     AABB worldBounds;
+    bool meshReady = false;
+    mutable bool shadowCaster = false;
+    mutable std::uint32_t submittedDraws = 0;
+    mutable std::uint32_t solidDraws = 0;
 };
 
 struct ExtractedRenderScene
@@ -46,6 +50,7 @@ struct ExtractedRenderScene
     bool hasCamera = false;
 
     LightRig lightRig;
+    std::vector<NodeId> rankedLights;
     AnalyticLight primaryLight;
     bool hasPrimaryLight = false;
     bool primaryLightCastsShadow = false;

@@ -13,7 +13,8 @@
   - `source/platform/windows/`：`entry.cpp`（主循环、Headless、AgentServer 挂载）、`NamedPipe.cpp`、`FrameReadbackWin.cpp`。
   - `source/sample/`：`FBXViewer`、`CharacterSample`、`ParticleViewer`、`DigitalHuman`。
   - `tests/`：`GaUnitTests.cpp`、`TextureGenTest.cpp` 与测试资产。
-  - `tools/agent/`：零依赖 Python SDK（`aurora_client.py`）、CLI（`aurora_cli.py`）与双试点自动试玩套件（`playthrough_suite.py`）。
+  - `tools/agent/`：零依赖 Python SDK（`aurora_client.py`）、CLI（`aurora_cli.py`）、Windows 命名会话（`agent_sessions.py`）与双应用自动试玩套件（`playthrough_suite.py`）。
+  - [tools/agent/examples/](tools/agent/examples/) 存放场景与模板示例，[tools/agent/tests/](tools/agent/tests/) 存放 Python 回归测试。
 
 ## 2. 常用构建与验证命令
 
@@ -25,6 +26,9 @@
 
 # CTest（Vulkan 构建目录位于 intermediate\windows\Vulkan\<Config>；DX11 位于 intermediate\windows\<Config>）
 ctest --test-dir intermediate\windows\Vulkan\Debug -L cpu --output-on-failure
+
+# SDK 与 CLI 测试。运行实景用例时按构建和测试指南设置 AURORA_AGENT_TEST_EXE、AURORA_AGENT_TEST_FBX 和 AURORA_AGENT_TEST_RENDERER
+python -B -m unittest discover -s tools/agent/tests -p "test_*.py" -v
 
 # 端到端自动试玩与动态场景编辑套件（统一 scene.* 协议）
 python .\tools\agent\aurora_cli.py verify --suite playthrough --renderer vulkan --fbx-viewer .\Binaries\FBX-vk-release\FBXViewer.exe --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\agent_scene_vk
@@ -49,7 +53,12 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - **编译期开关**：`GA_ENABLE_AGENT_RUNTIME`（默认 `ON`，Shipping 可设为 `OFF`）。
 - **权限隔离**：支持 `--agent-mode readonly|dev`。`readonly` 仅允许 `read_only` 命令，写操作返回 `permission_denied`。
 - **上下文预算**：所有支持 `detail` 的命令默认返回 `summary`（包含 `truncated` 和 `omitted`），按需传入 `detail: "full"`。
-- **防过期校验**：变更状态后 `revision` 递增；传入过期 `expected_revision` 将返回 `stale_revision` 与刷新提示。
+- **跨命令会话**：Windows 先用 `session start` 或 `session attach`，后续传 `--session <名称>`。用 `session stop` 关闭本次启动的 dev 实例，借用已有进程时用 `session detach` 解除关联。
+- **按需查询**：优先 `scene query --component Light --fields id,path,components.Light.intensity --limit 10`，只需数量时用 `--count-only`。单值用 `inspect scene.by_name.<节点>.<字段>`。
+- **实帧诊断**：CharacterSample 和 FBXViewer 使用 `render lights`、`render material-status --warnings-only`、`render visibility` 与 `camera screen-bounds` 分析最近一次绘制。对照 `render_serial` 和 `stale`。已提交绘制不保证像素可见。
+- **复用场景**：先用 `scene expand --file tools/agent/examples/moon_court.json --output tools/out/court.batch.json` 离线检查模板与阵列。可直接将源文档传给 `scene batch`。重复物件仍为普通节点。
+- **批量编辑**：`scene batch --file <JSON> --settle-frames 6 --capture <PNG> --check-errors`。完整请求上限 4 MiB。若 `result.committed=true` 且 `ok=false`，只检查失败阶段，避免重复创建。详见[运行时指南](docs/agent/skills/runtime-inspect-and-play.md)。
+- **防过期校验**：`scene set/batch --expected-revision` 使用最近读取的响应顶层 `revision`。`result.revision` 属于场景本身。收到 `stale_revision` 先刷新再评估改动。
 - **不接入嵌入式脚本**：外部编排统一使用 `tools/agent/` Python SDK/CLI；纹理/材质通道继续使用声明式 JSON 与受限字节码 DSL。
 
 ## 4. 分层验证纪律
@@ -62,6 +71,8 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 
 - 构建矩阵、产物目录与 CTest 分类：[build-and-test.md](docs/agent/skills/build-and-test.md)
 - 启动 Headless、状态自省、输入注入与检查点：[runtime-inspect-and-play.md](docs/agent/skills/runtime-inspect-and-play.md)
+- 组合物件模板、阵列与子树导出：[scene-templates.md](docs/agent/skills/scene-templates.md)
+- 灯光、材质、提交统计与坐标投影：[scene-diagnostics.md](docs/agent/skills/scene-diagnostics.md)
 - `FBXViewer` 与 `CharacterSample` 自动试玩剧本：[fbxviewer-and-character-playthrough.md](docs/agent/skills/fbxviewer-and-character-playthrough.md)
 - RHI 帧诊断、RT 读回与资产校验回滚：[rhi-render-debugging.md](docs/agent/skills/rhi-render-debugging.md)
 - `TextureGraph` 程序化纹理与 PBR 纹理路由预设：[assets-and-texturegen.md](docs/agent/skills/assets-and-texturegen.md)

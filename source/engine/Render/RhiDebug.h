@@ -99,6 +99,28 @@ bool SampleRawTargetPixel(const std::vector<std::uint8_t>& raw, uint width, uint
 bool ConvertRawTargetToRgba8(const std::vector<std::uint8_t>& raw, uint width, uint height,
     Surface::Format format, FramePixels& outFrame, nlohmann::json* outStats = nullptr);
 
+// Counter-only observation, independent of explicit RHI captures and GPU readbacks.
+struct ScopedSceneCounters
+{
+    explicit ScopedSceneCounters(bool enabled);
+    ~ScopedSceneCounters();
+    ScopedSceneCounters(const ScopedSceneCounters&) = delete;
+    ScopedSceneCounters& operator=(const ScopedSceneCounters&) = delete;
+
+    struct Pass
+    {
+        std::string name;
+        std::uint32_t draws = 0;
+        std::uint64_t triangles = 0;
+        std::uint64_t instances = 0;
+    };
+    std::vector<Pass> passes;
+    std::vector<std::size_t> stack;
+    std::uint32_t draws = 0;
+private:
+    ScopedSceneCounters* previous_ = nullptr;
+};
+
 class RhiDebugTracker
 {
 public:
@@ -130,6 +152,8 @@ public:
     bool WorkToJson(int workIndex, nlohmann::json& outJson) const;
 
 private:
+    friend struct ScopedSceneCounters;
+    ScopedSceneCounters* sceneCounters_ = nullptr;
     struct ActivePassContext
     {
         int passIndex = -1;

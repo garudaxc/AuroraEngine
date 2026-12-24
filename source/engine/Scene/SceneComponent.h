@@ -60,7 +60,8 @@ public:
     bool Has(std::string_view typeName) const;
     const TypeDesc* FindTypeDesc(std::string_view typeName) const;
     std::vector<std::string> TypeNames() const;
-    nlohmann::json DescribeAllSchemas(std::string_view filterType = {}) const;
+    nlohmann::json DescribeAllSchemas(std::string_view filterType = {},
+        AgentDetailLevel detail = AgentDetailLevel::Full) const;
 
 private:
     struct Entry

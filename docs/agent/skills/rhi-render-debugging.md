@@ -2,6 +2,8 @@
 
 ## 1. 核心命令
 
+先查[场景渲染诊断](scene-diagnostics.md)的 `render lights`、`render node-status`、`render material-status`、`render stats`，确认上次渲染的节点和通道。需要定位 Shader 输入、具体 Draw、像素数值或读取中间目标时，再执行下面的 RHI 命令。RHI 捕获会渲染新帧，比较时注意帧号和暂停状态。
+
 | 命令 | 权限 | 用途 |
 | :--- | :--- | :--- |
 | `rhi.capture_frame` | ReadOnly | 按需抓取一帧结构化模型（Pass、DrawCall、Compute Dispatch、RT 资源读写关系）；默认 `summary` 省略 `works`/`resources` |

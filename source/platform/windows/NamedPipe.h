@@ -2,6 +2,7 @@
 
 #include "tinygltf/json.hpp"
 
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -32,6 +33,9 @@ struct NamedPipeOptions
 class NamedPipeServer
 {
 public:
+    // UTF-8 request envelope, excluding the terminating newline.
+    static constexpr std::size_t MaxRequestBytes = 4u * 1024u * 1024u;
+
     explicit NamedPipeServer(const NamedPipeOptions& options);
     ~NamedPipeServer();
 

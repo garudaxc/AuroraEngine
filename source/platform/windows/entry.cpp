@@ -440,6 +440,34 @@ static bool CaptureCurrentFrame(Engine& engine, Application& app, FramePixels& o
     return captured;
 }
 
+static nlohmann::json WindowsAgentHostInfo(bool headless)
+{
+    // PID alone is reusable. Bind saved CLI sessions to this process lifetime.
+    static const DWORD pid = GetCurrentProcessId();
+    static const std::string sessionId = []() {
+        FILETIME created{}, exited{}, kernel{}, user{};
+        if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+            GetSystemTimeAsFileTime(&created);
+        const auto ticks = (static_cast<ULONGLONG>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+        return std::to_string(pid) + "-" + std::to_string(ticks);
+    }();
+    uint width = 0, height = 0;
+    if (GRenderDevice)
+        GRenderDevice->GetFrameBufferSize(width, height);
+    return nlohmann::json{
+        {"platform", "windows"},
+        {"pid", pid},
+        {"session_id", sessionId},
+        {"max_request_bytes", NamedPipeServer::MaxRequestBytes},
+        {"renderer", RendererTypeName(GActiveRendererType)},
+        {"width", width},
+        {"height", height},
+        {"headless", headless},
+        {"minimized", GMainScreen.Minimized},
+        {"device_generation", GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0},
+    };
+}
+
 static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPipe,
     AgentServer* agentServer, const WindowsApplicationOptions& options)
 {
@@ -504,20 +532,7 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
         hooks.requestQuit = []() {
             PostQuitMessage(0);
         };
-        hooks.queryHostInfo = [headless]() -> nlohmann::json {
-            uint width = 0, height = 0;
-            if (GRenderDevice)
-                GRenderDevice->GetFrameBufferSize(width, height);
-            return nlohmann::json{
-                {"platform", "windows"},
-                {"renderer", RendererTypeName(GActiveRendererType)},
-                {"width", width},
-                {"height", height},
-                {"headless", headless},
-                {"minimized", GMainScreen.Minimized},
-                {"device_generation", GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0},
-            };
-        };
+        hooks.queryHostInfo = [headless]() { return WindowsAgentHostInfo(headless); };
         hooks.queryViewportSize = []() -> std::pair<int, int> {
             uint width = 0, height = 0;
             if (GRenderDevice)
@@ -585,20 +600,7 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
         agentServer->SetHostHooks(std::move(hooks));
 
         engineInspect = ScopedInspectNode(InspectHub::Get(), "engine", "Engine runtime and active render device info.",
-            [headless](AgentDetailLevel) -> nlohmann::json {
-                uint width = 0, height = 0;
-                if (GRenderDevice)
-                    GRenderDevice->GetFrameBufferSize(width, height);
-                return nlohmann::json{
-                    {"platform", "windows"},
-                    {"renderer", RendererTypeName(GActiveRendererType)},
-                    {"width", width},
-                    {"height", height},
-                    {"headless", headless},
-                    {"minimized", GMainScreen.Minimized},
-                    {"device_generation", GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0},
-                };
-            });
+            [headless](AgentDetailLevel) { return WindowsAgentHostInfo(headless); });
         simInspect = ScopedInspectNode(InspectHub::Get(), "simulation", "Simulation clock, frame index, and seed.",
             [](AgentDetailLevel) -> nlohmann::json {
                 const auto snap = SimulationControl::Get().Snapshot();

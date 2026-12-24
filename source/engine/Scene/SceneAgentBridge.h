@@ -15,6 +15,7 @@
 
 namespace Aurora
 {
+class SceneDiagnostics;
 
 struct SceneAgentHooks
 {
@@ -36,16 +37,21 @@ public:
 
     void Attach(AgentServer& server);
     void Detach();
+    SceneDiagnostics& Diagnostics() { return *diagnostics_; }
 
     bool Undo(std::string& error);
     bool Redo(std::string& error);
     std::size_t UndoDepth() const { return undoStack_.size(); }
     std::size_t RedoDepth() const { return redoStack_.size(); }
 
-    nlohmann::json BuildInspectValue(AgentDetailLevel detail) const;
+    nlohmann::json BuildInspectValue(AgentDetailLevel detail, std::string_view subPath = {}) const;
 
 private:
-    void PushUndoSnapshot(const nlohmann::json& snapshot);
+    nlohmann::json CaptureBeforeEdit(const nlohmann::json& edits) const;
+    bool RestoreEdit(const nlohmann::json& snapshot, std::string& error);
+    bool TransferHistory(std::deque<nlohmann::json>& from, std::deque<nlohmann::json>& to,
+        std::string_view reason, std::string& error);
+    void PushUndoSnapshot(nlohmann::json&& snapshot);
     bool ApplyTransformPatch(SceneNode& node, const nlohmann::json& txJson, bool dryRun, std::string& error);
     bool ApplyComponentsPatch(SceneNode& node, const nlohmann::json& compsJson, bool createMissing,
         bool dryRun, std::string& error);
@@ -58,6 +64,7 @@ private:
     Scene& scene_;
     SceneAgentHooks hooks_;
     AgentServer* server_ = nullptr;
+    std::unique_ptr<SceneDiagnostics> diagnostics_;
     std::vector<std::string> registeredCommands_;
     ScopedInspectNode inspectNode_;
     ScopedCheckpointProvider checkpointProvider_;

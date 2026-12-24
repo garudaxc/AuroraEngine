@@ -430,9 +430,31 @@ void RhiDebugTracker::RecordResourceWrite(const RenderTarget* target, int passIn
     }
 }
 
+ScopedSceneCounters::ScopedSceneCounters(bool enabled)
+{
+    if (enabled)
+    {
+        passes.push_back({"unscoped"});
+        stack.push_back(0);
+        previous_ = std::exchange(RhiDebugTracker::Get().sceneCounters_, this);
+    }
+}
+
+ScopedSceneCounters::~ScopedSceneCounters()
+{
+    auto& active = RhiDebugTracker::Get().sceneCounters_;
+    if (active == this)
+        active = previous_;
+}
+
 void RhiDebugTracker::OnBeginRenderPass(const RenderPassDesc& desc, RenderTarget* resolvedColor,
     RenderTarget* resolvedDepth, uint activeWidth, uint activeHeight)
 {
+    if (sceneCounters_)
+    {
+        sceneCounters_->stack.push_back(sceneCounters_->passes.size());
+        sceneCounters_->passes.push_back({desc.debugName ? desc.debugName : "unnamed"});
+    }
     if (!capturing_)
         return;
 
@@ -591,6 +613,8 @@ void RhiDebugTracker::ExecuteTargetReadback(IRenderDevice& device, const ActiveP
 
 void RhiDebugTracker::OnEndRenderPass(IRenderDevice& device)
 {
+    if (sceneCounters_ && sceneCounters_->stack.size() > 1)
+        sceneCounters_->stack.pop_back();
     if (!capturing_ || activePassStack_.empty())
         return;
 
@@ -615,12 +639,22 @@ void RhiDebugTracker::OnEndRenderPass(IRenderDevice& device)
 
 void RhiDebugTracker::OnDraw(const RenderOperator& op, const char* fallbackName)
 {
-    if (!capturing_)
+    if (!capturing_ && !sceneCounters_)
         return;
 
     const int passIndex = activePassStack_.empty() ? -1 : activePassStack_.back().passIndex;
     const std::uint64_t tris = PrimitiveTriangleCount(op.PrimType,
         op.IndexCount > 0 ? static_cast<std::uint32_t>(op.IndexCount) : 0u, op.InstanceCount);
+    if (sceneCounters_)
+    {
+        auto& pass = sceneCounters_->passes[sceneCounters_->stack.back()];
+        ++sceneCounters_->draws;
+        ++pass.draws;
+        pass.triangles += tris;
+        pass.instances += op.InstanceCount;
+    }
+    if (!capturing_)
+        return;
 
     RhiWorkRecord work;
     work.workIndex = static_cast<int>(activeFrame_.works.size());

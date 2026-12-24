@@ -147,26 +147,45 @@ C++ 可以在文件作用域声明 `Aurora::ConsoleCommand`，也可以用 `GetC
 
 脚本支持 `+`、`-`、`*`、`/`、括号、RGBA 取值以及 `rgb`、`clamp01`、`normalize`、`decodeNormal` 等函数。可写入 `baseColor`、`normal`、`metallic`、`roughness`、`opacity`、`emissive` 和 `ao`。AO 为线性标量，缺图时使用 `1`，只影响间接光照。FBX 输入支持 `baseColor`、`normal`、`metallic` 和 `roughness`。CPU 生成并缓存标准纹理，固定 Shader 统一用模型 UV0 采样，并执行光照和遮罩裁剪。缺少有效 UV0 的绘制范围使用纹理相关输出的默认值，常量脚本仍可生效。
 
-### 通过命名管道验证功能
+### 通过 Agent CLI 在运行中搭景
 
-在 Windows 桌面会话里从仓库根目录运行以下命令。脚本启动一个正常窗口，通过专用管道打开 `cube.fbx`，依次验证线框为关闭、叠加、仅线框和关闭，并在结束后关闭本次启动的查看器。验收比对实际模型路径和线框状态。失败时会报告具体步骤并返回非零退出码。
-
-```powershell
-.\tools\fbx_viewer_ipc.ps1
-```
-
-Agent 也可以逐条调用命令。用 `--ipc-pipe` 启用仅供当前 Windows 用户访问的本机管道。运行命令时保持查看器窗口未最小化。
+在 Windows 仓库根目录使用 Python 3.10+ 和已发布的 Vulkan Release。以下命令复用同一进程，应用[夜间信标示例](tools/agent/examples/beacon.json)，输出 PNG 并检查新增错误。去掉 `--headless` 可实时查看场景。
 
 ```powershell
-$viewer = '.\Binaries\FBXViewer\Release\FBXViewer.exe'
-$pipe = 'GaEngine.FBXViewer.' + [Guid]::NewGuid().ToString('N')
-Start-Process -FilePath $viewer -ArgumentList '--ipc-pipe', $pipe
-.\tools\fbx_viewer_ipc.ps1 -PipeName $pipe -Command get_state
-.\tools\fbx_viewer_ipc.ps1 -PipeName $pipe -Command open_model -Parameters @{ path = (Resolve-Path '.\tests\assets\fbx\cube.fbx').Path }
-.\tools\fbx_viewer_ipc.ps1 -PipeName $pipe -Command set_wireframe -Parameters @{ mode = 'overlay' }
+$cli = '.\tools\agent\aurora_cli.py'
+python $cli session start --name night --app CharacterSample --renderer vulkan --headless
+if ($LASTEXITCODE -ne 0) { throw 'CharacterSample launch failed' }
+try {
+    python $cli scene batch --session night --file .\tools\agent\examples\beacon.json `
+      --settle-frames 6 --capture .\tools\out\beacon.png --check-errors
+    if ($LASTEXITCODE -ne 0) { throw 'Check batch status before retrying' }
+    python $cli scene query --session night --component Light --fields path,components.Light.intensity
+    python $cli scene undo --session night
+} finally {
+    python $cli session stop night
+}
 ```
 
-自定义客户端可连接 `\\.\pipe\<名称>`。每次连接发送一行 UTF-8 JSON，例如 `{"command":"set_wireframe","params":{"mode":"only"}}`。收到一行应答后关闭连接。成功应答的 `result` 包含 `model_path`（空窗口时为 `null`）和 `wireframe`（`off`、`overlay` 或 `only`）。失败应答包含 `error.code` 和 `error.message`。打开模型失败时，当前模型保持可用。
+成功时 `applied_count` 为 32，四盏灯包含原有主光和三盏新增点光源。一次撤销还原整批改动。若 `ok=false` 且 `result.committed=true`，编辑已生效，先检查失败的预览步骤。更多细节见[运行时与 SDK 指南](docs/agent/skills/runtime-inspect-and-play.md)、[FBXViewer 加载模型和线框验证](docs/agent/skills/fbxviewer-and-character-playthrough.md)与[分层测试](docs/agent/skills/build-and-test.md)。
+
+### 组合物件与渲染诊断
+
+[月下庭院](tools/agent/examples/moon_court.json)引用[灯笼模板](tools/agent/examples/lantern.json)，包含线性、网格、环形、镜像、路径及固定种子散布。运行下列命令会生成可检查的普通节点批次，不需要启动引擎。
+
+```powershell
+python .\tools\agent\aurora_cli.py scene expand --file .\tools\agent\examples\moon_court.json `
+  --output .\tools\out\court.batch.json
+```
+
+参照[模板与阵列指南](docs/agent/skills/scene-templates.md)直接提交源文件、保存场景或导出子树。用[场景诊断与相机指南](docs/agent/skills/scene-diagnostics.md)查询实际灯光槽位、材质截断、绘制通道和屏幕投影。模板展开后仍可独立编辑，不改变现有场景文件格式或网格绘制方式。
+
+### Agent 回归测试
+
+在仓库根目录运行 [Python 测试](tools/agent/tests/)。未指定应用路径时，依赖真实应用的用例会跳过。按[构建和测试指南](docs/agent/skills/build-and-test.md)配置 CharacterSample、FBXViewer 和渲染后端后，使用相同命令验证[示例场景](tools/agent/examples/)、渲染诊断和 Windows 命名管道。
+
+```powershell
+python -B -m unittest discover -s tools/agent/tests -p "test_*.py" -v
+```
 
 ### DX11 Shader 开发与发布
 

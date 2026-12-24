@@ -115,15 +115,34 @@ std::vector<std::string> SceneComponentRegistry::TypeNames() const
     return result;
 }
 
-nlohmann::json SceneComponentRegistry::DescribeAllSchemas(std::string_view filterType) const
+nlohmann::json SceneComponentRegistry::DescribeAllSchemas(std::string_view filterType, AgentDetailLevel detail) const
 {
     nlohmann::json schemas = nlohmann::json::object();
     for (const auto& [name, entry] : entries_)
     {
         if (!filterType.empty() && name != filterType)
             continue;
-        if (entry.desc)
+        if (!entry.desc)
+            continue;
+        if (detail == AgentDetailLevel::Full)
+        {
             schemas[name] = BuildJsonSchema(*entry.desc);
+            continue;
+        }
+        // Avoid building the recursive schemas (including defaults and enum lists) for discovery.
+        nlohmann::json fields = nlohmann::json::array();
+        for (const auto& field : entry.desc->fields)
+        {
+            if (!field.IsHidden() && field.IsSummary())
+                fields.push_back({{"name", field.name}, {"type", FieldTypeName(field.type)},
+                    {"read_only", field.IsReadOnly()}});
+        }
+        nlohmann::json actions = nlohmann::json::array();
+        for (const auto& action : entry.desc->actions)
+            actions.push_back({{"name", action.name}, {"summary", action.summary},
+                {"permission", AgentPermissionName(action.permission)}});
+        schemas[name] = {{"name", name}, {"description", entry.desc->description},
+            {"field_count", entry.desc->fields.size()}, {"fields", std::move(fields)}, {"actions", std::move(actions)}};
     }
     return schemas;
 }

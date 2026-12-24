@@ -406,6 +406,7 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
 
     EnsureDefaults();
     ++frameCounter_;
+    bool boundsChanged = false;
 
     for (auto& draw : extracted.dynamicModels)
     {
@@ -424,13 +425,29 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
                 error = itemErr;
             continue;
         }
+        draw.meshReady = entry->buffer != nullptr;
         if (draw.mutableModel && (draw.mutableModel->geometryDirty_ ||
             draw.mutableModel->triangleCount_ != entry->triangleCount))
         {
             draw.mutableModel->SetStats(entry->bounds, entry->vertexCount, entry->triangleCount,
                 entry->subMeshes.size(), (std::max)(std::size_t{1}, entry->materials.size()), false);
             draw.mutableModel->geometryDirty_ = false;
+            if (draw.node)
+            {
+                draw.worldBounds = draw.node->WorldBounds(false);
+                boundsChanged = true;
+            }
         }
+    }
+    // New, restored and resized meshes only acquire their bounds during Prepare.
+    // Rebuild the union (including shrinkage) before this frame's shadow fit.
+    if (boundsChanged)
+    {
+        extracted.sceneBounds.Reset();
+        for (const auto& draw : extracted.dynamicModels)
+            extracted.sceneBounds.Merge(draw.worldBounds);
+        for (const auto& draw : extracted.externalModels)
+            extracted.sceneBounds.Merge(draw.worldBounds);
     }
     return true;
 }
@@ -460,6 +477,7 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
 
         for (const auto& sm : it->second.subMeshes)
         {
+            draw.shadowCaster = true;
             ShadowCasterDraw caster;
             caster.draw = RenderOperator(
                 it->second.buffer.get(),
@@ -596,7 +614,12 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                 sm.firstIndex,
                 static_cast<int32>(sm.indexCount),
                 &vertexFactory_);
-            program_->Draw(op, view_, material_, object_);
+            if (program_->Draw(op, view_, material_, object_))
+            {
+                ++draw.submittedDraws;
+                if (useOverride)
+                    ++draw.solidDraws;
+            }
         }
     }
     return true;

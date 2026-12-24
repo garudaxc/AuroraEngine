@@ -18,8 +18,23 @@ import time
 import uuid
 import zlib
 from abc import ABC, abstractmethod
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
+
+
+class _ConnectRetry(OSError):
+    """Temporary failure before a request was sent. Never retry an ambiguous write."""
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("I/O deadline expired")
+    return remaining
 
 
 class AuroraAgentError(RuntimeError):
@@ -34,6 +49,26 @@ class AuroraAgentError(RuntimeError):
         if hint:
             detail += f" (hint: {hint})"
         super().__init__(detail)
+
+
+if __package__:
+    from .scene_templates import expand_scene, export_template
+else:
+    from scene_templates import expand_scene, export_template
+
+
+def scene_operations(payload: Any, *, base_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Parse a local batch document without silently ignoring a misspelt field."""
+    if isinstance(payload, dict) and "templates" in payload:
+        return expand_scene(payload, base_dir=base_dir)
+    if isinstance(payload, dict) and set(payload) == {"ops"}:
+        payload = payload["ops"]
+    if not isinstance(payload, list) or not payload:
+        raise ValueError('Expected a non-empty operation array or {"ops": [...]}')
+    for index, op in enumerate(payload):
+        if not isinstance(op, dict) or not isinstance(op.get("op"), str) or not op["op"]:
+            raise ValueError(f"Expected an object with a non-empty string 'op' at index {index}")
+    return payload
 
 
 class AuroraAgentClient(ABC):
@@ -63,13 +98,21 @@ class AuroraAgentClient(ABC):
         if expected_revision is not None:
             payload["expected_revision"] = expected_revision
 
-        raw_request = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        try:
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise AuroraAgentError("invalid_request", f"Cannot encode '{command}' as JSON: {exc}") from exc
+        if len(body) > MAX_REQUEST_BYTES:
+            raise AuroraAgentError("request_too_large",
+                                   f"UTF-8 request is {len(body)} bytes, limit is {MAX_REQUEST_BYTES}.",
+                                   "Reduce the request size. No operations were sent.")
+        raw_request = body + b"\n"
         effective_timeout = self.timeout_s if timeout_s is None else timeout_s
         deadline = time.monotonic() + effective_timeout
         last_error: Optional[BaseException] = None
 
         while time.monotonic() < deadline:
-            remaining = max(0.1, deadline - time.monotonic())
+            remaining = max(0.001, deadline - time.monotonic())
             try:
                 line = self._send_raw(raw_request, remaining)
                 if not line:
@@ -78,6 +121,8 @@ class AuroraAgentClient(ABC):
                         f"Endpoint '{self.endpoint_label}' closed before replying to '{command}'.",
                     )
                 envelope = json.loads(line.decode("utf-8"))
+                if not isinstance(envelope, dict) or not isinstance(envelope.get("ok"), bool):
+                    raise AuroraAgentError("invalid_response", f"Invalid agent reply to '{command}'.")
                 if raise_on_error and not envelope.get("ok", False):
                     err = envelope.get("error") or {}
                     raise AuroraAgentError(
@@ -87,9 +132,16 @@ class AuroraAgentClient(ABC):
                         envelope,
                     )
                 return envelope
-            except OSError as exc:
+            except _ConnectRetry as exc:
                 last_error = exc
-                time.sleep(0.025)
+                time.sleep(min(0.025, max(0.0, deadline - time.monotonic())))
+            except PermissionError as exc:
+                raise AuroraAgentError("access_denied", f"Access to '{self.endpoint_label}' denied: {exc}",
+                                       "Check that the client and the app run under the same Windows user and access context.") from exc
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                code = "io_timeout" if isinstance(exc, TimeoutError) else "transport_error"
+                raise AuroraAgentError(code, f"'{command}' on '{self.endpoint_label}' failed: {exc}",
+                                       "No automatic replay. Check the remote state before retrying a write.") from exc
 
         raise AuroraAgentError(
             "connect_timeout",
@@ -392,6 +444,45 @@ class AuroraAgentClient(ABC):
 
     # ---- Unified 3D Scene Management API ----
 
+    def render_capabilities(self) -> Dict[str, Any]:
+        return self.request("render.capabilities")
+
+    def render_stats(self, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("render.stats", detail=detail)
+
+    def render_lights(self, *, detail: str = "summary", **filters) -> Dict[str, Any]:
+        return self.request("render.lights", filters, detail=detail)
+
+    def render_node_status(self, *, detail: str = "summary", **filters) -> Dict[str, Any]:
+        return self.request("render.node_status", filters, detail=detail)
+
+    def render_material_status(self, *, detail: str = "summary", **filters) -> Dict[str, Any]:
+        return self.request("render.material_status", filters, detail=detail)
+
+    def render_visibility(self, *, detail: str = "summary", **filters) -> Dict[str, Any]:
+        return self.request("render.visibility", filters, detail=detail)
+
+    def camera_project(self, points, *, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("camera.project", {"points": points}, detail=detail)
+
+    def camera_screen_ray(self, pixels, *, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("camera.screen_ray", {"pixels": pixels}, detail=detail)
+
+    def camera_unproject(self, pixels, *, depth=None, depths=None, plane=None, detail: str = "summary") -> Dict[str, Any]:
+        params = {k: v for k, v in (("depth", depth), ("depths", depths), ("plane", plane)) if v is not None}
+        return self.request("camera.unproject", {"pixels": pixels, **params}, detail=detail)
+
+    def camera_screen_bounds(self, *, detail: str = "summary", **filters) -> Dict[str, Any]:
+        return self.request("camera.screen_bounds", filters, detail=detail)
+
+    def camera_frustum(self, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("camera.frustum", detail=detail)
+
+    def scene_export_template(self, node: int | str, name: Optional[str] = None) -> Dict[str, Any]:
+        """Export a standalone editable template, removing runtime-only component fields."""
+        root = self.scene_tree(root=node, detail="full")["result"]["root"]
+        return export_template(root, name, self.scene_schema(detail="full")["result"]["components"])
+
     def scene_schema(self, component: Optional[str] = None, detail: str = "summary") -> Dict[str, Any]:
         params: Dict[str, Any] = {}
         if component:
@@ -421,6 +512,11 @@ class AuroraAgentClient(ABC):
         components: Optional[Sequence[str]] = None,
         active_only: bool = False,
         limit: Optional[int] = None,
+        offset: Optional[int] = None,
+        count_only: bool = False,
+        fields: Optional[Sequence[str]] = None,
+        bounds_contains_point: Optional[Sequence[float]] = None,
+        bounds_intersects: Optional[Dict[str, Sequence[float]]] = None,
         detail: str = "summary",
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {"active_only": active_only}
@@ -434,6 +530,16 @@ class AuroraAgentClient(ABC):
             params["components"] = list(components)
         if limit is not None:
             params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        if count_only:
+            params["count_only"] = True
+        if fields is not None:
+            params["fields"] = list(fields)
+        if bounds_contains_point is not None:
+            params["bounds_contains_point"] = list(bounds_contains_point)
+        if bounds_intersects is not None:
+            params["bounds_intersects"] = bounds_intersects
         return self.request("scene.query", params, detail=detail)
 
     def scene_get_node(self, node: int | str, detail: str = "full") -> Dict[str, Any]:
@@ -469,13 +575,21 @@ class AuroraAgentClient(ABC):
         *,
         name: Optional[str] = None,
         parent: Optional[int | str] = None,
+        active: Optional[bool] = None,
+        tags: Optional[Sequence[str]] = None,
+        transform: Optional[Dict[str, Any]] = None,
+        components: Optional[Dict[str, Any]] = None,
+        expected_revision: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {"node": node}
         if name is not None:
             params["name"] = name
         if parent is not None:
             params["parent"] = parent
-        return self.request("scene.duplicate_node", params)
+        for key, value in (("active", active), ("tags", tags), ("transform", transform), ("components", components)):
+            if value is not None:
+                params[key] = value
+        return self.request("scene.duplicate_node", params, expected_revision=expected_revision)
 
     def scene_reparent_node(
         self,
@@ -546,8 +660,86 @@ class AuroraAgentClient(ABC):
             {"node": node, "component": component, "action": action, "args": args or {}},
         )
 
-    def scene_batch(self, ops: List[Dict[str, Any]], *, raise_on_error: bool = True) -> Dict[str, Any]:
-        return self.request("scene.batch", {"ops": ops}, raise_on_error=raise_on_error)
+    def scene_batch(
+        self, ops: List[Dict[str, Any]] | dict | str | Path, *, compact: bool = False,
+        expected_revision: Optional[int] = None, raise_on_error: bool = True,
+    ) -> Dict[str, Any]:
+        """Send one atomic batch. Path arguments refer to UTF-8 files on the client."""
+        if isinstance(ops, (str, Path)):
+            path = Path(ops)
+            ops = scene_operations(json.loads(path.read_text(encoding="utf-8-sig")), base_dir=path.parent)
+        elif isinstance(ops, dict):
+            ops = scene_operations(ops)
+        params: Dict[str, Any] = {"ops": ops}
+        if compact:
+            params["compact"] = True
+        return self.request("scene.batch", params, expected_revision=expected_revision, raise_on_error=raise_on_error)
+
+    def scene_batch_preview(
+        self, ops: List[Dict[str, Any]] | dict | str | Path, *, capture: Optional[str | Path] = None,
+        include_ui: bool = False, settle_frames: int = 0, check_errors: bool = False,
+        compact: bool = True, expected_revision: Optional[int] = None,
+        screenshot_to_host=None,
+    ) -> Dict[str, Any]:
+        """Commit once, optionally step, capture and check new errors. Never replay a committed edit.
+
+        Returns an envelope, including on server rejection or a failed post-commit stage.
+        A transport exception during the edit itself leaves its outcome unknown.
+        """
+        if type(settle_frames) is not int or not 0 <= settle_frames <= 600:
+            raise ValueError("settle_frames must be an integer between 0 and 600")
+        if include_ui and not capture:
+            raise ValueError("include_ui requires a capture path")
+        status = self.status()["result"] if settle_frames or check_errors else {}
+        start = time.perf_counter()
+        response = self.scene_batch(ops, compact=compact, expected_revision=expected_revision, raise_on_error=False)
+        if not response["ok"]:
+            return response
+        result = response["result"]
+        timing = {"edit": round((time.perf_counter() - start) * 1000, 3)}
+        result.update(committed=True, timing_ms=timing)
+        failures = []
+
+        def run_stage(name, run):
+            before = time.perf_counter()
+            try:
+                reply = run()
+                if reply.get("revision", response["revision"]) != response["revision"]:
+                    failures.append({"stage": name, "code": "revision_changed",
+                                     "message": "Agent revision changed after the edit."})
+                return reply
+            except (AuroraAgentError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                failures.append({"stage": name, "code": getattr(exc, "code", "stage_failed"), "message": str(exc)})
+                return None
+            finally:
+                timing[name] = round((time.perf_counter() - before) * 1000, 3)
+
+        try:
+            if settle_frames:
+                step = run_stage("settle", lambda: self.step(settle_frames))
+                if step:
+                    result["stepped_frames"] = step["result"]["stepped_frames"]
+            if capture and not failures:
+                shot = run_stage("capture", lambda: (screenshot_to_host or self.screenshot)(capture, include_ui=include_ui))
+                if shot:
+                    result["capture"] = dict(shot["result"], frame=shot["frame"])
+        finally:
+            if settle_frames and status["simulation"]["mode"] == "realtime":
+                run_stage("resume", self.resume)
+
+        if check_errors:
+            logs = run_stage("logs", lambda: self.logs(since_seq=status["latest_log_seq"], min_severity="error"))
+            if logs:
+                result["errors"] = logs["result"]["count"]
+                if result["errors"] or logs.get("truncated"):
+                    result["error_logs"] = logs["result"]["entries"]
+                    result["logs_truncated"] = logs.get("truncated", False)
+                    failures.append({"stage": "logs", "code": "runtime_errors",
+                                     "message": "New errors or incomplete log history during preview."})
+        if failures:
+            result["failures"] = failures
+            response.update(ok=False, error=dict(failures[0], hint="Edit committed. Do not resubmit the batch."))
+        return response
 
     def scene_spawn_primitive(
         self,
@@ -640,17 +832,68 @@ class AuroraAgentClient(ABC):
 class AuroraPipeClient(AuroraAgentClient):
     """Client for a running AuroraEngine process listening on a Windows Named Pipe."""
 
-    def __init__(self, pipe_name: str, timeout_s: float = 30.0) -> None:
+    def __init__(self, pipe_name: str, timeout_s: float = 30.0, *,
+                 verify_server: Optional[Callable[[int], None]] = None) -> None:
         self.pipe_name = pipe_name
         self.pipe_path = rf"\\.\pipe\{pipe_name}"
+        self.verify_server = verify_server
         super().__init__(pipe_name, timeout_s=timeout_s)
 
+    @staticmethod
+    def _complete(operation: Any, error: int, deadline: float) -> int:
+        import _winapi as win
+
+        try:
+            if error == win.ERROR_IO_PENDING:
+                timeout_ms = math.ceil(_remaining(deadline) * 1000)
+                if win.WaitForSingleObject(operation.event, timeout_ms) != win.WAIT_OBJECT_0:
+                    raise TimeoutError("Named pipe I/O deadline expired")
+        except BaseException:
+            operation.cancel()
+            # Release the overlapped buffer only after cancellation has completed.
+            try:
+                operation.GetOverlappedResult(True)
+            except OSError:
+                pass
+            raise
+        count, error = operation.GetOverlappedResult(True)
+        if error:
+            raise OSError(f"Named pipe operation failed (Windows error {error})")
+        return count
+
     def _send_raw(self, raw_request: bytes, timeout_s: float) -> bytes:
-        _ = timeout_s
-        with open(self.pipe_path, "r+b", buffering=0) as pipe:
-            pipe.write(raw_request)
-            pipe.flush()
-            return pipe.readline()
+        if os.name != "nt":
+            raise AuroraAgentError("unsupported_platform", "Named pipes require Windows.")
+        import _winapi as win
+
+        deadline = time.monotonic() + timeout_s
+        try:
+            pipe = win.CreateFile(self.pipe_path, win.GENERIC_READ | win.GENERIC_WRITE, 0, win.NULL,
+                                  win.OPEN_EXISTING, win.FILE_FLAG_OVERLAPPED, win.NULL)
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) or getattr(exc, "winerror", None) == win.ERROR_PIPE_BUSY:
+                raise _ConnectRetry(str(exc)) from exc
+            raise
+        try:
+            if self.verify_server:
+                self.verify_server(pipe)
+            operation, error = win.WriteFile(pipe, raw_request, overlapped=True)
+            if self._complete(operation, error, deadline) != len(raw_request):
+                raise OSError("Incomplete named pipe write")
+            response = bytearray()
+            while True:
+                _remaining(deadline)
+                operation, error = win.ReadFile(pipe, 65536, overlapped=True)
+                if not self._complete(operation, error, deadline):
+                    raise OSError("Named pipe closed before end of reply")
+                data = operation.getbuffer()
+                nl = data.find(b"\n")
+                if nl >= 0:
+                    response.extend(data[:nl])
+                    return bytes(response)
+                response.extend(data)
+        finally:
+            win.CloseHandle(pipe)
 
 
 class AuroraTcpClient(AuroraAgentClient):
@@ -662,11 +905,17 @@ class AuroraTcpClient(AuroraAgentClient):
         super().__init__(f"{host}:{port}", timeout_s=timeout_s)
 
     def _send_raw(self, raw_request: bytes, timeout_s: float) -> bytes:
-        with socket.create_connection((self.host, self.port), timeout=timeout_s) as sock:
-            sock.settimeout(timeout_s)
+        deadline = time.monotonic() + timeout_s
+        try:
+            sock = socket.create_connection((self.host, self.port), timeout=timeout_s)
+        except (ConnectionRefusedError, TimeoutError) as exc:
+            raise _ConnectRetry(str(exc)) from exc
+        with sock:
+            sock.settimeout(_remaining(deadline))
             sock.sendall(raw_request)
             chunks: List[bytes] = []
             while True:
+                sock.settimeout(_remaining(deadline))
                 data = sock.recv(65536)
                 if not data:
                     break
@@ -1118,6 +1367,7 @@ class AuroraSession:
         cwd: Optional[str | Path] = None,
         startup_timeout_s: float = 35.0,
         pipe_prefix: str = "GaEngine.Agent",
+        log_dir: Optional[str | Path] = None,
     ) -> None:
         self.executable = Path(executable).resolve()
         self.renderer = renderer
@@ -1128,6 +1378,8 @@ class AuroraSession:
         self.startup_timeout_s = startup_timeout_s
         self.pipe_name = f"{pipe_prefix}.{uuid.uuid4().hex}"
         self.client = AuroraPipeClient(self.pipe_name, timeout_s=startup_timeout_s)
+        self.log_dir = Path(log_dir).resolve() if log_dir else None
+        self.ready_status: Dict[str, Any] = {}
         self.process: Optional[subprocess.Popen[str]] = None
         self.exit_code: Optional[int] = None
 
@@ -1145,32 +1397,44 @@ class AuroraSession:
             cmd.append("--headless")
         cmd.extend(self.extra_args)
 
-        self.process = subprocess.Popen(
-            cmd,
-            cwd=str(self.cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        with ExitStack() as files:
+            stdout = stderr = subprocess.PIPE
+            if self.log_dir:
+                self.log_dir.mkdir(parents=True, exist_ok=True)
+                stdout = files.enter_context((self.log_dir / "stdout.log").open("wb"))
+                stderr = files.enter_context((self.log_dir / "stderr.log").open("wb"))
+            self.process = subprocess.Popen(
+                cmd,
+                cwd=str(self.cwd),
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=stderr,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if self.log_dir and os.name == "nt" else 0,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
 
         deadline = time.monotonic() + self.startup_timeout_s
         last_error: Optional[BaseException] = None
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
-                stdout, stderr = self.process.communicate(timeout=2)
+                stdout, stderr = self.read_output()
                 raise AuroraAgentError(
                     "process_exited",
                     f"Process exited before agent pipe was ready (code {self.process.returncode}). "
-                    f"stderr={stderr.strip()} stdout={stdout.strip()}",
+                    f"stderr={stderr.strip()[-2048:]} stdout={stdout.strip()[-2048:]}",
                 )
             try:
                 resp = self.client.request("agent.status", timeout_s=0.5, raise_on_error=False)
                 if resp.get("ok") is True:
+                    self.ready_status = resp
                     return self.client
                 last_error = RuntimeError(str(resp))
             except AuroraAgentError as exc:
+                if exc.code not in ("connect_timeout", "io_timeout", "transport_error", "empty_reply"):
+                    self.stop(force=True)
+                    raise
                 last_error = exc
                 time.sleep(0.05)
 
@@ -1185,9 +1449,14 @@ class AuroraSession:
             return self.exit_code
         if self.process.poll() is None and not force:
             try:
-                self.client.request("sim.quit", timeout_s=3.0, raise_on_error=False)
-                self.process.wait(timeout=wait_s)
-            except (AuroraAgentError, subprocess.TimeoutExpired):
+                quitting = self.client.request("sim.quit", timeout_s=3.0, raise_on_error=False).get("ok")
+            except AuroraAgentError:
+                # Older hosts can close the pipe before acknowledging an accepted quit.
+                quitting = True
+            try:
+                if quitting:
+                    self.process.wait(timeout=wait_s)
+            except subprocess.TimeoutExpired:
                 pass
         if self.process.poll() is None:
             self.process.terminate()
@@ -1204,6 +1473,9 @@ class AuroraSession:
             return "", ""
         if self.process.poll() is None:
             return "", ""
+        if self.log_dir:
+            return ((self.log_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"),
+                    (self.log_dir / "stderr.log").read_text(encoding="utf-8", errors="replace"))
         stdout, stderr = self.process.communicate(timeout=2)
         return stdout, stderr
 

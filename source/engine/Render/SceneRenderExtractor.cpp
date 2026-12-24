@@ -55,6 +55,9 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect)
     });
 
     const std::size_t lightCount = (std::min)(lights.size(), LightRig::MaxLights);
+    out.rankedLights.reserve(lights.size());
+    for (const auto& light : lights)
+        out.rankedLights.push_back(light.id);
     for (std::size_t i = 0; i < lightCount; ++i)
         out.lightRig.SetLight(i, lights[i].comp->ToAnalyticLight());
     out.lightRig.SetCount(lightCount);

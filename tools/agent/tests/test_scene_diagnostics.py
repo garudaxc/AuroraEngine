@@ -1,0 +1,200 @@
+"""Opt-in camera and render diagnostics against real headless Windows applications.
+
+AURORA_AGENT_TEST_EXE selects CharacterSample, AURORA_AGENT_TEST_FBX selects
+FBXViewer. Use AURORA_AGENT_TEST_RENDERER=vulkan (default) or dx11 for both.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+AGENT_DIR = Path(__file__).resolve().parents[1]
+with patch.object(sys, "path", [str(AGENT_DIR), *sys.path]):
+    from aurora_client import AuroraSession, compare_png, decode_png_rgb
+    from scene_templates import expand_scene
+
+
+CHARACTER = os.environ.get("AURORA_AGENT_TEST_EXE")
+FBX = os.environ.get("AURORA_AGENT_TEST_FBX")
+RENDERER = os.environ.get("AURORA_AGENT_TEST_RENDERER", "vulkan")
+
+
+class SceneDiagnosticsTests(unittest.TestCase):
+    @contextmanager
+    def sample(self, executable):
+        with tempfile.TemporaryDirectory(prefix="aurora_diagnostics_") as directory:
+            session = AuroraSession(executable, renderer=RENDERER, headless=True, cwd=directory, log_dir=directory)
+            with session as client:
+                client.pause()
+                yield client, Path(directory) / "frame.png"
+                logs = client.logs(min_severity="error")["result"]
+                self.assertEqual(logs["count"], 0, logs["entries"])
+            self.assertEqual(session.exit_code, 0)
+            self.assertNotIn("Validation Error", "".join(session.read_output()))
+
+    def check_stats(self, client):
+        caps = client.request("render.capabilities")["result"]
+        self.assertEqual(caps["renderer"], RENDERER)
+        self.assertEqual(caps["max_lights"], 4)
+        stats = client.request("render.stats", detail="full")["result"]
+        self.assertFalse(stats["stale"])
+        for key in ("draw_calls", "triangles"):
+            self.assertGreater(stats[key], 0)
+            self.assertEqual(stats[key], sum(p[key] for p in stats["passes"]))
+        return stats
+
+    @unittest.skipUnless(os.name == "nt" and CHARACTER, "requires Windows and AURORA_AGENT_TEST_EXE")
+    def test_character_markers(self):
+        # Two red markers, a copied blue marker and one extra low-priority light.
+        marker = {"root": {"name": "Marker", "children": [
+            {"name": "Lamp", "primitive": "box", "size": [.5, .5, .5],
+             "base_color": [0, 0, 0, 1], "emissive": [4, 0, 0]},
+            {"name": "Glow", "components": {"Light": {"light_type": "point", "intensity": 1}}},
+        ]}}
+        ops = expand_scene({"templates": {"Marker": marker}, "ops": [
+            {"op": "linear_array", "template": "Marker", "count": 2, "ref": "row",
+             "start": [-1.5, -2, 2], "step": [3, 0, 0]},
+            {"op": "duplicate_node", "node": "$row_0", "ref": "copy", "name": "Blue",
+             "transform": {"position": [3, -2, 2]}},
+            {"op": "set", "node": "$copy/Lamp", "components": {"Model": {"emissive": [0, 0, 1]}}},
+            {"op": "set", "node": "/Character", "components": {"Model": {"override_material": True}}},
+        ]})
+        with self.sample(CHARACTER) as (client, png):
+            def query(command, **params):
+                return client.request(command, params)["result"]
+
+            ids = client.scene_batch(ops, compact=True)["result"]["refs"]
+            query("scene.duplicate_node", node="/Marker_1/Glow", name="Extra",
+                  components={"Light": {"priority": -90}})
+            client.step(2)
+            client.screenshot(png)
+            stats = self.check_stats(client)
+            self.assertEqual(stats["emissive_clamped"], 2)
+            lights = query("render.lights")
+            self.assertEqual((lights["candidates"], lights["selected"]), (5, 4))
+            self.assertEqual([l["name"] for l in lights["lights"] if not l["selected"]], ["Extra"])
+            self.assertEqual(lights["lights"][-1]["reason"], "priority_limit")
+
+            red, blue = "/Marker_0/Lamp", "/Blue/Lamp"
+            materials = query("render.material_status", nodes=[red, blue, "/Character"])["nodes"]
+            self.assertEqual(materials[0]["effective_emissive"], [1, 0, 0])
+            self.assertIn("emissive_clamped", materials[0]["warnings"])
+            self.assertEqual(materials[1]["effective_emissive"], [0, 0, 1])
+            self.assertIn("override_ignored_by_host", materials[2]["warnings"])
+            warnings = query("render.material_status", warnings_only=True, count_only=True)
+            self.assertEqual(warnings["count"], 3)
+            page = query("render.node_status", nodes=[red, blue], fields=["path"], limit=1)
+            self.assertEqual((page["nodes"], page["next_offset"]), ([{"path": red}], 1))
+            self.assertTrue(query("render.node_status", node="/Character")["nodes"][0]["submitted"])
+            visible = query("render.visibility", nodes=[red, blue])["nodes"]
+            for row in visible:
+                self.assertTrue(row["submitted"] and row["in_frustum"])
+                self.assertEqual(row["pixel_visible"], "unknown")
+
+            width, height, rgb = decode_png_rgb(png)
+            self.assertEqual(query("camera.frustum")["viewport"], [0, 0, width, height])
+            points = [[-1.5, -2, 2], [3, -2, 2], [1, -1, 0]]
+            projected = query("camera.project", points=points)["items"]
+            self.assertTrue(all(item["in_frustum"] for item in projected))
+            pixels = [item["pixel"] for item in projected]
+            depths = [item["depth"] for item in projected]
+            back = query("camera.unproject", pixels=pixels, depths=depths)["items"]
+            self.assertEqual(len(back), len(points))
+            for pos, item in zip(points, back):
+                self.assertLess(math.dist(pos, item["world"]), 1e-3)
+            ground = query("camera.unproject", pixels=pixels[-1:], plane=[0, 0, 1, 0])["items"][0]
+            self.assertLess(math.dist(points[-1], ground["world"]), 1e-3)
+
+            boxes = query("camera.screen_bounds", nodes=[ids["row_0"], blue])["items"]
+            for (x, y), box, channel in zip(pixels[:2], boxes, [0, 2]):
+                self.assertTrue(box["fully_inside"])
+                left, top, right, bottom = box["bounds_px"]
+                self.assertTrue(left < x < right and top < y < bottom)
+                # Check the actual rendered PNG independently of the matrix round trip.
+                start = 3 * (int(y) * width + int(x))
+                color = rgb[start:start + 3]
+                self.assertGreater(color[channel], color[2 - channel] + 30, (x, y, color))
+            own = query("camera.screen_bounds", node="/Marker_0", include_children=False)["items"][0]
+            self.assertIsNone(own["bounds_px"])
+
+            client.scene_set(red, active=False)
+            stale = query("render.stats")
+            self.assertTrue(stale["stale"])
+            self.assertEqual(stale["render_serial"], stats["render_serial"])
+            client.step(1)
+            current = query("render.node_status", node=red)
+            self.assertFalse(current["stale"])
+            self.assertFalse(current["nodes"][0]["submitted"])
+            self.assertGreater(current["render_serial"], stats["render_serial"])
+
+    @unittest.skipUnless(os.name == "nt" and CHARACTER, "requires Windows and AURORA_AGENT_TEST_EXE")
+    def test_moon_court_roundtrip(self):
+        source = AGENT_DIR / "examples" / "moon_court.json"
+        with self.sample(CHARACTER) as (client, png):
+            def count():
+                return client.scene_query(path_prefix="/MoonCourt", count_only=True)["result"]["total"]
+
+            revision = client.status()["revision"]
+            result = client.scene_batch_preview(source, capture=png, expected_revision=revision,
+                                                check_errors=True, settle_frames=4)
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertEqual(result["result"]["applied_count"], 547)
+            self.assertEqual(count(), 562)
+            self.assertEqual(client.render_lights()["result"]["selected"], 4)
+            self.assertEqual(client.render_stats()["result"]["submitted_models"], 509)
+            rect = client.camera_screen_bounds(node="/MoonCourt/Halo")["result"]["items"][0]
+            self.assertTrue(rect["fully_inside"])
+            saved = png.with_suffix(".scene.json")
+            client.scene_save(saved)
+            exported = client.scene_export_template("/MoonCourt/Front_0", "Lamp")
+            client.scene_batch({"templates": {"Lamp": exported}, "ops": [
+                {"op": "spawn_template", "template": "Lamp", "name": "New", "parent": "/MoonCourt",
+                 "position": [3, 4, 0]},
+            ]})
+            self.assertEqual(count(), 573)
+            client.scene_undo()
+            client.scene_duplicate_node("/MoonCourt/Front_0", name="Copy", transform={"position": [3, 4, 0]})
+            self.assertEqual(count(), 573)
+            client.scene_undo()
+            client.scene_undo()
+            self.assertEqual(count(), 0)
+            client.scene_redo()
+            self.assertEqual(count(), 562)
+            client.scene_undo()
+            client.scene_load(path=saved)
+            self.assertEqual(count(), 562)
+            reloaded = png.with_name("reloaded.png")
+            client.screenshot(reloaded)
+            self.assertLess(compare_png(png, reloaded)["mae"], 1.0)
+
+    @unittest.skipUnless(os.name == "nt" and FBX, "requires Windows and AURORA_AGENT_TEST_FBX")
+    def test_viewer_viewport(self):
+        with self.sample(FBX) as (client, png):
+            model = AGENT_DIR.parents[1] / "tests/assets/fbx/material-uv.fbx"
+            client.scene_load_model(model, node="/Model")
+            client.step(2)
+            shot = client.screenshot(png, include_ui=True)["result"]
+            self.check_stats(client)
+            view = client.request("camera.frustum")["result"]
+            x, y, w, h = view["viewport"]
+            self.assertGreater(x, 0, "FBXViewer sidebar must be excluded from the 3D viewport")
+            self.assertEqual(x + w, shot["width"])
+            self.assertLessEqual(y + h, shot["height"])
+            pixels = [[x - 1, y + h / 2], [x + w / 2, y + h / 2]]
+            rays = client.request("camera.screen_ray", {"pixels": pixels})["result"]["items"]
+            self.assertEqual([ray["in_viewport"] for ray in rays], [False, True])
+            self.assertAlmostEqual(math.hypot(*rays[1]["direction"]), 1.0, places=5)
+            model_status = client.request("render.node_status", {"node": "/Model"})["result"]["nodes"][0]
+            self.assertEqual(model_status["render_path"], "fbx_preview")
+            self.assertTrue(model_status["submitted"])
+
+
+if __name__ == "__main__":
+    unittest.main()

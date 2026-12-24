@@ -379,16 +379,19 @@ void PreviewRenderer::ReportDrawFailure(const std::string& error, std::string& e
     }
 }
 
-void PreviewRenderer::DrawWith(PreviewProgram& shader, const RenderOperator& op, std::string& errorOut)
+bool PreviewRenderer::DrawWith(PreviewProgram& shader, const RenderOperator& op, std::string& errorOut)
 {
-    if (!shader.program.Draw(op, shader.view, shader.material, shader.object))
-        ReportDrawFailure("Could not submit the Shader draw.", errorOut);
+    if (shader.program.Draw(op, shader.view, shader.material, shader.object))
+        return true;
+    ReportDrawFailure("Could not submit the Shader draw.", errorOut);
+    return false;
 }
 
 void PreviewRenderer::DrawTriangles(PreviewProgram& shader, const PreviewSession& session, const PreviewModel& model,
     std::size_t first, std::size_t count, std::string& errorOut)
 {
-    DrawWith(shader, ModelTriangles(session, model, first, count), errorOut);
+    if (DrawWith(shader, ModelTriangles(session, model, first, count), errorOut))
+        ++modelDraws_;
 }
 
 RenderOperator PreviewRenderer::ModelTriangles(const PreviewSession& session, const PreviewModel& model,
@@ -501,6 +504,7 @@ void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewMode
         ? RenderShadows(session, model, view, request.settings, routed)
         : DirectionalShadowFrame{};
     shader.SetView(view, request.settings);
+    modelShadowMap_ = static_cast<bool>(shadow);
     shader.shadow.Apply(shader.view, shader.material, shadow);
     if (routed && !request.normalMapsEnabled &&
         (!flatNormal_ || flatNormalGeneration_ != GRenderDevice->GetDeviceGeneration()))
@@ -695,6 +699,8 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
     const PreviewRenderRequest& request, std::string& errorOut)
 {
     GA_PROFILE_SCOPE_CAT("PreviewRenderer::RenderFrame", ProfileCategory::Render);
+    modelDraws_ = 0;
+    modelShadowMap_ = false;
     const auto* model = session.Model();
     if (model && model->NeedsSkinning())
         ExecuteSkinning(session, *model, request.interactive, errorOut);
@@ -803,7 +809,7 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
     if (request.interactive && model)
         DrawDirections(*model, frame, request, errorOut);
 
-    return PreviewFrameResult{true, view, frame};
+    return PreviewFrameResult{true, view, frame, modelDraws_, modelShadowMap_, showSky || hdrSurface || hasDynamic};
 }
 
 } // namespace FbxViewer

@@ -1,0 +1,527 @@
+#include "Render/SceneDiagnostics.h"
+#include "Core/SimulationControl.h"
+#include "Render/CameraProjectionUtils.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <unordered_map>
+
+namespace Aurora
+{
+namespace
+{
+using nlohmann::json;
+
+struct NodeRecord
+{
+    NodeId id = InvalidNodeId;
+    std::string name;
+    std::size_t parent = 0;
+    AABB own, subtree;
+    bool active = false, model = false, enabled = false, visible = false;
+    bool ready = false, casts = false, receives = false, overrideMaterial = false;
+    const char* pathType = "none";
+    std::uint32_t draws = 0, solidDraws = 0;
+    Vector4f base{0, 0, 0, 0};
+    Vector3f emissive = Vector3f::ZERO;
+    float metallic = 0, roughness = 0;
+
+    bool Clamped() const
+    {
+        return solidDraws && (emissive.x > 1 || emissive.y > 1 || emissive.z > 1);
+    }
+
+    // Stored texture values, before the sampler's sRGB conversion.
+    void Material(json& row, bool full) const
+    {
+        const auto byteValue = [](float f) { return std::round(std::clamp(f, 0.f, 1.f) * 255.f) / 255.f; };
+        row["override_material"] = overrideMaterial;
+        row["requested_emissive"] = {emissive.x, emissive.y, emissive.z};
+        row["effective_emissive"] = nullptr;
+        json warnings = json::array();
+        if (solidDraws)
+        {
+            row["source"] = solidDraws == draws ? "rgba8" : "mixed";
+            const Vector3f e = emissive.LengthSQ() > 1e-6f ? emissive : Vector3f::ZERO;
+            row["effective_emissive"] = {byteValue(e.x), byteValue(e.y), byteValue(e.z)};
+            if (Clamped())
+                warnings.push_back("emissive_clamped");
+            if (full)
+                row["effective"] = {{"base_color", {byteValue(base.x), byteValue(base.y), byteValue(base.z), byteValue(base.w)}},
+                    {"metallic", byteValue(metallic)}, {"roughness", byteValue(std::clamp(roughness, 0.04f, 1.f))},
+                    {"emissive", row["effective_emissive"]}};
+        }
+        else
+        {
+            row["source"] = draws ? "asset" : "not_submitted";
+            if (draws && overrideMaterial)
+                warnings.push_back("override_ignored_by_host");
+        }
+        row["warnings"] = std::move(warnings);
+        if (full)
+            row["requested"] = {{"base_color", {base.x, base.y, base.z, base.w}}, {"metallic", metallic},
+                {"roughness", roughness}, {"emissive", row["requested_emissive"]}};
+    }
+};
+
+struct LightRecord
+{
+    std::size_t index;
+    bool enabled;
+    LightType type;
+    int priority;
+    float intensity;
+};
+
+struct Page
+{
+    std::size_t offset = 0, limit = 0;
+    bool countOnly = false;
+    std::vector<std::string> fields;
+
+    bool Parse(const json& p, bool full)
+    {
+        for (const auto* key : {"offset", "limit"})
+            if (p.contains(key) && (!p[key].is_number_integer() || p[key] < 0 ||
+                p[key].get<std::uint64_t>() > (std::numeric_limits<unsigned>::max)()))
+                return false;
+        for (const auto* key : {"count_only", "include_children", "warnings_only"})
+            if (p.contains(key) && !p[key].is_boolean())
+                return false;
+        offset = p.value("offset", 0u);
+        limit = p.value("limit", full ? 0u : 64u);
+        countOnly = p.value("count_only", false);
+        if (p.contains("fields"))
+        {
+            if (!p["fields"].is_array() || p["fields"].empty())
+                return false;
+            for (const auto& f : p["fields"])
+            {
+                if (!f.is_string() || f.get_ref<const std::string&>().empty())
+                    return false;
+                fields.push_back(f.get<std::string>());
+            }
+        }
+        return true;
+    }
+
+    AgentResponse Finish(json result, json rows, std::size_t total, const char* key,
+        AgentDetailLevel detail, bool brief = false) const
+    {
+        std::vector<std::string> omitted;
+        if (result.contains("viewport") && !result.contains("view_projection"))
+            omitted.push_back("view_projection");
+        result["total"] = total;
+        if (countOnly)
+        {
+            result["count"] = total;
+            omitted.push_back(key);
+        }
+        else
+        {
+            if (!fields.empty())
+            {
+                for (auto& row : rows)
+                {
+                    json selected = json::object();
+                    for (const auto& field : fields)
+                        if (row.contains(field))
+                            selected[field] = row[field];
+                    row = std::move(selected);
+                }
+                omitted.push_back("unselected_fields");
+            }
+            else if (brief)
+                omitted.push_back("material_parameters");
+            result["offset"] = offset;
+            result["count"] = rows.size();
+            if (offset + rows.size() < total)
+                result["next_offset"] = offset + rows.size();
+            if (offset || rows.size() < total)
+                omitted.push_back("outside_page");
+            result[key] = std::move(rows);
+        }
+        const bool truncated = !omitted.empty();
+        return AgentResponse::Ok(std::move(result), detail, truncated, std::move(omitted));
+    }
+};
+} // namespace
+
+// Own all values in the last completed frame. A scene load can invalidate every
+// component pointer, even while the simulation and frame counter remain paused.
+struct SceneDiagnostics::Snapshot
+{
+    std::uint64_t frame = 0, sceneRevision = 0, agentRevision = 0, serial = 0;
+    ProjectionView view;
+    NodeId cameraId = InvalidNodeId;
+    SceneFrameInfo info;
+    std::vector<ScopedSceneCounters::Pass> passes;
+    std::vector<NodeRecord> nodes;
+    std::vector<LightRecord> lights;
+    std::size_t candidates = 0;
+    std::unordered_map<NodeId, std::size_t> indices;
+
+    std::string Path(std::size_t i) const
+    {
+        if (!i)
+            return "/";
+        std::string result;
+        while (i)
+        {
+            result = "/" + nodes[i].name + result;
+            i = nodes[i].parent;
+        }
+        return result;
+    }
+
+    AgentResponse Stats(AgentDetailLevel detail) const
+    {
+        json breakdown = json::array();
+        std::uint64_t draws = 0, triangles = 0, instances = 0;
+        for (const auto& pass : passes)
+        {
+            draws += pass.draws;
+            triangles += pass.triangles;
+            instances += pass.instances;
+            if (pass.draws || detail == AgentDetailLevel::Full)
+                breakdown.push_back({{"name", pass.name}, {"draw_calls", pass.draws}, {"triangles", pass.triangles},
+                    {"instances", pass.instances}});
+        }
+        std::size_t models = 0, submitted = 0, clamped = 0;
+        for (const auto& node : nodes)
+        {
+            models += node.model;
+            submitted += node.draws != 0;
+            clamped += node.Clamped();
+        }
+        const bool brief = breakdown.size() != passes.size();
+        return AgentResponse::Ok({{"model_count", models}, {"submitted_models", submitted},
+            {"emissive_clamped", clamped}, {"draw_calls", draws}, {"triangles", triangles},
+            {"instanced_instances", instances}, {"scope", "scene_render_without_ui"}, {"passes", std::move(breakdown)}},
+            detail, brief, brief ? std::vector<std::string>{"empty_passes"} : std::vector<std::string>{});
+    }
+
+    AgentResponse Query(const std::string& cmd, const json& p, AgentDetailLevel detail) const;
+};
+
+void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const SceneFrameInfo& info,
+    const ScopedSceneCounters& counters)
+{
+    if (!frame_)
+        frame_ = std::make_unique<Snapshot>();
+    Snapshot& snap = *frame_;
+    snap.info = info;
+    snap.view = {extracted.camera.viewProj, static_cast<float>(info.left), 0,
+        static_cast<float>(info.width), static_cast<float>(info.height), extracted.camera.eye};
+    snap.cameraId = extracted.camera.nodeId;
+    snap.frame = SimulationControl::Get().FrameIndex();
+    snap.sceneRevision = scene_.Revision();
+    snap.agentRevision = server_.Revision();
+    ++snap.serial;
+    snap.passes = counters.passes;
+    snap.candidates = extracted.rankedLights.size();
+    snap.nodes.clear();
+    snap.indices.clear();
+    snap.lights.clear();
+    snap.nodes.reserve(scene_.NodeCount());
+    const SceneNode* host = scene_.FindByPath(info.characterSample ? "/Character" : "/Model");
+    scene_.VisitPreOrder([&](const SceneNode& node) {
+        const auto index = snap.nodes.size();
+        snap.indices.emplace(node.Id(), index);
+        auto& item = snap.nodes.emplace_back();
+        item.id = node.Id();
+        item.name = node.Name();
+        item.parent = node.Parent() ? snap.indices.at(node.Parent()->Id()) : 0;
+        item.active = node.IsActive() && (!index || snap.nodes[item.parent].active);
+        if (const auto* light = node.GetComponent<LightComponent>())
+            snap.lights.push_back({index, light->IsEnabled(), light->lightType_,
+                static_cast<int>(light->priority_), light->intensity_});
+        if (const auto* model = node.GetComponent<ModelComponent>())
+        {
+            item.model = true;
+            item.enabled = model->IsEnabled();
+            item.visible = model->visible_;
+            item.overrideMaterial = model->overrideMaterial_;
+            item.base = model->baseColor_;
+            item.emissive = model->emissive_;
+            item.metallic = model->metallic_;
+            item.roughness = model->roughness_;
+            item.own = node.WorldBounds(false);
+            if (&node == host)
+            {
+                item.pathType = info.characterSample ? "character_skinned" : "fbx_preview";
+                item.ready = info.externalReady;
+                item.draws = info.externalDraws;
+                item.casts = info.externalReady && (info.shadowMap || info.rtShadow);
+                item.receives = item.casts;
+                item.own = info.externalBounds;
+            }
+            else if (model->source_ == ModelSource::Primitive || model->source_ == ModelSource::GltfStatic)
+                item.pathType = model->source_ == ModelSource::Primitive ? "primitive" : "gltf_static";
+            else
+                item.pathType = "unbound";
+        }
+        item.subtree = item.own;
+    });
+    for (std::size_t i = snap.nodes.size(); i-- > 1;)
+        if (snap.nodes[i].active)
+            snap.nodes[snap.nodes[i].parent].subtree.Merge(snap.nodes[i].subtree);
+    for (const auto& d : extracted.dynamicModels)
+    {
+        auto& item = snap.nodes[snap.indices.at(d.nodeId)];
+        item.ready = d.meshReady;
+        item.draws = d.submittedDraws;
+        item.solidDraws = d.solidDraws;
+        item.casts = d.shadowCaster && info.shadowMap;
+        item.receives = d.submittedDraws && info.characterSample && info.shadowMap;
+    }
+    // Use the extractor's actual ordering rather than duplicating its priority rules.
+    std::unordered_map<NodeId, std::size_t> ranks;
+    for (const auto id : extracted.rankedLights)
+        ranks.emplace(id, ranks.size());
+    const auto rank = [&](const LightRecord& light) {
+        const auto it = ranks.find(snap.nodes[light.index].id);
+        return it == ranks.end() ? ranks.size() : it->second;
+    };
+    std::stable_sort(snap.lights.begin(), snap.lights.end(),
+        [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+}
+
+AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const json& p, AgentDetailLevel detail) const
+{
+    const bool full = detail == AgentDetailLevel::Full;
+    if (cmd == "render.stats")
+        return Stats(detail);
+    if (cmd == "render.capabilities")
+    {
+        const auto backend = GActiveRendererType == RendererType::Vulkan ? "vulkan" :
+            GActiveRendererType == RendererType::DirectX11 ? "dx11" : "other";
+        return AgentResponse::Ok({{"renderer", backend}, {"max_lights", LightRig::MaxLights},
+            {"hdr_available", info.hdrAvailable}, {"shadow_map_path", true},
+            {"hdr_active", info.hdr}, {"shadow_map_active", info.shadowMap},
+            {"ray_tracing_supported", GRenderDevice && GRenderDevice->SupportsRayTracing()},
+            {"rt_shadow_active", info.rtShadow}, {"rtao_active", info.rtao},
+            {"dynamic_geometry_in_tlas", false}, {"mesh_instancing", false},
+            {"pixel_visibility", "unknown"}, {"solid_material_texture", "rgba8"},
+            {"infinite_ground_light_slots", info.characterSample ? 1 : 0}}, detail);
+    }
+    if (cmd.rfind("camera.", 0) == 0 && cmd != "camera.screen_bounds")
+        return CameraProjectionQuery(cmd, view, p, detail);
+
+    Page page;
+    if (!page.Parse(p, full))
+        return AgentResponse::Fail("invalid_params", "Expected nonnegative limit/offset, boolean flags and string fields.");
+    const bool lightQuery = cmd == "render.lights";
+    const bool screenBounds = cmd == "camera.screen_bounds";
+    const bool material = cmd == "render.material_status";
+    const bool subtree = p.value("include_children", true);
+    const bool warningsOnly = p.value("warnings_only", false);
+    if (warningsOnly && !material)
+        return AgentResponse::Fail("invalid_params", "warnings_only requires render.material_status.");
+
+    std::vector<std::size_t> selection;
+    if (p.contains("node") || p.contains("nodes"))
+    {
+        if (p.contains("node") && p.contains("nodes"))
+            return AgentResponse::Fail("invalid_params", "Use node or nodes.");
+        const auto tokens = p.contains("node") ? json::array({p.at("node")}) : p.at("nodes");
+        if (!tokens.is_array() || tokens.empty() || tokens.size() > 4096)
+            return AgentResponse::Fail("invalid_params", "Expected 1 to 4096 node IDs, names or paths.");
+        for (const auto& token : tokens)
+        {
+            auto index = nodes.size();
+            if (token.is_number_integer() && token > 0 &&
+                token.get<std::uint64_t>() <= (std::numeric_limits<NodeId>::max)())
+            {
+                const auto it = indices.find(token.get<NodeId>());
+                if (it != indices.end())
+                    index = it->second;
+            }
+            else if (token.is_string() && !token.get_ref<const std::string&>().empty())
+            {
+                const auto& text = token.get_ref<const std::string&>();
+                for (std::size_t i = 0; i < nodes.size(); ++i)
+                {
+                    if (text.front() == '/' ? Path(i) != text : nodes[i].name != text)
+                        continue;
+                    if (index != nodes.size())
+                        return AgentResponse::Fail("ambiguous_node", "Multiple matching nodes: " + text, "Use node IDs.");
+                    index = i;
+                }
+            }
+            else
+                return AgentResponse::Fail("invalid_params", "Invalid node ID, name or path.");
+            if (index == nodes.size())
+                return AgentResponse::Fail("node_not_found", "Node absent from last rendered frame: " + token.dump(),
+                    "Render another frame after an edit.");
+            selection.push_back(index);
+        }
+    }
+
+    std::vector<std::size_t> matches;
+    if (lightQuery)
+    {
+        for (std::size_t i = 0; i < lights.size(); ++i)
+            if (selection.empty() || std::find(selection.begin(), selection.end(), lights[i].index) != selection.end())
+                matches.push_back(i);
+    }
+    else
+    {
+        if (selection.empty())
+        {
+            for (std::size_t i = 0; i < nodes.size(); ++i)
+                if (nodes[i].model)
+                    selection.push_back(i);
+        }
+        for (auto i : selection)
+        {
+            const auto& n = nodes[i];
+            if (!warningsOnly || n.Clamped() || (n.draws && !n.solidDraws && n.overrideMaterial))
+                matches.push_back(i);
+        }
+    }
+    auto first = (std::min)(page.offset, matches.size());
+    auto end = page.limit ? first + (std::min)(page.limit, matches.size() - first) : matches.size();
+    if (page.countOnly)
+        end = first;
+    json rows = json::array(), result = json::object();
+    if (lightQuery)
+    {
+        const auto selected = (std::min)(candidates, LightRig::MaxLights);
+        result = {{"max_lights", LightRig::MaxLights}, {"candidates", candidates},
+            {"selected", selected}, {"excluded", lights.size() - selected}};
+        for (auto j = first; j < end; ++j)
+        {
+            const auto rank = matches[j];
+            const auto& l = lights[rank];
+            const auto& n = nodes[l.index];
+            rows.push_back({{"id", n.id}, {"name", n.name}, {"path", Path(l.index)},
+                {"type", l.type == LightType::Directional ? "directional" : l.type == LightType::Spot ? "spot" : "point"},
+                {"intensity", l.intensity}, {"priority", l.priority}, {"selected", rank < selected},
+                {"slot", rank < selected ? json(rank) : json(nullptr)},
+                {"rank", rank < candidates ? json(rank + 1) : json(nullptr)},
+                {"reason", !n.active ? "inactive" : !l.enabled ? "disabled" : rank < selected ? "selected" : "priority_limit"}});
+        }
+        return page.Finish(std::move(result), std::move(rows), matches.size(), "lights", detail);
+    }
+    if (screenBounds || cmd == "render.visibility")
+    {
+        std::vector<ProjectionBounds> bounds;
+        for (auto j = first; j < end; ++j)
+        {
+            const auto& node = nodes[matches[j]];
+            bounds.push_back({node.id, subtree ? node.subtree : node.own});
+        }
+        auto projected = CameraProjectionQuery("camera.screen_bounds", view, p, detail, bounds);
+        if (!projected.ok)
+            return projected;
+        result = std::move(projected.result);
+        rows = std::move(result["items"]);
+        result.erase("items");
+        result["include_children"] = subtree;
+    }
+    for (auto j = first; j < end; ++j)
+    {
+        auto i = matches[j];
+        const auto& n = nodes[i];
+        if (rows.size() <= j - first)
+            rows.push_back(json::object());
+        auto& row = rows[j - first];
+        row["id"] = n.id;
+        row["name"] = n.name;
+        row["path"] = Path(i);
+        if (screenBounds)
+            continue;
+        row["render_path"] = n.pathType;
+        row["submitted"] = n.draws != 0;
+        if (material)
+        {
+            n.Material(row, full || !page.fields.empty());
+            continue;
+        }
+        row["active"] = n.active;
+        row["configured_visible"] = n.active && n.enabled && n.visible;
+        row["pixel_visible"] = "unknown";
+        row["resource_ready"] = n.ready;
+        row["draw_calls"] = n.draws;
+        row["casts_shadow"] = n.casts;
+        row["receives_shadow"] = n.receives;
+        row["submission_reason"] = n.draws ? "submitted" : !n.model ? "no_model" :
+            !n.active ? "inactive" : !n.enabled ? "disabled" : !n.visible ? "hidden" :
+            !n.ready ? "resource_unavailable" : "not_submitted";
+    }
+    return page.Finish(std::move(result), std::move(rows), matches.size(), screenBounds ? "items" : "nodes",
+        detail, material && !full);
+}
+
+SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std::vector<std::string>& registered)
+    : server_(server), scene_(scene)
+{
+    const std::pair<const char*, const char*> commands[] = {
+        {"render.capabilities", "Backend, PBR limits, active HDR and shadow paths."},
+        {"render.stats", "RHI draw and triangle counters per pass, excluding UI."},
+        {"render.lights", "All scene lights ordered by selection rank, slot and exclusion reason."},
+        {"render.node_status", "Per-model render route, resources, submissions and shadows."},
+        {"render.material_status", "Requested vs applied material values, clamp and override warnings."},
+        {"render.visibility", "Frame bounds, frustum and submission evidence, without assuming pixel visibility."},
+        {"camera.project", "Project world points to top-left framebuffer pixels and device depth."},
+        {"camera.screen_ray", "Compute world rays from framebuffer pixels."},
+        {"camera.unproject", "Map pixels to the given device depth or world plane [nx,ny,nz,d]."},
+        {"camera.screen_bounds", "Clipped screen rectangles of node or subtree bounds."},
+        {"camera.frustum", "Current view-projection matrix and world-space clipping planes."},
+    };
+    for (auto [command, summary] : commands)
+    {
+        const std::string name = command;
+        json properties = json::object();
+        if (name == "camera.project")
+            properties["points"] = {{"type", "array"}};
+        else if (name == "camera.unproject" || name == "camera.screen_ray")
+        {
+            properties["pixels"] = {{"type", "array"}};
+            if (name == "camera.unproject")
+            {
+                properties["depth"] = {{"type", "number"}};
+                properties["depths"] = {{"type", "array"}};
+                properties["plane"] = {{"type", "array"}};
+            }
+        }
+        else if (name != "camera.frustum" && name != "render.stats" && name != "render.capabilities")
+        {
+            properties = {{"node", json::object()}, {"nodes", {{"type", "array"}}}, {"fields", {{"type", "array"}}},
+                {"offset", {{"type", "integer"}}}, {"limit", {{"type", "integer"}}}, {"count_only", {{"type", "boolean"}}}};
+            if (name == "render.visibility" || name == "camera.screen_bounds")
+                properties["include_children"] = {{"type", "boolean"}};
+            if (name == "render.material_status")
+                properties["warnings_only"] = {{"type", "boolean"}};
+        }
+        registered.push_back(name);
+        server.RegisterCommand({name, name.substr(0, name.find('.')), summary,
+            {{"type", "object"}, {"properties", properties}}, AgentPermission::ReadOnly, true},
+            [this, name, properties](const json& p, const AgentRequestContext& ctx) {
+                if (!frame_)
+                    return AgentResponse::Fail("frame_unavailable", "No scene frame published by this application yet.",
+                        "Capture a screenshot or step the simulation in CharacterSample or FBXViewer.");
+                for (auto it = p.begin(); it != p.end(); ++it)
+                    if (!properties.contains(it.key()))
+                        return AgentResponse::Fail("invalid_params", "Unsupported parameter: " + it.key());
+                auto response = frame_->Query(name, p, ctx.detail);
+                if (response.ok)
+                {
+                    auto& r = response.result;
+                    r["render_frame"] = frame_->frame;
+                    r["render_serial"] = frame_->serial;
+                    r["scene_revision"] = frame_->sceneRevision;
+                    r["render_revision"] = frame_->agentRevision;
+                    r["camera_id"] = frame_->cameraId;
+                    r["stale"] = frame_->agentRevision != ctx.currentRevision || frame_->sceneRevision != scene_.Revision();
+                }
+                return response;
+            });
+    }
+}
+
+SceneDiagnostics::~SceneDiagnostics() = default;
+
+} // namespace Aurora

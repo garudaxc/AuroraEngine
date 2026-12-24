@@ -101,6 +101,9 @@ struct PreviewFrameResult
     bool rendered = false;
     Aurora::Matrix4f view = Aurora::Matrix4f::IDENTITY;
     PreviewDrawView drawView{};
+    std::uint32_t modelDraws = 0;
+    bool shadowMap = false;
+    bool hdr = false;
 };
 
 class PreviewRenderer
@@ -133,7 +136,7 @@ private:
     PreviewProgram* LoadProgram(const std::string& id, const char* pass, const Aurora::CVertexFactory& factory,
         std::string& error);
     void ReportDrawFailure(const std::string& error, std::string& errorOut);
-    void DrawWith(PreviewProgram& shader, const Aurora::RenderOperator& op, std::string& errorOut);
+    bool DrawWith(PreviewProgram& shader, const Aurora::RenderOperator& op, std::string& errorOut);
     void DrawTriangles(PreviewProgram& shader, const PreviewSession& session, const PreviewModel& model,
         std::size_t first, std::size_t count, std::string& errorOut);
     Aurora::RenderOperator ModelTriangles(const PreviewSession& session, const PreviewModel& model,
@@ -175,6 +178,8 @@ private:
     PreviewProgram* checkerMaterial_ = nullptr;
     PreviewProgram* directions_ = nullptr;
     bool shaderDrawFailed_ = false;
+    std::uint32_t modelDraws_ = 0;
+    bool modelShadowMap_ = false;
     bool supportsWireframe_ = true;
     int materialPreset_ = 2;
     Aurora::CVertexFactory directionFactory_;

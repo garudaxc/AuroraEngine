@@ -53,6 +53,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/AtmosphereFog.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/BloomPass.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/CameraProjectionUtils.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ConsoleOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DirectionalShadow.cpp
@@ -71,6 +72,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtaoPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RtShadowPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SceneDynamicRenderer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneDiagnostics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SceneInspectorUi.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SceneRenderExtractor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp

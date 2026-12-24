@@ -235,6 +235,17 @@ SceneNode* Scene::DuplicateNode(NodeId id, SceneNode* newParent, std::string& er
     SceneNode* targetParent = newParent ? newParent : source->Parent();
     if (!targetParent)
         targetParent = root_.get();
+    if (targetParent->OwnerScene() != this)
+    {
+        error = "Duplicate target parent belongs to another scene.";
+        return nullptr;
+    }
+    // Attaching inside the source would add the copy to the subtree being traversed.
+    if (source == targetParent || source->IsAncestorOf(*targetParent))
+    {
+        error = "Cannot duplicate a node under itself or one of its descendants.";
+        return nullptr;
+    }
 
     const std::string copyName = source->Name() + "_Copy";
     SceneNode* copy = DuplicateSubtree(*source, *targetParent, &copyName);

@@ -1285,6 +1285,248 @@ void TestSceneAgentBridge()
     std::filesystem::remove(tmpFile, ec);
 }
 
+void TestSceneAgentQueriesAndBatch()
+{
+    using nlohmann::json;
+    Scene scene;
+    auto& a = scene.CreateNode("A");
+    a.AddComponent<LightComponent>().intensity_ = 4.0f;
+    a.SetLocalPosition({1.0f, 2.0f, 3.0f});
+    auto& b = scene.CreateNode("B");
+    b.AddComponent<LightComponent>().intensity_ = 5.0f;
+    b.SetActive(false);
+    scene.CreateNode("Other").AddComponent<ModelComponent>().localBounds_ =
+        AABB({-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
+
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    SceneAgentHooks hooks;
+    hooks.onLoadCustomModel = [](SceneNode&, const std::filesystem::path&, std::string&) -> bool {
+        throw std::runtime_error("test loader exception");
+    };
+    SceneAgentBridge bridge(scene, std::move(hooks));
+    bridge.Attach(server);
+    auto call = [&](const char* command, json params, const char* detail = "summary") {
+        return server.DispatchEnvelope({{"command", command}, {"params", std::move(params)}, {"detail", detail}});
+    };
+
+    const auto brief = call("scene.schema", {{"component", "Light"}});
+    const auto full = call("scene.schema", {{"component", "Light"}}, "full");
+    GA_CHECK(brief["truncated"] == true && !brief["omitted"].empty() && full["truncated"] == false);
+    GA_CHECK(brief["result"]["components"].size() == 1);
+    GA_CHECK(brief["result"]["components"]["Light"]["fields"].size() <
+        full["result"]["components"]["Light"]["fields"].size());
+
+    json query{{"components", json::array({"Light"})}, {"limit", 1},
+        {"fields", json::array({"name", "components.Light.intensity", "world_position"})}};
+    const auto page = call("scene.query", query);
+    GA_CHECK(page["truncated"] == true && page["result"]["count"] == 1 && page["result"]["total"] == 2);
+    GA_CHECK(page["result"]["next_offset"] == 1);
+    const auto& row = page["result"]["nodes"][0];
+    GA_CHECK(row.size() == 3 && row["name"] == "A" && row["world_position"][2] == 3);
+    GA_CHECK(row["components"]["Light"].size() == 1 && row["components"]["Light"]["intensity"] == 4);
+    query["offset"] = 1;
+    const auto last = call("scene.query", query);
+    GA_CHECK(last["result"]["nodes"][0]["name"] == "B" && !last["result"].contains("next_offset"));
+    query["count_only"] = true;
+    query["active_only"] = true;
+    const auto count = call("scene.query", query);
+    GA_CHECK(count["result"]["count"] == 1 && !count["result"].contains("nodes"));
+    GA_CHECK(call("scene.query", {{"limit", -1}})["error"]["code"] == "invalid_params");
+    GA_CHECK(call("scene.query", {{"fields", json::array({"bogus"})}})["ok"] == false);
+    GA_CHECK(call("scene.query", {{"bounds_contains_point", {0, 0, 0}}})["result"]["count"] == 1);
+    GA_CHECK(call("scene.query", {{"bounds_intersects", {{"min", {2, 2, 2}}, {"max", {5, 5, 5}}}}})
+        ["result"]["count"] == 0);
+
+    json value;
+    std::string err;
+    GA_CHECK(InspectHub::Get().Query("scene/by_name/A/world_position/1", AgentDetailLevel::Full, value, err));
+    GA_CHECK(value == 2);
+    GA_CHECK(bridge.BuildInspectValue(AgentDetailLevel::Summary, "by_name.A")["by_name"].size() == 1);
+    GA_CHECK(bridge.BuildInspectValue(AgentDetailLevel::Summary, "node_count")["by_name"].empty());
+    GA_CHECK(!InspectHub::Get().Query("scene.by_name.Missing", AgentDetailLevel::Full, value, err));
+
+    const auto initialRevision = server.Revision();
+    const json create{{"op", "create_node"}, {"name", "Lamps"}, {"ref", "group"}};
+    GA_CHECK(call("scene.batch", {{"ops", json::array()}})["error"]["code"] == "invalid_params");
+    auto expectRollback = [&](const json& bad) {
+        const auto failed = call("scene.batch", {{"ops", json::array({create, bad})}, {"compact", true}});
+        GA_CHECK(failed["error"]["code"] == "batch_failed" && failed["error"]["details"]["failed_index"] == 1);
+        GA_CHECK(!scene.FindByPath("/Lamps") && scene.NodeCount() == 4);
+        GA_CHECK(bridge.UndoDepth() == 0 && server.Revision() == initialRevision);
+    };
+    expectRollback(create);
+    expectRollback({{"op", "spawn_primitive"}, {"primitive", false}});
+    expectRollback({{"op", "load_model"}, {"path", "hook.fbx"}});
+    const auto created = call("scene.batch", {{"ops", json::array({create,
+        {{"op", "spawn_primitive"}, {"name", "Bulb"}, {"parent", "$group"}}})}, {"compact", true}});
+    GA_CHECK(created["truncated"] == true && created["result"]["applied_count"] == 2);
+    GA_CHECK(!created["result"].contains("results") && created["result"]["refs"]["group"].is_number());
+    GA_CHECK(scene.FindByPath("/Lamps/Bulb") && bridge.UndoDepth() == 1);
+    GA_CHECK(bridge.Undo(err) && scene.NodeCount() == 4);
+    GA_CHECK(bridge.Redo(err) && scene.NodeCount() == 6);
+}
+
+void TestSceneAgentDuplicate()
+{
+    using nlohmann::json;
+    Scene scene;
+    auto& lantern = scene.CreateNode("Lantern", nullptr, SceneNodeFlags::Locked);
+    lantern.AddComponent<LightComponent>().intensity_ = 6.0f;
+    lantern.AddTag("original");
+    auto& lamp = scene.CreateNode("Lamp", &lantern);
+    auto& bulb = scene.CreateNode("Bulb", &lamp);
+    bulb.AddComponent<LightComponent>().intensity_ = 1.0f;
+    bulb.SetLocalPosition({0.0f, 0.0f, 2.0f});
+    const auto baseCount = scene.NodeCount();
+    std::string err;
+    const auto initial = scene.Revision();
+    GA_CHECK(!scene.DuplicateNode(lantern.Id(), &lantern, err));
+    GA_CHECK(!scene.DuplicateNode(lantern.Id(), &bulb, err));
+    Scene other;
+    GA_CHECK(!scene.DuplicateNode(lantern.Id(), &other.Root(), err));
+    GA_CHECK(scene.Revision() == initial && scene.NodeCount() == baseCount);
+
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    SceneAgentBridge bridge(scene);
+    bridge.Attach(server);
+    auto call = [&](const char* command, const json& params) {
+        return server.DispatchEnvelope({{"command", command}, {"params", params}});
+    };
+    const json overrides{
+        {"node", "/Lantern"}, {"name", "Small"}, {"active", false}, {"tags", {"small"}},
+        {"transform", {{"position", {1, 0, 0}}, {"scale", {0.5, 0.5, 0.5}}}},
+        {"components", {{"Light", {{"intensity", 3.0}}}}}
+    };
+    server.SetMode(AgentMode::ReadOnly);
+    GA_CHECK(call("scene.duplicate_node", overrides)["error"]["code"] == "permission_denied");
+    server.SetMode(AgentMode::Dev);
+    GA_CHECK(call("scene.duplicate_node", {{"node", "/Lantern"}, {"parent", "/Lantern/Lamp"}})["ok"] == false);
+    GA_CHECK(scene.Revision() == initial && scene.NodeCount() == baseCount && bridge.UndoDepth() == 0);
+    const auto direct = call("scene.duplicate_node", overrides);
+    GA_CHECK(direct["ok"] == true && direct["result"]["path"] == "/Small");
+    const SceneNode* small = scene.FindByPath("/Small");
+    GA_CHECK(small && !small->IsLocked() && !small->IsActive() && small->HasTag("small") && !small->HasTag("original"));
+    GA_CHECK(small && small->GetComponent<LightComponent>() &&
+        Near(small->GetComponent<LightComponent>()->intensity_, 3.0f));
+    const auto* copiedBulb = scene.FindByPath("/Small/Lamp/Bulb");
+    GA_CHECK(copiedBulb && NearVec3(copiedBulb->WorldPosition(), {1.0f, 0.0f, 1.0f}));
+    GA_CHECK(bridge.Undo(err) && scene.NodeCount() == baseCount);
+
+    // Preserve the redo stack and agent revision on failed standalone overrides.
+    const auto revision = server.Revision();
+    json invalid = overrides;
+    invalid["transform"]["space"] = false;
+    GA_CHECK(call("scene.duplicate_node", invalid)["error"]["code"] == "scene_edit_failed");
+    GA_CHECK(scene.NodeCount() == baseCount && bridge.UndoDepth() == 0 && bridge.RedoDepth() == 1);
+    GA_CHECK(server.Revision() == revision);
+
+    const json group{{"op", "create_node"}, {"name", "Row"}, {"ref", "row"}};
+    const json copy{{"op", "duplicate_node"}, {"node", "/Lantern"}, {"parent", "$row"},
+        {"name", "West"}, {"ref", "copy"}, {"transform", {{"position", {2, 0, 0}}}}};
+    const json adjust{{"op", "set"}, {"node", "$copy/Lamp/Bulb"},
+        {"components", {{"Light", {{"intensity", 8.0}}}}}};
+    const json sibling{{"op", "duplicate_node"}, {"node", "$copy/Lamp/Bulb"},
+        {"parent", "$copy/Lamp"}, {"name", "Spare"}, {"ref", "spare"}};
+    const auto batch = call("scene.batch", {{"compact", true}, {"ops", json::array({group, copy, adjust, sibling})}});
+    const auto* spare = scene.FindByPath("/Row/West/Lamp/Spare");
+    GA_CHECK(batch["ok"] == true && spare && spare->Id() == batch["result"]["refs"]["spare"].get<NodeId>());
+    GA_CHECK(spare && spare->GetComponent<LightComponent>() && spare->GetComponent<LightComponent>()->Owner() == spare &&
+        Near(spare->GetComponent<LightComponent>()->intensity_, 8.0f));
+    const auto* original = scene.FindByPath("/Lantern/Lamp/Bulb");
+    GA_CHECK(original && original->GetComponent<LightComponent>() &&
+        Near(original->GetComponent<LightComponent>()->intensity_, 1.0f));
+    GA_CHECK(bridge.UndoDepth() == 1 && bridge.RedoDepth() == 0);
+    GA_CHECK(bridge.Undo(err) && scene.NodeCount() == baseCount);
+    GA_CHECK(bridge.Redo(err) && scene.FindByPath("/Row/West/Lamp/Spare"));
+    GA_CHECK(bridge.Undo(err) && scene.NodeCount() == baseCount);
+
+    auto reject = [&](const json& op) {
+        const auto before = server.Revision();
+        const auto failed = call("scene.batch", {{"ops", json::array({group, copy, op})}});
+        GA_CHECK(failed["error"]["code"] == "batch_failed" && failed["error"]["details"]["failed_index"] == 2);
+        GA_CHECK(server.Revision() == before && bridge.UndoDepth() == 0 && bridge.RedoDepth() == 1);
+        GA_CHECK(scene.NodeCount() == baseCount && !scene.FindByPath("/Row"));
+    };
+    reject({{"op", "duplicate_node"}, {"node", "$copy"}, {"parent", "$copy/Lamp"}});
+    reject({{"op", "duplicate_node"}, {"node", "$copy"}, {"ref", "copy"}});
+    reject({{"op", "duplicate_node"}, {"node", "$copy"}, {"components", {{"Light", {{"intensity", -1}}}}}});
+    reject({{"op", "delete_node"}, {"node", "$copy/../Lamp"}});
+    reject({{"op", "delete_node"}, {"node", "$copy/Missing"}});
+
+    const json sameName{{"op", "create_node"}, {"name", "Lamp"}, {"parent", "$copy"}};
+    const auto ambiguous = call("scene.batch", {{"ops", json::array({group, copy, sameName, adjust})}});
+    GA_CHECK(ambiguous["error"]["code"] == "batch_failed" && ambiguous["error"]["details"]["failed_index"] == 3);
+    GA_CHECK(scene.NodeCount() == baseCount);
+
+    // Slash-containing ref names predate relative paths. Resolve an exact match first.
+    const json legacy{{"op", "create_node"}, {"name", "Legacy"}, {"ref", "copy/Lamp"}};
+    const json rename{{"op", "set"}, {"node", "$copy/Lamp"}, {"name", "Renamed"}};
+    GA_CHECK(call("scene.batch", {{"ops", json::array({group, copy, legacy, rename})}})["ok"] == true);
+    GA_CHECK(scene.FindByPath("/Renamed") && scene.FindByPath("/Row/West/Lamp"));
+}
+
+void TestSceneAgentPropertyHistory()
+{
+    using nlohmann::json;
+    Scene scene;
+    scene.CreateNode("Lamp").AddComponent<LightComponent>().intensity_ = 2.0f;
+    scene.CreateNode("Post").AddComponent<PostProcessComponent>().bloom_.intensity = 0.2f;
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    SceneAgentBridge bridge(scene);
+    bridge.Attach(server);
+    auto call = [&](const char* command, const json& params) {
+        return server.DispatchEnvelope({{"command", command}, {"params", params}});
+    };
+    // Reacquire components after structural undo/redo.
+    auto lamp = [&]() { return scene.FindByPath("/Lamp")->GetComponent<LightComponent>(); };
+    auto post = [&]() { return scene.FindByPath("/Post")->GetComponent<PostProcessComponent>(); };
+    auto changeLight = [](float intensity) {
+        return json{{"op", "set"}, {"node", "/Lamp"}, {"components", {{"Light", {{"intensity", intensity}}}}}};
+    };
+    auto changeBloom = [](float intensity) {
+        return json{{"op", "set"}, {"node", "/Post"},
+            {"components", {{"PostProcess", {{"bloom", {{"intensity", intensity}}}}}}}};
+    };
+    std::string err;
+    json single = changeLight(3.0f);
+    single.erase("op");
+    GA_CHECK(call("scene.set", single)["ok"] == true);
+    lamp()->range_ = 42.0f;
+    GA_CHECK(bridge.Undo(err) && Near(lamp()->intensity_, 2.0f) && Near(lamp()->range_, 42.0f));
+    GA_CHECK(bridge.Redo(err) && Near(lamp()->intensity_, 3.0f) && Near(lamp()->range_, 42.0f));
+
+    json edits = json::array({changeLight(4.0f), changeBloom(0.4f), changeLight(5.0f), changeBloom(0.5f)});
+    GA_CHECK(call("scene.batch", {{"ops", edits}})["ok"] == true);
+    GA_CHECK(bridge.UndoDepth() == 2 && Near(lamp()->intensity_, 5.0f) && Near(post()->bloom_.intensity, 0.5f));
+    post()->bloom_.threshold = 2.0f;
+    GA_CHECK(bridge.Undo(err) && Near(lamp()->intensity_, 3.0f) && Near(post()->bloom_.intensity, 0.2f));
+    GA_CHECK(Near(post()->bloom_.threshold, 2.0f));
+    GA_CHECK(bridge.Redo(err) && Near(lamp()->intensity_, 5.0f) && Near(post()->bloom_.intensity, 0.5f));
+    GA_CHECK(Near(post()->bloom_.threshold, 2.0f));
+
+    // A failed multi-property edit must not push history or commit an earlier operation.
+    edits.push_back(changeLight(-1.0f));
+    GA_CHECK(call("scene.batch", {{"ops", edits}})["ok"] == false);
+    GA_CHECK(bridge.UndoDepth() == 2 && Near(lamp()->intensity_, 5.0f) && Near(post()->bloom_.intensity, 0.5f));
+
+    const json mixed = json::array({changeLight(6.0f), {{"op", "create_node"}, {"name", "Marker"}}});
+    GA_CHECK(call("scene.batch", {{"ops", mixed}})["ok"] == true);
+    GA_CHECK(bridge.Undo(err) && !scene.FindByPath("/Marker") && Near(lamp()->intensity_, 5.0f));
+    GA_CHECK(bridge.Undo(err) && Near(lamp()->intensity_, 3.0f));
+    GA_CHECK(bridge.Redo(err) && Near(lamp()->intensity_, 5.0f));
+    GA_CHECK(bridge.Redo(err) && scene.FindByPath("/Marker") && Near(lamp()->intensity_, 6.0f));
+
+    // Read-only fields are serialized, but cannot be replayed as inverse patches.
+    scene.FindByPath("/Marker")->AddComponent<ModelComponent>();
+    const json invalid = json::array({changeLight(7.0f), {{"op", "set"}, {"node", "/Marker"},
+        {"components", {{"Model", {{"vertex_count", 9}}}}}}});
+    const auto rejected = call("scene.batch", {{"ops", invalid}});
+    GA_CHECK(rejected["error"]["code"] == "batch_failed" && Near(lamp()->intensity_, 6.0f));
+}
+
 void TestProfiler()
 {
     Profiler& prof = Profiler::Get();
@@ -2341,9 +2583,12 @@ void TestStartupProfiler()
 
 } // namespace
 
+int TestCameraProjection();
+
 int main()
 {
     TestMathAndAabb();
+    gFailures += TestCameraProjection();
     TestSkeletalAnimation();
     TestAnimationBlending();
     TestMixamoRetargeting();
@@ -2352,6 +2597,9 @@ int main()
     TestReflectionAndSerialization();
     TestSceneGraphAndComponents();
     TestSceneAgentBridge();
+    TestSceneAgentQueriesAndBatch();
+    TestSceneAgentDuplicate();
+    TestSceneAgentPropertyHistory();
     TestTangentSpace();
     TestCVarConfig();
     TestConsoleCommands();

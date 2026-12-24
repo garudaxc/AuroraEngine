@@ -1,0 +1,38 @@
+{
+  "templates": {
+    "Lantern": "lantern.json",
+    "Slab": {"root": {"name": "Tile", "primitive": "box", "position": [0,0,0], "size": [1.15,0.75,0.16], "base_color": [0.37,0.47,0.61,1]}},
+    "Ray": {"root": {"name": "Ray", "primitive": "box", "position": [0,0,0], "size": [0.32,0.055,0.06], "base_color": [1,0.58,0.13,1], "emissive": [1,0.56,0.12]}},
+    "Firefly": {"root": {"name": "Spark", "primitive": "sphere", "position": [0,0,0], "size": [0.052,0.052,0.052], "base_color": [1,0.58,0.13,1], "emissive": [1,0.69,0.22], "segments": 6}},
+    "Pine": {"root": {"name": "Pine", "children": [{"name": "Trunk", "primitive": "cylinder", "position": [0,0,0.82], "size": [0.3,0.3,1.64], "base_color": [0.56,0.19,0.12,1], "segments": 12},{"name": "Bough0", "primitive": "cone", "position": [0,0,1.75], "size": [2.65,2.65,2.55], "base_color": [0.085,0.29,0.34,1], "segments": 8},{"name": "Bough1", "primitive": "cone", "position": [0,0,2.67], "size": [2.1399999999999997,2.1399999999999997,2.55], "base_color": [0.085,0.34199999999999997,0.41000000000000003,1], "segments": 8},{"name": "Bough2", "primitive": "cone", "position": [0,0,3.59], "size": [1.63,1.63,2.55], "base_color": [0.085,0.39399999999999996,0.48000000000000004,1], "segments": 8}]}},
+    "Spire": {"root": {"name": "Spire", "children": [{"name": "Stone", "primitive": "box", "position": [0,0,1.7], "size": [0.68,0.7,3.4], "base_color": [0.37,0.47,0.61,1]},{"name": "Inlay", "primitive": "box", "position": [0,0.362,2], "size": [0.09,0.035,2.8], "base_color": [0.08,0.79,0.98,1], "emissive": [0.015,0.41,0.64]},{"name": "Cap", "primitive": "cylinder", "position": [0,0,3.5], "size": [1.02,1.02,0.2], "base_color": [0.14,0.24,0.37,1], "segments": 12},{"name": "Tip", "primitive": "cone", "position": [0,0,4.12], "size": [0.82,0.82,1.08], "base_color": [0.56,0.19,0.12,1], "segments": 4}]}},
+    "Border": {"root": {"name": "Inset", "primitive": "box", "position": [0,0,0], "size": [0.085,0.63,0.08], "base_color": [0.08,0.79,0.98,1], "emissive": [0.015,0.41,0.64]}}
+  },
+  "ops": [
+    {"op": "set", "node": "/MainCamera", "components": {"Camera": {"orbit_pitch": 0.12, "orbit_distance": 5.05}}},
+    {"op": "set", "node": "/Environment", "components": {"Environment": {"settings": {"zenith_color": [0.001,0.004,0.028], "horizon_color": [0.063,0.106,0.265], "ground_color": [0.018,0.028,0.082], "sun_direction": [0.64,-0.51,0.57], "sun_radiance": [0.24,0.25,0.49], "sun_falloff": 60, "horizon_glow": 0.052}, "ground": {"primary_color": [0.038,0.125,0.185,1], "secondary_color": [0.038,0.125,0.185,1], "grid_strength": 0, "roughness": 0.62}, "fog": {"enabled": true, "density": 0.05, "start_distance": 6, "color": [0.055,0.13,0.3]}}}},
+    {"op": "set", "node": "/SunLight", "components": {"Light": {"direction_to_light": [0.64,-0.51,0.57], "color": [0.51,0.7,1], "intensity": 2.1}}},
+    {"op": "set", "node": "/PostProcess", "components": {"PostProcess": {"exposure_ev": 0.22, "bloom": {"enabled": true, "threshold": 0.42, "intensity": 0.47, "scatter": 0.8}}}},
+    {"op": "create_node", "name": "MoonCourt", "ref": "court", "tags": ["demo"]},
+    {"op": "grid_array", "template": "Slab", "parent": "$court", "start": [-1.18,-8.2,-0.061], "columns": 3, "rows": 14, "spacing": [1.18,0.8]},
+    {"op": "linear_array", "template": "Border", "name": "West", "parent": "$court", "start": [1.87,-8.2,0.039], "count": 14, "step": [0,0.8,0]},
+    {"op": "linear_array", "template": "Border", "name": "East", "parent": "$court", "start": [-1.87,-8.2,0.039], "count": 14, "step": [0,0.8,0]},
+    {"op": "create_node", "name": "Halo", "parent": "$court", "ref": "halo", "transform": {"position": [0,-8,4.16], "rotation_euler_deg": [90,0,0]}},
+    {"op": "radial_array", "template": "Ray", "parent": "$halo", "radius": 2.23, "count": 48, "align": true},
+    {"op": "spawn_primitive", "name": "Moon", "parent": "$court", "primitive": "sphere", "position": [0,-8,4.16], "size": [3.64,3.64,3.64], "segments": 48, "base_color": [1,0.82,0.46,1], "emissive": [1,0.75,0.44]},
+    {"op": "mirror", "template": "Spire", "parent": "$court", "position": [3.15,-8,0]},
+    {"op": "mirror", "template": "Lantern", "name": "Front", "ref": "lamp", "parent": "$court", "position": [2.52,0.1,0], "scale": 1.15},
+    {"op": "path_array", "template": "Lantern", "name": "Terrace", "parent": "$court", "count": 6, "points": [[2.8,-3.6,0],[2.15,-6,0],[0,-7.2,0],[-2.15,-6,0],[-2.8,-3.6,0]], "scale": 0.73, "parameters": {"glow": [1,0.51,0.12]}},
+    {"op": "duplicate_node", "node": "$lamp_0", "parent": "$court", "name": "Frost", "ref": "frost", "transform": {"position": [4.65,-1.4,0], "scale": [1.38,1.38,1.38]}},
+    {"op": "set", "node": "$frost/Lamp", "components": {"Model": {"base_color": [0.08,0.79,0.98,1], "emissive": [0.015,0.41,0.64]}}},
+    {"op": "duplicate_node", "node": "$frost", "name": "FrostTwin", "transform": {"position": [-4.65,-1.4,0]}},
+    {"op": "scatter", "template": "Pine", "name": "WestPine", "parent": "$court", "count": 18, "min": [5,-19,0], "max": [13,-4.4,0], "seed": 203, "min_distance": 1.95, "scale_range": [0.8,2.1], "yaw_range_deg": [0,90]},
+    {"op": "scatter", "template": "Pine", "name": "EastPine", "parent": "$court", "count": 18, "min": [-13,-19,0], "max": [-5,-4.4,0], "seed": 204, "min_distance": 1.95, "scale_range": [0.8,2.1], "yaw_range_deg": [0,90]},
+    {"op": "scatter", "template": "Firefly", "parent": "$court", "count": 72, "min": [-8,-10,0.2], "max": [8,-0.6,5.6], "seed": 64, "min_distance": 0.42, "scale_range": [0.48,1.42]},
+    {"op": "scatter", "template": "Firefly", "name": "Star", "parent": "$court", "count": 65, "min": [-14,-25,4.5], "max": [14,-16,12.5], "seed": 109, "min_distance": 0.68, "scale_range": [0.8,2.3]},
+    {"op": "create_node", "parent": "$court", "name": "LanternLeft", "transform": {"position": [2.04,0.46,2.35]}, "components": {"Light": {"light_type": "point", "color": [1,0.43,0.12], "intensity": 9.4, "range": 6, "priority": 51}}},
+    {"op": "create_node", "parent": "$court", "name": "LanternRight", "transform": {"position": [-2.04,0.46,2.35]}, "components": {"Light": {"light_type": "point", "color": [1,0.43,0.12], "intensity": 9.4, "range": 6, "priority": 51}}},
+    {"op": "create_node", "parent": "$court", "name": "SkyFill", "transform": {"position": [0,-5,2.55]}, "components": {"Light": {"light_type": "point", "color": [0.07,0.71,1], "intensity": 26, "range": 6, "priority": 50}}},
+    {"op": "create_node", "parent": "$court", "name": "Spare", "transform": {"position": [0,-8,4.16]}, "components": {"Light": {"light_type": "point", "color": [1,0.71,0.24], "intensity": 12, "range": 6, "priority": 20}}}
+  ]
+}

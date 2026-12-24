@@ -3,6 +3,7 @@
 #include "Core/Profiler.h"
 #include "Core/StartupProfiler.h"
 #include "Render/GizmoDraw.h"
+#include "Render/SceneDiagnostics.h"
 #include "Render/Renderer.h"
 #include "Scene/SceneComponents.h"
 #include "imgui.h"
@@ -419,7 +420,22 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
         selectedNode,
         selectedUv,
     };
+    ScopedSceneCounters counters(agentBridge_ != nullptr);
     const auto result = renderer_.RenderFrame(session_, extracted, request, uiState_.error);
+    if (agentBridge_ && result.rendered)
+    {
+        SceneFrameInfo info;
+        info.left = static_cast<int>(sidebar);
+        info.width = static_cast<int>(width - sidebar);
+        info.height = static_cast<int>(viewHeight);
+        info.hdr = result.hdr;
+        info.hdrAvailable = renderer_.HasHdrScene();
+        info.shadowMap = result.shadowMap;
+        info.externalReady = model != nullptr;
+        info.externalDraws = result.modelDraws;
+        info.externalBounds = result.drawView.bounds;
+        agentBridge_->Diagnostics().Publish(extracted, info, counters);
+    }
     if (interactive_ && model && result.rendered)
     {
         const GizmoViewport viewport{static_cast<float>(sidebar), 0,
