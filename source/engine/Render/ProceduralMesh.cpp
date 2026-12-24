@@ -111,7 +111,7 @@ ProceduralMeshData MakeSphere(const Vector3f& size, unsigned segments)
                 norm.Normalize();
             else
                 norm = Vector3f::UNIT_Z;
-            Vector3f tan(-st, ct, 0.0f);
+            Vector3f tan(-rx * st, ry * ct, 0.0f);
             if (tan.LengthSQ() > 1e-10f)
                 tan.Normalize();
             else
@@ -155,8 +155,11 @@ ProceduralMeshData MakeCylinder(const Vector3f& size, unsigned segments)
 
         Vector3f norm(ct / rx, st / ry, 0.0f);
         norm.Normalize();
-        Vector3f tan(-st, ct, 0.0f);
-        tan.Normalize();
+        Vector3f tan(-rx * st, ry * ct, 0.0f);
+        if (tan.LengthSQ() > 1e-10f)
+            tan.Normalize();
+        else
+            tan = Vector3f::UNIT_X;
 
         PushVertex(mesh, {rx * ct, ry * st, -hz}, norm, tan, 1.0f, u, 0.0f);
         PushVertex(mesh, {rx * ct, ry * st,  hz}, norm, tan, 1.0f, u, 1.0f);
@@ -224,8 +227,11 @@ ProceduralMeshData MakeCone(const Vector3f& size, unsigned segments)
 
         Vector3f norm(ct / rx, st / ry, 1.0f / h);
         norm.Normalize();
-        Vector3f tan(-st, ct, 0.0f);
-        tan.Normalize();
+        Vector3f tan(-rx * st, ry * ct, 0.0f);
+        if (tan.LengthSQ() > 1e-10f)
+            tan.Normalize();
+        else
+            tan = Vector3f::UNIT_X;
 
         PushVertex(mesh, {rx * ct, ry * st, -hz}, norm, tan, 1.0f, u, 0.0f);
         PushVertex(mesh, {0.0f, 0.0f, hz}, norm, tan, 1.0f, u, 1.0f);

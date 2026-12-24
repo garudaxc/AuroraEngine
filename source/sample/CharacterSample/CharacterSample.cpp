@@ -61,6 +61,8 @@ class CharacterControllerComponent final : public SceneComponent
 {
 public:
     const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
     static const TypeDesc& StaticTypeDesc()
     {
         static const TypeDesc desc = TypeBuilder<CharacterControllerComponent>(
@@ -494,6 +496,11 @@ private:
     void ResetCharacterState()
     {
         auto* cc = CharComp();
+        if (cc)
+        {
+            cc->resetRequested_ = false;
+            cc->positionDirty_ = false;
+        }
         const float anchor = cc ? cc->targetAnchorHeight_ : 1.25f;
         controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
         locomotion_.Reset();
@@ -947,6 +954,7 @@ private:
             if (!RebuildEnvironment(envErr) && GLog)
                 GLog->Warning("Environment rebuild failed: %s", envErr.c_str());
         }
+        PullComponentOverrides();
 
         const float aspect = static_cast<float>(width) / static_cast<float>(height);
         ScopedSceneCounters counters(agentBridge_ != nullptr);
@@ -1147,7 +1155,6 @@ private:
         if (agentBridge_ && drawOk)
         {
             SceneFrameInfo info;
-            info.characterSample = true;
             info.width = static_cast<int>(width);
             info.height = static_cast<int>(height);
             info.hdr = true;
@@ -1155,12 +1162,23 @@ private:
             info.shadowMap = static_cast<bool>(shadowFrame);
             info.rtShadow = rtShadowActiveLastFrame_;
             info.rtao = rtaoActiveLastFrame_;
-            info.externalDraws = characterDraws;
-            info.externalReady = model_.GeometryBuffer() != nullptr;
-            std::vector<Vector3f> corners;
-            model_.RestBounds().GetVertexPos(corners);
-            for (const auto& p : corners)
-                info.externalBounds.Merge(p * charWorld);
+            info.dynamicReceivesShadow = true;
+            info.infiniteGroundLightSlots = 1;
+            if (const SceneNode* charNode = scene_.FindByPath("/Character"))
+            {
+                ExternalNodeRenderState charState;
+                charState.nodeId = charNode->Id();
+                charState.pathType = "character_skinned";
+                charState.ready = model_.GeometryBuffer() != nullptr;
+                charState.draws = characterDraws;
+                charState.castsShadow = charState.ready && (info.shadowMap || info.rtShadow);
+                charState.receivesShadow = charState.castsShadow;
+                std::vector<Vector3f> corners;
+                model_.RestBounds().GetVertexPos(corners);
+                for (const auto& p : corners)
+                    charState.worldBounds.Merge(p * charWorld);
+                info.externalNodes.push_back(charState);
+            }
             agentBridge_->Diagnostics().Publish(extracted, info, counters);
         }
         return drawOk;
@@ -1475,6 +1493,8 @@ int wmain(int argc, wchar_t** argv)
             }
         }
 
+        AgentServer agentServer;
+        AgentPipeOptions agentPipe;
         CharacterSampleApp app(options);
         WindowsApplicationOptions window;
         window.title = L"AuroraEngine CharacterSample";
@@ -1482,8 +1502,6 @@ int wmain(int argc, wchar_t** argv)
         window.height = static_cast<int>(options.height);
         window.rendererOverride = options.renderer;
         window.headless = options.headless;
-        AgentServer agentServer;
-        AgentPipeOptions agentPipe;
         if (options.Offscreen())
         {
             window.captureFrame = [&] { return app.RunOffscreen(); };

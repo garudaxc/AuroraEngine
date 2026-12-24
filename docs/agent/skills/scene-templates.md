@@ -60,14 +60,16 @@ try {
 }
 ```
 
-- `root` 及各级 `children` 都有 `name`。同级子节点名须唯一。可指定 `active`、`tags`、`flags`、`transform` 和 `components`。位置、旋转和缩放均相对于父节点，右手系 Z 轴朝上。`rotation_euler_deg` 用度，`rotation_quat` 顺序为 `[w,x,y,z]`，二选一。
+- `root` 及各级 `children` 都有 `name`。同级子节点名须唯一。可指定 `active`、`tags`、`flags`、`pivot`（`center` / `bottom` / `top`，原语节点自动按 `size.z / 2` 补偿 Z 偏移使 `position` 对齐底面或顶面）、`transform` 和 `components`。位置、旋转和缩放均相对于父节点，右手系 Z 轴朝上。`rotation_euler_deg` 用度，`rotation_quat` 顺序为 `[w,x,y,z]`，二选一。
 - `primitive` 可选 `box`、`sphere`、`plane`、`cylinder`、`cone`。简写字段 `size`、`segments`、`base_color`、`emissive`、`roughness`、`metallic` 会写入 `components.Model`。节点也可组合其他组件。
 - `parameters` 定义默认值，操作只需给出要改的键。`{"$param":"glow"}` 替换整个值并保留数组或数字类型。只做数据替换，不执行表达式。`overrides` 以相对路径（如 `Head/Bulb`）为键，`.` 表示根。按字段覆盖，数组整体替换。
 - `parent` 接受原生节点路径、数字 ID 或此前定义的 `$ref`。阵列给 `name` 和 `ref` 加从 0 开始的后缀，如 `L_0` 和 `$lamps_0`。引用只在本批次内有效。后续命令改用 `/Bridge/L_0` 等完整路径。
 
 ## 3. 摆放方式
 
-所有生成操作均指定 `op` 和 `template`，可选 `name`、`ref`、`parent`、`parameters`、`overrides`、`rotation_euler_deg`、`scale`。操作上的位置、欧拉角和缩放覆盖模板根的对应字段，缩放接受正标量或三个正数。下表中的点和步长均为三维数组。
+所有生成操作均指定 `op` 和 `template`，可选 `name`、`ref`、`parent`、`group_name`（及 `group_tags`，自动包裹分组父节点）、`parameters`、`overrides`、`rotation_euler_deg`、`scale`。操作上的位置、欧拉角和缩放覆盖模板根的对应字段，缩放接受正标量或三个正数。下表中的点和步长均为三维数组。
+
+多轮迭代时可在 `scene batch` 中使用原生条件批量操作：`set_where`（按 `where` 过滤器批量更新 `active`/`tags`/`transform`/`components`）和 `delete_where`（批量删除匹配非锁定节点），并用只读命令 `scene overlaps`（支持 `--min-penetration`、`--include-hierarchy`）检测 3D AABB 穿模与重叠厚度。
 
 | `op` | 必填项 | 计算规则及可选项 |
 | --- | --- | --- |

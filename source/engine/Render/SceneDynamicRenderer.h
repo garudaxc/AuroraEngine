@@ -75,14 +75,16 @@ private:
         std::uint64_t lastUseFrame = 0;
     };
 
+    bool BindProgramHandles(std::string& error);
     std::string BuildPrimitiveKey(const ModelComponent& model) const;
     GpuMeshEntry* GetOrCreatePrimitive(const ModelComponent& model, std::string& error);
     GpuMeshEntry* GetOrCreateGltf(const ModelComponent& model, std::string& error);
-    Texture* GetOrCreateSolidColor(const Vector4f& color, bool srgb);
+    void EvictUnusedMeshes();
     void EnsureDefaults();
 
     bool initialized_ = false;
     std::uint64_t deviceGeneration_ = 0;
+    std::shared_ptr<const ShaderAsset> shaderAsset_;
     CVertexFactory vertexFactory_;
     std::unique_ptr<ShaderProgram> program_;
     ShaderProgram::Parameters view_;
@@ -108,13 +110,19 @@ private:
     ShaderProgram::Parameter aoMap_;
     ShaderProgram::Parameter opacityMap_;
     ShaderProgram::Parameter alphaCutoff_;
+    ShaderProgram::Parameter useMaterialFactors_;
+    ShaderProgram::Parameter metallicFactor_;
+    ShaderProgram::Parameter roughnessFactor_;
+    ShaderProgram::Parameter baseColorFactor_;
+    ShaderProgram::Parameter emissiveFactor_;
+    ShaderProgram::Parameter disableShadowReceive_;
     ShaderProgram::Parameter baseSampler_;
 
     std::unique_ptr<Texture> whiteTex_;
     std::unique_ptr<Texture> blackTex_;
     std::unique_ptr<Texture> flatNormalTex_;
-    std::unordered_map<std::uint64_t, std::unique_ptr<Texture>> solidColorCache_;
     std::unordered_map<std::string, GpuMeshEntry> meshCache_;
+    std::unordered_map<std::string, std::uint64_t> failedGltfCache_;
     std::uint64_t frameCounter_ = 0;
 };
 

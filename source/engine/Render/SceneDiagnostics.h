@@ -4,9 +4,21 @@
 #include "Render/RhiDebug.h"
 #include "Render/SceneRenderExtractor.h"
 #include <memory>
+#include <vector>
 
 namespace Aurora
 {
+
+struct ExternalNodeRenderState
+{
+    NodeId nodeId = InvalidNodeId;
+    const char* pathType = "external";
+    bool ready = false;
+    std::uint32_t draws = 0;
+    bool castsShadow = false;
+    bool receivesShadow = false;
+    AABB worldBounds;
+};
 
 // Application-specific facts that cannot be inferred from the component configuration.
 struct SceneFrameInfo
@@ -14,15 +26,14 @@ struct SceneFrameInfo
     int left = 0;
     int width = 0;
     int height = 0;
-    bool characterSample = false;
     bool hdrAvailable = false;
     bool hdr = false;
     bool shadowMap = false;
     bool rtShadow = false;
     bool rtao = false;
-    bool externalReady = false;
-    std::uint32_t externalDraws = 0;
-    AABB externalBounds;
+    bool dynamicReceivesShadow = false;
+    std::uint32_t infiniteGroundLightSlots = 0;
+    std::vector<ExternalNodeRenderState> externalNodes;
 };
 
 class SceneDiagnostics

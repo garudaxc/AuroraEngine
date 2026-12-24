@@ -61,6 +61,8 @@ struct ShaderProgram::DeviceProgram
 
 ShaderProgram::ShaderProgram() = default;
 ShaderProgram::~ShaderProgram() = default;
+ShaderProgram::ShaderProgram(ShaderProgram&&) noexcept = default;
+ShaderProgram& ShaderProgram::operator=(ShaderProgram&&) noexcept = default;
 
 bool ShaderProgram::Create(std::shared_ptr<const ShaderAsset> asset, std::string& error)
 {

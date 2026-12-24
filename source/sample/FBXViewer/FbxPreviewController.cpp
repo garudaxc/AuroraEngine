@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include "imgui/imgui_internal.h"
 
+#include <algorithm>
 #include <iostream>
 #include <utility>
 
@@ -135,6 +136,11 @@ void PreviewController::PushControllerToScene(float aspect)
             tx.LookAt(eye, orbit.target, up);
             camNode->SetLocalTransform(tx);
         }
+        if (dist < cam->minDistance_)
+            cam->minDistance_ = std::clamp(dist, 0.01f, 100.0f);
+        if (dist > cam->maxDistance_)
+            cam->maxDistance_ = std::clamp(dist, 0.1f, 10000.0f);
+        cam->SyncRigFromNode();
     }
 
     if (Aurora::SceneNode* lightNode = engineScene_.FindByPath("/KeyLight"))
@@ -199,6 +205,7 @@ void PreviewController::PullSceneToController()
         settings_.exposureEv = pp->exposureEv_;
         settings_.fxaa = pp->fxaaEnabled_;
         settings_.bloom = pp->bloom_;
+        shadowsEnabled_ = pp->shadowMode_ != SceneShadowMode::Off && shadowsEnabled_;
     }
     if (Aurora::SceneNode* modelNode = engineScene_.FindByPath("/Model"))
     {
@@ -345,8 +352,14 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
     uint viewHeight = height;
     float consoleHeight = 0.0f;
 
+    if (agentMutatedScene_ || engineScene_.Revision() != lastPulledRevision_)
+        PullSceneToController();
+
     if (interactive_)
     {
+        const auto prevStyle = style_;
+        const auto prevSettings = settings_;
+        const bool prevShadows = shadowsEnabled_;
         {
             GA_PROFILE_SCOPE_CAT("PreviewUi::DrawFrame", ProfileCategory::UI);
             actions = ui_.DrawFrame(width, height, dpiScale, session_, style_, settings_, renderer_,
@@ -371,6 +384,28 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
             renderer_.SelectMaterialPreset(*actions.materialPreset, session_.VertexFactory(), uiState_.error);
         if (actions.openSamplePath)
             QueueOpenModel(std::move(*actions.openSamplePath));
+        const bool uiEdited =
+            style_.surface != prevStyle.surface ||
+            style_.wireframe != prevStyle.wireframe ||
+            settings_.showSky != prevSettings.showSky ||
+            settings_.fxaa != prevSettings.fxaa ||
+            settings_.exposureEv != prevSettings.exposureEv ||
+            settings_.lightColor != prevSettings.lightColor ||
+            settings_.lightDirection != prevSettings.lightDirection ||
+            settings_.lightIntensity != prevSettings.lightIntensity ||
+            shadowsEnabled_ != prevShadows ||
+            settings_.bloom.enabled != prevSettings.bloom.enabled ||
+            settings_.bloom.threshold != prevSettings.bloom.threshold ||
+            settings_.bloom.intensity != prevSettings.bloom.intensity ||
+            settings_.bloom.scatter != prevSettings.bloom.scatter;
+        if (uiEdited)
+        {
+            controllerDirty_ = true;
+            const float aspect = viewHeight > 0
+                ? (static_cast<float>((std::max)(1, static_cast<int>(width) - sidebar)) / static_cast<float>(viewHeight))
+                : (16.0f / 9.0f);
+            PushControllerToScene(aspect);
+        }
     }
 
     viewport_ = {sidebar, 0, static_cast<int>(width), static_cast<int>(viewHeight)};
@@ -431,9 +466,20 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
         info.hdr = result.hdr;
         info.hdrAvailable = renderer_.HasHdrScene();
         info.shadowMap = result.shadowMap;
-        info.externalReady = model != nullptr;
-        info.externalDraws = result.modelDraws;
-        info.externalBounds = result.drawView.bounds;
+        info.dynamicReceivesShadow = false;
+        info.infiniteGroundLightSlots = 0;
+        if (const Aurora::SceneNode* modelNode = engineScene_.FindByPath("/Model"))
+        {
+            ExternalNodeRenderState ext;
+            ext.nodeId = modelNode->Id();
+            ext.pathType = "fbx_preview";
+            ext.ready = model != nullptr;
+            ext.draws = result.modelDraws;
+            ext.castsShadow = ext.ready && info.shadowMap;
+            ext.receivesShadow = ext.castsShadow;
+            ext.worldBounds = result.drawView.bounds;
+            info.externalNodes.push_back(ext);
+        }
         agentBridge_->Diagnostics().Publish(extracted, info, counters);
     }
     if (interactive_ && model && result.rendered)
@@ -501,6 +547,8 @@ void PreviewController::SetWireframe(WireframeMode mode)
         if (auto* m = modelNode->GetComponent<ModelComponent>())
             m->wireframeMode_ = static_cast<ModelWireframeMode>(mode);
     }
+    engineScene_.BumpRevision("preview.wireframe");
+    lastPulledRevision_ = engineScene_.Revision();
 }
 
 void PreviewController::SetSurface(SurfaceMode mode)
@@ -511,6 +559,8 @@ void PreviewController::SetSurface(SurfaceMode mode)
         if (auto* m = modelNode->GetComponent<ModelComponent>())
             m->surfaceMode_ = static_cast<ModelSurfaceMode>(mode);
     }
+    engineScene_.BumpRevision("preview.surface");
+    lastPulledRevision_ = engineScene_.Revision();
 }
 
 bool PreviewController::CanStartViewportInput() const

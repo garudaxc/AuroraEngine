@@ -138,7 +138,7 @@ void MobileFbxViewer::PrepareSampleAssets(const SampleCopy& copy)
 
     if (samplesPrepared_)
         return;
-    if (!sampleCopy_)
+    if (!sampleCopy_ || GPlatform == nullptr)
         return;
 
     sampleModels_.clear();
@@ -227,6 +227,8 @@ bool MobileFbxViewer::OnSurfaceCreated(CScreen* screen, float density)
     if (!currentModelPath_.empty())
     {
         controller_.OpenModelNow(currentModelPath_);
+        controller_.SetSurface(savedStyle_.surface);
+        controller_.SetWireframe(savedStyle_.wireframe);
         if (hasSavedCamera_)
         {
             controller_.Session().orbit = savedOrbit_;

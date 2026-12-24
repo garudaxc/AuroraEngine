@@ -19,13 +19,19 @@ else:
 
 
 _ROOT = Path(__file__).resolve().parents[2]
-_SESSIONS = _ROOT / "tools" / "out" / "agent_sessions"
+_DEFAULT_SESSIONS = _ROOT / "tools" / "out" / "agent_sessions"
+_RESERVED_WIN_NAMES = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.IGNORECASE)
 _APPS = {
     "CharacterSample": ("Character", "CharacterSample"),
     "FBXViewer": ("FBX", "FBXViewer"),
     "ParticleViewer": ("Particle", "ParticleViewer"),
     "DigitalHuman": ("DigitalHuman", "DigitalHumanSample"),
 }
+
+
+def _sessions_dir() -> Path:
+    override = os.environ.get("AURORA_AGENT_SESSIONS_DIR")
+    return Path(override) if override else _DEFAULT_SESSIONS
 
 
 def add_parser(sub: Any) -> None:
@@ -48,19 +54,27 @@ def add_parser(sub: Any) -> None:
     for command, description in (("status", "Check the process and query agent.status"),
                                  ("stop", "Request sim.quit and wait for the verified process to exit"),
                                  ("detach", "Forget this name without closing the window")):
-        actions.add_parser(command, help=description).add_argument("name")
+        cmd_p = actions.add_parser(command, help=description)
+        cmd_p.add_argument("name")
+        if command == "stop":
+            cmd_p.add_argument("--force", action="store_true",
+                               help="Terminate the verified process if sim.quit is unavailable or rejected")
 
 
 def _record_path(name: str) -> Path:
-    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}", name) or Path(name).is_reserved():
-        raise AuroraAgentError("invalid_session_name", "Use a simple 1-64 character session name.")
-    return _SESSIONS / f"{name}.json"
+    if (not re.fullmatch(r"[A-Za-z0-9_-](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9_-])?", name)
+            or _RESERVED_WIN_NAMES.match(name)):
+        raise AuroraAgentError("invalid_session_name", "Use a simple 1-64 character session name without trailing dots.")
+    return _sessions_dir() / f"{name}.json"
 
 
 def _read(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise AuroraAgentError("session_not_found", f"Unknown session '{path.stem}'.", "Run session list.")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AuroraAgentError("invalid_session", f"Corrupted session file: {path}") from exc
     if not (isinstance(data, dict) and isinstance(data.get("name"), str)
             and data["name"].casefold() == path.stem.casefold() and type(data.get("pid")) is int
             and 0 < data["pid"] <= 0xFFFFFFFF and isinstance(data.get("session_id"), str)
@@ -75,13 +89,23 @@ def _locked(path: Path) -> Iterator[None]:
     """Serialize starts/stops of the same name. Windows releases the byte lock on exit."""
     import msvcrt
 
-    _SESSIONS.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(".lock").open("a+b") as lock:
+    sessions = _sessions_dir()
+    sessions.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(".lock")
+    with lock_path.open("a+b") as lock:
+        lock.seek(0)
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as exc:
             raise AuroraAgentError("session_busy", f"Another operation is using '{path.stem}'.") from exc
-        yield
+        try:
+            yield
+        finally:
+            try:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
 
 
 def _pipe_pid(pipe: int) -> int:
@@ -99,8 +123,8 @@ def _process(pid: int) -> Iterator[int]:
     try:
         handle = win.OpenProcess(win.SYNCHRONIZE | 0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     except OSError as exc:
-        if getattr(exc, "winerror", None) == 87:  # ERROR_INVALID_PARAMETER when the PID no longer exists
-            raise AuroraAgentError("stale_session", f"Process {pid} has exited.") from exc
+        if getattr(exc, "winerror", None) in (5, 87):  # ERROR_ACCESS_DENIED (reused elevated PID) or ERROR_INVALID_PARAMETER
+            raise AuroraAgentError("stale_session", f"Process {pid} has exited or is no longer accessible.") from exc
         raise
     try:
         yield handle
@@ -168,19 +192,27 @@ def _launch(args: argparse.Namespace) -> AuroraSession:
         prefix, binary = _APPS[args.app]
         backend = "vk" if args.renderer == "vulkan" else "dx11"
         executable = _ROOT / "Binaries" / f"{prefix}-{backend}-{args.config}" / f"{binary}.exe"
-    if any(a in ("--agent-pipe", "--ipc-pipe", "--agent-mode", "--renderer", "--headless") for a in args.extra_args):
+    forbidden = {"--agent-pipe", "--ipc-pipe", "--agent-mode", "--renderer", "--headless"}
+    if any(a.split("=", 1)[0] in forbidden for a in args.extra_args):
         raise AuroraAgentError("invalid_args", "Set transport, renderer and mode through session start.")
     session = AuroraSession(executable, renderer=args.renderer, headless=args.headless,
                             agent_mode=args.agent_mode, extra_args=args.extra_args)
-    session.log_dir = _SESSIONS / f"{args.name}.{session.pipe_name.split('.')[-1]}"
+    session.log_dir = _sessions_dir() / f"{args.name}.{session.pipe_name.split('.')[-1]}"
     session.cwd = session.log_dir
     return session
 
 
 def _register(args: argparse.Namespace, path: Path) -> dict[str, Any]:
-    if path.exists() and _state(_read(path)) == "running":
-        raise AuroraAgentError("session_exists", f"'{args.name}' is already running.",
-                               "Reuse --session or choose another name.")
+    if path.exists():
+        try:
+            existing_state = _state(_read(path))
+        except AuroraAgentError as exc:
+            if exc.code != "invalid_session":
+                raise
+            existing_state = "stale"
+        if existing_state == "running":
+            raise AuroraAgentError("session_exists", f"'{args.name}' is already running.",
+                                   "Reuse --session or choose another name.")
     launched = args.session_action == "start"
     session = _launch(args) if launched else None
     record: dict[str, Any] = {"name": args.name, "launched": launched}
@@ -192,6 +224,7 @@ def _register(args: argparse.Namespace, path: Path) -> dict[str, Any]:
         with _process(pid) as handle:
             record.update(_identity(handle, pid))
 
+    temp_path: Path | None = None
     try:
         if session:
             session.client.verify_server = identify
@@ -207,29 +240,56 @@ def _register(args: argparse.Namespace, path: Path) -> dict[str, Any]:
                 and status.get("mode") in ("dev", "readonly")):
             raise AuroraAgentError("invalid_response", "Expected a Windows agent.status response.")
         host = status["host"]
-        if any(host.get(key, record[key]) != record[key] for key in ("pid", "session_id")):
+        if any(key not in host or host[key] != record[key] for key in ("pid", "session_id")):
             raise AuroraAgentError("stale_session", "Agent host identity mismatch.")
         record.update(renderer=host.get("renderer"), headless=host.get("headless"), mode=status["mode"])
-        with tempfile.NamedTemporaryFile(dir=_SESSIONS, delete=False, mode="w", encoding="utf-8") as temp:
+        sessions = _sessions_dir()
+        sessions.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=sessions, delete=False, mode="w", encoding="utf-8") as temp:
+            temp_path = Path(temp.name)
             json.dump(record, temp, ensure_ascii=False, indent=2)
-        Path(temp.name).replace(path)
+        temp_path.replace(path)
+        temp_path = None
         return record
     except BaseException:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         if session:
             session.stop(force=True)
         raise
 
 
-def _stop(record: dict[str, Any]) -> dict[str, Any]:
+def _stop(record: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
     import _winapi as win
 
     with _process(record["pid"]) as handle:
         client = _client(record)
-        try:
-            client.request("sim.quit", timeout_s=3.0)
-        except AuroraAgentError as exc:
-            if exc.code not in ("transport_error", "empty_reply", "io_timeout"):
-                raise
+        need_terminate = force
+        if not force:
+            try:
+                client.request("sim.quit", timeout_s=3.0)
+            except AuroraAgentError as exc:
+                if exc.code == "permission_denied" and record.get("launched"):
+                    need_terminate = True
+                elif exc.code not in ("transport_error", "empty_reply", "io_timeout", "connect_timeout"):
+                    raise
+        if need_terminate:
+            actual = _identity(handle, record["pid"])
+            if (actual["session_id"] != record["session_id"]
+                    or Path(actual["executable"]) != Path(record["executable"])):
+                raise AuroraAgentError("stale_session", f"Process {record['pid']} no longer matches the saved session.")
+            term_handle = win.OpenProcess(win.SYNCHRONIZE | 0x0001 | 0x1000, False, record["pid"])  # PROCESS_TERMINATE
+            try:
+                term_actual = _identity(term_handle, record["pid"])
+                if (term_actual["session_id"] != record["session_id"]
+                        or Path(term_actual["executable"]) != Path(record["executable"])):
+                    raise AuroraAgentError("stale_session", f"Process {record['pid']} identity changed before termination.")
+                win.TerminateProcess(term_handle, 0)
+            finally:
+                win.CloseHandle(term_handle)
         if win.WaitForSingleObject(handle, 5000) != win.WAIT_OBJECT_0:
             raise AuroraAgentError("stop_timeout", "The process did not exit. Session retained.")
         return {"name": record["name"], "stopped": True, "exit_code": win.GetExitCodeProcess(handle)}
@@ -237,7 +297,7 @@ def _stop(record: dict[str, Any]) -> dict[str, Any]:
 
 def _list() -> list[dict[str, Any]]:
     entries = []
-    for path in sorted(_SESSIONS.glob("*.json")):
+    for path in sorted(_sessions_dir().glob("*.json")):
         try:
             record = _read(path)
             entries.append({**record, "state": _state(record)})
@@ -260,8 +320,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             with _locked(path):
                 if action in ("start", "attach"):
                     result = _register(args, path)
+                elif action == "stop":
+                    result = _stop(_read(path), force=bool(getattr(args, "force", False)))
+                    path.unlink(missing_ok=True)
                 else:
-                    result = _stop(_read(path)) if action == "stop" else {"name": args.name, "detached": True}
+                    if not path.is_file():
+                        raise AuroraAgentError("session_not_found", f"Unknown session '{path.stem}'.", "Run session list.")
+                    result = {"name": args.name, "detached": True}
                     path.unlink()
     except OSError as exc:
         raise AuroraAgentError("session_unavailable", str(exc)) from exc

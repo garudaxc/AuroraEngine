@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,9 +20,19 @@ class SceneNode;
 class SceneComponent
 {
 public:
+    SceneComponent() = default;
+    SceneComponent(const SceneComponent& other) : enabled_(other.enabled_), owner_(nullptr) {}
+    SceneComponent& operator=(const SceneComponent& other)
+    {
+        if (this != &other)
+            enabled_ = other.enabled_;
+        return *this;
+    }
     virtual ~SceneComponent() = default;
 
     virtual const TypeDesc& GetTypeDesc() const = 0;
+    virtual void* ReflectedPtr() { return this; }
+    virtual const void* ReflectedPtr() const { return this; }
     std::string_view TypeName() const { return GetTypeDesc().name; }
 
     virtual nlohmann::json Serialize(AgentDetailLevel detail) const;
@@ -70,19 +81,21 @@ private:
         FactoryFn factory;
     };
 
+    mutable std::mutex mutex_;
     std::map<std::string, Entry, std::less<>> entries_;
 };
 
 template <typename ComponentT>
-void RegisterSceneComponent()
+void RegisterSceneComponent(SceneComponentRegistry* registry = nullptr)
 {
     const TypeDesc& desc = ComponentT::StaticTypeDesc();
     TypeRegistry::Get().Register(&desc);
-    SceneComponentRegistry::Get().Register(desc.name, &desc, []() -> std::unique_ptr<SceneComponent> {
+    SceneComponentRegistry& target = registry ? *registry : SceneComponentRegistry::Get();
+    target.Register(desc.name, &desc, []() -> std::unique_ptr<SceneComponent> {
         return std::make_unique<ComponentT>();
     });
 }
 
-void RegisterBuiltinSceneComponents();
+void RegisterBuiltinSceneComponents(SceneComponentRegistry* registry = nullptr);
 
 } // namespace Aurora

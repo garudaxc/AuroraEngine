@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace Aurora
 {
@@ -229,12 +230,18 @@ Matrix4f CameraComponent::GetClipToSkyMatrix(float aspect) const
 
 void CameraComponent::ClampRigAngles()
 {
-    orbitPitch_ = std::clamp(orbitPitch_, minPitch_, maxPitch_);
-    orbitGoalPitch_ = std::clamp(orbitGoalPitch_, minPitch_, maxPitch_);
+    const auto [loPitch, hiPitch] = (std::minmax)(minPitch_, maxPitch_);
+    minPitch_ = loPitch;
+    maxPitch_ = hiPitch;
+    const auto [loDist, hiDist] = (std::minmax)(minDistance_, maxDistance_);
+    minDistance_ = loDist;
+    maxDistance_ = hiDist;
+    orbitPitch_ = std::clamp(orbitPitch_, loPitch, hiPitch);
+    orbitGoalPitch_ = std::clamp(orbitGoalPitch_, loPitch, hiPitch);
     orbitYaw_ = WrapAnglePi(orbitYaw_);
     orbitGoalYaw_ = WrapAnglePi(orbitGoalYaw_);
-    orbitTargetDistance_ = std::clamp(orbitTargetDistance_, minDistance_, maxDistance_);
-    orbitDistance_ = std::clamp(orbitDistance_, minDistance_, maxDistance_);
+    orbitTargetDistance_ = std::clamp(orbitTargetDistance_, loDist, hiDist);
+    orbitDistance_ = std::clamp(orbitDistance_, loDist, hiDist);
 }
 
 void CameraComponent::SyncNodeFromRig()
@@ -268,9 +275,11 @@ void CameraComponent::SyncRigFromNode()
     const float dist = offset.Length();
     if (dist > 1e-4f)
     {
-        orbitDistance_ = orbitTargetDistance_ = std::clamp(dist, minDistance_, maxDistance_);
+        const auto [loPitch, hiPitch] = (std::minmax)(minPitch_, maxPitch_);
+        const auto [loDist, hiDist] = (std::minmax)(minDistance_, maxDistance_);
+        orbitDistance_ = orbitTargetDistance_ = std::clamp(dist, loDist, hiDist);
         const Vector3f dir = offset / dist;
-        orbitPitch_ = orbitGoalPitch_ = std::clamp(-std::asin(std::clamp(dir.z, -1.0f, 1.0f)), minPitch_, maxPitch_);
+        orbitPitch_ = orbitGoalPitch_ = std::clamp(-std::asin(std::clamp(dir.z, -1.0f, 1.0f)), loPitch, hiPitch);
         orbitYaw_ = orbitGoalYaw_ = WrapAnglePi(std::atan2(dir.y, dir.x));
     }
 }
@@ -301,8 +310,9 @@ void CameraComponent::StepRig(float dt)
 
 void CameraComponent::AddOrbitDelta(float deltaYaw, float deltaPitch, bool immediate)
 {
+    const auto [loPitch, hiPitch] = (std::minmax)(minPitch_, maxPitch_);
     orbitGoalYaw_ = WrapAnglePi(orbitGoalYaw_ + deltaYaw);
-    orbitGoalPitch_ = std::clamp(orbitGoalPitch_ + deltaPitch, minPitch_, maxPitch_);
+    orbitGoalPitch_ = std::clamp(orbitGoalPitch_ + deltaPitch, loPitch, hiPitch);
     if (immediate)
     {
         orbitYaw_ = orbitGoalYaw_;
@@ -313,8 +323,9 @@ void CameraComponent::AddOrbitDelta(float deltaYaw, float deltaPitch, bool immed
 
 void CameraComponent::AddZoomDelta(float wheelSteps, bool immediate)
 {
+    const auto [loDist, hiDist] = (std::minmax)(minDistance_, maxDistance_);
     orbitTargetDistance_ = std::clamp(orbitTargetDistance_ * std::exp(-0.14f * wheelSteps),
-        minDistance_, maxDistance_);
+        loDist, hiDist);
     if (immediate)
     {
         orbitDistance_ = orbitTargetDistance_;
@@ -347,13 +358,15 @@ bool CameraComponent::AlignAxis(std::string_view axis)
     }
     else if (axis == "top")
     {
+        const auto [loPitch, hiPitch] = (std::minmax)(minPitch_, maxPitch_);
         orbitYaw_ = orbitGoalYaw_ = Mathf::HALF_PI;
-        orbitPitch_ = orbitGoalPitch_ = std::clamp(Mathf::HALF_PI - 0.001f, minPitch_, maxPitch_);
+        orbitPitch_ = orbitGoalPitch_ = std::clamp(Mathf::HALF_PI - 0.001f, loPitch, hiPitch);
     }
     else if (axis == "bottom")
     {
+        const auto [loPitch, hiPitch] = (std::minmax)(minPitch_, maxPitch_);
         orbitYaw_ = orbitGoalYaw_ = Mathf::HALF_PI;
-        orbitPitch_ = orbitGoalPitch_ = std::clamp(-Mathf::HALF_PI + 0.001f, minPitch_, maxPitch_);
+        orbitPitch_ = orbitGoalPitch_ = std::clamp(-Mathf::HALF_PI + 0.001f, loPitch, hiPitch);
     }
     else if (axis == "left")
     {
@@ -384,15 +397,16 @@ void CameraComponent::FitBounds(const AABB& bounds, float aspect)
     const float radius = (std::max)(0.05f, extent.Length());
     const float vFov = GetFovRadians();
     const float halfMinFov = (std::min)(vFov * 0.5f, std::atan(std::tan(vFov * 0.5f) * (std::max)(0.1f, aspect)));
+    const auto [loDist, hiDist] = (std::minmax)(minDistance_, maxDistance_);
     const float dist = std::clamp(1.15f * radius / (std::max)(0.05f, std::sin(halfMinFov)),
-        minDistance_, maxDistance_);
+        loDist, hiDist);
 
     orbitTarget_ = orbitGoalTarget_ = center;
-    orbitDistance_ = orbitTargetDistance_ = dist;
+    orbitDistance_ = orbitTargetDistance_ = std::clamp(dist, 0.01f, 5000.0f);
     if (autoClipPlanes_)
     {
-        nearPlane_ = (std::max)(0.005f, dist - radius * 2.5f);
-        farPlane_ = (std::max)(nearPlane_ + 10.0f, dist + radius * 4.0f);
+        nearPlane_ = std::clamp(dist - radius * 2.5f, 0.005f, 100.0f);
+        farPlane_ = std::clamp((std::max)(nearPlane_ + 10.0f, dist + radius * 4.0f), 1.0f, 100000.0f);
     }
     SyncNodeFromRig();
 }
@@ -408,7 +422,7 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
         .Property<float>("focal_length_mm",
             [](const CameraComponent& c) { return c.GetFocalLengthMm(); },
             [](CameraComponent& c, const float& mm, std::string&) { c.SetFocalLengthMm(mm); return true; })
-            .Range(8.0, 300.0).Unit("mm").Help("Equivalent 36mm full-frame focal length")
+            .Range(1.0, 500.0).Unit("mm").Help("Equivalent 36mm full-frame focal length")
         .Field("near_plane", &CameraComponent::nearPlane_).Range(0.001, 100.0).Unit("meters").Default(0.05f)
         .Field("far_plane", &CameraComponent::farPlane_).Range(1.0, 100000.0).Unit("meters").Default(1000.0f)
         .Field("ortho_width", &CameraComponent::orthoWidth_).Range(0.01, 10000.0).Unit("meters").Default(10.0f)
@@ -417,6 +431,7 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
         .Field("clear_color", &CameraComponent::clearColor_).AsColor().Min(0.0).Default(Vector4f(0.07f, 0.09f, 0.12f, 1.0f))
         .EnumField("rig_mode", &CameraComponent::rigMode_, &GetCameraRigModeEnum())
             .Summary().Default(CameraRigMode::Free)
+            .OnChanged([](CameraComponent& c) { if (c.rigMode_ != CameraRigMode::Free) c.SyncNodeFromRig(); })
         .Field("orbit_target", &CameraComponent::orbitTarget_).Summary().Unit("meters")
             .OnChanged([](CameraComponent& c) { c.orbitGoalTarget_ = c.orbitTarget_; if (c.rigMode_ != CameraRigMode::Free) c.SyncNodeFromRig(); })
         .Field("orbit_distance", &CameraComponent::orbitDistance_).Summary().Range(0.01, 5000.0).Unit("meters")
@@ -426,9 +441,13 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
         .Field("orbit_pitch", &CameraComponent::orbitPitch_).Summary().Unit("radians")
             .OnChanged([](CameraComponent& c) { c.orbitGoalPitch_ = c.orbitPitch_; if (c.rigMode_ != CameraRigMode::Free) c.SyncNodeFromRig(); })
         .Field("min_pitch", &CameraComponent::minPitch_).Range(-1.57, 1.57).Unit("radians").Default(-1.55f)
+            .OnChanged([](CameraComponent& c) { if (c.minPitch_ > c.maxPitch_) c.maxPitch_ = c.minPitch_; c.ClampRigAngles(); })
         .Field("max_pitch", &CameraComponent::maxPitch_).Range(-1.57, 1.57).Unit("radians").Default(1.55f)
+            .OnChanged([](CameraComponent& c) { if (c.maxPitch_ < c.minPitch_) c.minPitch_ = c.maxPitch_; c.ClampRigAngles(); })
         .Field("min_distance", &CameraComponent::minDistance_).Range(0.01, 100.0).Unit("meters").Default(0.05f)
+            .OnChanged([](CameraComponent& c) { if (c.minDistance_ > c.maxDistance_) c.maxDistance_ = c.minDistance_; c.ClampRigAngles(); })
         .Field("max_distance", &CameraComponent::maxDistance_).Range(0.1, 10000.0).Unit("meters").Default(250.0f)
+            .OnChanged([](CameraComponent& c) { if (c.maxDistance_ < c.minDistance_) c.minDistance_ = c.maxDistance_; c.ClampRigAngles(); })
         .Field("min_eye_z", &CameraComponent::minEyeZ_).Unit("meters").Default(-1000.0f)
         .Field("smooth_rate", &CameraComponent::smoothRate_).Range(0.0, 60.0).Default(0.0f)
         .Action("look_at", "Point camera at a world-space target position.",
@@ -558,6 +577,17 @@ const TypeDesc& LightComponent::StaticTypeDesc()
         .Property<Vector3f>("direction_to_light",
             [](const LightComponent& l) { return l.DirectionToLight(); },
             [](LightComponent& l, const Vector3f& d, std::string& err) { return l.SetDirectionToLight(d, err); })
+            .Validate([](const FieldDesc&, const nlohmann::json& val, std::string& err) {
+                Vector3f d;
+                if (!ReflectionDetail::ParseVec3(val, d, std::nullopt, std::nullopt, err))
+                    return false;
+                if (d.LengthSQ() < 1e-8f || !std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.z))
+                {
+                    err = "direction_to_light must be a non-zero finite vector.";
+                    return false;
+                }
+                return true;
+            })
             .Summary().Help("Unit vector pointing from surface toward the light source")
         .Build();
     return desc;
@@ -651,6 +681,7 @@ std::unique_ptr<SceneComponent> ModelComponent::Clone() const
 {
     auto copy = std::make_unique<ModelComponent>(*this);
     copy->onLoadAsset = {};
+    copy->MarkGeometryDirty();
     return copy;
 }
 
@@ -686,7 +717,9 @@ const TypeDesc& EnvironmentComponent::StaticTypeDesc()
 
 std::unique_ptr<SceneComponent> EnvironmentComponent::Clone() const
 {
-    return std::make_unique<EnvironmentComponent>(*this);
+    auto copy = std::make_unique<EnvironmentComponent>(*this);
+    copy->MarkEnvironmentDirty();
+    return copy;
 }
 
 // ============================================================================
@@ -760,23 +793,26 @@ const TypeDesc& ParticleSystemComponent::StaticTypeDesc()
             [](ParticleSystemComponent& p, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 if (const auto it = args.find("seed"); it != args.end())
                 {
-                    if (!it->is_number_unsigned() && !it->is_number_integer())
+                    std::uint64_t seedVal = 0;
+                    if (!ReflectionDetail::ParseUInt64(*it, seedVal, 0.0,
+                        static_cast<double>((std::numeric_limits<unsigned>::max)()), err))
                     {
                         ok = false;
-                        err = "seed must be an integer.";
+                        err = "seed must be an unsigned 32-bit integer: " + err;
                         return nlohmann::json::object();
                     }
-                    p.seed_ = it->get<unsigned>();
+                    p.seed_ = static_cast<unsigned>(seedVal);
                 }
                 if (const auto it = args.find("count"); it != args.end())
                 {
-                    if (!it->is_number_unsigned() && !it->is_number_integer())
+                    std::uint64_t countVal = 0;
+                    if (!ReflectionDetail::ParseUInt64(*it, countVal, 1.0, 4000000.0, err))
                     {
                         ok = false;
-                        err = "count must be an integer.";
+                        err = "count must be an integer in [1, 4000000]: " + err;
                         return nlohmann::json::object();
                     }
-                    p.count_ = std::clamp(it->get<unsigned>(), 1u, 4000000u);
+                    p.count_ = static_cast<unsigned>(countVal);
                 }
                 p.RequestReset();
                 p.MarkSceneDirty("particle.reset");

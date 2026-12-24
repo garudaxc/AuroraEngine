@@ -65,9 +65,12 @@ class TransportTests(unittest.TestCase):
             send.assert_called_once()
 
     def test_paths_and_start_options(self):
-        for name in ("../other", "a/b", "", "bad:name"):
+        for name in ("../other", "a/b", "", "bad:name", "trailing.", "CON", "NUL.txt"):
             with self.assertRaises(sdk.AuroraAgentError):
                 sessions._record_path(name)
+        with self.assertRaisesRegex(sdk.AuroraAgentError, "invalid_args"):
+            sessions._launch(arguments("start", "--name", "night", "--app", "CharacterSample",
+                                       "--extra-args", "--renderer=dx11"))
         session = sessions._launch(arguments("start", "--name", "night", "--app", "CharacterSample"))
         self.assertFalse(session.headless)
         self.assertEqual(session.executable.parent.name, "Character-vk-release")
@@ -117,8 +120,10 @@ def local_pipe(reply=None):
 @unittest.skipUnless(os.name == "nt", "requires Windows named pipes")
 class NamedSessionTests(unittest.TestCase):
     def test_attach_identity_reuse_and_detach(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(sessions, "_SESSIONS", Path(tmp)):
-            reply = {"ok": True, "result": {"mode": "dev", "host": {"pid": os.getpid()}}}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"AURORA_AGENT_SESSIONS_DIR": tmp}):
+            with sessions._process(os.getpid()) as handle:
+                self_id = sessions._identity(handle, os.getpid())["session_id"]
+            reply = {"ok": True, "result": {"mode": "dev", "host": {"pid": os.getpid(), "session_id": self_id}}}
             with local_pipe(reply) as (pipe, requests):
                 args = arguments("attach", "--name", "night", "--pipe", pipe)
                 record = sessions.run(args)["result"]
@@ -133,7 +138,15 @@ class NamedSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(sdk.AuroraAgentError, "stale_session"):
                 sessions.connect("night")
             self.assertTrue(sessions.run(arguments("detach", "night"))["result"]["detached"])
-            self.assertFalse(sessions.run(arguments("list"))["result"]["sessions"])
+            with self.assertRaisesRegex(sdk.AuroraAgentError, "session_not_found"):
+                sessions.run(arguments("detach", "missing"))
+            # Corrupted session files must not block list or re-registering.
+            sessions._record_path("corrupt").write_text("{bad json", encoding="utf-8")
+            with self.assertRaisesRegex(sdk.AuroraAgentError, "invalid_session"):
+                sessions.connect("corrupt")
+            listing = sessions.run(arguments("list"))["result"]["sessions"]
+            self.assertEqual(listing[0]["state"], "unavailable")
+            self.assertFalse(any(s["name"] == "night" for s in listing))
 
     def test_large_request_and_response(self):
         payload = {"data": "x" * 200000}

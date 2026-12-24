@@ -526,7 +526,7 @@ Matrix4<real> Matrix4<real>::Inverse() const
 		return Matrix4<real>::ZERO;
 	}
 
-	return Matrix4<real>(
+	Matrix4<real> out(
 		+m[5] * fB5 - m[6] * fB4 + m[7] * fB3,
 		-m[1] * fB5 + m[2] * fB4 - m[3] * fB3,
 		+m[13] * fA5 - m[14] * fA4 + m[15] * fA3,
@@ -543,8 +543,8 @@ Matrix4<real> Matrix4<real>::Inverse() const
 		+m[0] * fB3 - m[1] * fB1 + m[2] * fB0,
 		-m[12] * fA3 + m[13] * fA1 - m[14] * fA0,
 		+m[8] * fA3 - m[9] * fA1 + m[10] * fA0);
-
-	//	out /= fDet;
+	out /= fDet;
+	return out;
 }
 
 template<typename real>

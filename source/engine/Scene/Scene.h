@@ -140,7 +140,9 @@ public:
     bool LoadFromFile(const std::string& utf8Path, std::string& error);
 
 private:
-    SceneNode& CreateNodeWithId(NodeId id, std::string name, SceneNode* parent, SceneNodeFlags flags);
+    SceneNode* CreateNodeWithId(NodeId id, std::string name, SceneNode* parent, SceneNodeFlags flags, std::string* error = nullptr);
+    void DetachAndDestroyAllNodes();
+    bool DeserializeNodeBody(SceneNode& node, const nlohmann::json& entry, std::string& error);
     void CollectSubtreeIds(const SceneNode& node, std::vector<NodeId>& out) const;
     SceneNode* DuplicateSubtree(const SceneNode& source, SceneNode& destParent, const std::string* nameOverride);
     bool DeserializeChildren(SceneNode& parent, const nlohmann::json& childrenJson, std::string& error);

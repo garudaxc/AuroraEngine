@@ -65,10 +65,13 @@ bool ValidatePatchRecursive(const TypeDesc& desc, const json& patch, const Patch
 bool ApplyPatchRecursive(void* obj, const TypeDesc& desc, const json& patch, const PatchOptions& options,
     const std::string& prefix, bool& changedAny, std::string& error)
 {
-    if (!ValidatePatchRecursive(desc, patch, options, prefix, error))
-        return false;
-    if (options.dryRun)
-        return true;
+    if (prefix.empty())
+    {
+        if (!ValidatePatchRecursive(desc, patch, options, prefix, error))
+            return false;
+        if (options.dryRun)
+            return true;
+    }
 
     for (auto it = patch.begin(); it != patch.end(); ++it)
     {

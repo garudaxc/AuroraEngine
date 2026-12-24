@@ -29,27 +29,34 @@ struct NodeRecord
 
     bool Clamped() const
     {
-        return solidDraws && (emissive.x > 1 || emissive.y > 1 || emissive.z > 1);
+        return solidDraws && (!std::isfinite(emissive.x) || !std::isfinite(emissive.y) || !std::isfinite(emissive.z));
     }
 
-    // Stored texture values, before the sampler's sRGB conversion.
+    // Dynamic models now upload linear/HDR factors via ConstantBuffer without RGBA8 truncation.
     void Material(json& row, bool full) const
     {
-        const auto byteValue = [](float f) { return std::round(std::clamp(f, 0.f, 1.f) * 255.f) / 255.f; };
+        const auto safeNonNeg = [](float f) { return (std::isfinite(f) && f > 0.0f) ? f : 0.0f; };
+        const auto safeUnit = [](float f) { return std::isfinite(f) ? std::clamp(f, 0.0f, 1.0f) : 0.0f; };
         row["override_material"] = overrideMaterial;
         row["requested_emissive"] = {emissive.x, emissive.y, emissive.z};
         row["effective_emissive"] = nullptr;
         json warnings = json::array();
+        if (!model)
+        {
+            row["source"] = "no_model";
+            row["warnings"] = std::move(warnings);
+            return;
+        }
         if (solidDraws)
         {
-            row["source"] = solidDraws == draws ? "rgba8" : "mixed";
+            row["source"] = solidDraws == draws ? "cbuffer_hdr" : "mixed";
             const Vector3f e = emissive.LengthSQ() > 1e-6f ? emissive : Vector3f::ZERO;
-            row["effective_emissive"] = {byteValue(e.x), byteValue(e.y), byteValue(e.z)};
+            row["effective_emissive"] = {safeNonNeg(e.x), safeNonNeg(e.y), safeNonNeg(e.z)};
             if (Clamped())
-                warnings.push_back("emissive_clamped");
+                warnings.push_back("emissive_non_finite");
             if (full)
-                row["effective"] = {{"base_color", {byteValue(base.x), byteValue(base.y), byteValue(base.z), byteValue(base.w)}},
-                    {"metallic", byteValue(metallic)}, {"roughness", byteValue(std::clamp(roughness, 0.04f, 1.f))},
+                row["effective"] = {{"base_color", {safeUnit(base.x), safeUnit(base.y), safeUnit(base.z), safeUnit(base.w)}},
+                    {"metallic", safeUnit(metallic)}, {"roughness", std::clamp(roughness, 0.04f, 1.0f)},
                     {"emissive", row["effective_emissive"]}};
         }
         else
@@ -212,9 +219,18 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
         frame_ = std::make_unique<Snapshot>();
     Snapshot& snap = *frame_;
     snap.info = info;
-    snap.view = {extracted.camera.viewProj, static_cast<float>(info.left), 0,
-        static_cast<float>(info.width), static_cast<float>(info.height), extracted.camera.eye};
-    snap.cameraId = extracted.camera.nodeId;
+    if (extracted.hasCamera)
+    {
+        snap.view = {extracted.camera.viewProj, static_cast<float>(info.left), 0,
+            static_cast<float>(info.width), static_cast<float>(info.height), extracted.camera.eye};
+        snap.cameraId = extracted.camera.nodeId;
+    }
+    else
+    {
+        snap.view = {Matrix4f::ZERO, static_cast<float>(info.left), 0,
+            static_cast<float>(info.width), static_cast<float>(info.height), std::nullopt};
+        snap.cameraId = InvalidNodeId;
+    }
     snap.frame = SimulationControl::Get().FrameIndex();
     snap.sceneRevision = scene_.Revision();
     snap.agentRevision = server_.Revision();
@@ -225,7 +241,13 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
     snap.indices.clear();
     snap.lights.clear();
     snap.nodes.reserve(scene_.NodeCount());
-    const SceneNode* host = scene_.FindByPath(info.characterSample ? "/Character" : "/Model");
+    std::unordered_map<NodeId, const ExternalNodeRenderState*> externalById;
+    externalById.reserve(info.externalNodes.size());
+    for (const auto& ext : info.externalNodes)
+    {
+        if (ext.nodeId != InvalidNodeId)
+            externalById.emplace(ext.nodeId, &ext);
+    }
     scene_.VisitPreOrder([&](const SceneNode& node) {
         const auto index = snap.nodes.size();
         snap.indices.emplace(node.Id(), index);
@@ -247,34 +269,54 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
             item.emissive = model->emissive_;
             item.metallic = model->metallic_;
             item.roughness = model->roughness_;
-            item.own = node.WorldBounds(false);
-            if (&node == host)
+            item.own = (item.enabled && item.visible) ? node.WorldBounds(false) : AABB();
+            const bool isExternalSource = model->source_ == ModelSource::External ||
+                model->source_ == ModelSource::GltfSkinned;
+            if (isExternalSource)
             {
-                item.pathType = info.characterSample ? "character_skinned" : "fbx_preview";
-                item.ready = info.externalReady;
-                item.draws = info.externalDraws;
-                item.casts = info.externalReady && (info.shadowMap || info.rtShadow);
-                item.receives = item.casts;
-                item.own = info.externalBounds;
+                if (const auto extIt = externalById.find(node.Id()); extIt != externalById.end())
+                {
+                    const ExternalNodeRenderState& ext = *extIt->second;
+                    item.pathType = ext.pathType ? ext.pathType : "external";
+                    item.ready = ext.ready;
+                    item.draws = ext.draws;
+                    item.casts = ext.castsShadow;
+                    item.receives = ext.receivesShadow;
+                    item.own = ext.worldBounds;
+                }
+                else
+                {
+                    item.pathType = "external_unbound";
+                }
             }
             else if (model->source_ == ModelSource::Primitive || model->source_ == ModelSource::GltfStatic)
+            {
                 item.pathType = model->source_ == ModelSource::Primitive ? "primitive" : "gltf_static";
+            }
             else
+            {
                 item.pathType = "unbound";
+            }
         }
         item.subtree = item.own;
     });
     for (std::size_t i = snap.nodes.size(); i-- > 1;)
+    {
         if (snap.nodes[i].active)
             snap.nodes[snap.nodes[i].parent].subtree.Merge(snap.nodes[i].subtree);
+    }
     for (const auto& d : extracted.dynamicModels)
     {
-        auto& item = snap.nodes[snap.indices.at(d.nodeId)];
+        const auto idxIt = snap.indices.find(d.nodeId);
+        if (idxIt == snap.indices.end())
+            continue;
+        auto& item = snap.nodes[idxIt->second];
         item.ready = d.meshReady;
         item.draws = d.submittedDraws;
         item.solidDraws = d.solidDraws;
         item.casts = d.shadowCaster && info.shadowMap;
-        item.receives = d.submittedDraws && info.characterSample && info.shadowMap;
+        item.receives = d.submittedDraws && info.dynamicReceivesShadow && info.shadowMap &&
+            d.model && d.model->receiveShadow_;
     }
     // Use the extractor's actual ordering rather than duplicating its priority rules.
     std::unordered_map<NodeId, std::size_t> ranks;
@@ -303,8 +345,9 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
             {"ray_tracing_supported", GRenderDevice && GRenderDevice->SupportsRayTracing()},
             {"rt_shadow_active", info.rtShadow}, {"rtao_active", info.rtao},
             {"dynamic_geometry_in_tlas", false}, {"mesh_instancing", false},
-            {"pixel_visibility", "unknown"}, {"solid_material_texture", "rgba8"},
-            {"infinite_ground_light_slots", info.characterSample ? 1 : 0}}, detail);
+            {"pixel_visibility", "unknown"}, {"solid_material_texture", "cbuffer_hdr"},
+            {"hdr_emissive_supported", true},
+            {"infinite_ground_light_slots", info.infiniteGroundLightSlots}}, detail);
     }
     if (cmd.rfind("camera.", 0) == 0 && cmd != "camera.screen_bounds")
         return CameraProjectionQuery(cmd, view, p, detail);
@@ -520,6 +563,29 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
                 return response;
             });
     }
+
+    registered.push_back("render.refresh");
+    server.RegisterCommand({"render.refresh", "render",
+        "Render one diagnostic frame without advancing simulation or reading back pixels, refreshing render.* and camera.* snapshots.",
+        {{"type", "object"}, {"properties", json::object()}}, AgentPermission::ReadOnly, false},
+        [this](const json&, const AgentRequestContext& ctx) -> AgentResponse {
+            std::string error;
+            if (!server_.HasRenderDiagnosticFrame())
+                return AgentResponse::Fail("unavailable", "Host does not provide diagnostic frame rendering.");
+            if (!server_.RenderDiagnosticFrame(error))
+                return AgentResponse::Fail("refresh_failed", error.empty() ? "Diagnostic render refresh failed." : error);
+            if (!frame_)
+                return AgentResponse::Fail("frame_unavailable", "Refresh completed without publishing a scene diagnostics snapshot.");
+            return AgentResponse::Ok(json{
+                {"refreshed", true},
+                {"render_frame", frame_->frame},
+                {"render_serial", frame_->serial},
+                {"scene_revision", frame_->sceneRevision},
+                {"render_revision", frame_->agentRevision},
+                {"camera_id", frame_->cameraId},
+                {"stale", frame_->agentRevision != ctx.currentRevision || frame_->sceneRevision != scene_.Revision()},
+            }, ctx.detail);
+        });
 }
 
 SceneDiagnostics::~SceneDiagnostics() = default;

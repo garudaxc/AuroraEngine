@@ -58,23 +58,14 @@ else:
 
 
 def scene_operations(payload: Any, *, base_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
-    """Parse a local batch document without silently ignoring a misspelt field."""
-    if isinstance(payload, dict) and "templates" in payload:
-        return expand_scene(payload, base_dir=base_dir)
-    if isinstance(payload, dict) and set(payload) == {"ops"}:
-        payload = payload["ops"]
-    if not isinstance(payload, list) or not payload:
-        raise ValueError('Expected a non-empty operation array or {"ops": [...]}')
-    for index, op in enumerate(payload):
-        if not isinstance(op, dict) or not isinstance(op.get("op"), str) or not op["op"]:
-            raise ValueError(f"Expected an object with a non-empty string 'op' at index {index}")
-    return payload
+    """Parse and validate a local batch document via expand_scene."""
+    return expand_scene(payload, base_dir=base_dir)
 
 
 class AuroraAgentClient(ABC):
     """Shared high-level AgentServer API over any single-line JSON request/reply transport."""
 
-    def __init__(self, endpoint_label: str, timeout_s: float = 30.0) -> None:
+    def __init__(self, endpoint_label: str, timeout_s: float = 35.0) -> None:
         self.endpoint_label = endpoint_label
         self.timeout_s = timeout_s
 
@@ -447,6 +438,9 @@ class AuroraAgentClient(ABC):
     def render_capabilities(self) -> Dict[str, Any]:
         return self.request("render.capabilities")
 
+    def render_refresh(self, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("render.refresh", detail=detail)
+
     def render_stats(self, detail: str = "summary") -> Dict[str, Any]:
         return self.request("render.stats", detail=detail)
 
@@ -488,6 +482,38 @@ class AuroraAgentClient(ABC):
         if component:
             params["component"] = component
         return self.request("scene.schema", params, detail=detail)
+
+    def scene_overlaps(
+        self,
+        *,
+        node: Optional[int | str] = None,
+        nodes: Optional[Sequence[int | str]] = None,
+        against: Optional[Dict[str, Any]] = None,
+        ignore_hierarchy: Optional[bool] = None,
+        min_penetration: Optional[float] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+        count_only: bool = False,
+        detail: str = "summary",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if node is not None:
+            params["node"] = node
+        if nodes is not None:
+            params["nodes"] = list(nodes)
+        if against is not None:
+            params["against"] = against
+        if ignore_hierarchy is not None:
+            params["ignore_hierarchy"] = ignore_hierarchy
+        if min_penetration is not None:
+            params["min_penetration"] = min_penetration
+        if limit is not None:
+            params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        if count_only:
+            params["count_only"] = True
+        return self.request("scene.overlaps", params, detail=detail)
 
     def scene_tree(
         self,
@@ -552,6 +578,7 @@ class AuroraAgentClient(ABC):
         parent: Optional[int | str] = None,
         active: bool = True,
         tags: Optional[Sequence[str]] = None,
+        flags: Optional[Sequence[str]] = None,
         transform: Optional[Dict[str, Any]] = None,
         components: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -560,6 +587,8 @@ class AuroraAgentClient(ABC):
             params["parent"] = parent
         if tags is not None:
             params["tags"] = list(tags)
+        if flags is not None:
+            params["flags"] = list(flags)
         if transform is not None:
             params["transform"] = transform
         if components is not None:
@@ -690,9 +719,15 @@ class AuroraAgentClient(ABC):
             raise ValueError("settle_frames must be an integer between 0 and 600")
         if include_ui and not capture:
             raise ValueError("include_ui requires a capture path")
+        # Validate and expand local operations before issuing any network RPC.
+        if isinstance(ops, (str, Path)):
+            path = Path(ops)
+            expanded_ops = scene_operations(json.loads(path.read_text(encoding="utf-8-sig")), base_dir=path.parent)
+        else:
+            expanded_ops = scene_operations(ops)
         status = self.status()["result"] if settle_frames or check_errors else {}
         start = time.perf_counter()
-        response = self.scene_batch(ops, compact=compact, expected_revision=expected_revision, raise_on_error=False)
+        response = self.scene_batch(expanded_ops, compact=compact, expected_revision=expected_revision, raise_on_error=False)
         if not response["ok"]:
             return response
         result = response["result"]
@@ -829,10 +864,13 @@ class AuroraAgentClient(ABC):
         return self.request("scene.load", params)
 
 
+_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+
+
 class AuroraPipeClient(AuroraAgentClient):
     """Client for a running AuroraEngine process listening on a Windows Named Pipe."""
 
-    def __init__(self, pipe_name: str, timeout_s: float = 30.0, *,
+    def __init__(self, pipe_name: str, timeout_s: float = 35.0, *,
                  verify_server: Optional[Callable[[int], None]] = None) -> None:
         self.pipe_name = pipe_name
         self.pipe_path = rf"\\.\pipe\{pipe_name}"
@@ -844,8 +882,10 @@ class AuroraPipeClient(AuroraAgentClient):
         import _winapi as win
 
         try:
+            if error not in (0, win.ERROR_IO_PENDING):
+                raise OSError(f"Named pipe operation failed (Windows error {error})")
             if error == win.ERROR_IO_PENDING:
-                timeout_ms = math.ceil(_remaining(deadline) * 1000)
+                timeout_ms = min(math.ceil(_remaining(deadline) * 1000), 0xFFFFFFFE)
                 if win.WaitForSingleObject(operation.event, timeout_ms) != win.WAIT_OBJECT_0:
                     raise TimeoutError("Named pipe I/O deadline expired")
         except BaseException:
@@ -877,9 +917,14 @@ class AuroraPipeClient(AuroraAgentClient):
         try:
             if self.verify_server:
                 self.verify_server(pipe)
-            operation, error = win.WriteFile(pipe, raw_request, overlapped=True)
-            if self._complete(operation, error, deadline) != len(raw_request):
-                raise OSError("Incomplete named pipe write")
+            view = memoryview(raw_request)
+            offset = 0
+            while offset < len(view):
+                operation, error = win.WriteFile(pipe, view[offset:].tobytes(), overlapped=True)
+                written = self._complete(operation, error, deadline)
+                if written <= 0:
+                    raise OSError("Incomplete named pipe write")
+                offset += written
             response = bytearray()
             while True:
                 _remaining(deadline)
@@ -889,8 +934,12 @@ class AuroraPipeClient(AuroraAgentClient):
                 data = operation.getbuffer()
                 nl = data.find(b"\n")
                 if nl >= 0:
+                    if len(response) + nl > _MAX_RESPONSE_BYTES:
+                        raise OSError("Named pipe reply exceeded maximum size")
                     response.extend(data[:nl])
                     return bytes(response)
+                if len(response) + len(data) > _MAX_RESPONSE_BYTES:
+                    raise OSError("Named pipe reply exceeded maximum size")
                 response.extend(data)
         finally:
             win.CloseHandle(pipe)
@@ -899,7 +948,7 @@ class AuroraPipeClient(AuroraAgentClient):
 class AuroraTcpClient(AuroraAgentClient):
     """Client for a running AuroraEngine process reached over TCP (e.g. via adb forward)."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 0, timeout_s: float = 30.0) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 0, timeout_s: float = 35.0) -> None:
         self.host = host
         self.port = port
         super().__init__(f"{host}:{port}", timeout_s=timeout_s)
@@ -914,17 +963,23 @@ class AuroraTcpClient(AuroraAgentClient):
             sock.settimeout(_remaining(deadline))
             sock.sendall(raw_request)
             chunks: List[bytes] = []
+            total = 0
             while True:
                 sock.settimeout(_remaining(deadline))
                 data = sock.recv(65536)
                 if not data:
-                    break
+                    raise OSError("TCP connection closed before end of reply")
                 nl_idx = data.find(b"\n")
                 if nl_idx >= 0:
+                    total += nl_idx
+                    if total > _MAX_RESPONSE_BYTES:
+                        raise OSError("TCP reply exceeded maximum size")
                     chunks.append(data[:nl_idx])
-                    break
+                    return b"".join(chunks)
+                total += len(data)
+                if total > _MAX_RESPONSE_BYTES:
+                    raise OSError("TCP reply exceeded maximum size")
                 chunks.append(data)
-            return b"".join(chunks)
 
 
 def resolve_adb_executable(repo_root: Optional[Path] = None) -> str:
@@ -1029,46 +1084,48 @@ class AndroidAdbSession:
     def start(self) -> AuroraTcpClient:
         self._run_adb("forward", f"tcp:{self.local_port}", f"localabstract:{self.socket_name}")
         self._forward_created = True
+        try:
+            if self.launch:
+                self.clear_logcat()
+                self._run_adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False, timeout_s=10.0)
+                self._run_adb("shell", "wm", "dismiss-keyguard", check=False, timeout_s=10.0)
+                if self.force_stop:
+                    self._run_adb("shell", "am", "force-stop", self.package, check=False, timeout_s=10.0)
+                    time.sleep(0.25)
+                self._run_adb(
+                    "shell", "am", "start", "-W",
+                    "-n", f"{self.package}/{self.activity}",
+                    "--es", "agent_mode", self.agent_mode,
+                    "--es", "agent_socket", self.socket_name,
+                    timeout_s=25.0,
+                )
 
-        if self.launch:
-            self.clear_logcat()
-            self._run_adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False, timeout_s=10.0)
-            self._run_adb("shell", "wm", "dismiss-keyguard", check=False, timeout_s=10.0)
-            if self.force_stop:
-                self._run_adb("shell", "am", "force-stop", self.package, check=False, timeout_s=10.0)
-                time.sleep(0.25)
-            self._run_adb(
-                "shell", "am", "start", "-W",
-                "-n", f"{self.package}/{self.activity}",
-                "--es", "agent_mode", self.agent_mode,
-                "--es", "agent_socket", self.socket_name,
-                timeout_s=25.0,
+            deadline = time.monotonic() + self.startup_timeout_s
+            last_error: Optional[Any] = None
+            while time.monotonic() < deadline:
+                try:
+                    resp = self.client.request("agent.status", timeout_s=1.0, raise_on_error=False)
+                    if resp.get("ok") is True:
+                        host = (resp.get("result") or {}).get("host") or {}
+                        self._agent_output_dir = host.get("agent_output_dir")
+                        if not self.wait_surface_ready or host.get("surface_ready") is True:
+                            return self.client
+                        last_error = f"surface_ready={host.get('surface_ready')}"
+                    else:
+                        last_error = resp
+                except AuroraAgentError as exc:
+                    last_error = exc
+                time.sleep(0.15)
+
+            logcat_tail = self.read_logcat()[-1500:]
+            raise AuroraAgentError(
+                "startup_timeout",
+                f"Android agent socket '{self.socket_name}' not ready within {self.startup_timeout_s}s: "
+                f"{last_error}\nlogcat:\n{logcat_tail}",
             )
-
-        deadline = time.monotonic() + self.startup_timeout_s
-        last_error: Optional[Any] = None
-        while time.monotonic() < deadline:
-            try:
-                resp = self.client.request("agent.status", timeout_s=1.0, raise_on_error=False)
-                if resp.get("ok") is True:
-                    host = (resp.get("result") or {}).get("host") or {}
-                    self._agent_output_dir = host.get("agent_output_dir")
-                    if not self.wait_surface_ready or host.get("surface_ready") is True:
-                        return self.client
-                    last_error = f"surface_ready={host.get('surface_ready')}"
-                else:
-                    last_error = resp
-            except AuroraAgentError as exc:
-                last_error = exc
-            time.sleep(0.15)
-
-        logcat_tail = self.read_logcat()[-1500:]
-        self.stop()
-        raise AuroraAgentError(
-            "startup_timeout",
-            f"Android agent socket '{self.socket_name}' not ready within {self.startup_timeout_s}s: "
-            f"{last_error}\nlogcat:\n{logcat_tail}",
-        )
+        except BaseException:
+            self.stop()
+            raise
 
     def _remote_output_path(self, filename: str) -> str:
         if not self._agent_output_dir:
@@ -1236,44 +1293,46 @@ class HarmonyHdcSession:
     def start(self) -> AuroraTcpClient:
         self._run_hdc("fport", f"tcp:{self.local_port}", self.socket_spec)
         self._forward_created = True
+        try:
+            if self.launch:
+                self.clear_hilog()
+                self._run_hdc("shell", "power-shell wakeup", check=False, timeout_s=10.0)
+                if self.force_stop:
+                    self._run_hdc("shell", f"aa force-stop {self.bundle}", check=False, timeout_s=10.0)
+                    time.sleep(0.3)
+                self._run_hdc(
+                    "shell",
+                    f"aa start -a {self.ability} -b {self.bundle} "
+                    f"--ps agent_mode {self.agent_mode} --ps agent_socket {self.socket_spec}",
+                    timeout_s=25.0,
+                )
 
-        if self.launch:
-            self.clear_hilog()
-            self._run_hdc("shell", "power-shell wakeup", check=False, timeout_s=10.0)
-            if self.force_stop:
-                self._run_hdc("shell", f"aa force-stop {self.bundle}", check=False, timeout_s=10.0)
-                time.sleep(0.3)
-            self._run_hdc(
-                "shell",
-                f"aa start -a {self.ability} -b {self.bundle} "
-                f"--ps agent_mode {self.agent_mode} --ps agent_socket {self.socket_spec}",
-                timeout_s=25.0,
+            deadline = time.monotonic() + self.startup_timeout_s
+            last_error: Optional[Any] = None
+            while time.monotonic() < deadline:
+                try:
+                    resp = self.client.request("agent.status", timeout_s=1.0, raise_on_error=False)
+                    if resp.get("ok") is True:
+                        host = (resp.get("result") or {}).get("host") or {}
+                        self._agent_output_dir = host.get("agent_output_dir")
+                        if not self.wait_surface_ready or host.get("surface_ready") is True:
+                            return self.client
+                        last_error = f"surface_ready={host.get('surface_ready')}"
+                    else:
+                        last_error = resp
+                except AuroraAgentError as exc:
+                    last_error = exc
+                time.sleep(0.15)
+
+            hilog_tail = self.read_hilog()[-2000:]
+            raise AuroraAgentError(
+                "startup_timeout",
+                f"HarmonyOS agent socket '{self.socket_spec}' not ready within {self.startup_timeout_s}s: "
+                f"{last_error}\nhilog:\n{hilog_tail}",
             )
-
-        deadline = time.monotonic() + self.startup_timeout_s
-        last_error: Optional[Any] = None
-        while time.monotonic() < deadline:
-            try:
-                resp = self.client.request("agent.status", timeout_s=1.0, raise_on_error=False)
-                if resp.get("ok") is True:
-                    host = (resp.get("result") or {}).get("host") or {}
-                    self._agent_output_dir = host.get("agent_output_dir")
-                    if not self.wait_surface_ready or host.get("surface_ready") is True:
-                        return self.client
-                    last_error = f"surface_ready={host.get('surface_ready')}"
-                else:
-                    last_error = resp
-            except AuroraAgentError as exc:
-                last_error = exc
-            time.sleep(0.15)
-
-        hilog_tail = self.read_hilog()[-2000:]
-        self.stop()
-        raise AuroraAgentError(
-            "startup_timeout",
-            f"HarmonyOS agent socket '{self.socket_spec}' not ready within {self.startup_timeout_s}s: "
-            f"{last_error}\nhilog:\n{hilog_tail}",
-        )
+        except BaseException:
+            self.stop()
+            raise
 
     def _remote_output_path(self, filename: str) -> str:
         if not self._agent_output_dir:
@@ -1382,8 +1441,23 @@ class AuroraSession:
         self.ready_status: Dict[str, Any] = {}
         self.process: Optional[subprocess.Popen[str]] = None
         self.exit_code: Optional[int] = None
+        self._stdout_file: Optional[Any] = None
+        self._stderr_file: Optional[Any] = None
+        self._cached_output: Optional[tuple[str, str]] = None
+
+    def _close_output_files(self) -> None:
+        for attr in ("_stdout_file", "_stderr_file"):
+            handle = getattr(self, attr)
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+                setattr(self, attr, None)
 
     def start(self) -> AuroraPipeClient:
+        import tempfile
+
         if not self.executable.is_file():
             raise FileNotFoundError(f"Executable not found: {self.executable}")
 
@@ -1397,59 +1471,71 @@ class AuroraSession:
             cmd.append("--headless")
         cmd.extend(self.extra_args)
 
-        with ExitStack() as files:
-            stdout = stderr = subprocess.PIPE
-            if self.log_dir:
-                self.log_dir.mkdir(parents=True, exist_ok=True)
-                stdout = files.enter_context((self.log_dir / "stdout.log").open("wb"))
-                stderr = files.enter_context((self.log_dir / "stderr.log").open("wb"))
+        self._cached_output = None
+        self._close_output_files()
+        if self.log_dir:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            stdout_fh = (self.log_dir / "stdout.log").open("wb")
+            stderr_fh = (self.log_dir / "stderr.log").open("wb")
+            self._stdout_file = stdout_fh
+            self._stderr_file = stderr_fh
+        else:
+            # Use temporary files instead of PIPE so chatty processes (e.g. Vulkan validation) cannot deadlock.
+            stdout_fh = tempfile.TemporaryFile(mode="w+b")
+            stderr_fh = tempfile.TemporaryFile(mode="w+b")
+            self._stdout_file = stdout_fh
+            self._stderr_file = stderr_fh
+
+        try:
             self.process = subprocess.Popen(
                 cmd,
                 cwd=str(self.cwd),
                 stdin=subprocess.DEVNULL,
-                stdout=stdout,
-                stderr=stderr,
+                stdout=stdout_fh,
+                stderr=stderr_fh,
                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if self.log_dir and os.name == "nt" else 0,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
             )
+            if self.log_dir:
+                self._close_output_files()
 
-        deadline = time.monotonic() + self.startup_timeout_s
-        last_error: Optional[BaseException] = None
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                stdout, stderr = self.read_output()
-                raise AuroraAgentError(
-                    "process_exited",
-                    f"Process exited before agent pipe was ready (code {self.process.returncode}). "
-                    f"stderr={stderr.strip()[-2048:]} stdout={stdout.strip()[-2048:]}",
-                )
-            try:
-                resp = self.client.request("agent.status", timeout_s=0.5, raise_on_error=False)
-                if resp.get("ok") is True:
-                    self.ready_status = resp
-                    return self.client
-                last_error = RuntimeError(str(resp))
-            except AuroraAgentError as exc:
-                if exc.code not in ("connect_timeout", "io_timeout", "transport_error", "empty_reply"):
-                    self.stop(force=True)
-                    raise
-                last_error = exc
-                time.sleep(0.05)
+            deadline = time.monotonic() + self.startup_timeout_s
+            last_error: Optional[BaseException] = None
+            while time.monotonic() < deadline:
+                if self.process.poll() is not None:
+                    stdout, stderr = self.read_output()
+                    raise AuroraAgentError(
+                        "process_exited",
+                        f"Process exited before agent pipe was ready (code {self.process.returncode}). "
+                        f"stderr={stderr.strip()[-2048:]} stdout={stdout.strip()[-2048:]}",
+                    )
+                try:
+                    resp = self.client.request("agent.status", timeout_s=0.5, raise_on_error=False)
+                    if resp.get("ok") is True:
+                        self.ready_status = resp
+                        return self.client
+                    last_error = RuntimeError(str(resp))
+                except AuroraAgentError as exc:
+                    if exc.code not in ("connect_timeout", "io_timeout", "transport_error", "empty_reply"):
+                        raise
+                    last_error = exc
+                    time.sleep(0.05)
 
-        self.stop(force=True)
-        raise AuroraAgentError(
-            "startup_timeout",
-            f"Agent pipe '{self.pipe_name}' was not ready within {self.startup_timeout_s}s: {last_error}",
-        )
+            raise AuroraAgentError(
+                "startup_timeout",
+                f"Agent pipe '{self.pipe_name}' was not ready within {self.startup_timeout_s}s: {last_error}",
+            )
+        except BaseException:
+            self.stop(force=True)
+            raise
 
     def stop(self, *, force: bool = False, wait_s: float = 5.0) -> Optional[int]:
         if not self.process:
+            self._close_output_files()
             return self.exit_code
         if self.process.poll() is None and not force:
             try:
-                quitting = self.client.request("sim.quit", timeout_s=3.0, raise_on_error=False).get("ok")
+                resp = self.client.request("sim.quit", timeout_s=3.0, raise_on_error=False)
+                quitting = bool(resp.get("ok"))
             except AuroraAgentError:
                 # Older hosts can close the pipe before acknowledging an accepted quit.
                 quitting = True
@@ -1466,18 +1552,39 @@ class AuroraSession:
                 self.process.kill()
                 self.process.wait(timeout=3.0)
         self.exit_code = self.process.returncode
+        if self._cached_output is None and not self.log_dir and (self._stdout_file or self._stderr_file):
+            self._cached_output = self._read_temp_files()
+        self._close_output_files()
         return self.exit_code
 
+    def _read_temp_files(self) -> tuple[str, str]:
+        parts = []
+        for fh in (self._stdout_file, self._stderr_file):
+            if fh is None:
+                parts.append("")
+                continue
+            try:
+                fh.flush()
+                fh.seek(0)
+                parts.append(fh.read().decode("utf-8", errors="replace"))
+            except OSError:
+                parts.append("")
+        return parts[0], parts[1]
+
     def read_output(self) -> tuple[str, str]:
-        if not self.process:
-            return "", ""
-        if self.process.poll() is None:
+        if self._cached_output is not None:
+            return self._cached_output
+        if not self.process or self.process.poll() is None:
             return "", ""
         if self.log_dir:
-            return ((self.log_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"),
-                    (self.log_dir / "stderr.log").read_text(encoding="utf-8", errors="replace"))
-        stdout, stderr = self.process.communicate(timeout=2)
-        return stdout, stderr
+            self._cached_output = (
+                (self.log_dir / "stdout.log").read_text(encoding="utf-8", errors="replace"),
+                (self.log_dir / "stderr.log").read_text(encoding="utf-8", errors="replace"),
+            )
+            return self._cached_output
+        self._cached_output = self._read_temp_files()
+        self._close_output_files()
+        return self._cached_output
 
     def __enter__(self) -> AuroraPipeClient:
         return self.start()

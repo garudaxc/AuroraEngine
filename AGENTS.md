@@ -55,8 +55,8 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - **上下文预算**：所有支持 `detail` 的命令默认返回 `summary`（包含 `truncated` 和 `omitted`），按需传入 `detail: "full"`。
 - **跨命令会话**：Windows 先用 `session start` 或 `session attach`，后续传 `--session <名称>`。用 `session stop` 关闭本次启动的 dev 实例，借用已有进程时用 `session detach` 解除关联。
 - **按需查询**：优先 `scene query --component Light --fields id,path,components.Light.intensity --limit 10`，只需数量时用 `--count-only`。单值用 `inspect scene.by_name.<节点>.<字段>`。
-- **实帧诊断**：CharacterSample 和 FBXViewer 使用 `render lights`、`render material-status --warnings-only`、`render visibility` 与 `camera screen-bounds` 分析最近一次绘制。对照 `render_serial` 和 `stale`。已提交绘制不保证像素可见。
-- **复用场景**：先用 `scene expand --file tools/agent/examples/moon_court.json --output tools/out/court.batch.json` 离线检查模板与阵列。可直接将源文档传给 `scene batch`。重复物件仍为普通节点。
+- **实帧诊断**：CharacterSample 和 FBXViewer 使用 `render lights`、`render material-status --warnings-only`、`render visibility` 与 `camera screen-bounds` 分析最近一次绘制。暂停态修改后可用 `render refresh` 轻量刷新快照（无需步进或读回 PNG）。动态材质覆盖已走 ConstantBuffer 真 HDR（`cbuffer_hdr`）。对照 `render_serial` 和 `stale`。已提交绘制不保证像素可见。
+- **复用场景与空间检查**：先用 `scene expand --file tools/agent/examples/moon_court.json --output tools/out/court.batch.json` 离线检查模板与阵列（支持 `pivot` 底/顶对齐与 `group_name` 自动分组）。可直接将源文档传给 `scene batch`，支持原生 `set_where`/`delete_where` 条件批量操作及 `scene overlaps` 3D 重叠检测。重复物件仍为普通节点。
 - **批量编辑**：`scene batch --file <JSON> --settle-frames 6 --capture <PNG> --check-errors`。完整请求上限 4 MiB。若 `result.committed=true` 且 `ok=false`，只检查失败阶段，避免重复创建。详见[运行时指南](docs/agent/skills/runtime-inspect-and-play.md)。
 - **防过期校验**：`scene set/batch --expected-revision` 使用最近读取的响应顶层 `revision`。`result.revision` 属于场景本身。收到 `stale_revision` 先刷新再评估改动。
 - **不接入嵌入式脚本**：外部编排统一使用 `tools/agent/` Python SDK/CLI；纹理/材质通道继续使用声明式 JSON 与受限字节码 DSL。

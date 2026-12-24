@@ -23,14 +23,22 @@ _ARRAY_FIELDS = {
     "scatter": {"count", "min", "max", "seed", "min_distance", "yaw_range_deg", "scale_range"},
     "path_array": {"count", "points", "align"},
 }
-_COMMON = {"op", "template", "name", "ref", "parent", "scale", "rotation_euler_deg", "parameters", "overrides"}
+_COMMON = {"op", "template", "name", "ref", "parent", "scale", "rotation_euler_deg",
+           "parameters", "overrides", "group_name", "group_tags"}
 _TRANSFORM = ("position", "rotation_euler_deg", "rotation_quat", "scale")
 _MODEL = {"primitive": "primitive_kind", "size": "primitive_size", "segments": "primitive_segments",
           "base_color": "base_color", "metallic": "metallic", "roughness": "roughness", "emissive": "emissive"}
-_NODE = {"name", "children", "active", "tags", "flags", "components", "transform"} | set(_TRANSFORM) | _MODEL.keys()
+_NODE = {"name", "children", "active", "tags", "flags", "components", "transform", "pivot"} | set(_TRANSFORM) | _MODEL.keys()
 _ZERO = [0, 0, 0]
 _BUDGET = 4 * 1024 * 1024
+_ENVELOPE_RESERVE = 128
+_MAX_DEPTH = 64
 _MAX_ROOTS = _BUDGET // len(b'{"op":"create_node","name":"A"}')
+
+
+def _check_depth(depth: int, label: str = "nesting") -> None:
+    if depth > _MAX_DEPTH:
+        raise ValueError(f"Maximum {label} depth ({_MAX_DEPTH}) exceeded")
 
 
 def _object(value, label, allowed=None):
@@ -168,23 +176,25 @@ def _placements(op):
             yield pos, yaw, 1, None
 
 
-def _substitute(value, parameters):
+def _substitute(value, parameters, depth=0):
+    _check_depth(depth, "parameter substitution")
     if isinstance(value, list):
-        return [_substitute(v, parameters) for v in value]
+        return [_substitute(v, parameters, depth + 1) for v in value]
     if isinstance(value, dict):
         if "$param" in value:
             key = value["$param"]
             if len(value) != 1 or not isinstance(key, str) or key not in parameters:
                 raise ValueError(f"Invalid or unknown parameter {key!r}")
             return copy.deepcopy(parameters[key])
-        return {k: _substitute(v, parameters) for k, v in value.items()}
+        return {k: _substitute(v, parameters, depth + 1) for k, v in value.items()}
     return value
 
 
-def _merge(target, patch):
+def _merge(target, patch, depth=0):
+    _check_depth(depth, "override merge")
     for key, value in patch.items():
         if isinstance(value, dict) and isinstance(target.get(key), dict):
-            _merge(target[key], value)
+            _merge(target[key], value, depth + 1)
         else:
             target[key] = copy.deepcopy(value)
 
@@ -225,7 +235,10 @@ def _normalize(node):
             model.update(source="primitive", override_material=True)
         for key in _MODEL:
             if key in node:
-                model[_MODEL[key]] = node.pop(key)
+                mapped = _MODEL[key]
+                if mapped in model:
+                    raise ValueError(f"Repeated model field {mapped}")
+                model[mapped] = node.pop(key)
     model = comps.get("Model", {})
     if "primitive_kind" in model and model["primitive_kind"] not in ("box", "sphere", "plane", "cylinder", "cone"):
         raise ValueError("Unknown primitive_kind")
@@ -237,6 +250,15 @@ def _normalize(node):
             values = _vec(model[key], key, n) if n > 1 else [_number(model[key], key)]
             if min(values) < lo or max(values) > hi:
                 raise ValueError(f"{key} must be in [{lo},{hi}]")
+    if "pivot" in node:
+        pivot = node.pop("pivot")
+        if pivot not in ("center", "bottom", "top"):
+            raise ValueError("pivot must be 'center', 'bottom', or 'top'")
+        if pivot != "center":
+            size = model.get("primitive_size")
+            if not size:
+                raise ValueError("pivot 'bottom'/'top' requires primitive_size or size")
+            node["_pivot_z"] = (size[2] * 0.5) if pivot == "bottom" else -(size[2] * 0.5)
 
 
 def _build_tree(template, op):
@@ -246,7 +268,8 @@ def _build_tree(template, op):
     root = _substitute(template.get("root"), params)
     overrides = _substitute(_object(op.get("overrides", {}), "overrides"), params)
 
-    def visit(node, path):
+    def visit(node, path, depth=0):
+        _check_depth(depth, "template hierarchy")
         _normalize(node)
         _name(node.get("name"), "node name")
         if path in overrides:
@@ -264,7 +287,7 @@ def _build_tree(template, op):
             if name in names:
                 raise ValueError(f"Ambiguous child name {name!r} under {path}")
             names.add(name)
-            visit(child, name if path == "." else f"{path}/{name}")
+            visit(child, name if path == "." else f"{path}/{name}", depth + 1)
 
     visit(root, ".")
     if overrides:
@@ -293,9 +316,14 @@ def _place(node, op, position, yaw, factor, mirror):
             tx.setdefault("rotation_euler_deg", _ZERO.copy())[2] += yaw
     if mirror is not None:
         _mirror(node, mirror, root=True)
+    if "_pivot_z" in node:
+        pivot_z = node.pop("_pivot_z")
+        scale_z = tx["scale"][2] if "scale" in tx else 1.0
+        tx.setdefault("position", _ZERO.copy())[2] += pivot_z * scale_z
 
 
-def _mirror(node, axis, root=False):
+def _mirror(node, axis, root=False, depth=0):
+    _check_depth(depth, "mirror hierarchy")
     # Reflect local coordinate frames by S*R*S. Positive scale preserves winding.
     tx = node["transform"]
     if not root and "position" in tx:
@@ -310,7 +338,7 @@ def _mirror(node, axis, root=False):
         light["direction_to_light"] = _vec(light["direction_to_light"], "direction_to_light")
         light["direction_to_light"][axis] *= -1
     for child in node.get("children", []):
-        _mirror(child, axis)
+        _mirror(child, axis, False, depth + 1)
 
 
 def _read(path):
@@ -347,7 +375,7 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
     # Never shadow a user ref, including an array ref with an _index suffix.
     reserved = {op["ref"] for op in ops if isinstance(op, dict) and isinstance(op.get("ref"), str)}
     results, refs = [], set()
-    size = len(b'{"command":"scene.batch","params":{"ops":[]}}')
+    size = len(b'{"command":"scene.batch","params":{"ops":[]}}') + _ENVELOPE_RESERVE
 
     def emit(item):
         nonlocal size
@@ -362,8 +390,14 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
             raise ValueError("Expanded batch exceeds 4 MiB. Reduce the number or size of operations")
         results.append(item)
 
-    def emit_tree(node, parent, ref=None):
+    def emit_tree(node, parent, ref=None, depth=0):
+        _check_depth(depth, "template hierarchy")
         children = node.pop("children", [])
+        if "_pivot_z" in node:
+            pivot_z = node.pop("_pivot_z")
+            tx = node.setdefault("transform", {})
+            scale_z = tx["scale"][2] if "scale" in tx else 1.0
+            tx.setdefault("position", _ZERO.copy())[2] += pivot_z * scale_z
         item = {"op": "create_node", **node}
         if not item["transform"]:
             del item["transform"]
@@ -379,7 +413,7 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
             item["ref"] = ref
         emit(item)
         for child in children:
-            emit_tree(child, "$" + ref)
+            emit_tree(child, "$" + ref, None, depth + 1)
 
     for index, op in enumerate(ops):
         try:
@@ -387,7 +421,7 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
             if not isinstance(kind, str) or not kind:
                 raise ValueError("Expected a non-empty string 'op'")
             if kind not in _ARRAY_FIELDS:
-                emit(op)
+                emit(copy.deepcopy(op))
                 continue
             _object(op, kind, _COMMON | _ARRAY_FIELDS[kind])
             key = _name(op.get("template"), "template")
@@ -396,12 +430,30 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
             root = _build_tree(templates[key], op)
             name = _name(op.get("name", root["name"]), "name")
             ref = _name(op["ref"], "ref") if "ref" in op else None
+            parent = op.get("parent")
+            if "group_name" in op:
+                group_name = _name(op["group_name"], "group_name")
+                group_ref = f"__grp{len(results)}"
+                while group_ref in reserved or group_ref in refs:
+                    group_ref += "_"
+                group_op = {"op": "create_node", "name": group_name, "ref": group_ref}
+                if parent is not None:
+                    group_op["parent"] = parent
+                if "group_tags" in op:
+                    tags = op["group_tags"]
+                    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+                        raise ValueError("group_tags must be an array of strings")
+                    group_op["tags"] = list(tags)
+                emit(group_op)
+                parent = "$" + group_ref
+            elif "group_tags" in op:
+                raise ValueError("group_tags requires group_name")
             for i, placement in enumerate(_placements(op)):
                 suffix = "" if kind == "spawn_template" else f"_{i}"
                 node = copy.deepcopy(root)
                 node["name"] = name + suffix
                 _place(node, op, *placement)
-                emit_tree(node, op.get("parent"), ref + suffix if ref else None)
+                emit_tree(node, parent, ref + suffix if ref else None)
         except (ValueError, OverflowError) as exc:
             raise ValueError(f"ops[{index}]: {exc}") from exc
     return results
@@ -414,17 +466,19 @@ def export_template(root: dict, name: str | None = None, schemas: dict | None = 
     specific read-only fields. IDs, world-space caches and node locks are local
     to the original scene. Preserve exact local rotations via quaternions.
     """
-    def writable(properties, schema):
+    def writable(properties, schema, depth=0):
+        _check_depth(depth, "schema export")
         output = copy.deepcopy(properties)
         for field in schema.get("fields", []):
             key = field["name"]
             if field.get("read_only"):
                 output.pop(key, None)
             elif "struct" in field and key in output:
-                output[key] = writable(output[key], field["struct"])
+                output[key] = writable(output[key], field["struct"], depth + 1)
         return output
 
-    def convert(node):
+    def convert(node, depth=0):
+        _check_depth(depth, "export hierarchy")
         _object(node, "node")
         if node.get("child_count") or not isinstance(node.get("components"), dict) or "transform" not in node:
             raise ValueError("Export requires a full scene.tree without a depth limit")
@@ -448,10 +502,13 @@ def export_template(root: dict, name: str | None = None, schemas: dict | None = 
             components[kind] = fields
         result = {"name": _name(node.get("name"), "name"), "transform": tx, "components": components,
                   "active": node.get("active", True), "tags": list(node.get("tags", []))}
-        if node.get("flags", 0) & 2:
+        raw_flags = node.get("flags", 0)
+        if type(raw_flags) is not int or raw_flags < 0:
+            raise ValueError("node flags must be a non-negative integer")
+        if raw_flags & 2:
             result["flags"] = ["transient"]
         if node.get("children"):
-            result["children"] = [convert(child) for child in node["children"]]
+            result["children"] = [convert(child, depth + 1) for child in node["children"]]
         return result
 
     tree = convert(root)

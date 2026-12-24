@@ -32,7 +32,7 @@ try {
 ```
 
 - `render_frame` 为实际绘制时的模拟帧号。模拟步进的响应可能已跨到下一帧。`render_serial` 每次发布递增，能区分同一模拟帧内多次截图。对照多条结果时检查同一会话、同一序号。
-- `scene_revision` 和 `render_revision` 分别记录绘制时的场景版本和 Agent 版本。`stale=true` 表示查询时版本已变化，结果仍来自旧帧。暂停时编辑后调用 `screenshot` 或 `step` 再查询。需要原样保留模拟状态时只截图。写操作的 `--expected-revision` 仍用最新响应顶层 `revision`。
+- `scene_revision` 和 `render_revision` 分别记录绘制时的场景版本和 Agent 版本。`stale=true` 表示查询时版本已变化，结果仍来自旧帧。暂停时编辑后可直接调用 `render refresh`（无需步进或抓图读回 PNG）刷新快照，或调用 `screenshot`/`step` 后再查询。写操作的 `--expected-revision` 仍用最新响应顶层 `revision`。
 - 列表查询支持重复 `--node` 指定 ID、完整路径或名称。重名用 ID。`--fields` 选择行内顶层字段，`--count-only` 只统计数量。摘要默认最多 64 行，`--limit 0` 或 `--detail full` 可解除默认分页。继续查询时传 `--offset` 和上一页返回的 `next_offset`。
 - [庭院示例](../../../tools/agent/examples/moon_court.json)的 25 条操作通过本地模板展开为 547 条标准操作，在 `/MoonCourt` 下含根节点共 562 个节点。默认五盏候选灯中 `Spare` 被灯光预算排除。月亮中心在 1280×720 视口约为 (640, 173)，判断构图时以当帧查询为准。
 
@@ -40,10 +40,11 @@ try {
 
 | CLI 子命令 | 排查方法 |
 | --- | --- |
-| `render capabilities` | 读取后端、灯光上限、HDR、阴影和光追状态。硬件支持与本帧启用情况分别返回。 |
+| `render refresh` | 暂停态下执行一次无像素回读的诊断帧渲染，刷新 `render.*` / `camera.*` 快照并更新 `render_serial`。 |
+| `render capabilities` | 读取后端、灯光上限、HDR、阴影和光追状态。硬件支持与本帧启用情况分别返回。动态纯色材质已支持 ConstantBuffer 真 HDR（`cbuffer_hdr`）。 |
 | `render lights` | `candidates` 是已启用且层级激活的候选数。按优先级降序、同优先级方向光优先、节点 ID 升序选取前四盏。`slot` 从 0 起，未入选时为空，原因含 `inactive`、`disabled`、`priority_limit`。统计为整帧值，筛选只影响返回行。入选灯光不保证每条材质路径都消费它，角色样例的无限地面只使用主光。 |
 | `render node-status` | 查看模型路径、资源就绪、主绘制提交、投影和接收阴影情况。动态普通几何体可以进入 ShadowMap。当前角色样例的光追 TLAS 包含角色和地面。 |
-| `render material-status` | 加 `--detail full` 比较请求值和实际 RGBA8 纹理通道。`effective_emissive` 代表上传值，尚未经过 sRGB 采样、曝光或 Bloom。超过 1 的通道标记 `emissive_clamped`。角色、FBX 等宿主模型忽略材质覆盖时标记 `override_ignored_by_host`。资产材质未使用纯色覆盖时不推算纹理像素。 |
+| `render material-status` | 加 `--detail full` 比较请求值和实际应用值。动态模型通过 ConstantBuffer 传入线性/HDR 材质因子（`source="cbuffer_hdr"`），支持 `emissive > 1.0` 不截断。角色、FBX 等宿主模型忽略材质覆盖时标记 `override_ignored_by_host`。 |
 | `render visibility` | `configured_visible` 来自节点和组件，`in_frustum` 来自包围盒，`submitted` 来自节点绘制路径。遮挡、深度测试和透明裁剪会影响最终像素，`pixel_visible` 保持 `unknown`。无包围盒时 `in_frustum` 为 null。 |
 | `render stats` | `model_count` 统计模型节点，`submitted_models` 统计提交过主绘制的模型。`draw_calls` 和 `triangles` 来自场景渲染时 RHI 记录的绘制，包含阴影、GBuffer 和后处理，排除后续 HUD。嵌套通道按最内层累计，通道外绘制归入 `unscoped`。这是提交统计，不能代替 GPU 时间。 |
 

@@ -348,6 +348,9 @@ def run_cross_backend_diff_suite(fbx_vk: Path, fbx_dx11: Path, model: Path, out_
                 "stats": shot["stats"],
             }
         _assert(session.exit_code == 0, f"{renderer} exited with {session.exit_code}")
+        stdout, stderr = session.read_output()
+        if renderer == "vulkan":
+            _assert("Validation Error" not in (stdout + stderr), f"Vulkan validation error:\n{stdout}\n{stderr}")
 
     for required in ("HdrOpaque", "ToneMap"):
         _assert(required in results["vulkan"]["passes"], f"vulkan missing {required}")
@@ -479,6 +482,7 @@ def _run_mobile_fbxviewer_suite(
         client.step(frames=15, dt=1.0 / 60.0)
         shot_after = dev_session.screenshot_to_host(png_after_touch, include_ui=False)
         touch_diff = compare_png(png_before_touch, png_after_touch)
+        _assert(touch_diff["mae"] > 0.5, f"touch drag did not change rendered frame: {touch_diff}")
 
         client.checkpoint_restore(f"{prefix}_base")
         client.step(frames=2, dt=1.0 / 60.0)

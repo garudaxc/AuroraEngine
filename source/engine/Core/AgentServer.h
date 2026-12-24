@@ -52,6 +52,8 @@ public:
 
     std::uint64_t Revision() const;
     std::uint64_t BumpRevision(std::string_view reason = {});
+    bool HasRenderDiagnosticFrame() const { return static_cast<bool>(hostHooks_.renderDiagnosticFrame); }
+    bool RenderDiagnosticFrame(std::string& error) const;
 
     void RegisterCommand(AgentCommandSpec spec, AgentCommandHandler handler);
     bool UnregisterCommand(std::string_view name);

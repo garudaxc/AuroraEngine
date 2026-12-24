@@ -67,7 +67,11 @@ int TestCameraProjection()
     auto frustum = query("camera.frustum", json::object());
     check(frustum.ok && frustum.result["view_projection"].size() == 16 &&
           close(frustum.result["planes"]["near"], {0, 0, -1, -1}) &&
-          close(frustum.result["planes"]["far"], {0, 0, 1, 9}), "inward normalized planes");
+          close(frustum.result["planes"]["far"], {0, 0, 1, 9}) &&
+          frustum.result["planes"]["left"][0].get<double>() > 0.0 &&
+          frustum.result["planes"]["right"][0].get<double>() < 0.0 &&
+          frustum.result["planes"]["bottom"][1].get<double>() > 0.0 &&
+          frustum.result["planes"]["top"][1].get<double>() < 0.0, "inward normalized planes");
 
     const AABB small({-0.5f, -0.5f, -3}, {0.5f, 0.5f, -2});
     const AABB wall({-100, -100, -4}, {100, 100, -2});
@@ -95,6 +99,10 @@ int TestCameraProjection()
     check(world.ok && close(world.result["items"][1]["world"], {1, 0.5, -5}), "shared depth");
     points = query("camera.project", {{"points", {{0, 0, 2}, {0, 0, -0.1}}}}).result["items"];
     check(points[0]["behind_camera"] == true && points[1]["behind_camera"] == false, "orthographic eye plane");
+    view.eye = std::nullopt;
+    points = query("camera.project", {{"points", {{0, 0, 2}}}}).result["items"];
+    check(points[0]["behind_camera"].is_null(), "orthographic without eye reports null behind_camera");
+    view.eye = Vector3f::ZERO;
     view.viewProj = Matrix4f::OrthoRH(400, 400, 1, 1001);
     world = query("camera.unproject", {{"pixels", pixels}, {"depth", 0.5}});
     check(world.ok && close(world.result["items"][1]["world"], {100, 50, -501}), "small determinant");

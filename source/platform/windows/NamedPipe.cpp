@@ -265,8 +265,9 @@ private:
         return transferred == size;
     }
 
-    bool ReadRequest(std::string& message) const
+    bool ReadRequest(std::string& message, bool& oversized) const
     {
+        oversized = false;
         const auto deadline = Clock::now() + std::chrono::milliseconds(IoTimeoutMs);
         char buffer[PipeBufferBytes];
         for (;;)
@@ -281,14 +282,19 @@ private:
             const std::string_view chunk(buffer, transferred);
             const auto end = chunk.find('\n');
             // Drain an oversized request through its newline so that a synchronous
-            // writer can finish and read the error. Keep only the over-limit marker.
-            if (message.size() <= MaxRequestBytes)
+            // writer can finish and read the error without allocating a 4 MiB sentinel buffer.
+            if (!oversized)
             {
                 const auto part = chunk.substr(0, end);
                 if (part.size() > MaxRequestBytes - message.size())
-                    message.resize(MaxRequestBytes + 1);
+                {
+                    oversized = true;
+                    message.clear();
+                }
                 else
+                {
                     message.append(part);
+                }
             }
             if (end != chunk.npos)
                 break;
@@ -296,9 +302,9 @@ private:
         return true;
     }
 
-    std::string HandleRequestEncoded(const std::string& message)
+    std::string HandleRequestEncoded(const std::string& message, bool oversized)
     {
-        if (message.size() > MaxRequestBytes)
+        if (oversized || message.size() > MaxRequestBytes)
             return EncodeResponse(NamedPipeError{"request_too_large", "The request exceeds 4 MiB."});
 
         auto envelope = json::parse(message, nullptr, false);
@@ -352,7 +358,8 @@ private:
             }
 
             std::string message;
-            if (ReadRequest(message) && Write(HandleRequestEncoded(message)))
+            bool oversized = false;
+            if (ReadRequest(message, oversized) && Write(HandleRequestEncoded(message, oversized)))
             {
                 // Let the client read the reply and close before discarding the pipe buffers.
                 char ignored;

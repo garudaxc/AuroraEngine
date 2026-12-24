@@ -49,98 +49,114 @@ class WindowsPipeTests(unittest.TestCase):
     def test_named_session_beacon(self) -> None:
         """Use a fresh Python process per command, just like an interactive CLI user."""
         name = "beacon-" + uuid.uuid4().hex
+        with tempfile.TemporaryDirectory(prefix="aurora_sessions_") as sessions_dir:
+            child_env = dict(os.environ, PYTHONUTF8="1", AURORA_AGENT_SESSIONS_DIR=sessions_dir)
 
-        def cli(*args, stdin=None, error=None):
-            completed = subprocess.run(
-                [sys.executable, "-B", str(AGENT_DIR / "aurora_cli.py"), *args],
-                input=json.dumps(stdin) if stdin is not None else None,
-                capture_output=True, encoding="utf-8", env=dict(os.environ, PYTHONUTF8="1"), timeout=50,
-            )
-            self.assertEqual(completed.returncode, 1 if error else 0, completed.stderr + completed.stdout[:500])
-            reply = json.loads(completed.stdout)
-            if error:
-                self.assertEqual(reply["error"]["code"], error)
-            else:
-                self.assertTrue(reply["ok"], reply)
-            return reply
+            def cli(*args, stdin=None, error=None):
+                completed = subprocess.run(
+                    [sys.executable, "-B", str(AGENT_DIR / "aurora_cli.py"), *args],
+                    input=json.dumps(stdin) if stdin is not None else None,
+                    capture_output=True, encoding="utf-8", env=child_env, timeout=50,
+                )
+                self.assertEqual(completed.returncode, 1 if error else 0, completed.stderr + completed.stdout[:500])
+                reply = json.loads(completed.stdout)
+                if error:
+                    self.assertEqual(reply["error"]["code"], error)
+                else:
+                    self.assertTrue(reply["ok"], reply)
+                return reply
 
-        def scene(action, *args, **kwargs):
-            return cli("scene", action, "--session", name, *args, **kwargs)
+            def scene(action, *args, **kwargs):
+                return cli("scene", action, "--session", name, *args, **kwargs)
 
-        def count(prefix, expected):
-            reply = scene("query", "--path-prefix", prefix, "--count-only")
-            self.assertEqual(reply["result"], {"count": expected, "total": expected})
-            return reply["revision"]
+            def count(prefix, expected):
+                reply = scene("query", "--path-prefix", prefix, "--count-only")
+                self.assertEqual(reply["result"], {"count": expected, "total": expected})
+                return reply["revision"]
 
-        record = cli("session", "start", "--name", name, "--exe", EXE,
-                     "--renderer", RENDERER, "--headless")["result"]
-        try:
-            with tempfile.TemporaryDirectory(prefix="aurora_beacon_") as tmp:
-                shot = Path(tmp) / "preview.png"
-                saved = Path(tmp) / "beacon.scene.json"
-                demo = str(AGENT_DIR / "examples" / "beacon.json")
-                revision = str(count("/Beacon", 0))
-                edit = scene("batch", "--file", demo, "--expected-revision", revision,
-                             "--capture", str(shot), "--settle-frames", "6", "--check-errors")
-                result = edit["result"]
-                self.assertTrue(result["committed"])
-                self.assertIn("base", result["refs"])
-                self.assertEqual(result["applied_count"], 32)
-                self.assertEqual(result["errors"], 0)
-                self.assertEqual(result["stepped_frames"], 6)
-                self.assertGreater(result["capture"]["stats"]["luma_stddev"], 1.0)
-                self.assertTrue(shot.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
-                status = cli("session", "status", name)["result"]
-                self.assertEqual(status["host"]["pid"], record["pid"])
-                self.assertEqual(status["simulation"]["mode"], "realtime")
-                page = scene("query", "--component", "Light", "--path-prefix", "/Beacon",
-                             "--limit", "1", "--offset", "1", "--fields", "name,components.Light.intensity")
-                self.assertEqual(page["result"]["total"], 3)
-                self.assertEqual(page["result"]["next_offset"], 2)
-                self.assertEqual(set(page["result"]["nodes"][0]), {"name", "components"})
-                scene("batch", "--file", demo, "--expected-revision", revision, error="stale_revision")
-                failed = scene("batch", "--file", "-", error="batch_failed", stdin=[
-                    {"op": "create_node", "name": "Uncommitted"},
-                    {"op": "set", "node": "/NoSuchNode", "active": False},
-                ])
-                self.assertEqual(failed["error"]["details"]["failed_index"], 1)
-                self.assertEqual(count("/Uncommitted", 0), edit["revision"])
-                scene("save", "--path", str(saved))
-                scene("undo")
-                count("/Beacon", 0)
-                scene("redo")
-                count("/Beacon", 28)
-                scene("undo")
-                scene("load", "--path", str(saved))
-                count("/Beacon", 28)
-                scene("batch", "--file", "-", stdin=[
-                    {"op": "set", "node": "/Beacon/Amber", "components": {"Light": {"intensity": 18.0}}},
-                ])
-                scene("batch", "--file", "-", stdin=[
-                    {"op": "create_node", "name": "LargePayload", "tags": ["x" * 80000]},
-                ])
-                count("/LargePayload", 1)
-                scene("undo")
-                count("/LargePayload", 0)
-                # A restored document can reuse node IDs. No stale inverse patch should survive.
-                def depth(field):
-                    return cli("inspect", "--session", name, "scene." + field)["result"]["value"]
+            record = cli("session", "start", "--name", name, "--exe", EXE,
+                         "--renderer", RENDERER, "--headless")["result"]
+            stopped = False
+            try:
+                with tempfile.TemporaryDirectory(prefix="aurora_beacon_") as tmp:
+                    shot = Path(tmp) / "preview.png"
+                    saved = Path(tmp) / "beacon.scene.json"
+                    demo = str(AGENT_DIR / "examples" / "beacon.json")
+                    revision = str(count("/Beacon", 0))
+                    edit = scene("batch", "--file", demo, "--expected-revision", revision,
+                                 "--capture", str(shot), "--settle-frames", "6", "--check-errors")
+                    result = edit["result"]
+                    self.assertTrue(result["committed"])
+                    self.assertIn("base", result["refs"])
+                    self.assertEqual(result["applied_count"], 32)
+                    self.assertEqual(result["errors"], 0)
+                    self.assertEqual(result["stepped_frames"], 6)
+                    self.assertGreater(result["capture"]["stats"]["luma_stddev"], 1.0)
+                    self.assertTrue(shot.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+                    status = cli("session", "status", name)["result"]
+                    self.assertEqual(status["host"]["pid"], record["pid"])
+                    self.assertEqual(status["simulation"]["mode"], "realtime")
+                    page = scene("query", "--component", "Light", "--path-prefix", "/Beacon",
+                                 "--limit", "1", "--offset", "1", "--fields", "name,components.Light.intensity")
+                    self.assertEqual(page["result"]["total"], 3)
+                    self.assertEqual(page["result"]["next_offset"], 2)
+                    self.assertEqual(set(page["result"]["nodes"][0]), {"name", "components"})
+                    scene("batch", "--file", demo, "--expected-revision", revision, error="stale_revision")
+                    failed = scene("batch", "--file", "-", error="batch_failed", stdin=[
+                        {"op": "create_node", "name": "Uncommitted"},
+                        {"op": "set", "node": "/NoSuchNode", "active": False},
+                    ])
+                    self.assertEqual(failed["error"]["details"]["failed_index"], 1)
+                    self.assertEqual(count("/Uncommitted", 0), edit["revision"])
+                    scene("save", "--path", str(saved))
+                    scene("undo")
+                    count("/Beacon", 0)
+                    scene("redo")
+                    count("/Beacon", 28)
+                    scene("undo")
+                    scene("load", "--path", str(saved))
+                    count("/Beacon", 28)
+                    scene("batch", "--file", "-", stdin=[
+                        {"op": "set", "node": "/Beacon/Amber", "components": {"Light": {"intensity": 18.0}}},
+                    ])
+                    scene("batch", "--file", "-", stdin=[
+                        {"op": "create_node", "name": "LargePayload", "tags": ["x" * 80000]},
+                    ])
+                    count("/LargePayload", 1)
+                    scene("undo")
+                    count("/LargePayload", 0)
+                    # A restored document can reuse node IDs. No stale inverse patch should survive.
+                    def depth(field):
+                        return cli("inspect", "--session", name, "scene." + field)["result"]["value"]
 
-                self.assertGreater(depth("undo_depth"), 0)
-                self.assertGreater(depth("redo_depth"), 0)
-                cli("checkpoint", "save", "--session", name, "--id", "beacon")
-                cli("checkpoint", "restore", "--session", name, "--id", "beacon")
-                self.assertEqual(depth("undo_depth"), 0)
-                self.assertEqual(depth("redo_depth"), 0)
-                count("/Beacon", 28)
-                self.assertEqual(cli("inspect", "--session", name,
-                                     "scene.by_name.Amber.components.Light.intensity")["result"]["value"], 18.0)
-                self.assertEqual(cli("logs", "--session", name, "--min-severity", "error")["result"]["count"], 0)
-        finally:
-            self.assertEqual(cli("session", "stop", name)["result"]["exit_code"], 0)
-        for log in ("stdout.log", "stderr.log"):
-            self.assertNotIn("Validation Error", (Path(record["log_dir"]) / log).read_text(
-                encoding="utf-8", errors="replace"))
+                    self.assertGreater(depth("undo_depth"), 0)
+                    self.assertGreater(depth("redo_depth"), 0)
+                    cli("checkpoint", "save", "--session", name, "--id", "beacon")
+                    cli("checkpoint", "restore", "--session", name, "--id", "beacon")
+                    self.assertEqual(depth("undo_depth"), 0)
+                    self.assertEqual(depth("redo_depth"), 0)
+                    count("/Beacon", 28)
+                    self.assertEqual(cli("inspect", "--session", name,
+                                         "scene.by_name.Amber.components.Light.intensity")["result"]["value"], 18.0)
+                    self.assertEqual(cli("logs", "--session", name, "--min-severity", "error")["result"]["count"], 0)
+                stopped_reply = cli("session", "stop", name)
+                self.assertEqual(stopped_reply["result"]["exit_code"], 0)
+                stopped = True
+            finally:
+                if not stopped:
+                    subprocess.run([sys.executable, "-B", str(AGENT_DIR / "aurora_cli.py"),
+                                    "session", "stop", "--force", name],
+                                   env=child_env, capture_output=True, timeout=15)
+            for log in ("stdout.log", "stderr.log"):
+                self.assertNotIn("Validation Error", (Path(record["log_dir"]) / log).read_text(
+                    encoding="utf-8", errors="replace"))
+
+            # Verify readonly session start and stop work end-to-end.
+            ro_name = "ro-" + uuid.uuid4().hex
+            cli("session", "start", "--name", ro_name, "--exe", EXE,
+                "--renderer", RENDERER, "--headless", "--agent-mode", "readonly")
+            ro_stop = cli("session", "stop", ro_name)
+            self.assertTrue(ro_stop["result"]["stopped"])
 
     def test_request_limit_recovery_and_graceful_quit(self) -> None:
         with tempfile.TemporaryDirectory(prefix="aurora_pipe_") as logs:

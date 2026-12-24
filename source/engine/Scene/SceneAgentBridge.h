@@ -38,6 +38,12 @@ public:
     void Attach(AgentServer& server);
     void Detach();
     SceneDiagnostics& Diagnostics() { return *diagnostics_; }
+    SceneDiagnostics* DiagnosticsPtr() { return diagnostics_.get(); }
+
+    // Unified editing transaction helpers shared with SceneInspectorUi.
+    nlohmann::json CaptureUndoState() const;
+    void CommitExternalEdit(nlohmann::json&& beforeSnapshot, std::string_view reason);
+    void NotifyExternalChange(std::string_view reason);
 
     bool Undo(std::string& error);
     bool Redo(std::string& error);
@@ -52,7 +58,7 @@ private:
     bool TransferHistory(std::deque<nlohmann::json>& from, std::deque<nlohmann::json>& to,
         std::string_view reason, std::string& error);
     void PushUndoSnapshot(nlohmann::json&& snapshot);
-    bool ApplyTransformPatch(SceneNode& node, const nlohmann::json& txJson, bool dryRun, std::string& error);
+    static bool ApplyTransformPatch(SceneNode& node, const nlohmann::json& txJson, bool dryRun, std::string& error);
     bool ApplyComponentsPatch(SceneNode& node, const nlohmann::json& compsJson, bool createMissing,
         bool dryRun, std::string& error);
     bool ExecuteBatchOp(const nlohmann::json& op, std::unordered_map<std::string, NodeId>& refs,
@@ -68,6 +74,7 @@ private:
     std::vector<std::string> registeredCommands_;
     ScopedInspectNode inspectNode_;
     ScopedCheckpointProvider checkpointProvider_;
+    bool installedRestoredCallback_ = false;
 
     std::deque<nlohmann::json> undoStack_;
     std::deque<nlohmann::json> redoStack_;

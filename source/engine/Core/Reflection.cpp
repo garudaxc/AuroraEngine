@@ -105,6 +105,12 @@ bool ParseInt64(const nlohmann::json& v, std::int64_t& out,
         error = "Expected integer value.";
         return false;
     }
+    if (v.is_number_unsigned() &&
+        v.get<std::uint64_t>() > static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)()))
+    {
+        error = "Integer value exceeds int64 maximum.";
+        return false;
+    }
     const std::int64_t parsed = v.get<std::int64_t>();
     if (minV && static_cast<double>(parsed) < *minV)
     {
@@ -123,17 +129,26 @@ bool ParseInt64(const nlohmann::json& v, std::int64_t& out,
 bool ParseUInt64(const nlohmann::json& v, std::uint64_t& out,
     std::optional<double> minV, std::optional<double> maxV, std::string& error)
 {
-    if (!v.is_number_unsigned())
+    std::uint64_t parsed = 0;
+    if (v.is_number_unsigned())
     {
-        if (v.is_number_integer() && v.get<std::int64_t>() < 0)
+        parsed = v.get<std::uint64_t>();
+    }
+    else if (v.is_number_integer())
+    {
+        const std::int64_t signedVal = v.get<std::int64_t>();
+        if (signedVal < 0)
         {
             error = "Expected non-negative integer value.";
             return false;
         }
+        parsed = static_cast<std::uint64_t>(signedVal);
+    }
+    else
+    {
         error = "Expected unsigned integer value.";
         return false;
     }
-    const std::uint64_t parsed = v.get<std::uint64_t>();
     if (minV && static_cast<double>(parsed) < *minV)
     {
         error = "Value is below minimum " + std::to_string(*minV) + ".";
@@ -225,7 +240,13 @@ bool ParseFloatArray(const nlohmann::json& v, float* out, std::size_t count,
         double elem = 0.0;
         if (!ParseDouble(v[i], elem, minV, maxV, error))
             return false;
-        out[i] = static_cast<float>(elem);
+        const float f = static_cast<float>(elem);
+        if (!std::isfinite(f))
+        {
+            error = "Expected finite 32-bit float element.";
+            return false;
+        }
+        out[i] = f;
     }
     return true;
 }

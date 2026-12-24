@@ -103,21 +103,227 @@ struct NodeProjection
         json result = json::object();
         for (const auto& path : paths)
         {
-            if (data.contains(path))
+            if (!data.contains(path))
+                continue;
+            try
+            {
                 result[path] = data.at(path);
+            }
+            catch (const std::exception&)
+            {
+                // Ignore conflicting nested/scalar path selections.
+            }
         }
         return result;
     }
 };
 
-AgentResponse QueryScene(const Scene& scene, const json& params, const AgentRequestContext& ctx)
+bool ParseQueryFilter(const json& params, SceneQueryFilter& filter, std::string& error)
 {
+    if (!params.is_object())
+    {
+        error = "Query filter must be a JSON object.";
+        return false;
+    }
     for (const auto* key : {"name", "path_prefix", "tag"})
         if (params.contains(key) && !params[key].is_string())
-            return AgentResponse::Fail("invalid_params", std::string(key) + " must be a string.");
-    for (const auto* key : {"active_only", "count_only"})
-        if (params.contains(key) && !params[key].is_boolean())
-            return AgentResponse::Fail("invalid_params", std::string(key) + " must be a boolean.");
+        {
+            error = std::string(key) + " must be a string.";
+            return false;
+        }
+    if (params.contains("active_only") && !params["active_only"].is_boolean())
+    {
+        error = "active_only must be a boolean.";
+        return false;
+    }
+    filter.namePattern = params.value("name", std::string{});
+    filter.pathPrefix = params.value("path_prefix", std::string{});
+    filter.activeOnly = params.value("active_only", false);
+    if (params.contains("tag"))
+        filter.requiredTags.push_back(params["tag"].get<std::string>());
+    if (params.contains("components") &&
+        !ReflectionDetail::ParseStringList(params["components"], filter.requiredComponents, error))
+        return false;
+    if (params.contains("bounds_contains_point") && !ReflectionDetail::ParseVec3(
+            params["bounds_contains_point"], filter.boundsContainsPoint.emplace(), std::nullopt, std::nullopt, error))
+        return false;
+    if (params.contains("bounds_intersects"))
+    {
+        AABB& box = filter.boundsIntersects.emplace();
+        if (!ReflectionDetail::ParseAABB(params["bounds_intersects"], box, error))
+            return false;
+        if (box.vMin.x > box.vMax.x || box.vMin.y > box.vMax.y || box.vMin.z > box.vMax.z)
+        {
+            error = "bounds_intersects must have min <= max on each axis.";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IsValidAabb(const AABB& b)
+{
+    return b.vMin.x <= b.vMax.x && b.vMin.y <= b.vMax.y && b.vMin.z <= b.vMax.z &&
+        std::isfinite(b.vMin.x) && std::isfinite(b.vMin.y) && std::isfinite(b.vMin.z) &&
+        std::isfinite(b.vMax.x) && std::isfinite(b.vMax.y) && std::isfinite(b.vMax.z);
+}
+
+AgentResponse QueryOverlaps(const Scene& scene, const json& params, const AgentRequestContext& ctx)
+{
+    if (params.contains("ignore_hierarchy") && !params["ignore_hierarchy"].is_boolean())
+        return AgentResponse::Fail("invalid_params", "ignore_hierarchy must be a boolean.");
+    if (params.contains("count_only") && !params["count_only"].is_boolean())
+        return AgentResponse::Fail("invalid_params", "count_only must be a boolean.");
+    double minPenetration = 1e-4;
+    std::string error;
+    if (params.contains("min_penetration") &&
+        !ReflectionDetail::ParseDouble(params["min_penetration"], minPenetration, 0.0, std::nullopt, error))
+        return AgentResponse::Fail("invalid_params", error);
+    for (const auto* key : {"offset", "limit"})
+    {
+        if (!params.contains(key))
+            continue;
+        const auto& value = params[key];
+        if (!value.is_number_integer() || value < 0 ||
+            value.get<std::uint64_t>() > (std::numeric_limits<std::size_t>::max)())
+            return AgentResponse::Fail("invalid_params", std::string(key) + " must be a nonnegative integer.");
+    }
+    const bool ignoreHierarchy = params.value("ignore_hierarchy", true);
+    const bool countOnly = params.value("count_only", false);
+
+    struct Entry
+    {
+        const SceneNode* node = nullptr;
+        AABB bounds;
+    };
+    std::vector<Entry> allModels;
+    scene.VisitPreOrder([&](const SceneNode& node) {
+        if (node.Id() == scene.Root().Id() || !node.IsActiveInHierarchy())
+            return;
+        const AABB wb = node.WorldBounds(false);
+        if (IsValidAabb(wb))
+            allModels.push_back({&node, wb});
+    });
+
+    std::vector<const SceneNode*> primary;
+    bool hasExplicitPrimary = false;
+    if (params.contains("node") || params.contains("nodes"))
+    {
+        if (params.contains("node") && params.contains("nodes"))
+            return AgentResponse::Fail("invalid_params", "Use node or nodes.");
+        hasExplicitPrimary = true;
+        const json tokens = params.contains("node") ? json::array({params["node"]}) : params["nodes"];
+        if (!tokens.is_array() || tokens.empty() || tokens.size() > 4096)
+            return AgentResponse::Fail("invalid_params", "Expected 1 to 4096 nodes.");
+        for (const auto& tok : tokens)
+        {
+            const SceneNode* n = scene.ResolveNode(tok, error);
+            if (!n)
+                return AgentResponse::Fail("node_not_found", error);
+            primary.push_back(n);
+        }
+    }
+
+    SceneQueryFilter againstFilter;
+    const bool hasAgainst = params.contains("against");
+    if (hasAgainst && !ParseQueryFilter(params["against"], againstFilter, error))
+        return AgentResponse::Fail("invalid_params", error);
+    std::vector<const SceneNode*> againstNodes;
+    if (hasAgainst)
+        againstNodes = scene.QueryNodes(againstFilter);
+
+    auto inList = [](const std::vector<const SceneNode*>& list, const SceneNode* n) {
+        return std::find(list.begin(), list.end(), n) != list.end();
+    };
+
+    struct OverlapPair
+    {
+        const SceneNode* a;
+        const SceneNode* b;
+        float penetration;
+        Vector3f size;
+        AABB box;
+    };
+    std::vector<OverlapPair> pairs;
+    for (std::size_t i = 0; i < allModels.size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < allModels.size(); ++j)
+        {
+            const auto& ea = allModels[i];
+            const auto& eb = allModels[j];
+            if (ignoreHierarchy && (ea.node->IsAncestorOf(*eb.node) || eb.node->IsAncestorOf(*ea.node)))
+                continue;
+            const bool aPrimary = !hasExplicitPrimary || inList(primary, ea.node);
+            const bool bPrimary = !hasExplicitPrimary || inList(primary, eb.node);
+            const bool aAgainst = !hasAgainst || inList(againstNodes, ea.node);
+            const bool bAgainst = !hasAgainst || inList(againstNodes, eb.node);
+            if (!((aPrimary && bAgainst) || (bPrimary && aAgainst)))
+                continue;
+            const Vector3f lo(
+                (std::max)(ea.bounds.vMin.x, eb.bounds.vMin.x),
+                (std::max)(ea.bounds.vMin.y, eb.bounds.vMin.y),
+                (std::max)(ea.bounds.vMin.z, eb.bounds.vMin.z));
+            const Vector3f hi(
+                (std::min)(ea.bounds.vMax.x, eb.bounds.vMax.x),
+                (std::min)(ea.bounds.vMax.y, eb.bounds.vMax.y),
+                (std::min)(ea.bounds.vMax.z, eb.bounds.vMax.z));
+            const Vector3f size = hi - lo;
+            const float pen = (std::min)({size.x, size.y, size.z});
+            if (pen >= static_cast<float>(minPenetration))
+                pairs.push_back({ea.node, eb.node, pen, size, AABB(lo, hi)});
+        }
+    }
+    std::sort(pairs.begin(), pairs.end(), [](const OverlapPair& x, const OverlapPair& y) {
+        return x.penetration > y.penetration;
+    });
+
+    const std::size_t total = pairs.size();
+    if (countOnly)
+        return AgentResponse::Ok(json{{"count", total}, {"total", total}, {"checked_nodes", allModels.size()}},
+            ctx.detail, true, {"overlaps"});
+
+    const auto offset = params.value("offset", std::size_t{0});
+    const auto limit = params.value("limit", ctx.detail == AgentDetailLevel::Full ? std::size_t{0} : std::size_t{64});
+    const auto first = (std::min)(offset, total);
+    const auto end = limit ? first + (std::min)(limit, total - first) : total;
+    json rows = json::array();
+    for (std::size_t i = first; i < end; ++i)
+    {
+        const auto& p = pairs[i];
+        json row{
+            {"a_id", p.a->Id()}, {"a_path", p.a->Path()},
+            {"b_id", p.b->Id()}, {"b_path", p.b->Path()},
+            {"penetration", p.penetration},
+        };
+        if (ctx.detail == AgentDetailLevel::Full)
+        {
+            row["overlap_size"] = {p.size.x, p.size.y, p.size.z};
+            row["overlap_bounds"] = {
+                {"min", {p.box.vMin.x, p.box.vMin.y, p.box.vMin.z}},
+                {"max", {p.box.vMax.x, p.box.vMax.y, p.box.vMax.z}},
+            };
+        }
+        rows.push_back(std::move(row));
+    }
+    json result{
+        {"count", rows.size()},
+        {"total", total},
+        {"offset", offset},
+        {"checked_nodes", allModels.size()},
+        {"overlaps", std::move(rows)},
+    };
+    std::vector<std::string> omitted;
+    if (first > 0 || end < total)
+        omitted.push_back("overlaps.outside_page");
+    if (end < total)
+        result["next_offset"] = end;
+    return AgentResponse::Ok(std::move(result), ctx.detail, !omitted.empty(), std::move(omitted));
+}
+
+AgentResponse QueryScene(const Scene& scene, const json& params, const AgentRequestContext& ctx)
+{
+    if (params.contains("count_only") && !params["count_only"].is_boolean())
+        return AgentResponse::Fail("invalid_params", "count_only must be a boolean.");
     for (const auto* key : {"offset", "limit"})
     {
         if (!params.contains(key))
@@ -128,26 +334,9 @@ AgentResponse QueryScene(const Scene& scene, const json& params, const AgentRequ
             return AgentResponse::Fail("invalid_params", std::string(key) + " must be a nonnegative integer.");
     }
     SceneQueryFilter filter;
-    filter.namePattern = params.value("name", std::string{});
-    filter.pathPrefix = params.value("path_prefix", std::string{});
-    filter.activeOnly = params.value("active_only", false);
-    if (params.contains("tag"))
-        filter.requiredTags.push_back(params["tag"].get<std::string>());
     std::string error;
-    if (params.contains("components") &&
-        !ReflectionDetail::ParseStringList(params["components"], filter.requiredComponents, error))
+    if (!ParseQueryFilter(params, filter, error))
         return AgentResponse::Fail("invalid_params", error);
-    if (params.contains("bounds_contains_point") && !ReflectionDetail::ParseVec3(
-            params["bounds_contains_point"], filter.boundsContainsPoint.emplace(), std::nullopt, std::nullopt, error))
-        return AgentResponse::Fail("invalid_params", error);
-    if (params.contains("bounds_intersects"))
-    {
-        AABB& box = filter.boundsIntersects.emplace();
-        if (!ReflectionDetail::ParseAABB(params["bounds_intersects"], box, error))
-            return AgentResponse::Fail("invalid_params", error);
-        if (box.vMin.x > box.vMax.x || box.vMin.y > box.vMax.y || box.vMin.z > box.vMax.z)
-            return AgentResponse::Fail("invalid_params", "bounds_intersects must have min <= max on each axis.");
-    }
     NodeProjection projection;
     if (params.contains("fields") && !projection.Parse(params["fields"], error))
         return AgentResponse::Fail("invalid_params", error);
@@ -187,12 +376,36 @@ SceneAgentBridge::SceneAgentBridge(Scene& scene, SceneAgentHooks hooks)
     : scene_(scene), hooks_(std::move(hooks))
 {
     if (hooks_.onSceneRestored)
+    {
         scene_.SetOnRestoredCallback(hooks_.onSceneRestored);
+        installedRestoredCallback_ = true;
+    }
 }
 
 SceneAgentBridge::~SceneAgentBridge()
 {
     Detach();
+    if (installedRestoredCallback_)
+    {
+        scene_.SetOnRestoredCallback({});
+        installedRestoredCallback_ = false;
+    }
+}
+
+nlohmann::json SceneAgentBridge::CaptureUndoState() const
+{
+    return scene_.Serialize(AgentDetailLevel::Full);
+}
+
+void SceneAgentBridge::CommitExternalEdit(json&& beforeSnapshot, std::string_view reason)
+{
+    PushUndoSnapshot(std::move(beforeSnapshot));
+    NotifyMutated(reason);
+}
+
+void SceneAgentBridge::NotifyExternalChange(std::string_view reason)
+{
+    NotifyMutated(reason);
 }
 
 void SceneAgentBridge::PushUndoSnapshot(json&& snapshot)
@@ -241,28 +454,76 @@ json SceneAgentBridge::CaptureBeforeEdit(const json& edits) const
     json inverse = json::array();
     auto capture = [&](const json& edit) {
         if (!edit.is_object() || !edit.contains("node") ||
-            !edit.contains("components") || !edit["components"].is_object() ||
-            edit.contains("transform") || edit.contains("tags") || edit.contains("active") ||
-            edit.contains("name") || (edits.is_array() && (!edit.contains("op") || edit["op"] != "set")))
+            (edits.is_array() && (!edit.contains("op") || edit["op"] != "set")))
+            return false;
+        const bool hasComps = edit.contains("components");
+        const bool hasTx = edit.contains("transform");
+        const bool hasName = edit.contains("name");
+        const bool hasActive = edit.contains("active");
+        const bool hasTags = edit.contains("tags");
+        if (!hasComps && !hasTx && !hasName && !hasActive && !hasTags)
             return false;
         std::string error;
         auto* node = scene_.ResolveNode(edit["node"], error);
         if (!node)
             return false;
-        json fields = json::object();
-        for (auto it = edit["components"].begin(); it != edit["components"].end(); ++it)
+        if (hasTx && node->GetComponent<CameraComponent>())
+            return false;
+        json invEntry{{"op", "set"}, {"node", node->Id()}};
+        if (hasName)
         {
-            const auto& name = it.key();
-            if (name != "Model" && name != "Environment" && name != "PostProcess" &&
-                !(name == "Light" && !it->contains("direction_to_light")))
+            if (!edit["name"].is_string())
                 return false;
-            auto* component = node->GetComponentByType(name);
-            if (!component || !component->ApplyPatch(*it, true, error) ||
-                !CaptureFields(component->Serialize(AgentDetailLevel::Full), *it, fields[name]) ||
-                !component->ApplyPatch(fields[name], true, error))
-                return false;
+            invEntry["name"] = node->Name();
         }
-        inverse.push_back({{"op", "set"}, {"node", node->Id()}, {"components", std::move(fields)}});
+        if (hasActive)
+        {
+            if (!edit["active"].is_boolean())
+                return false;
+            invEntry["active"] = node->IsActive();
+        }
+        if (hasTags)
+        {
+            std::vector<std::string> parsed;
+            if (!ReflectionDetail::ParseStringList(edit["tags"], parsed, error))
+                return false;
+            invEntry["tags"] = node->Tags();
+        }
+        if (hasTx)
+        {
+            if (!ApplyTransformPatch(*node, edit["transform"], true, error))
+                return false;
+            const Transform& local = node->LocalTransform();
+            const Vector3f p = local.GetTranslation();
+            const Quaternionf q = local.GetRotation();
+            const Vector3f s = local.GetScale();
+            invEntry["transform"] = {
+                {"space", "local"},
+                {"position", {p.x, p.y, p.z}},
+                {"rotation_quat", {q.w, q.x, q.y, q.z}},
+                {"scale", {s.x, s.y, s.z}},
+            };
+        }
+        if (hasComps)
+        {
+            if (!edit["components"].is_object())
+                return false;
+            json fields = json::object();
+            for (auto it = edit["components"].begin(); it != edit["components"].end(); ++it)
+            {
+                const auto& name = it.key();
+                if (name != "Model" && name != "Environment" && name != "PostProcess" &&
+                    !(name == "Light" && !it->contains("direction_to_light")))
+                    return false;
+                auto* component = node->GetComponentByType(name);
+                if (!component || !component->ApplyPatch(*it, true, error) ||
+                    !CaptureFields(component->Serialize(AgentDetailLevel::Full), *it, fields[name]) ||
+                    !component->ApplyPatch(fields[name], true, error))
+                    return false;
+            }
+            invEntry["components"] = std::move(fields);
+        }
+        inverse.push_back(std::move(invEntry));
         return true;
     };
     const bool simple = edits.is_array() ? std::all_of(edits.begin(), edits.end(), capture) : capture(edits);
@@ -281,8 +542,32 @@ bool SceneAgentBridge::RestoreEdit(const json& snapshot, std::string& error)
         for (const auto& edit : snapshot)
         {
             SceneNode* node = scene_.ResolveNode(edit.at("node"), error);
-            if (!node || !ApplyComponentsPatch(*node, edit.at("components"), false, dryRun, error))
+            if (!node)
                 return false;
+            if (const auto it = edit.find("transform"); it != edit.end())
+            {
+                if (!ApplyTransformPatch(*node, *it, dryRun, error))
+                    return false;
+            }
+            if (const auto it = edit.find("components"); it != edit.end())
+            {
+                if (!ApplyComponentsPatch(*node, *it, false, dryRun, error))
+                    return false;
+            }
+            if (!dryRun)
+            {
+                if (const auto it = edit.find("name"); it != edit.end())
+                    node->SetName(it->get<std::string>());
+                if (const auto it = edit.find("active"); it != edit.end())
+                    node->SetActive(it->get<bool>());
+                if (const auto it = edit.find("tags"); it != edit.end())
+                {
+                    std::vector<std::string> tags;
+                    if (!ReflectionDetail::ParseStringList(*it, tags, error))
+                        return false;
+                    node->SetTags(std::move(tags));
+                }
+            }
         }
     }
     return true;
@@ -868,6 +1153,88 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         return true;
     }
 
+    if (kind == "set_where")
+    {
+        if (!op.contains("where") || !op["where"].is_object())
+        {
+            error = "set_where requires object 'where'.";
+            return false;
+        }
+        if (!op.contains("active") && !op.contains("tags") && !op.contains("transform") && !op.contains("components"))
+        {
+            error = "set_where requires at least one of active, tags, transform, or components.";
+            return false;
+        }
+        if (op.contains("create_missing_components") && !op["create_missing_components"].is_boolean())
+        {
+            error = "create_missing_components must be a boolean.";
+            return false;
+        }
+        SceneQueryFilter filter;
+        if (!ParseQueryFilter(op["where"], filter, error))
+            return false;
+        const bool createMissing = op.value("create_missing_components", false);
+        const auto matches = scene_.QueryNodes(filter);
+        json updatedIds = json::array();
+        for (SceneNode* node : matches)
+        {
+            if (!node || node->Id() == scene_.Root().Id())
+                continue;
+            if (const auto it = op.find("active"); it != op.end())
+                node->SetActive(it->get<bool>());
+            if (const auto it = op.find("tags"); it != op.end())
+            {
+                std::vector<std::string> tags;
+                if (!ReflectionDetail::ParseStringList(*it, tags, error))
+                    return false;
+                node->SetTags(std::move(tags));
+            }
+            if (const auto it = op.find("transform"); it != op.end())
+            {
+                if (!ApplyTransformPatch(*node, *it, false, error))
+                    return false;
+            }
+            if (const auto it = op.find("components"); it != op.end())
+            {
+                if (!ApplyComponentsPatch(*node, *it, createMissing, false, error))
+                    return false;
+            }
+            updatedIds.push_back(node->Id());
+        }
+        outOpResult = json{{"op", kind}, {"matched", updatedIds.size()}, {"updated_ids", std::move(updatedIds)}};
+        return true;
+    }
+    if (kind == "delete_where")
+    {
+        if (!op.contains("where") || !op["where"].is_object())
+        {
+            error = "delete_where requires object 'where'.";
+            return false;
+        }
+        SceneQueryFilter filter;
+        if (!ParseQueryFilter(op["where"], filter, error))
+            return false;
+        const bool force = op.value("force", false);
+        const auto matches = scene_.QueryNodes(filter);
+        std::vector<NodeId> candidateIds;
+        candidateIds.reserve(matches.size());
+        for (const SceneNode* node : matches)
+        {
+            if (node && node->Id() != scene_.Root().Id())
+                candidateIds.push_back(node->Id());
+        }
+        json deletedIds = json::array();
+        for (NodeId id : candidateIds)
+        {
+            if (!scene_.FindById(id))
+                continue;
+            if (!scene_.DeleteNode(id, force, error))
+                return false;
+            deletedIds.push_back(id);
+        }
+        outOpResult = json{{"op", kind}, {"deleted_count", deletedIds.size()}, {"deleted_ids", std::move(deletedIds)}};
+        return true;
+    }
     error = "Unsupported batch op: " + kind;
     return false;
 }
@@ -978,7 +1345,10 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 if (!root)
                     return AgentResponse::Fail("node_not_found", err);
             }
-            const int maxDepth = params.value("max_depth", -1);
+            const int maxDepth = (params.contains("max_depth") && params["max_depth"].is_number_integer())
+                ? params["max_depth"].get<int>() : -1;
+            if (params.contains("max_depth") && !params["max_depth"].is_number_integer())
+                return AgentResponse::Fail("invalid_params", "max_depth must be an integer.");
             const bool truncated = (ctx.detail == AgentDetailLevel::Summary);
             std::vector<std::string> omitted;
             if (truncated)
@@ -1008,6 +1378,23 @@ void SceneAgentBridge::Attach(AgentServer& server)
             AgentPermission::ReadOnly, true},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             return QueryScene(scene_, params, ctx);
+        });
+
+    registerCmd(
+        AgentCommandSpec{"scene.overlaps", "scene", "Detect overlapping 3D world AABBs between scene nodes.",
+            json{{"type", "object"}, {"properties", json{
+                {"node", json{}},
+                {"nodes", json{{"type", "array"}}},
+                {"against", json{{"type", "object"}}},
+                {"ignore_hierarchy", json{{"type", "boolean"}}},
+                {"min_penetration", json{{"type", "number"}}},
+                {"limit", json{{"type", "integer"}}},
+                {"offset", json{{"type", "integer"}}},
+                {"count_only", json{{"type", "boolean"}}},
+            }}},
+            AgentPermission::ReadOnly, true},
+        [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            return QueryOverlaps(scene_, params, ctx);
         });
 
     registerCmd(
@@ -1106,6 +1493,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("node"))
                 return AgentResponse::Fail("invalid_params", "Expected 'node'.");
+            if (params.contains("force") && !params["force"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "force must be a boolean.");
             std::string err;
             SceneNode* node = scene_.ResolveNode(params["node"], err);
             if (!node)
@@ -1157,6 +1546,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
             }}},
             AgentPermission::RuntimeMutate, false},
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (params.contains("keep_world_transform") && !params["keep_world_transform"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "keep_world_transform must be a boolean.");
             std::string err;
             SceneNode* node = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
             SceneNode* parent = (node && params.contains("parent")) ? scene_.ResolveNode(params["parent"], err) : nullptr;
@@ -1178,19 +1569,35 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"props", json{{"type", "object"}}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+        [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
             SceneNode* node = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
             if (!node || !params.contains("type") || !params["type"].is_string())
                 return AgentResponse::Fail("invalid_params", err.empty() ? "Expected 'node' and string 'type'." : err);
+            if (params.contains("props") && !params["props"].is_object())
+                return AgentResponse::Fail("invalid_params", "props must be a JSON object.");
+            const std::string& typeName = params["type"].get_ref<const std::string&>();
+            if (params.contains("props"))
+            {
+                auto temp = SceneComponentRegistry::Get().Create(typeName);
+                if (!temp)
+                    return AgentResponse::Fail("unknown_component", "Unknown component type: " + typeName);
+                if (!temp->ApplyPatch(params["props"], true, err))
+                    return AgentResponse::Fail("invalid_patch", err);
+            }
             json before = scene_.Serialize(AgentDetailLevel::Full);
-            SceneComponent* comp = node->AddComponentByType(params["type"].get_ref<const std::string&>(), err);
+            SceneComponent* comp = node->AddComponentByType(typeName, err);
             if (!comp)
                 return AgentResponse::Fail("unknown_component", err);
             if (params.contains("props") && !comp->ApplyPatch(params["props"], false, err))
             {
                 std::string rbErr;
-                scene_.Deserialize(before, rbErr);
+                if (!rollback(before, rbErr))
+                {
+                    NotifyMutated("scene.rollback_failed");
+                    return AgentResponse::Fail("rollback_failed", err, "Refresh scene state before editing.",
+                        json{{"rollback_error", rbErr}});
+                }
                 return AgentResponse::Fail("invalid_patch", err);
             }
             PushUndoSnapshot(std::move(before));
@@ -1230,9 +1637,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"dry_run", json{{"type", "boolean"}}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+        [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("node"))
                 return AgentResponse::Fail("invalid_params", "Expected 'node'.");
+            if (params.contains("dry_run") && !params["dry_run"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "dry_run must be a boolean.");
             std::string err;
             SceneNode* node = scene_.ResolveNode(params["node"], err);
             if (!node)
@@ -1255,23 +1664,42 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 return AgentResponse::Ok(json{{"valid", true}, {"dry_run", true}, {"node", node->Path()}});
 
             json before = CaptureBeforeEdit(params);
-            if (params.contains("name"))
-                node->SetName(params["name"].get<std::string>());
-            if (params.contains("active"))
-                node->SetActive(params["active"].get<bool>());
-            if (params.contains("tags"))
-                node->SetTags(std::move(parsedTags));
-            if (params.contains("transform") && !ApplyTransformPatch(*node, params["transform"], false, err))
+            bool ok = true;
+            const char* failCode = "invalid_patch";
+            try
             {
-                std::string rbErr;
-                RestoreEdit(before, rbErr);
-                return AgentResponse::Fail("invalid_transform", err);
+                if (params.contains("name"))
+                    node->SetName(params["name"].get<std::string>());
+                if (params.contains("active"))
+                    node->SetActive(params["active"].get<bool>());
+                if (params.contains("tags"))
+                    node->SetTags(std::move(parsedTags));
+                if (params.contains("transform") && !ApplyTransformPatch(*node, params["transform"], false, err))
+                {
+                    failCode = "invalid_transform";
+                    ok = false;
+                }
+                if (ok && params.contains("components") && !ApplyComponentsPatch(*node, params["components"], false, false, err))
+                {
+                    failCode = "invalid_patch";
+                    ok = false;
+                }
             }
-            if (params.contains("components") && !ApplyComponentsPatch(*node, params["components"], false, false, err))
+            catch (const std::exception& e)
+            {
+                err = e.what();
+                ok = false;
+            }
+            if (!ok)
             {
                 std::string rbErr;
-                RestoreEdit(before, rbErr);
-                return AgentResponse::Fail("invalid_patch", err);
+                if (!rollback(before, rbErr))
+                {
+                    NotifyMutated("scene.rollback_failed");
+                    return AgentResponse::Fail("rollback_failed", err, "Refresh scene state before editing.",
+                        json{{"rollback_error", rbErr}});
+                }
+                return AgentResponse::Fail(failCode, err);
             }
             PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.set");
@@ -1287,24 +1715,43 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"args", json{{"type", "object"}}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+        [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
             SceneNode* node = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
             if (!node)
                 return AgentResponse::Fail("node_not_found", err.empty() ? "Expected 'node'." : err);
-            const std::string compName = params.value("component", std::string{});
-            const std::string actionName = params.value("action", std::string{});
+            if (!params.contains("component") || !params["component"].is_string() ||
+                !params.contains("action") || !params["action"].is_string())
+                return AgentResponse::Fail("invalid_params", "Expected string 'component' and 'action'.");
+            if (params.contains("args") && !params["args"].is_object())
+                return AgentResponse::Fail("invalid_params", "args must be a JSON object.");
+            const std::string compName = params["component"].get<std::string>();
+            const std::string actionName = params["action"].get<std::string>();
             SceneComponent* comp = node->GetComponentByType(compName);
             if (!comp)
                 return AgentResponse::Fail("component_not_found", "Component '" + compName + "' not found on " + node->Path());
             json before = scene_.Serialize(AgentDetailLevel::Full);
             bool ok = false;
+            json res;
             const json args = params.contains("args") ? params["args"] : json::object();
-            json res = comp->InvokeAction(actionName, args, ok, err);
+            try
+            {
+                res = comp->InvokeAction(actionName, args, ok, err);
+            }
+            catch (const std::exception& e)
+            {
+                err = e.what();
+                ok = false;
+            }
             if (!ok)
             {
                 std::string rbErr;
-                scene_.Deserialize(before, rbErr);
+                if (!rollback(before, rbErr))
+                {
+                    NotifyMutated("scene.rollback_failed");
+                    return AgentResponse::Fail("rollback_failed", err, "Refresh scene state before editing.",
+                        json{{"rollback_error", rbErr}});
+                }
                 return AgentResponse::Fail("action_failed", err);
             }
             PushUndoSnapshot(std::move(before));
@@ -1318,7 +1765,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
         });
 
     registerCmd(
-        AgentCommandSpec{"scene.batch", "scene", "Apply scene edits atomically, including duplicate_node, $ref and $ref/child paths.",
+        AgentCommandSpec{"scene.batch", "scene", "Apply scene edits atomically, including duplicate_node, set_where, delete_where, $ref and $ref/child paths.",
             json{{"type", "object"}, {"required", json::array({"ops"})}, {"properties", json{
                 {"ops", json{{"type", "array"}}},
                 {"compact", json{{"type", "boolean"}}},

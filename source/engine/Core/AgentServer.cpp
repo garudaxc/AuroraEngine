@@ -638,6 +638,16 @@ std::uint64_t AgentServer::BumpRevision(std::string_view reason)
     return revision_;
 }
 
+bool AgentServer::RenderDiagnosticFrame(std::string& error) const
+{
+    if (!hostHooks_.renderDiagnosticFrame)
+    {
+        error = "Host does not provide diagnostic frame rendering.";
+        return false;
+    }
+    return hostHooks_.renderDiagnosticFrame(error);
+}
+
 void AgentServer::RegisterCommand(AgentCommandSpec spec, AgentCommandHandler handler)
 {
     if (spec.name.empty() || !handler)

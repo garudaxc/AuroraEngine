@@ -92,6 +92,14 @@ def _add_target_args(p: argparse.ArgumentParser, *, required: bool = True) -> No
     p.add_argument("--socket", help="Mobile agent socket endpoint (Android default: aurora_agent; HarmonyOS default: tcp:19801)")
 
 
+def _parse_node_token(token: str) -> int | str:
+    if token.isascii() and token.isdigit():
+        value = int(token)
+        if value > 0:
+            return value
+    return token
+
+
 def _open_target(args: argparse.Namespace) -> Tuple[Any, AuroraAgentClient]:
     if args.session:
         client = agent_sessions.connect(args.session)
@@ -101,8 +109,10 @@ def _open_target(args: argparse.Namespace) -> Tuple[Any, AuroraAgentClient]:
         return nullcontext(client), client
     if args.tcp:
         host, sep, port_str = args.tcp.rpartition(":")
-        _assert(bool(sep) and bool(port_str), f"Expected host:port for --tcp, got '{args.tcp}'")
-        client = AuroraTcpClient(host or "127.0.0.1", int(port_str))
+        _assert(bool(sep) and port_str.isascii() and port_str.isdigit(), f"Expected host:port for --tcp, got '{args.tcp}'")
+        port = int(port_str)
+        _assert(1 <= port <= 65535, f"TCP port out of range (1..65535): {port}")
+        client = AuroraTcpClient(host or "127.0.0.1", port)
         return nullcontext(client), client
     if args.harmonyos:
         session = HarmonyHdcSession(
@@ -217,7 +227,10 @@ def run_smoke_fbx(viewer: Path, model: Path, renderer: str, out_dir: Path) -> in
         denied_step = ro_client.request("sim.step", {"frames": 1}, raise_on_error=False)
         _assert(denied_step["ok"] is False and denied_step["error"]["code"] == "permission_denied",
                 f"expected permission_denied for sim.step in readonly mode, got {denied_step}")
-    ro_session.stop(force=True)
+    ro_stdout, ro_stderr = ro_session.read_output()
+    if renderer == "vulkan":
+        _assert("Validation Error" not in (ro_stdout + ro_stderr),
+                f"Vulkan validation error in readonly session:\n{ro_stdout}\n{ro_stderr}")
 
     print(
         f"[smoke-fbx] PASSED ({renderer}): png={png_path} "
@@ -243,9 +256,13 @@ def _diagnostic_payload(args: argparse.Namespace) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Expected a JSON object")
     if args.node:
-        payload["nodes"] = [int(n) if n.isdecimal() else n for n in args.node]
+        payload.pop("node", None)
+        payload["nodes"] = [_parse_node_token(n) for n in args.node]
     if args.fields is not None:
-        payload["fields"] = [s.strip() for s in args.fields.split(",")]
+        fields = [s.strip() for s in args.fields.split(",") if s.strip()]
+        if not fields:
+            raise ValueError("--fields must contain at least one field name")
+        payload["fields"] = fields
     for key in ("offset", "limit"):
         if getattr(args, key) is not None:
             payload[key] = getattr(args, key)
@@ -272,11 +289,15 @@ def _output_document(document: dict, output: str | None) -> None:
 
 def _scene_payload(args: argparse.Namespace) -> Any:
     """Validate local input before connecting, especially options that would silently change an edit."""
-    if args.action != "query" and (
+    if args.action != "query" and args.action != "overlaps" and (
         args.active_only or args.count_only or any(getattr(args, flag) is not None
             for flag in ("tag", "path_prefix", "limit", "offset", "fields"))
     ):
         raise ValueError("Query filters, pagination and field selection require scene query")
+    if args.action == "overlaps" and (
+        args.active_only or any(getattr(args, flag) is not None for flag in ("tag", "path_prefix", "fields"))
+    ):
+        raise ValueError("scene overlaps only accepts --limit, --offset, --count-only, --min-penetration, and --include-hierarchy")
     if args.file is not None or args.payload is not None:
         if args.action not in ("batch", "expand", "query", "create", "duplicate", "set", "invoke", "spawn", "load"):
             raise ValueError(f"scene {args.action} does not accept --file or --json")
@@ -312,6 +333,35 @@ def _scene_payload(args: argparse.Namespace) -> Any:
             raise ValueError(f"Unknown scene {args.action} fields: {', '.join(sorted(unknown))}")
         if args.action == "set" and not args.name and not any(value is not None for value in payload.values()):
             raise ValueError("scene set requires a patch or --name")
+    elif args.action == "create":
+        unknown = set(payload) - {"name", "parent", "active", "tags", "flags", "transform", "components"}
+        if unknown:
+            raise ValueError(f"Unknown scene create fields: {', '.join(sorted(unknown))}")
+    elif args.action == "spawn":
+        unknown = set(payload) - {"primitive", "name", "parent", "size", "segments", "position",
+                                  "rotation_euler_deg", "scale", "base_color", "metallic", "roughness", "emissive"}
+        if unknown:
+            raise ValueError(f"Unknown scene spawn fields: {', '.join(sorted(unknown))}")
+    elif args.action == "overlaps":
+        unknown = set(payload) - {"node", "nodes", "against", "ignore_hierarchy",
+                                  "min_penetration", "limit", "offset", "count_only"}
+        if unknown:
+            raise ValueError(f"Unknown scene overlaps fields: {', '.join(sorted(unknown))}")
+        if args.node:
+            payload["node"] = _parse_node_token(args.node)
+        if args.min_penetration is not None:
+            payload["min_penetration"] = args.min_penetration
+        if args.include_hierarchy:
+            payload["ignore_hierarchy"] = False
+        if args.limit is not None:
+            payload["limit"] = args.limit
+        if args.offset is not None:
+            payload["offset"] = args.offset
+        if args.count_only:
+            payload["count_only"] = True
+    elif args.action == "load":
+        if not args.path and args.file is None and args.payload is None:
+            raise ValueError("scene load requires --path, --file, or --json")
     if args.action != "query":
         return payload
 
@@ -450,7 +500,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_asset.add_argument("--token")
 
     for group, actions in (
-        ("render", ["capabilities", "stats", "lights", "node-status", "material-status", "visibility"]),
+        ("render", ["capabilities", "refresh", "stats", "lights", "node-status", "material-status", "visibility"]),
         ("camera", ["project", "screen-ray", "unproject", "screen-bounds", "frustum"]),
     ):
         diag = sub.add_parser(group, help="Inspect the last rendered scene and actual viewport")
@@ -473,8 +523,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_scene.add_argument("action", choices=[
         "schema", "tree", "query", "get", "create", "delete", "set", "invoke",
         "batch", "spawn", "load-model", "undo", "redo", "export", "save", "load",
-        "duplicate", "expand", "export-template",
+        "duplicate", "expand", "export-template", "overlaps",
     ])
+    p_scene.add_argument("--min-penetration", type=float, help="Minimum overlap thickness threshold for scene overlaps")
+    p_scene.add_argument("--include-hierarchy", action="store_true", help="Include ancestor/descendant pairs in scene overlaps")
     p_scene.add_argument("--node")
     p_scene.add_argument("--name")
     p_scene.add_argument("--parent")
@@ -565,6 +617,10 @@ def main() -> int:
                     args.serial, args.out_dir, bundle=args.bundle, socket_spec=args.socket
                 )
                 return 0
+            if args.suite == "particles":
+                _assert(args.particle_viewer is not None, "--particle-viewer is required for particles suite")
+                run_particle_playthrough(args.particle_viewer, args.renderer, args.out_dir)
+                return 0
             _assert(args.fbx_viewer is not None, f"--fbx-viewer is required for suite '{args.suite}'")
             if args.suite == "smoke":
                 return run_smoke_fbx(args.fbx_viewer, args.model, args.renderer, args.out_dir)
@@ -574,10 +630,6 @@ def main() -> int:
             if args.suite == "cross-backend":
                 _assert(args.fbx_viewer_dx11 is not None, "--fbx-viewer-dx11 is required for cross-backend suite")
                 run_cross_backend_diff_suite(args.fbx_viewer, args.fbx_viewer_dx11, args.model, args.out_dir)
-                return 0
-            if args.suite == "particles":
-                _assert(args.particle_viewer is not None, "--particle-viewer is required for particles suite")
-                run_particle_playthrough(args.particle_viewer, args.renderer, args.out_dir)
                 return 0
             run_fbxviewer_playthrough(args.fbx_viewer, args.model, args.renderer, args.out_dir)
             if args.character_sample is not None:
@@ -712,41 +764,46 @@ def main() -> int:
                 return 0
             if args.subcommand == "scene":
                 component = args.component[0] if args.component else None
+                node_tok = _parse_node_token(args.node) if args.node is not None else None
+                parent_tok = _parse_node_token(args.parent) if args.parent is not None else None
                 if args.action == "schema":
                     _print_json(client.scene_schema(component, args.detail))
                 elif args.action == "tree":
-                    _print_json(client.scene_tree(root=args.node, max_depth=args.max_depth, detail=args.detail))
+                    _print_json(client.scene_tree(root=node_tok, max_depth=args.max_depth, detail=args.detail))
                 elif args.action == "query":
                     _print_json(client.scene_query(detail=args.detail, **payload))
+                elif args.action == "overlaps":
+                    _print_json(client.scene_overlaps(detail=args.detail, **payload))
                 elif args.action == "get":
-                    _assert(bool(args.node), "--node is required")
-                    _print_json(client.scene_get_node(args.node, args.detail))
+                    _assert(node_tok is not None, "--node is required")
+                    _print_json(client.scene_get_node(node_tok, args.detail))
                 elif args.action == "create":
                     _print_json(client.scene_create_node(
                         args.name or payload.get("name", "Node"),
-                        parent=args.parent or payload.get("parent"),
+                        parent=parent_tok if parent_tok is not None else payload.get("parent"),
                         active=payload.get("active", True),
                         tags=payload.get("tags"),
+                        flags=payload.get("flags"),
                         transform=payload.get("transform"),
                         components=payload.get("components"),
                     ))
                 elif args.action == "export-template":
-                    _assert(bool(args.node), "--node is required")
-                    _output_document(client.scene_export_template(args.node, args.name), args.output)
+                    _assert(node_tok is not None, "--node is required")
+                    _output_document(client.scene_export_template(node_tok, args.name), args.output)
                 elif args.action == "duplicate":
-                    _assert(bool(args.node), "--node is required")
-                    if args.parent:
-                        payload["parent"] = args.parent
+                    _assert(node_tok is not None, "--node is required")
+                    if parent_tok is not None:
+                        payload["parent"] = parent_tok
                     if args.name:
                         payload["name"] = args.name
-                    _print_json(client.scene_duplicate_node(args.node, expected_revision=args.expected_revision, **payload))
+                    _print_json(client.scene_duplicate_node(node_tok, expected_revision=args.expected_revision, **payload))
                 elif args.action == "delete":
-                    _assert(bool(args.node), "--node is required")
-                    _print_json(client.scene_delete_node(args.node, force=args.force))
+                    _assert(node_tok is not None, "--node is required")
+                    _print_json(client.scene_delete_node(node_tok, force=args.force))
                 elif args.action == "set":
-                    _assert(bool(args.node), "--node is required")
+                    _assert(node_tok is not None, "--node is required")
                     _print_json(client.scene_set(
-                        args.node,
+                        node_tok,
                         name=args.name or payload.get("name"),
                         active=payload.get("active"),
                         tags=payload.get("tags"),
@@ -756,9 +813,9 @@ def main() -> int:
                         expected_revision=args.expected_revision,
                     ))
                 elif args.action == "invoke":
-                    _assert(bool(args.node and args.component and args.action_name),
+                    _assert(bool(node_tok is not None and args.component and args.action_name),
                             "--node, --component and --action-name are required")
-                    _print_json(client.scene_invoke(args.node, component, args.action_name, payload))
+                    _print_json(client.scene_invoke(node_tok, component, args.action_name, payload))
                 elif args.action == "batch":
                     resp = client.scene_batch_preview(
                         payload, compact=args.detail == "summary", expected_revision=args.expected_revision,
@@ -769,9 +826,9 @@ def main() -> int:
                     return 0 if resp["ok"] else 1
                 elif args.action == "spawn":
                     _print_json(client.scene_spawn_primitive(
-                        args.primitive,
+                        payload.get("primitive", args.primitive),
                         name=args.name or payload.get("name"),
-                        parent=args.parent or payload.get("parent"),
+                        parent=parent_tok if parent_tok is not None else payload.get("parent"),
                         size=payload.get("size"),
                         segments=payload.get("segments"),
                         position=payload.get("position"),
@@ -784,7 +841,7 @@ def main() -> int:
                     ))
                 elif args.action == "load-model":
                     _assert(bool(args.path), "--path is required")
-                    _print_json(client.scene_load_model(args.path, node=args.node, name=args.name, parent=args.parent))
+                    _print_json(client.scene_load_model(args.path, node=node_tok, name=args.name, parent=parent_tok))
                 elif args.action == "undo":
                     _print_json(client.scene_undo())
                 elif args.action == "redo":

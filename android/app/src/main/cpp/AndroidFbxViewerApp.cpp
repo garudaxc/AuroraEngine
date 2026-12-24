@@ -123,7 +123,7 @@ std::optional<bool> ExtractSidebarCollapsed(const std::string& payload, bool cur
 
 void BumpAdbRevision(const char* reason)
 {
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     GetAgentServer().BumpRevision(reason);
 #else
     (void)reason;

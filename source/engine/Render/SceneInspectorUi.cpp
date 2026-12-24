@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -105,14 +106,16 @@ bool DrawFieldGui(void* obj, const FieldDesc& field, const std::string& idSuffix
         if (ptr)
         {
             unsigned* u = static_cast<unsigned*>(ptr);
-            int tmp = static_cast<int>(*u);
+            const unsigned minVal = field.minValue ? static_cast<unsigned>((std::max)(0.0, *field.minValue)) : 0u;
+            const unsigned maxVal = field.maxValue
+                ? static_cast<unsigned>(std::clamp(*field.maxValue, 0.0, static_cast<double>((std::numeric_limits<unsigned>::max)())))
+                : (std::numeric_limits<unsigned>::max)();
             if (field.minValue && field.maxValue)
-                changed = ImGui::SliderInt(label.c_str(), &tmp, static_cast<int>(*field.minValue),
-                    static_cast<int>((std::min)(*field.maxValue, 2000000000.0)));
+                changed = ImGui::SliderScalar(label.c_str(), ImGuiDataType_U32, u, &minVal, &maxVal, "%u");
             else
-                changed = ImGui::DragInt(label.c_str(), &tmp, 1.0f, 0, 2000000000);
+                changed = ImGui::DragScalar(label.c_str(), ImGuiDataType_U32, u, 1.0f, &minVal, &maxVal, "%u");
             if (changed)
-                *u = static_cast<unsigned>((std::max)(0, tmp));
+                *u = std::clamp(*u, minVal, maxVal);
         }
         break;
     case FieldType::Float:
@@ -120,9 +123,21 @@ bool DrawFieldGui(void* obj, const FieldDesc& field, const std::string& idSuffix
         {
             float* v = static_cast<float*>(ptr);
             if (field.minValue && field.maxValue)
-                changed = ImGui::SliderFloat(label.c_str(), v, static_cast<float>(*field.minValue), static_cast<float>(*field.maxValue));
+                changed = ImGui::SliderFloat(label.c_str(), v, static_cast<float>(*field.minValue),
+                    static_cast<float>(*field.maxValue), "%.3f");
             else
-                changed = ImGui::DragFloat(label.c_str(), v, 0.05f);
+            {
+                const float lo = field.minValue ? static_cast<float>(*field.minValue) : 0.0f;
+                const float hi = field.maxValue ? static_cast<float>(*field.maxValue) : 0.0f;
+                changed = ImGui::DragFloat(label.c_str(), v, 0.05f, lo, hi, "%.3f");
+            }
+            if (changed)
+            {
+                if (field.minValue && *v < static_cast<float>(*field.minValue))
+                    *v = static_cast<float>(*field.minValue);
+                if (field.maxValue && *v > static_cast<float>(*field.maxValue))
+                    *v = static_cast<float>(*field.maxValue);
+            }
         }
         else if (field.getJson && field.setJson)
         {
@@ -131,10 +146,15 @@ bool DrawFieldGui(void* obj, const FieldDesc& field, const std::string& idSuffix
             {
                 float v = cur.get<float>();
                 const bool edited = (field.minValue && field.maxValue)
-                    ? ImGui::SliderFloat(label.c_str(), &v, static_cast<float>(*field.minValue), static_cast<float>(*field.maxValue))
+                    ? ImGui::SliderFloat(label.c_str(), &v, static_cast<float>(*field.minValue),
+                        static_cast<float>(*field.maxValue), "%.3f")
                     : ImGui::DragFloat(label.c_str(), &v, 0.05f);
                 if (edited)
                 {
+                    if (field.minValue && v < static_cast<float>(*field.minValue))
+                        v = static_cast<float>(*field.minValue);
+                    if (field.maxValue && v > static_cast<float>(*field.maxValue))
+                        v = static_cast<float>(*field.maxValue);
                     std::string err;
                     changed = field.setJson(obj, field, nlohmann::json(v), err);
                 }
@@ -147,10 +167,15 @@ bool DrawFieldGui(void* obj, const FieldDesc& field, const std::string& idSuffix
             double* dv = static_cast<double*>(ptr);
             float tmp = static_cast<float>(*dv);
             const bool edited = (field.minValue && field.maxValue)
-                ? ImGui::SliderFloat(label.c_str(), &tmp, static_cast<float>(*field.minValue), static_cast<float>(*field.maxValue))
+                ? ImGui::SliderFloat(label.c_str(), &tmp, static_cast<float>(*field.minValue),
+                    static_cast<float>(*field.maxValue), "%.3f")
                 : ImGui::DragFloat(label.c_str(), &tmp, 0.05f);
             if (edited)
             {
+                if (field.minValue && tmp < static_cast<float>(*field.minValue))
+                    tmp = static_cast<float>(*field.minValue);
+                if (field.maxValue && tmp > static_cast<float>(*field.maxValue))
+                    tmp = static_cast<float>(*field.maxValue);
                 *dv = static_cast<double>(tmp);
                 changed = true;
             }
@@ -158,11 +183,27 @@ bool DrawFieldGui(void* obj, const FieldDesc& field, const std::string& idSuffix
         break;
     case FieldType::Vec2:
         if (ptr)
-            changed = ImGui::DragFloat2(label.c_str(), static_cast<Vector2f*>(ptr)->Ptr(), 0.02f);
+        {
+            auto* vec = static_cast<Vector2f*>(ptr);
+            changed = ImGui::DragFloat2(label.c_str(), vec->Ptr(), 0.02f);
+            if (changed)
+            {
+                if (field.minValue) { const float lo = static_cast<float>(*field.minValue); vec->x = (std::max)(vec->x, lo); vec->y = (std::max)(vec->y, lo); }
+                if (field.maxValue) { const float hi = static_cast<float>(*field.maxValue); vec->x = (std::min)(vec->x, hi); vec->y = (std::min)(vec->y, hi); }
+            }
+        }
         break;
     case FieldType::Vec3:
         if (ptr)
-            changed = ImGui::DragFloat3(label.c_str(), static_cast<Vector3f*>(ptr)->Ptr(), 0.05f);
+        {
+            auto* vec = static_cast<Vector3f*>(ptr);
+            changed = ImGui::DragFloat3(label.c_str(), vec->Ptr(), 0.05f);
+            if (changed)
+            {
+                if (field.minValue) { const float lo = static_cast<float>(*field.minValue); vec->x = (std::max)(vec->x, lo); vec->y = (std::max)(vec->y, lo); vec->z = (std::max)(vec->z, lo); }
+                if (field.maxValue) { const float hi = static_cast<float>(*field.maxValue); vec->x = (std::min)(vec->x, hi); vec->y = (std::min)(vec->y, hi); vec->z = (std::min)(vec->z, hi); }
+            }
+        }
         else if (field.getJson && field.setJson)
         {
             const nlohmann::json cur = field.getJson(obj, AgentDetailLevel::Full);
@@ -279,6 +320,7 @@ bool DrawTypeInspectorGui(void* obj, const TypeDesc& desc, const char* idPrefix,
                 bool ok = false;
                 std::string err;
                 action.invoke(obj, nlohmann::json::object(), ok, err);
+                anyChanged |= ok;
                 if (ok && onChanged)
                     onChanged(action.name);
             }
@@ -335,46 +377,89 @@ void SceneInspectorUi::DrawSelectedInspector(Scene& scene, SceneAgentBridge* bri
         return;
     }
 
-    if (renameNodeId_ != node->Id())
-    {
-        renameNodeId_ = node->Id();
+    const std::string nodePushId = "node_" + std::to_string(node->Id());
+    ImGui::PushID(nodePushId.c_str());
+
+    auto syncRenameBuf = [&]() {
         std::memset(renameBuf_, 0, sizeof(renameBuf_));
         const std::size_t n = (std::min)(node->Name().size(), sizeof(renameBuf_) - 1);
         std::memcpy(renameBuf_, node->Name().data(), n);
+    };
+    if (renameNodeId_ != node->Id())
+    {
+        renameNodeId_ = node->Id();
+        syncRenameBuf();
     }
 
     ImGui::TextDisabled("id=%llu  path=%s", static_cast<unsigned long long>(node->Id()), node->Path().c_str());
 
+    auto commitImmediate = [&](std::string_view reason, const auto& fn) {
+        nlohmann::json before = bridge ? bridge->CaptureUndoState() : nlohmann::json();
+        fn();
+        if (bridge)
+            bridge->CommitExternalEdit(std::move(before), reason);
+    };
+
     bool active = node->IsActive();
     if (ImGui::Checkbox("##node_active", &active))
-        node->SetActive(active);
+        commitImmediate("ui.node_active", [&]() { node->SetActive(active); });
     ImGui::SameLine();
-    if (ImGui::InputText("Name", renameBuf_, sizeof(renameBuf_), ImGuiInputTextFlags_EnterReturnsTrue))
-        node->SetName(renameBuf_);
+    const bool renamed = ImGui::InputText("Name", renameBuf_, sizeof(renameBuf_), ImGuiInputTextFlags_EnterReturnsTrue);
+    if (!ImGui::IsItemActive() && node->Name() != renameBuf_)
+        syncRenameBuf();
+    if (renamed && node->Name() != renameBuf_)
+        commitImmediate("ui.node_rename", [&]() { node->SetName(renameBuf_); });
 
     if (!node->IsLocked() && node->Id() != scene.Root().Id())
     {
         if (ImGui::Button("Duplicate"))
         {
+            nlohmann::json before = bridge ? bridge->CaptureUndoState() : nlohmann::json();
             std::string err;
             if (SceneNode* dup = scene.DuplicateNode(node->Id(), nullptr, err))
+            {
                 selectedNodeId_ = dup->Id();
+                if (bridge)
+                    bridge->CommitExternalEdit(std::move(before), "ui.duplicate_node");
+            }
             else
                 lastStatus_ = err;
         }
         ImGui::SameLine();
         if (ImGui::Button("Delete"))
         {
+            nlohmann::json before = bridge ? bridge->CaptureUndoState() : nlohmann::json();
             std::string err;
             const NodeId id = node->Id();
             if (scene.DeleteNode(id, false, err))
             {
                 selectedNodeId_ = scene.Root().Id();
+                if (bridge)
+                    bridge->CommitExternalEdit(std::move(before), "ui.delete_node");
+                ImGui::PopID();
                 return;
             }
             lastStatus_ = err;
         }
     }
+
+    auto trackContinuousUndo = [&](bool edited, std::string_view reason) {
+        if (!bridge)
+            return;
+        if (ImGui::IsItemActivated())
+        {
+            pendingUndoSnapshot_ = bridge->CaptureUndoState();
+            pendingUndoReason_ = reason;
+        }
+        if (edited)
+            bridge->NotifyExternalChange(reason);
+        if (ImGui::IsItemDeactivatedAfterEdit() && !pendingUndoSnapshot_.is_null())
+        {
+            bridge->CommitExternalEdit(std::move(pendingUndoSnapshot_), pendingUndoReason_);
+            pendingUndoSnapshot_ = nlohmann::json();
+            pendingUndoReason_.clear();
+        }
+    };
 
     if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen))
     {
@@ -382,15 +467,20 @@ void SceneInspectorUi::DrawSelectedInspector(Scene& scene, SceneAgentBridge* bri
         Vector3f pos = local.GetTranslation();
         Vector3f euler = local.GetEulerDegrees();
         Vector3f scale = local.GetScale();
-        bool txChanged = false;
-        txChanged |= ImGui::DragFloat3("Position", pos.Ptr(), 0.05f);
-        txChanged |= ImGui::DragFloat3("Rotation (deg)", euler.Ptr(), 0.5f);
-        txChanged |= ImGui::DragFloat3("Scale", scale.Ptr(), 0.02f, 0.001f, 1000.0f);
-        if (txChanged)
+        const bool posChanged = ImGui::DragFloat3("Position", pos.Ptr(), 0.05f);
+        trackContinuousUndo(posChanged, "ui.transform_position");
+        const bool rotChanged = ImGui::DragFloat3("Rotation (deg)", euler.Ptr(), 0.5f);
+        trackContinuousUndo(rotChanged, "ui.transform_rotation");
+        const bool scaleChanged = ImGui::DragFloat3("Scale", scale.Ptr(), 0.02f, 0.001f, 1000.0f);
+        trackContinuousUndo(scaleChanged, "ui.transform_scale");
+        if (posChanged || rotChanged || scaleChanged)
         {
-            local.SetTranslation(pos);
-            local.SetEulerDegrees(euler);
-            local.SetScale(scale);
+            if (posChanged)
+                local.SetTranslation(pos);
+            if (rotChanged)
+                local.SetEulerDegrees(euler);
+            if (scaleChanged)
+                local.SetScale(scale);
             node->SetLocalTransform(local);
         }
     }
@@ -404,11 +494,13 @@ void SceneInspectorUi::DrawSelectedInspector(Scene& scene, SceneAgentBridge* bri
         const std::string header = desc.name + "##comp_" + std::to_string(node->Id());
         if (ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
         {
-            DrawTypeInspectorGui(compPtr.get(), desc, header.c_str(),
-                [&scene, bridge](std::string_view reason) {
+            nlohmann::json beforeComp = bridge ? bridge->CaptureUndoState() : nlohmann::json();
+            const bool compChanged = DrawTypeInspectorGui(compPtr->ReflectedPtr(), desc, header.c_str(),
+                [&scene](std::string_view reason) {
                     scene.BumpRevision(reason);
-                    (void)bridge;
                 });
+            if (compChanged && bridge)
+                bridge->CommitExternalEdit(std::move(beforeComp), "ui.component_edit");
             if (!node->IsLocked())
             {
                 const std::string remBtn = "Remove " + desc.name + "##rem_" + std::to_string(node->Id());
@@ -418,7 +510,7 @@ void SceneInspectorUi::DrawSelectedInspector(Scene& scene, SceneAgentBridge* bri
         }
     }
     if (!removeType.empty())
-        node->RemoveComponentByType(removeType);
+        commitImmediate("ui.remove_component", [&]() { node->RemoveComponentByType(removeType); });
 
     // Add component dropdown
     if (ImGui::BeginCombo("##add_comp", "+ Add Component"))
@@ -429,13 +521,20 @@ void SceneInspectorUi::DrawSelectedInspector(Scene& scene, SceneAgentBridge* bri
                 continue;
             if (ImGui::Selectable(typeName.c_str()))
             {
+                nlohmann::json before = bridge ? bridge->CaptureUndoState() : nlohmann::json();
                 std::string err;
-                if (!node->AddComponentByType(typeName, err))
+                if (node->AddComponentByType(typeName, err))
+                {
+                    if (bridge)
+                        bridge->CommitExternalEdit(std::move(before), "ui.add_component");
+                }
+                else
                     lastStatus_ = err;
             }
         }
         ImGui::EndCombo();
     }
+    ImGui::PopID();
 }
 
 void SceneInspectorUi::DrawContents(Scene& scene, SceneAgentBridge* bridge)
@@ -461,6 +560,7 @@ void SceneInspectorUi::DrawContents(Scene& scene, SceneAgentBridge* bridge)
     }
     if (ImGui::Button("+Box"))
     {
+        nlohmann::json before = bridge ? bridge->CaptureUndoState() : nlohmann::json();
         SceneNode& n = scene.CreateNode("Box");
         auto& m = n.AddComponent<ModelComponent>();
         m.source_ = ModelSource::Primitive;
@@ -468,10 +568,13 @@ void SceneInspectorUi::DrawContents(Scene& scene, SceneAgentBridge* bridge)
         m.baseColor_ = Vector4f(0.85f, 0.35f, 0.25f, 1.0f);
         m.overrideMaterial_ = true;
         selectedNodeId_ = n.Id();
+        if (bridge)
+            bridge->CommitExternalEdit(std::move(before), "ui.create_box");
     }
     ImGui::SameLine();
     if (ImGui::Button("+Sphere"))
     {
+        nlohmann::json before = bridge ? bridge->CaptureUndoState() : nlohmann::json();
         SceneNode& n = scene.CreateNode("Sphere");
         auto& m = n.AddComponent<ModelComponent>();
         m.source_ = ModelSource::Primitive;
@@ -479,16 +582,21 @@ void SceneInspectorUi::DrawContents(Scene& scene, SceneAgentBridge* bridge)
         m.baseColor_ = Vector4f(0.25f, 0.65f, 0.90f, 1.0f);
         m.overrideMaterial_ = true;
         selectedNodeId_ = n.Id();
+        if (bridge)
+            bridge->CommitExternalEdit(std::move(before), "ui.create_sphere");
     }
     ImGui::SameLine();
     if (ImGui::Button("+Light"))
     {
+        nlohmann::json before = bridge ? bridge->CaptureUndoState() : nlohmann::json();
         SceneNode& n = scene.CreateNode("PointLight");
         n.SetLocalPosition(Vector3f(1.5f, -1.5f, 2.0f));
         auto& l = n.AddComponent<LightComponent>();
         l.lightType_ = LightType::Point;
         l.intensity_ = 4.0f;
         selectedNodeId_ = n.Id();
+        if (bridge)
+            bridge->CommitExternalEdit(std::move(before), "ui.create_light");
     }
 
     ImGui::InputTextWithHint("##scene_search", "Filter nodes...", searchBuf_, sizeof(searchBuf_));

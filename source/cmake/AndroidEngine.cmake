@@ -56,9 +56,11 @@ target_compile_definitions(ga_android_build_config INTERFACE
 )
 if(GA_ENABLE_AGENT_RUNTIME)
     target_compile_definitions(ga_android_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=1)
+else()
+    target_compile_definitions(ga_android_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=0)
 endif()
 
-# Android third-party libraries (TinyXml, stb_image, ufbx, ImGui + Vulkan, ImGuizmo, SPIRV-Reflect)
+# Android third-party libraries (stb_image, ufbx, ImGui + Vulkan, ImGuizmo, SPIRV-Reflect)
 add_library(ga_android_thirdparty STATIC
     ${GAENGINE_SOURCE_DIR}/ThirdParty/stb/stb_image.c
     ${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx/ufbx.c

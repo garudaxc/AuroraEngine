@@ -32,7 +32,7 @@ try {
 
 - `session start` 默认 Vulkan Release、dev、显示窗口。`--config Debug`、`--renderer dx11` 可切换构建。自定义路径用 `--exe <EXE>` 替代 `--app`。`--extra-args` 置于末尾。启动返回 PID、进程标识、管道、启动参数和日志目录。命名实例的工作目录是独立日志目录，批次内引用外部资产时用绝对路径。
 - `session list` 只列已登记的会话。`session status night` 实际连接引擎。每次写入前验证管道所属 PID 和进程身份。`stale_session` 表示原进程已失效，核实后可用同名重新启动。临时管道忙或尚未就绪时在超时前重试连接，`access_denied` 应检查 Windows 用户和运行权限。
-- 已有进程需在启动时提供 `--agent-pipe <管道名>`。使用 `session attach --name night --pipe <管道名>` 登记，或直接传 `--pipe`。`session detach night` 只删除记录。`session stop night` 会向目标发送 `sim.quit` 并等待退出，借用已有实例时避免调用。`--agent-mode readonly` 禁止编辑、步进和退出，建议用可手动关闭的窗口。
+- 已有进程需在启动时提供 `--agent-pipe <管道名>`。使用 `session attach --name night --pipe <管道名>` 登记，或直接传 `--pipe`。`session detach night` 只删除记录。`session stop night` 会向目标发送 `sim.quit` 并等待退出（对由 `session start --agent-mode readonly` 启动的进程，在校验 PID 与 `session_id` 后可安全终止，也可传 `--force`），借用已有实例时避免调用。
 - `tools/out/agent_sessions/` 保存本地会话记录与日志。退出后检查启动响应的 `result.log_dir` 下的 `stdout.log`、`stderr.log`，尤其是 Vulkan 的 `Validation Error`。`--check-errors` 只统计当前批次及后续预览期间的新错误，启动阶段错误另用 `logs --min-severity error` 查。
 
 ### 控制查询体积
@@ -86,10 +86,10 @@ with AuroraSession(
 | `sim` | `sim.pause`, `sim.resume`, `sim.step`, `sim.wait_until`, `sim.set_fixed_dt`, `sim.set_seed`, `sim.quit` | RuntimeMutate / ProcessControl | 确定性步进与按自省路径条件等待 |
 | `inspect` | `inspect.list`, `inspect.get` | ReadOnly | 支持 `.` 或 `/` 分隔的多级路径及数组下标（如 `scene.by_name.Character.world_position.2`） |
 | `checkpoint` | `sim.checkpoint_save`, `sim.checkpoint_restore`, `sim.checkpoint_list` | RuntimeMutate / ReadOnly | 跨已注册域（`simulation` / `scene`）快照与回滚 |
-| `scene` | `scene.schema`, `scene.tree`, `scene.query`, `scene.get_node`, `scene.create_node`, `scene.delete_node`, `scene.duplicate_node`, `scene.reparent_node`, `scene.add_component`, `scene.remove_component`, `scene.set`, `scene.invoke`, `scene.batch`, `scene.spawn_primitive`, `scene.load_model`, `scene.undo`, `scene.redo`, `scene.export`, `scene.save`, `scene.load` | ReadOnly / RuntimeMutate / AssetPersist | 统一 3D 场景图与组件动态编辑（右手系 Z-up），支持 `$ref` 原子事务回滚、64 步 Undo/Redo 与 JSON Schema 自描述 |
+| `scene` | `scene.schema`, `scene.tree`, `scene.query`, `scene.overlaps`, `scene.get_node`, `scene.create_node`, `scene.delete_node`, `scene.duplicate_node`, `scene.reparent_node`, `scene.add_component`, `scene.remove_component`, `scene.set`, `scene.invoke`, `scene.batch`, `scene.spawn_primitive`, `scene.load_model`, `scene.undo`, `scene.redo`, `scene.export`, `scene.save`, `scene.load` | ReadOnly / RuntimeMutate / AssetPersist | 统一 3D 场景图与组件动态编辑（右手系 Z-up），支持 `set_where`/`delete_where`、`$ref` 原子事务回滚、3D AABB 重叠检测、64 步 Undo/Redo 与 JSON Schema 自描述 |
 | `input` | `input.key_tap`, `input.key_hold`, `input.mouse_move`, `input.mouse_button`, `input.mouse_drag`, `input.mouse_wheel`, `input.clear`, `input.record_start`, `input.record_stop`, `input.replay` | RuntimeMutate | 经 `EventDispatcher` 分发，与真实输入走同一路径 |
 | `capture` | `capture.screenshot` | ReadOnly | 输出 PNG 并返回 `mean_rgb`、`luma_stddev`、`non_black_ratio` |
-| `render` | `render.capabilities`、`render.lights`、`render.node_status`、`render.material_status`、`render.visibility`、`render.stats` | ReadOnly | 场景最近一次绘制的灯光、材质、节点及渲染通道统计 |
+| `render` | `render.capabilities`、`render.refresh`、`render.lights`、`render.node_status`、`render.material_status`、`render.visibility`、`render.stats` | ReadOnly | 场景最近一次绘制的灯光、材质、节点及渲染通道统计；`render.refresh` 支持无像素回读刷新快照 |
 | `camera` | `camera.project`、`camera.screen_ray`、`camera.unproject`、`camera.screen_bounds`、`camera.frustum` | ReadOnly | 使用实际矩阵与视口批量转换坐标 |
 
 ## 3. 通用场景动态编辑示例

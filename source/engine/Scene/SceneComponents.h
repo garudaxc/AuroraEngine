@@ -36,6 +36,8 @@ class CameraComponent final : public SceneComponent
 {
 public:
     const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 
@@ -98,6 +100,8 @@ class LightComponent final : public SceneComponent
 {
 public:
     const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 
@@ -158,6 +162,8 @@ class ModelComponent final : public SceneComponent
 {
 public:
     const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 
@@ -211,6 +217,8 @@ class EnvironmentComponent final : public SceneComponent
 {
 public:
     const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 
@@ -241,6 +249,8 @@ class PostProcessComponent final : public SceneComponent
 {
 public:
     const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 
@@ -257,6 +267,8 @@ class ParticleSystemComponent final : public SceneComponent
 {
 public:
     const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 

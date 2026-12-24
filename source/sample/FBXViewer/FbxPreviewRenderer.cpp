@@ -447,7 +447,7 @@ DirectionalShadowFrame PreviewRenderer::RenderShadows(const PreviewSession& sess
         {
             std::vector<ShadowCasterDraw> casters;
             casters.reserve(model.scene.ranges.size());
-            for (std::size_t i = 0; i < model.scene.ranges.size(); ++i)
+            for (std::size_t i = 0; i < model.scene.ranges.size() && i < model.routedDraws.size(); ++i)
             {
                 const auto& range = model.scene.ranges[i];
                 const auto& draw = model.routedDraws[i];
@@ -763,12 +763,13 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
     const bool hasDynamic = dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty();
     const bool showSky = hdrScene_ && request.settings.showSky;
 
-    if (surface && extracted.lightRig.Count() > 0)
+    if (surface)
         extracted.lightRig.Bind(surface->program, surface->view);
 
+    const bool useHdrPass = static_cast<bool>(hdrScene_) && (showSky || hdrSurface || hasDynamic);
     const auto drawScene = [&]
     {
-        if (showSky || hdrSurface || hasDynamic)
+        if (useHdrPass)
         {
             const Matrix4f clipToSky(
                 view._11 / projection._11, view._21 / projection._11, view._31 / projection._11, 0.0f,
@@ -794,6 +795,17 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
                     request.settings.exposureEv, request.settings.bloom, opaque, error))
                 ReportDrawFailure(error, errorOut);
         }
+        else
+        {
+            if (surface && hdrSurface && model)
+                DrawModel(session, *model, frame, *surface, request, errorOut);
+            if (hasDynamic)
+            {
+                std::string dynErr;
+                dynamicRenderer_.DrawOpaque(extracted, environment_, nullptr, nullptr,
+                    RenderVisualizationMode::Lit, dynErr);
+            }
+        }
         if (surface && !hdrSurface && model)
             DrawModel(session, *model, frame, *surface, request, errorOut);
     };
@@ -809,7 +821,7 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
     if (request.interactive && model)
         DrawDirections(*model, frame, request, errorOut);
 
-    return PreviewFrameResult{true, view, frame, modelDraws_, modelShadowMap_, showSky || hdrSurface || hasDynamic};
+    return PreviewFrameResult{true, view, frame, modelDraws_, modelShadowMap_, useHdrPass};
 }
 
 } // namespace FbxViewer

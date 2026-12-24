@@ -202,6 +202,40 @@ class TemplateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "4 MiB"):
             generate("linear_array", count=1000, step=[1, 0, 0], root={"name": "T", "tags": ["灯" * 2000]})
 
+    def test_pivot_group_name_depth_and_immutability(self):
+        ops = generate("linear_array", count=2, start=[0, 0, 0], step=[2, 0, 0],
+                       group_name="Posts", group_tags=["row"],
+                       root={"name": "Post", "primitive": "box", "size": [1, 1, 2], "pivot": "bottom"})
+        self.assertEqual(len(ops), 3)
+        self.assertEqual(ops[0]["name"], "Posts")
+        self.assertEqual(ops[0]["tags"], ["row"])
+        self.assertEqual(ops[1]["parent"], "$" + ops[0]["ref"])
+        self.assertAlmostEqual(ops[1]["transform"]["position"][2], 1.0)
+        self.assertNotIn("pivot", ops[1])
+
+        top_ops = generate("spawn_template", position=[0, 0, 4],
+                           root={"name": "Cap", "primitive": "box", "size": [1, 1, 2], "pivot": "top"})
+        self.assertAlmostEqual(top_ops[0]["transform"]["position"][2], 3.0)
+
+        with self.assertRaisesRegex(ValueError, "Repeated model field"):
+            generate("spawn_template", root={
+                "name": "Bad", "primitive": "box", "base_color": [1, 0, 0, 1],
+                "components": {"Model": {"base_color": [0, 1, 0, 1]}},
+            })
+
+        # Deeply nested children must fail cleanly with ValueError instead of RecursionError.
+        deep = {"name": "Leaf"}
+        for i in range(80):
+            deep = {"name": f"N{i}", "children": [deep]}
+        with self.assertRaisesRegex(ValueError, "depth"):
+            expand_scene({"templates": {"Deep": {"root": deep}}, "ops": [{"op": "spawn_template", "template": "Deep"}]})
+
+        # Native ops must be deep-copied so caller input is never mutated.
+        native = [{"op": "create_node", "name": "Keep"}]
+        expanded = expand_scene(native)
+        expanded[0]["name"] = "Mutated"
+        self.assertEqual(native[0]["name"], "Keep")
+
 
 if __name__ == "__main__":
     unittest.main()

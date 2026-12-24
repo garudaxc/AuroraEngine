@@ -261,6 +261,19 @@ Vector3f SceneNode::WorldUp() const
     return dir;
 }
 
+namespace
+{
+bool IsZeroMatrix(const Matrix4f& m)
+{
+    for (int i = 0; i < 16; ++i)
+    {
+        if (m.m[i] != 0.0f)
+            return false;
+    }
+    return true;
+}
+} // namespace
+
 void SceneNode::SetWorldTransform(const Transform& world)
 {
     if (!parent_)
@@ -268,8 +281,10 @@ void SceneNode::SetWorldTransform(const Transform& world)
         SetLocalTransform(world);
         return;
     }
-    Matrix4f invParent;
+    Matrix4f invParent = Matrix4f::ZERO;
     MatrixInverse(invParent, parent_->WorldMatrix());
+    if (IsZeroMatrix(invParent))
+        return;
     Matrix4f local;
     MatrixMultiply(local, world.GetMatrix(), invParent);
     SetLocalTransform(Transform::FromMatrix(local));
@@ -282,8 +297,10 @@ void SceneNode::SetWorldPosition(const Vector3f& worldPos)
         SetLocalPosition(worldPos);
         return;
     }
-    Matrix4f invParent;
+    Matrix4f invParent = Matrix4f::ZERO;
     MatrixInverse(invParent, parent_->WorldMatrix());
+    if (IsZeroMatrix(invParent))
+        return;
     SetLocalPosition(worldPos * invParent);
 }
 
@@ -310,7 +327,10 @@ void SceneNode::LookAt(const Vector3f& worldTarget, const Vector3f& worldUp)
 AABB SceneNode::LocalBounds() const
 {
     if (const auto* model = GetComponent<ModelComponent>())
-        return model->LocalBounds();
+    {
+        if (model->IsEnabled() && model->visible_)
+            return model->LocalBounds();
+    }
     return AABB();
 }
 
@@ -380,8 +400,10 @@ bool SceneNode::RemoveComponentByType(std::string_view typeName)
         });
     if (it == components_.end())
         return false;
-    (*it)->OnDetach();
+    auto removed = std::move(*it);
     components_.erase(it);
+    if (removed)
+        removed->OnDetach();
     if (scene_)
         scene_->BumpRevision("component.remove");
     return true;

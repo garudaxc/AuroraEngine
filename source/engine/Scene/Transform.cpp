@@ -237,6 +237,8 @@ Vector3f Transform::RightDir() const
     return Rotation_.Transform(Vector3f::UNIT_X);
 }
 
+// Note: exact only for uniform scale; for non-uniform scale combined with rotation,
+// use the inverse of GetMatrix().
 Transform Transform::Inverse() const
 {
     Transform inv;

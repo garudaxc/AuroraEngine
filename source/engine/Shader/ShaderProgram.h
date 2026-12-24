@@ -69,6 +69,8 @@ public:
 
     ShaderProgram();
     ~ShaderProgram();
+    ShaderProgram(ShaderProgram&&) noexcept;
+    ShaderProgram& operator=(ShaderProgram&&) noexcept;
     bool Create(std::shared_ptr<const ShaderAsset> asset, std::string& error);
     bool Prepare(const CVertexFactory& factory) const;
     Parameter Find(ShaderScope scope, std::string_view name) const;

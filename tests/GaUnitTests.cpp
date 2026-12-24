@@ -25,6 +25,7 @@
 #include "Render/RhiDebug.h"
 #include "Render/RtaoPass.h"
 #include "Render/RtShadowPass.h"
+#include "Render/SceneDiagnostics.h"
 #include "Render/SceneRenderExtractor.h"
 #include "Render/ShadowRender.h"
 #include "Render/SkinSssLut.h"
@@ -1274,8 +1275,9 @@ void TestSceneAgentBridge()
     GA_CHECK(denied["ok"] == false && denied["error"]["code"] == "permission_denied");
     server.SetMode(AgentMode::Dev);
 
-    // Save / Load roundtrip
-    const std::filesystem::path tmpFile = std::filesystem::temp_directory_path() / "aurora_scene_unit_test.json";
+    // Save / Load roundtrip (unique file name to avoid parallel test collisions)
+    const std::filesystem::path tmpFile = std::filesystem::temp_directory_path() /
+        ("aurora_scene_unit_test_" + std::to_string(std::uintptr_t(&scene)) + ".json");
     GA_CHECK(call("scene.save", {{"path", tmpFile.u8string()}})["ok"] == true);
     scene.Clear(false);
     GA_CHECK(scene.NodeCount() == 1);
@@ -1481,8 +1483,14 @@ void TestSceneAgentPropertyHistory()
         return server.DispatchEnvelope({{"command", command}, {"params", params}});
     };
     // Reacquire components after structural undo/redo.
-    auto lamp = [&]() { return scene.FindByPath("/Lamp")->GetComponent<LightComponent>(); };
-    auto post = [&]() { return scene.FindByPath("/Post")->GetComponent<PostProcessComponent>(); };
+    auto lamp = [&]() -> LightComponent* {
+        SceneNode* n = scene.FindByPath("/Lamp");
+        return n ? n->GetComponent<LightComponent>() : nullptr;
+    };
+    auto post = [&]() -> PostProcessComponent* {
+        SceneNode* n = scene.FindByPath("/Post");
+        return n ? n->GetComponent<PostProcessComponent>() : nullptr;
+    };
     auto changeLight = [](float intensity) {
         return json{{"op", "set"}, {"node", "/Lamp"}, {"components", {{"Light", {{"intensity", intensity}}}}}};
     };
@@ -1525,6 +1533,234 @@ void TestSceneAgentPropertyHistory()
         {"components", {{"Model", {{"vertex_count", 9}}}}}}});
     const auto rejected = call("scene.batch", {{"ops", invalid}});
     GA_CHECK(rejected["error"]["code"] == "batch_failed" && Near(lamp()->intensity_, 6.0f));
+}
+
+void TestHardeningAndP0P1Features()
+{
+    using nlohmann::json;
+
+    // 1. MatrixInverse & Matrix4::Inverse with non-uniform scale and singular matrix.
+    {
+        Matrix4f s = Matrix4f::Scale({2.0f, 3.0f, 4.0f});
+        Matrix4f t = Matrix4f::Translate({5.0f, -6.0f, 7.0f});
+        Matrix4f m, inv, prod;
+        MatrixMultiply(m, s, t);
+        MatrixInverse(inv, m);
+        MatrixMultiply(prod, m, inv);
+        GA_CHECK(Near(prod._11, 1.0f, 1e-4f) && Near(prod._22, 1.0f, 1e-4f) &&
+                 Near(prod._33, 1.0f, 1e-4f) && Near(prod._44, 1.0f, 1e-4f) &&
+                 Near(prod._41, 0.0f, 1e-4f) && Near(prod._42, 0.0f, 1e-4f) && Near(prod._43, 0.0f, 1e-4f));
+        Matrix4f mInv = m.Inverse();
+        MatrixMultiply(prod, m, mInv);
+        GA_CHECK(Near(prod._11, 1.0f, 1e-4f) && Near(prod._22, 1.0f, 1e-4f) && Near(prod._33, 1.0f, 1e-4f));
+        Matrix4f singular = Matrix4f::ZERO;
+        Matrix4f out = Matrix4f::IDENTITY;
+        MatrixInverse(out, singular);
+        bool isZero = true;
+        for (int i = 0; i < 16; ++i)
+        {
+            if (out.m[i] != 0.0f)
+                isZero = false;
+        }
+        GA_CHECK(isZero);
+    }
+
+    // 2. Scaled parent SetWorldPosition & ReparentNode.
+    {
+        Scene s;
+        auto& parent = s.CreateNode("Parent");
+        parent.SetLocalScale({2.0f, 2.0f, 2.0f});
+        parent.SetLocalPosition({1.0f, 0.0f, 0.0f});
+        auto& child = s.CreateNode("Child", &parent);
+        child.SetWorldPosition({5.0f, 4.0f, 6.0f});
+        const Vector3f wp = child.WorldPosition();
+        GA_CHECK(Near(wp.x, 5.0f, 1e-4f) && Near(wp.y, 4.0f, 1e-4f) && Near(wp.z, 6.0f, 1e-4f));
+        const Vector3f lp = child.LocalTransform().GetTranslation();
+        GA_CHECK(Near(lp.x, 2.0f, 1e-4f) && Near(lp.y, 2.0f, 1e-4f) && Near(lp.z, 3.0f, 1e-4f));
+    }
+
+    // 3. Duplicate / reserved node ID rejection & malformed JSON safety.
+    {
+        Scene s;
+        s.CreateNode("Valid");
+        const json goodDoc = s.Serialize(AgentDetailLevel::Full);
+        json dupDoc = goodDoc;
+        json extra = goodDoc["root"]["children"][0];
+        extra["name"] = "DupId";
+        dupDoc["root"]["children"].push_back(extra);
+        std::string err;
+        GA_CHECK(!s.Deserialize(dupDoc, err));
+        GA_CHECK(s.NodeCount() == 2 && s.FindByPath("/Valid") != nullptr);
+
+        json badType = goodDoc;
+        badType["root"]["children"][0]["active"] = "yes";
+        GA_CHECK(!s.Deserialize(badType, err));
+        GA_CHECK(s.NodeCount() == 2 && s.FindByPath("/Valid") != nullptr);
+    }
+
+    // 4. Reflection ParseUInt64 signed non-negative & float overflow rejection.
+    {
+        std::uint64_t u = 0;
+        std::string err;
+        GA_CHECK(ReflectionDetail::ParseUInt64(json(42), u, std::nullopt, std::nullopt, err) && u == 42u);
+        GA_CHECK(!ReflectionDetail::ParseUInt64(json(-1), u, std::nullopt, std::nullopt, err));
+        float f = 0.0f;
+        GA_CHECK(!ReflectionDetail::FieldTraits<float>::FromJson(json(1e300), f, std::nullopt, std::nullopt, err));
+        std::int64_t i64 = 0;
+        GA_CHECK(!ReflectionDetail::ParseInt64(json((std::numeric_limits<std::uint64_t>::max)()), i64, std::nullopt, std::nullopt, err));
+    }
+
+    // 5. CameraComponent wide FOV roundtrip & inverted clamp bounds safety.
+    {
+        Scene s;
+        auto& camNode = s.CreateNode("Cam");
+        auto& cam = camNode.AddComponent<CameraComponent>();
+        cam.fovDeg_ = 140.0f;
+        cam.minPitch_ = 1.0f;
+        cam.maxPitch_ = -1.0f;
+        cam.ClampRigAngles();
+        GA_CHECK(cam.minPitch_ <= cam.maxPitch_);
+        const json doc = s.Serialize(AgentDetailLevel::Full);
+        Scene s2;
+        std::string err;
+        GA_CHECK(s2.Deserialize(doc, err));
+        auto* cam2 = s2.FindFirstComponent<CameraComponent>(false);
+        GA_CHECK(cam2 && Near(cam2->fovDeg_, 140.0f, 1e-3f));
+    }
+
+    // 6. SceneDiagnostics CPU test: empty camera, external node state, cbuffer_hdr, render.refresh.
+    {
+        Scene s;
+        auto& box = s.CreateNode("HdrBox");
+        auto& bm = box.AddComponent<ModelComponent>();
+        bm.source_ = ModelSource::Primitive;
+        bm.overrideMaterial_ = true;
+        bm.emissive_ = Vector3f(4.0f, 0.5f, 0.0f);
+        bm.SetStats(AABB({-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}), 24, 12, 1, 1, false);
+        AgentServer server;
+        server.SetMode(AgentMode::Dev);
+        SceneAgentBridge bridge(s);
+        bridge.Attach(server);
+
+        auto publishFrame = [&](bool withCamera) {
+            ExtractedRenderScene extracted = ExtractRenderScene(s, 16.0f / 9.0f);
+            extracted.hasCamera = withCamera;
+            if (!extracted.dynamicModels.empty())
+            {
+                extracted.dynamicModels[0].meshReady = true;
+                extracted.dynamicModels[0].submittedDraws = 1;
+                extracted.dynamicModels[0].solidDraws = 1;
+            }
+            SceneFrameInfo info;
+            info.width = 640;
+            info.height = 360;
+            info.dynamicReceivesShadow = true;
+            ScopedSceneCounters counters(false);
+            bridge.Diagnostics().Publish(extracted, info, counters);
+        };
+
+        publishFrame(false);
+        const auto noCamFrustum = server.DispatchEnvelope({{"command", "camera.frustum"}, {"params", json::object()}});
+        GA_CHECK(noCamFrustum["ok"] == false && noCamFrustum["error"]["code"] == "invalid_camera");
+
+        const auto matResp = server.DispatchEnvelope({
+            {"command", "render.material_status"},
+            {"params", {{"node", "/HdrBox"}}},
+        });
+        GA_CHECK(matResp["ok"] == true);
+        const auto& row = matResp["result"]["nodes"][0];
+        GA_CHECK(row["source"] == "cbuffer_hdr" && Near(row["effective_emissive"][0].get<float>(), 4.0f, 1e-4f));
+
+        AgentHostHooks hooks;
+        hooks.renderDiagnosticFrame = [&](std::string&) {
+            publishFrame(false);
+            return true;
+        };
+        server.SetHostHooks(hooks);
+        const auto refreshResp = server.DispatchEnvelope({{"command", "render.refresh"}, {"params", json::object()}});
+        GA_CHECK(refreshResp["ok"] == true && refreshResp["result"]["refreshed"] == true &&
+                 refreshResp["result"]["stale"] == false);
+    }
+
+    // 7. set_where, delete_where, scene.overlaps & CommitExternalEdit incremental undo.
+    {
+        Scene s;
+        auto& a = s.CreateNode("A");
+        a.SetTags({"grp"});
+        auto& am = a.AddComponent<ModelComponent>();
+        am.source_ = ModelSource::Primitive;
+        am.localBounds_ = AABB({-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
+        auto& b = s.CreateNode("B");
+        b.SetTags({"grp"});
+        b.SetLocalPosition({1.0f, 0.0f, 0.0f});
+        auto& bm = b.AddComponent<ModelComponent>();
+        bm.source_ = ModelSource::Primitive;
+        bm.localBounds_ = AABB({-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
+
+        AgentServer server;
+        server.SetMode(AgentMode::Dev);
+        SceneAgentBridge bridge(s);
+        bridge.Attach(server);
+        const auto ov = server.DispatchEnvelope({{"command", "scene.overlaps"}, {"params", json::object()}});
+        GA_CHECK(ov["ok"] == true && ov["result"]["total"] == 1);
+
+        const auto sw = server.DispatchEnvelope({
+            {"command", "scene.batch"},
+            {"params", {{"ops", json::array({
+                {{"op", "set_where"}, {"where", {{"tag", "grp"}}},
+                 {"components", {{"Model", {{"roughness", 0.25}}}}}},
+            })}}},
+        });
+        GA_CHECK(sw["ok"] == true && sw["result"]["results"][0]["matched"] == 2);
+        GA_CHECK(Near(am.roughness_, 0.25f) && Near(bm.roughness_, 0.25f));
+
+        // Incremental undo of transform & name
+        const auto txEdit = server.DispatchEnvelope({
+            {"command", "scene.set"},
+            {"params", {{"node", "/A"}, {"name", "ARenamed"}, {"transform", {{"position", {5.0, 0.0, 0.0}}}}}},
+        });
+        GA_CHECK(txEdit["ok"] == true && s.FindByPath("/ARenamed") != nullptr);
+        std::string err;
+        GA_CHECK(bridge.Undo(err) && s.FindByPath("/A") != nullptr && Near(a.LocalTransform().GetTranslation().x, 0.0f, 1e-4f));
+
+        // CommitExternalEdit (Inspector transaction; reacquire node after full-snapshot undo)
+        const std::uint64_t revBefore = server.Revision();
+        json snap = bridge.CaptureUndoState();
+        b.SetLocalPosition({9.0f, 0.0f, 0.0f});
+        bridge.CommitExternalEdit(std::move(snap), "ui.transform");
+        GA_CHECK(server.Revision() == revBefore + 1);
+        GA_CHECK(bridge.Undo(err));
+        const SceneNode* bAfter = s.FindByPath("/B");
+        GA_CHECK(bAfter && Near(bAfter->LocalTransform().GetTranslation().x, 1.0f, 1e-4f));
+
+        const auto dw = server.DispatchEnvelope({
+            {"command", "scene.batch"},
+            {"params", {{"ops", json::array({
+                {{"op", "delete_where"}, {"where", {{"tag", "grp"}}}},
+            })}}},
+        });
+        GA_CHECK(dw["ok"] == true && dw["result"]["results"][0]["deleted_count"] == 2 && s.NodeCount() == 1);
+    }
+
+    // SceneAgentBridge onSceneRestored must survive Attach() and be cleared on destruction.
+    {
+        Scene s;
+        const json saved = s.Serialize(AgentDetailLevel::Full);
+        AgentServer server;
+        int restoreCount = 0;
+        {
+            SceneAgentHooks hooks;
+            hooks.onSceneRestored = [&](Scene&) { ++restoreCount; };
+            SceneAgentBridge bridge(s, std::move(hooks));
+            bridge.Attach(server);
+            std::string err;
+            GA_CHECK(s.Deserialize(saved, err));
+            GA_CHECK(restoreCount == 1);
+        }
+        std::string err;
+        GA_CHECK(s.Deserialize(saved, err));
+        GA_CHECK(restoreCount == 1);
+    }
 }
 
 void TestProfiler()
@@ -2600,6 +2836,7 @@ int main()
     TestSceneAgentQueriesAndBatch();
     TestSceneAgentDuplicate();
     TestSceneAgentPropertyHistory();
+    TestHardeningAndP0P1Features();
     TestTangentSpace();
     TestCVarConfig();
     TestConsoleCommands();

@@ -15,12 +15,21 @@ using Aurora::HarmonyHost;
 using Aurora::TouchEvent;
 
 // The ArkTS UI thread owns these. The host serializes engine work on its render thread.
-FbxViewer::MobileFbxViewer& Viewer()
+// Keeping viewer before host guarantees host stops its worker thread before viewer is destroyed.
+struct BridgeState
 {
-    static FbxViewer::MobileFbxViewer instance;
+    FbxViewer::MobileFbxViewer viewer;
+    HarmonyHost host;
+};
+
+BridgeState& State()
+{
+    static BridgeState instance;
     return instance;
 }
-HarmonyHost host;
+
+FbxViewer::MobileFbxViewer& Viewer() { return State().viewer; }
+HarmonyHost& Host() { return State().host; }
 NativeResourceManager* resources = nullptr;
 napi_threadsafe_function quitTsfn = nullptr;
 
@@ -120,12 +129,12 @@ napi_value Initialize(napi_env env, napi_callback_info info)
     resources = OH_ResourceManager_InitNativeResourceManager(env, args[0]);
     Aurora::HarmonyHostCallbacks callbacks;
     callbacks.coreStarted = [] {
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
         Viewer().RegisterAgentBindings(Aurora::GetAgentServer());
 #endif
     };
     callbacks.coreStopping = [] {
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
         Viewer().UnregisterAgentBindings(Aurora::GetAgentServer());
 #endif
     };
@@ -149,7 +158,7 @@ napi_value Initialize(napi_env env, napi_callback_info info)
     };
     try
     {
-        if (host.Start(resources, filesDir, cacheDir, std::move(callbacks), agentMode, agentSocket))
+        if (Host().Start(resources, filesDir, cacheDir, std::move(callbacks), agentMode, agentSocket))
             return Boolean(env, true);
     }
     catch (const std::exception& error)
@@ -165,7 +174,7 @@ napi_value Initialize(napi_env env, napi_callback_info info)
 
 napi_value Shutdown(napi_env, napi_callback_info)
 {
-    host.Stop();
+    Host().Stop();
     ReleaseQuitTsfn();
     if (resources)
         OH_ResourceManager_ReleaseNativeResourceManager(resources);
@@ -178,7 +187,7 @@ napi_value SetForeground(napi_env env, napi_callback_info info)
     const auto args = Arguments<1>(env, info);
     bool foreground = false;
     if (napi_get_value_bool(env, args[0], &foreground) == napi_ok)
-        host.SetForeground(foreground);
+        Host().SetForeground(foreground);
     return nullptr;
 }
 
@@ -186,7 +195,7 @@ napi_value SurfaceCreated(napi_env env, napi_callback_info info)
 {
     const auto args = Arguments<1>(env, info);
     if (const auto id = SurfaceId(env, args[0]))
-        host.SurfaceCreated(id);
+        Host().SurfaceCreated(id);
     return nullptr;
 }
 
@@ -200,14 +209,14 @@ napi_value SurfaceChanged(napi_env env, napi_callback_info info)
     napi_get_value_int32(env, args[1], &width);
     napi_get_value_int32(env, args[2], &height);
     napi_get_value_double(env, args[3], &density);
-    return Boolean(env, id != 0 && host.SurfaceChanged(id, width, height, static_cast<float>(density)));
+    return Boolean(env, id != 0 && Host().SurfaceChanged(id, width, height, static_cast<float>(density)));
 }
 
 napi_value SurfaceDestroyed(napi_env env, napi_callback_info info)
 {
     const auto args = Arguments<1>(env, info);
     if (const auto id = SurfaceId(env, args[0]))
-        host.SurfaceDestroyed(id);
+        Host().SurfaceDestroyed(id);
     return nullptr;
 }
 
@@ -222,13 +231,13 @@ napi_value Touch(napi_env env, napi_callback_info info)
         napi_get_value_int32(env, args[1], &id) == napi_ok &&
         napi_get_value_double(env, args[2], &x) == napi_ok &&
         napi_get_value_double(env, args[3], &y) == napi_ok)
-        host.Touch({static_cast<uint16_t>(type), id, static_cast<float>(x), static_cast<float>(y)});
+        Host().Touch({static_cast<uint16_t>(type), id, static_cast<float>(x), static_cast<float>(y)});
     return nullptr;
 }
 
 napi_value RequestFrame(napi_env, napi_callback_info)
 {
-    host.RequestFrame();
+    Host().RequestFrame();
     return nullptr;
 }
 

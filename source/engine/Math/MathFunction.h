@@ -585,7 +585,8 @@ MatrixInverse(Matrix4<real>& out, const Matrix4<real>& mat)
     real fDet = fA0*fB5-fA1*fB4+fA2*fB3+fA3*fB2-fA4*fB1+fA5*fB0;
 	if (Math<real>::Abs(fDet) <= Math<real>::ZERO_TOLERANCE)
 	{
-		return Matrix4<real>::ZERO;
+		out = Matrix4<real>::ZERO;
+		return out;
 	}
 
 	out.Set(
@@ -606,7 +607,7 @@ MatrixInverse(Matrix4<real>& out, const Matrix4<real>& mat)
         - mat.m[12]*fA3 + mat.m[13]*fA1 - mat.m[14]*fA0,
         + mat.m[ 8]*fA3 - mat.m[ 9]*fA1 + mat.m[10]*fA0);
 
-//	out /= fDet;
+	out /= fDet;
 	return out;
 }
 //-----------------------------------------------------------

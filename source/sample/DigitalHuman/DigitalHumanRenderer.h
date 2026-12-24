@@ -56,9 +56,25 @@ private:
         Aurora::ShaderProgram::Parameter normalTransform;
 
         bool Load(Aurora::IShaderAssetLibrary& assets, const char* id, std::string& error);
+        void Reset()
+        {
+            program = Aurora::ShaderProgram{};
+            view = {};
+            material = {};
+            object = {};
+            shadow = {};
+            viewProj = {};
+            lightDir = {};
+            lightIntensity = {};
+            lightColor = {};
+            camPos = {};
+            world = {};
+            normalTransform = {};
+        }
         void BindCommonView(const Aurora::Matrix4f& vp, const Aurora::Vector3f& cam,
             const Aurora::AnalyticLight& keyLight, const Aurora::LightRig& rig,
-            const Aurora::Matrix4f& worldMat = Aurora::Matrix4f::IDENTITY);
+            const Aurora::Matrix4f& worldMat = Aurora::Matrix4f::IDENTITY,
+            const Aurora::Matrix4f& normalMat = Aurora::Matrix4f::IDENTITY);
     };
 
     std::shared_ptr<Aurora::IShaderAssetLibrary> assets_;

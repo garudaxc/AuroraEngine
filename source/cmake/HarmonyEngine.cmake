@@ -30,6 +30,8 @@ target_compile_definitions(ga_ohos_build_config INTERFACE
     GA_PLATFORM_OHOS=1 GA_VULKAN_LOOSE_ASSETS=1 USE_VULKAN=1 VK_USE_PLATFORM_OHOS=1)
 if(GA_ENABLE_AGENT_RUNTIME)
     target_compile_definitions(ga_ohos_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=1)
+else()
+    target_compile_definitions(ga_ohos_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=0)
 endif()
 
 add_library(ga_ohos_thirdparty STATIC

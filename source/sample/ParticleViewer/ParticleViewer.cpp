@@ -124,6 +124,7 @@ public:
         hdr_.Reset();
         render_ = {};
         particles_ = {};
+        galaxy_.reset();
         density_.reset();
         textures_.reset();
     }
@@ -226,6 +227,17 @@ public:
         SceneAgentHooks hooks;
         hooks.onSceneMutated = [this](std::string_view) {
             SimulationControl::Get().SetRandomSeed(ParticlesComp().seed_);
+        };
+        hooks.onSceneRestored = [this](Scene& s) {
+            if (const auto* n = s.FindByPath("/MainCamera"))
+                cameraNodeId_ = n->Id();
+            if (const auto* n = s.FindByPath("/PostProcess"))
+                postNodeId_ = n->Id();
+            if (const auto* n = s.FindByPath("/GalaxyParticles"))
+            {
+                particleNodeId_ = n->Id();
+                inspector_.SelectNode(particleNodeId_);
+            }
         };
         agentBridge_ = std::make_unique<SceneAgentBridge>(scene_, std::move(hooks));
         agentBridge_->Attach(server);
@@ -509,7 +521,7 @@ private:
         device.MarkFrameStage(0);
         {
             GA_PROFILE_SCOPE_CAT("Particle::Simulate", ProfileCategory::Render);
-            if (pc.resetRequested_)
+            if (pc.resetRequested_ || allocatedCount_ != params_.count || !particles_.Instances())
             {
                 if (allocatedCount_ != params_.count || !particles_.Instances())
                 {
@@ -700,6 +712,8 @@ int wmain(int argc, wchar_t** argv)
             else
                 throw std::runtime_error("Unknown option. Use --help.");
         }
+        AgentServer agentServer;
+        AgentPipeOptions agentPipe;
         ParticleViewer app(options);
         WindowsApplicationOptions window;
         window.title = L"GaEngine ParticleViewer";
@@ -707,8 +721,6 @@ int wmain(int argc, wchar_t** argv)
         window.height = options.height;
         window.rendererOverride = options.renderer;
         window.headless = options.headless;
-        AgentServer agentServer;
-        AgentPipeOptions agentPipe;
         if (options.Offscreen())
         {
             window.captureFrame = [&] { return app.RunOffscreen(); };

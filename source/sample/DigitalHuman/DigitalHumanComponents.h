@@ -184,6 +184,8 @@ class DigitalHumanMaterialComponent final : public Aurora::SceneComponent
 {
 public:
     const Aurora::TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
     static const Aurora::TypeDesc& StaticTypeDesc()
     {
         static const Aurora::TypeDesc desc = Aurora::TypeBuilder<DigitalHumanMaterialComponent>(

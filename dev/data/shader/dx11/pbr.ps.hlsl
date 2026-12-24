@@ -19,10 +19,18 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
 {
     ClipRoutedOpacity(input.uv0);
     const float2 uv = TextureUv(input.uv0);
-    const float3 base = BaseTexture.Sample(BaseSampler, uv).rgb;
-    const float metallic = MetallicMap.Sample(BaseSampler, uv).r;
-    const float roughness = RoughnessMap.Sample(BaseSampler, uv).r;
+    float3 base = BaseTexture.Sample(BaseSampler, uv).rgb;
+    float metallic = MetallicMap.Sample(BaseSampler, uv).r;
+    float roughness = RoughnessMap.Sample(BaseSampler, uv).r;
     const float ao = AmbientOcclusionMap.Sample(BaseSampler, uv).r;
+    float3 emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
+    if (UseMaterialFactors > 0.5)
+    {
+        base *= BaseColorFactor.rgb;
+        metallic *= MetallicFactor;
+        roughness *= RoughnessFactor;
+        emissive *= EmissiveFactor.rgb;
+    }
 
     float3 normal = NormalizeOrZero(input.normal);
     if (abs(input.tangent.w) > 0.5)
@@ -43,23 +51,43 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     const float satMetallic = saturate(metallic);
     const float satRoughness = saturate(roughness);
     const float3 lightDir = NormalizeOrZero(LightDirection);
-    const float shadowVisibility = RtShadowEnabled > 0.5
+    const float rawShadow = RtShadowEnabled > 0.5
         ? SampleScreenShadow(input.position.xy)
         : DirectionalShadowVisibility(input.worldPosition, normal, lightDir);
+    const float shadowVisibility = DisableShadowReceive > 0.5 ? 1.0 : rawShadow;
     const float3 viewDir = NormalizeOrZero(CameraPosition - input.worldPosition);
-    PbrLightingResult lighting = EvaluatePbrDetailed(base, satMetallic, satRoughness, normal,
-        viewDir, lightDir, DirectionalRadiance(), input.worldPosition, combinedAo, shadowVisibility);
-    if (PortraitLightCount > 1.5)
+
+    PbrLightingResult lighting;
+    const float3 f0 = lerp(0.04, base, satMetallic);
+    const float nv = saturate(dot(normal, viewDir));
+    const float3 envFresnel = f0 + (max(1.0 - satRoughness, f0) - f0) * pow(1.0 - nv, 5.0);
+    lighting.indirect = saturate(combinedAo) * ((1.0 - envFresnel) * (1.0 - satMetallic) *
+        base * SampleDiffuseEnvironment(normal) +
+        envFresnel * SampleSpecularEnvironment(reflect(-viewDir, normal), satRoughness));
+    lighting.direct = 0.0;
+    lighting.shadowVisibility = shadowVisibility;
+
+    if (PortraitLightCount > 0.5)
     {
         const uint lightCount = min((uint)(PortraitLightCount + 0.5), 4u);
-        for (uint li = 1u; li < lightCount; ++li)
+        for (uint li = 0u; li < lightCount; ++li)
         {
-            const PortraitLightSample extra = EvaluatePortraitLight(li, input.worldPosition);
-            const float extraRough = AreaLightRoughness(satRoughness, extra.angularRadius);
-            lighting.direct += EvaluatePbrDirect(base, satMetallic, extraRough, normal, viewDir, extra.L, extra.radiance);
+            const PortraitLightSample sampleLight = EvaluatePortraitLight(li, input.worldPosition);
+            const float effRough = li == 0u ? satRoughness : AreaLightRoughness(satRoughness, sampleLight.angularRadius);
+            float3 contrib = EvaluatePbrDirect(base, satMetallic, effRough, normal, viewDir,
+                sampleLight.L, sampleLight.radiance);
+            if (li == 0u && PortraitLightPosType0.w < 0.5)
+                contrib *= shadowVisibility;
+            lighting.direct += contrib;
         }
+        if (PortraitLightPosType0.w >= 0.5)
+            lighting.shadowVisibility = 1.0;
     }
-    const float3 emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
+    else
+    {
+        lighting.direct = EvaluatePbrDirect(base, satMetallic, satRoughness, normal, viewDir,
+            lightDir, DirectionalRadiance()) * shadowVisibility;
+    }
     float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct + emissive,
         input.worldPosition, CameraPosition);
     float3 outputColor = SelectVisualizationColor(fogged, base, normal, satMetallic, satRoughness,

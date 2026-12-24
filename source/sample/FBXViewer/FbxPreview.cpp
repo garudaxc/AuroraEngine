@@ -415,6 +415,8 @@ int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, Rende
     std::optional<Scene> scene, std::wstring_view pipeName, bool headless, bool agentReadOnly,
     const std::filesystem::path& startupProfile, bool exitAfterFirstFrame)
 {
+    AgentServer agentServer;
+    AgentPipeOptions agentPipe;
     PreviewApp app(input, true, {}, std::move(shaders), renderer, std::move(scene));
     WindowsApplicationOptions options;
     options.title = renderer == RendererType::Vulkan ? L"FBXViewer [Vulkan]" : L"FBXViewer";
@@ -423,8 +425,6 @@ int RunPreview(const std::filesystem::path& input, PreviewShaders shaders, Rende
     options.headless = headless;
     options.startupProfileOutput = startupProfile;
     options.exitAfterFirstFrame = exitAfterFirstFrame;
-    AgentServer agentServer;
-    AgentPipeOptions agentPipe;
     if (!pipeName.empty())
     {
         agentServer.SetMode(agentReadOnly ? AgentMode::ReadOnly : AgentMode::Dev);

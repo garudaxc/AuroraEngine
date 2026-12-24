@@ -34,22 +34,24 @@ Particle Spawn(uint id, uint generation, bool outside)
     Particle p;
     p.seed = Hash(seed ^ Hash(id) ^ Hash(generation));
     p.generation = generation;
-    float start = outside ? 0.85 * outerRadius : 1.25 * innerRadius;
-    float radius = sqrt(lerp(start * start, outerRadius * outerRadius, Sample(p.seed)));
+    float safeInner = max(innerRadius, 0.05);
+    float safeOuter = max(outerRadius, safeInner * 1.3);
+    float start = outside ? 0.85 * safeOuter : 1.25 * safeInner;
+    float radius = max(sqrt(lerp(start * start, safeOuter * safeOuter, Sample(p.seed))), 0.01);
     float phi = Sample(p.seed + 1) * 6.283185307;
     // Seed the gas in two curved bands with a diffuse background population.
     if (id < gasCount && Sample(p.seed + 7) < 0.72)
     {
         float arm = Sample(p.seed + 8) < 0.5 ? 0.0 : 3.141592654;
         float scatter = (Sample(p.seed + 9) + Sample(p.seed + 10) - 1.0) * 0.64;
-        phi = arm + 2.2 * log(radius / innerRadius) + scatter + (outside ? time * 0.085 : 0);
+        phi = arm + 2.2 * log(max(radius / safeInner, 1e-4)) + scatter + (outside ? time * 0.085 : 0);
     }
     float tilt = (Sample(p.seed + 2) * 2 - 1) * thickness;
     // Right-handed Z-up: disk lies in XY plane, tilted out of plane along Z.
     float3 radial = float3(cos(phi), sin(phi) * cos(tilt), sin(phi) * sin(tilt));
     float3 tangent = float3(-sin(phi), cos(phi) * cos(tilt), cos(phi) * sin(tilt));
     p.position = radius * radial;
-    p.velocity = sqrt(gravity / radius) * tangent;
+    p.velocity = sqrt(max(gravity, 0.0) / radius) * tangent;
     return p;
 }
 
@@ -102,14 +104,16 @@ void Main(uint3 threadId : SV_DispatchThreadID)
     if (gas)
     {
         // A procedural density variation keeps the broad color bands visible as the gas circulates.
+        float safeInner = max(innerRadius, 0.05);
+        float safeOuter = max(outerRadius, safeInner * 1.3);
         float2 plane = p.position.xy;
         float radius = length(p.position);
-        float phi = atan2(plane.y, plane.x);
-        float phase = 2.0 * (phi - 2.2 * log(max(radius, 0.01) / innerRadius) - time * 0.085);
+        float phi = dot(plane, plane) > 1e-10 ? atan2(plane.y, plane.x) : 0.0;
+        float phase = 2.0 * (phi - 2.2 * log(max(radius, 0.01) / safeInner) - time * 0.085);
         float arm = 0.5 + 0.5 * cos(phase + 0.38 * sin(2.4 * radius));
         float envelope = (0.20 + 0.80 * arm * arm) *
-            (1.0 - 0.85 * smoothstep(outerRadius * 0.80, outerRadius, radius));
-        float hot = 1.0 - smoothstep(innerRadius, innerRadius * 3.5, radius);
+            (1.0 - 0.85 * smoothstep(safeOuter * 0.80, safeOuter, radius));
+        float hot = 1.0 - smoothstep(safeInner, safeInner * 3.5, radius);
         color.rgb = lerp(color.rgb, float3(1.0, 0.38, 0.15), hot * 0.85);
         color.a *= (0.15 + 0.85 * envelope) * (1 + hot * 3);
     }

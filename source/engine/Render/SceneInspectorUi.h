@@ -33,6 +33,8 @@ private:
     char searchBuf_[128]{};
     char renameBuf_[128]{};
     NodeId renameNodeId_ = InvalidNodeId;
+    nlohmann::json pendingUndoSnapshot_;
+    std::string pendingUndoReason_;
     std::string lastStatus_;
 };
 

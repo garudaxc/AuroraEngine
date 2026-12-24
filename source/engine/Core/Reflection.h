@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -188,7 +189,11 @@ template <> struct FieldTraits<int>
         std::optional<double> minV, std::optional<double> maxV, std::string& err)
     {
         std::int64_t tmp = 0;
-        if (!ParseInt64(j, tmp, minV, maxV, err))
+        const double effMin = minV ? (std::max)(*minV, static_cast<double>((std::numeric_limits<int>::min)()))
+                                   : static_cast<double>((std::numeric_limits<int>::min)());
+        const double effMax = maxV ? (std::min)(*maxV, static_cast<double>((std::numeric_limits<int>::max)()))
+                                   : static_cast<double>((std::numeric_limits<int>::max)());
+        if (!ParseInt64(j, tmp, effMin, effMax, err))
             return false;
         out = static_cast<int>(tmp);
         return true;
@@ -204,8 +209,16 @@ template <> struct FieldTraits<unsigned>
         std::optional<double> minV, std::optional<double> maxV, std::string& err)
     {
         std::uint64_t tmp = 0;
-        if (!ParseUInt64(j, tmp, minV, maxV, err))
+        const double effMin = minV ? (std::max)(*minV, 0.0) : 0.0;
+        const double effMax = maxV ? (std::min)(*maxV, static_cast<double>((std::numeric_limits<unsigned>::max)()))
+                                   : static_cast<double>((std::numeric_limits<unsigned>::max)());
+        if (!ParseUInt64(j, tmp, effMin, effMax, err))
             return false;
+        if (tmp > static_cast<std::uint64_t>((std::numeric_limits<unsigned>::max)()))
+        {
+            err = "Value exceeds unsigned 32-bit maximum.";
+            return false;
+        }
         out = static_cast<unsigned>(tmp);
         return true;
     }
@@ -246,7 +259,13 @@ template <> struct FieldTraits<float>
         double tmp = 0.0;
         if (!ParseDouble(j, tmp, minV, maxV, err))
             return false;
-        out = static_cast<float>(tmp);
+        const float f = static_cast<float>(tmp);
+        if (!std::isfinite(f))
+        {
+            err = "Expected finite 32-bit float value.";
+            return false;
+        }
+        out = f;
         return true;
     }
 };
@@ -640,6 +659,13 @@ public:
     {
         if (!desc_.fields.empty())
             desc_.fields.back().help = std::move(help);
+        return *this;
+    }
+
+    TypeBuilder& Validate(std::function<bool(const FieldDesc&, const nlohmann::json&, std::string&)> validator)
+    {
+        if (!desc_.fields.empty() && validator)
+            desc_.fields.back().validateJson = std::move(validator);
         return *this;
     }
 

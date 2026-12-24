@@ -445,7 +445,7 @@ String AndroidHost::DispatchAgentRequestJson(const String& requestJson, int time
 String AndroidHost::ProcessAgentRequestJson(const String& requestJson)
 {
     using nlohmann::json;
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     const json envelope = json::parse(requestJson, nullptr, false);
     if (envelope.is_discarded() || !envelope.is_object())
     {
@@ -566,7 +566,7 @@ AndroidMessageReply AndroidHost::ProcessMessage(const AndroidMessage& rawMessage
 
     if (resolved.command == "agent")
     {
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
         const json envelope = json::parse(resolved.payload, nullptr, false);
         if (envelope.is_discarded() || !envelope.is_object())
         {
@@ -691,7 +691,7 @@ AndroidMessageReply AndroidHost::ProcessMessage(const AndroidMessage& rawMessage
         return AndroidMessageReply::Ok(result.dump(-1, ' ', false, json::error_handler_t::replace));
     }
 
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     if (resolved.command.find('.') != String::npos)
     {
         json paramsObj = json::object();
@@ -859,7 +859,7 @@ void AndroidHost::WorkerLoop(std::shared_ptr<std::promise<void>> startupFence)
     ScopedInspectNode simInspect;
     ScopedCheckpointProvider simCheckpoint;
 
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     const String agentModeLower = ToLowerAscii(mAgentMode);
     AgentServer& agentServer = GetAgentServer();
     agentServer.SetMode(agentModeLower == "readonly" ? AgentMode::ReadOnly : AgentMode::Dev);
@@ -988,7 +988,7 @@ void AndroidHost::WorkerLoop(std::shared_ptr<std::promise<void>> startupFence)
         mCallbacks.onCoreStarted();
     }
 
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     if (!mAgentSocketName.empty())
     {
         mAgentSocket = std::make_unique<MobileAgentSocketServer>();
@@ -1060,7 +1060,7 @@ void AndroidHost::WorkerLoop(std::shared_ptr<std::promise<void>> startupFence)
         mCallbacks.onCoreStopping();
     }
 
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     InputInjector::Get().Reset(GEventDisPatcher);
     GetAgentServer().ClearHostHooks();
 #endif

@@ -75,7 +75,7 @@ bool DigitalHumanRenderer::PassShader::Load(IShaderAssetLibrary& assets, const c
 }
 
 void DigitalHumanRenderer::PassShader::BindCommonView(const Matrix4f& vp, const Vector3f& cam,
-    const AnalyticLight& keyLight, const LightRig& rig, const Matrix4f& worldMat)
+    const AnalyticLight& keyLight, const LightRig& rig, const Matrix4f& worldMat, const Matrix4f& normalMat)
 {
     if (viewProj) view.Set(viewProj, vp);
     if (lightDir) view.Set(lightDir, keyLight.directionToLight);
@@ -83,7 +83,7 @@ void DigitalHumanRenderer::PassShader::BindCommonView(const Matrix4f& vp, const 
     if (lightColor) view.Set(lightColor, keyLight.color);
     if (camPos) view.Set(camPos, cam);
     if (world) object.Set(world, worldMat);
-    if (normalTransform) object.Set(normalTransform, Matrix4f::IDENTITY);
+    if (normalTransform) object.Set(normalTransform, normalMat);
     rig.Bind(program, view);
 }
 
@@ -132,6 +132,13 @@ bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> asset
 
 void DigitalHumanRenderer::Reset()
 {
+    skinShader_.Reset();
+    teethShader_.Reset();
+    eyeInnerShader_.Reset();
+    eyeCorneaShader_.Reset();
+    eyeWetnessShader_.Reset();
+    hairCoreShader_.Reset();
+    hairFringeShader_.Reset();
     dynamicRenderer_.Reset();
     postProcess_.Reset();
     hdrScene_.Reset();
@@ -205,11 +212,35 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
     const PostProcessComponent& pp = extracted.postProcess ? *extracted.postProcess : defaultPp;
     const bool shadowsEnabled = pp.shadowMode_ != SceneShadowMode::Off && extracted.primaryLightCastsShadow;
 
+    const Matrix4f subjectWorld = matParams.Owner() ? matParams.Owner()->WorldMatrix() : Matrix4f::IDENTITY;
+    Matrix4f subjectNormal = Matrix4f::IDENTITY;
+    {
+        Matrix4f invWorld = Matrix4f::ZERO;
+        MatrixInverse(invWorld, subjectWorld);
+        bool isZero = true;
+        for (int i = 0; i < 16; ++i)
+        {
+            if (invWorld.m[i] != 0.0f)
+            {
+                isZero = false;
+                break;
+            }
+        }
+        if (!isZero)
+        {
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c)
+                    subjectNormal.m[r * 4 + c] = invWorld.m[c * 4 + r];
+        }
+    }
+
     // 1. Tight-fitted 2048x2048 portrait shadow map (+ dynamic casters).
     DirectionalShadowFrame shadowFrame{};
     if (shadowsEnabled && shadowCasterShader_)
     {
         std::vector<ShadowCasterDraw> casters = model.BuildShadowCasters();
+        for (auto& c : casters)
+            c.world = subjectWorld;
         if (dynamicRenderer_.IsInitialized())
         {
             const auto dynCasters = dynamicRenderer_.CollectShadowCasters(extracted);
@@ -217,7 +248,11 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         }
         if (!casters.empty())
         {
-            AABB bounds = model.Bounds();
+            AABB bounds;
+            std::vector<Vector3f> corners;
+            model.Bounds().GetVertexPos(corners);
+            for (const auto& p : corners)
+                bounds.Merge(p * subjectWorld);
             bounds.Merge(extracted.sceneBounds);
             std::string shErr;
             shadowFrame = shadowPass_.Render(shadowCasterShader_, bounds,
@@ -231,7 +266,6 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
     const Matrix4f& clipToSky = extracted.camera.clipToSky;
     const Vector3f& eye = extracted.camera.eye;
     const float debugModeVal = static_cast<float>(matParams.debugView_);
-    const Matrix4f subjectWorld = matParams.Owner() ? matParams.Owner()->WorldMatrix() : Matrix4f::IDENTITY;
 
     auto drawSceneContents = [&]() {
         // ---- Opaque Sub-Stage ----
@@ -247,7 +281,7 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         // Skin
         if (!model.SkinDraws().empty())
         {
-            skinShader_.BindCommonView(vp, eye, key, rig, subjectWorld);
+            skinShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
             std::string bindErr;
             if (!environment_.BindLighting(skinShader_.program, skinShader_.view, skinShader_.material, bindErr) && GLog)
                 GLog->Error("Skin BindLighting failed: %s", bindErr.c_str());
@@ -285,8 +319,9 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         // Teeth / Oral
         if (!model.OralDraws().empty())
         {
-            teethShader_.BindCommonView(vp, eye, key, rig, subjectWorld);
-            environment_.BindLighting(teethShader_.program, teethShader_.view, teethShader_.material, error);
+            teethShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
+            std::string bindErr;
+            environment_.BindLighting(teethShader_.program, teethShader_.view, teethShader_.material, bindErr);
             teethShader_.shadow.Apply(teethShader_.view, teethShader_.material, shadowFrame);
             BindSamp(teethShader_.material, teethShader_.program, "BaseSampler", &AnisoClampSampler);
             for (const auto& item : model.OralDraws())
@@ -301,8 +336,9 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         // Inner Eye
         if (!model.EyeInnerDraws().empty())
         {
-            eyeInnerShader_.BindCommonView(vp, eye, key, rig, subjectWorld);
-            environment_.BindLighting(eyeInnerShader_.program, eyeInnerShader_.view, eyeInnerShader_.material, error);
+            eyeInnerShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
+            std::string bindErr;
+            environment_.BindLighting(eyeInnerShader_.program, eyeInnerShader_.view, eyeInnerShader_.material, bindErr);
             eyeInnerShader_.shadow.Apply(eyeInnerShader_.view, eyeInnerShader_.material, shadowFrame);
             BindSamp(eyeInnerShader_.material, eyeInnerShader_.program, "BaseSampler", &AnisoClampSampler);
             for (const auto& item : model.EyeInnerDraws())
@@ -338,8 +374,9 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         if (!model.HairCoreDraws().empty())
         {
             GRenderDevice->SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
-            hairCoreShader_.BindCommonView(vp, eye, key, rig, subjectWorld);
-            environment_.BindLighting(hairCoreShader_.program, hairCoreShader_.view, hairCoreShader_.material, error);
+            hairCoreShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
+            std::string bindErr;
+            environment_.BindLighting(hairCoreShader_.program, hairCoreShader_.view, hairCoreShader_.material, bindErr);
             hairCoreShader_.shadow.Apply(hairCoreShader_.view, hairCoreShader_.material, shadowFrame);
             BindSamp(hairCoreShader_.material, hairCoreShader_.program, "BaseSampler", &AnisoClampSampler);
             for (const auto& item : model.HairCoreDraws())
@@ -377,8 +414,9 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         if (!model.EyeCorneaDraws().empty())
         {
             GRenderDevice->SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
-            eyeCorneaShader_.BindCommonView(vp, eye, key, rig, subjectWorld);
-            environment_.BindLighting(eyeCorneaShader_.program, eyeCorneaShader_.view, eyeCorneaShader_.material, error);
+            eyeCorneaShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
+            std::string bindErr;
+            environment_.BindLighting(eyeCorneaShader_.program, eyeCorneaShader_.view, eyeCorneaShader_.material, bindErr);
             for (const auto& item : model.EyeCorneaDraws())
             {
                 const auto& mat = model.GetMaterial(item.materialIndex);
@@ -393,8 +431,9 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         if (!model.EyeWetnessDraws().empty())
         {
             GRenderDevice->SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
-            eyeWetnessShader_.BindCommonView(vp, eye, key, rig, subjectWorld);
-            environment_.BindLighting(eyeWetnessShader_.program, eyeWetnessShader_.view, eyeWetnessShader_.material, error);
+            eyeWetnessShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
+            std::string bindErr;
+            environment_.BindLighting(eyeWetnessShader_.program, eyeWetnessShader_.view, eyeWetnessShader_.material, bindErr);
             for (const auto& item : model.EyeWetnessDraws())
             {
                 const auto& mat = model.GetMaterial(item.materialIndex);
@@ -409,8 +448,9 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         if (!model.LashesDraws().empty() && matParams.debugView_ == DebugViewMode::Lit)
         {
             GRenderDevice->SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
-            hairFringeShader_.BindCommonView(vp, eye, key, rig, subjectWorld);
-            environment_.BindLighting(hairFringeShader_.program, hairFringeShader_.view, hairFringeShader_.material, error);
+            hairFringeShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
+            std::string bindErr;
+            environment_.BindLighting(hairFringeShader_.program, hairFringeShader_.view, hairFringeShader_.material, bindErr);
             hairFringeShader_.shadow.Apply(hairFringeShader_.view, hairFringeShader_.material, shadowFrame);
             BindSamp(hairFringeShader_.material, hairFringeShader_.program, "BaseSampler", &AnisoClampSampler);
             for (const auto& item : model.LashesDraws())
@@ -435,8 +475,9 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         // Hair Fringe (Pass 2)
         if (!model.HairFringeDraws().empty() && matParams.hairFringeTwoPass_ && matParams.debugView_ == DebugViewMode::Lit)
         {
-            hairFringeShader_.BindCommonView(vp, eye, key, rig, subjectWorld);
-            environment_.BindLighting(hairFringeShader_.program, hairFringeShader_.view, hairFringeShader_.material, error);
+            hairFringeShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
+            std::string bindErr;
+            environment_.BindLighting(hairFringeShader_.program, hairFringeShader_.view, hairFringeShader_.material, bindErr);
             hairFringeShader_.shadow.Apply(hairFringeShader_.view, hairFringeShader_.material, shadowFrame);
             BindSamp(hairFringeShader_.material, hairFringeShader_.program, "BaseSampler", &AnisoClampSampler);
             const CullMode passes[2] = {CullMode::Front, CullMode::Back};

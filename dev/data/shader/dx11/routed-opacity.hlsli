@@ -1,6 +1,13 @@
 cbuffer MaterialParams : register(b2)
 {
     float AlphaCutoff;
+    float UseMaterialFactors;
+    float MetallicFactor;
+    float RoughnessFactor;
+    float4 BaseColorFactor;
+    float4 EmissiveFactor;
+    float DisableShadowReceive;
+    float3 MaterialParamsPad;
 };
 
 Texture2D OpacityMap : register(t5);

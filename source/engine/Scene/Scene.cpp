@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace Aurora
@@ -115,31 +116,118 @@ Scene::Scene()
 
 Scene::~Scene()
 {
-    nodes_.clear();
+    DetachAndDestroyAllNodes();
+    if (root_)
+    {
+        while (!root_->components_.empty())
+        {
+            auto comp = std::move(root_->components_.back());
+            root_->components_.pop_back();
+            if (comp)
+                comp->OnDetach();
+        }
+        root_->children_.clear();
+    }
     root_.reset();
 }
 
-SceneNode& Scene::CreateNodeWithId(NodeId id, std::string name, SceneNode* parent, SceneNodeFlags flags)
+void Scene::DetachAndDestroyAllNodes()
 {
-    if (!parent)
+    // Detach components bottom-up while parent/child pointers are still valid,
+    // then break links before releasing node storage in arbitrary hash order.
+    std::vector<NodeId> postOrder;
+    postOrder.reserve(nodes_.size());
+    if (root_)
+    {
+        std::function<void(const SceneNode&)> collect = [&](const SceneNode& n) {
+            for (const SceneNode* c : n.children_)
+            {
+                if (c)
+                    collect(*c);
+            }
+            if (n.Id() != root_->Id())
+                postOrder.push_back(n.Id());
+        };
+        collect(*root_);
+    }
+    for (NodeId id : postOrder)
+    {
+        const auto it = nodes_.find(id);
+        if (it == nodes_.end() || !it->second)
+            continue;
+        SceneNode& node = *it->second;
+        while (!node.components_.empty())
+        {
+            auto comp = std::move(node.components_.back());
+            node.components_.pop_back();
+            if (comp)
+                comp->OnDetach();
+        }
+        if (node.parent_)
+            node.parent_->RemoveChildRaw(&node);
+        node.parent_ = nullptr;
+        node.children_.clear();
+    }
+    for (auto& [_, ptr] : nodes_)
+    {
+        if (!ptr)
+            continue;
+        while (!ptr->components_.empty())
+        {
+            auto comp = std::move(ptr->components_.back());
+            ptr->components_.pop_back();
+            if (comp)
+                comp->OnDetach();
+        }
+        ptr->parent_ = nullptr;
+        ptr->children_.clear();
+    }
+    if (root_)
+        root_->children_.clear();
+    nodes_.clear();
+}
+
+SceneNode* Scene::CreateNodeWithId(NodeId id, std::string name, SceneNode* parent, SceneNodeFlags flags, std::string* error)
+{
+    if (id == InvalidNodeId || id == root_->Id() || id == (std::numeric_limits<NodeId>::max)())
+    {
+        if (error)
+            *error = "Invalid reserved node id: " + std::to_string(id);
+        return nullptr;
+    }
+    if (nodes_.find(id) != nodes_.end())
+    {
+        if (error)
+            *error = "Duplicate node id: " + std::to_string(id);
+        return nullptr;
+    }
+    if (!parent || parent->OwnerScene() != this)
         parent = root_.get();
     auto node = std::make_unique<SceneNode>(*this, id, std::move(name), flags);
     SceneNode* ptr = node.get();
+    auto [it, inserted] = nodes_.emplace(id, std::move(node));
+    if (!inserted)
+    {
+        if (error)
+            *error = "Failed to insert node id: " + std::to_string(id);
+        return nullptr;
+    }
     ptr->parent_ = parent;
     parent->AddChildRaw(ptr);
-    nodes_.emplace(id, std::move(node));
     if (id >= nextNodeId_)
         nextNodeId_ = id + 1;
     ptr->MarkTransformDirty();
-    return *ptr;
+    return ptr;
 }
 
 SceneNode& Scene::CreateNode(std::string name, SceneNode* parent, SceneNodeFlags flags)
 {
+    while (nextNodeId_ <= root_->Id() || nodes_.find(nextNodeId_) != nodes_.end())
+        ++nextNodeId_;
     const NodeId id = nextNodeId_++;
-    SceneNode& node = CreateNodeWithId(id, std::move(name), parent, flags);
+    SceneNode* node = CreateNodeWithId(id, std::move(name), parent, flags);
     BumpRevision("scene.create_node");
-    return node;
+    return *node;
 }
 
 void Scene::CollectSubtreeIds(const SceneNode& node, std::vector<NodeId>& out) const
@@ -187,6 +275,24 @@ bool Scene::DeleteNode(NodeId id, bool force, std::string& error)
     for (NodeId subId : toDelete)
     {
         const auto it = nodes_.find(subId);
+        if (it == nodes_.end() || !it->second)
+            continue;
+        SceneNode& sub = *it->second;
+        while (!sub.components_.empty())
+        {
+            auto comp = std::move(sub.components_.back());
+            sub.components_.pop_back();
+            if (comp)
+                comp->OnDetach();
+        }
+        if (sub.parent_)
+            sub.parent_->RemoveChildRaw(&sub);
+        sub.parent_ = nullptr;
+        sub.children_.clear();
+    }
+    for (NodeId subId : toDelete)
+    {
+        const auto it = nodes_.find(subId);
         if (it != nodes_.end())
             nodes_.erase(it);
     }
@@ -197,11 +303,15 @@ bool Scene::DeleteNode(NodeId id, bool force, std::string& error)
 SceneNode* Scene::DuplicateSubtree(const SceneNode& source, SceneNode& destParent, const std::string* nameOverride)
 {
     const std::string name = nameOverride ? *nameOverride : source.Name();
-    SceneNode& copy = CreateNodeWithId(nextNodeId_++, name, &destParent, source.Flags() & (~SceneNodeFlags::Locked));
-    copy.active_ = source.active_;
-    copy.tags_ = source.tags_;
-    copy.localTransform_ = source.localTransform_;
-    copy.MarkTransformDirty();
+    while (nextNodeId_ <= root_->Id() || nodes_.find(nextNodeId_) != nodes_.end())
+        ++nextNodeId_;
+    SceneNode* copy = CreateNodeWithId(nextNodeId_++, name, &destParent, source.Flags() & (~SceneNodeFlags::Locked));
+    if (!copy)
+        return nullptr;
+    copy->active_ = source.active_;
+    copy->tags_ = source.tags_;
+    copy->localTransform_ = source.localTransform_;
+    copy->MarkTransformDirty();
 
     for (const auto& comp : source.components_)
     {
@@ -211,17 +321,17 @@ SceneNode* Scene::DuplicateSubtree(const SceneNode& source, SceneNode& destParen
         if (cloned)
         {
             SceneComponent* ptr = cloned.get();
-            copy.components_.push_back(std::move(cloned));
-            ptr->OnAttach(copy);
+            copy->components_.push_back(std::move(cloned));
+            ptr->OnAttach(*copy);
         }
     }
 
     for (const SceneNode* child : source.children_)
     {
         if (child)
-            DuplicateSubtree(*child, copy, nullptr);
+            DuplicateSubtree(*child, *copy, nullptr);
     }
-    return &copy;
+    return copy;
 }
 
 SceneNode* Scene::DuplicateNode(NodeId id, SceneNode* newParent, std::string& error)
@@ -302,8 +412,23 @@ void Scene::Clear(bool keepLocked)
 {
     if (!keepLocked)
     {
-        root_->children_.clear();
-        nodes_.clear();
+        DetachAndDestroyAllNodes();
+        if (root_)
+        {
+            while (!root_->components_.empty())
+            {
+                auto comp = std::move(root_->components_.back());
+                root_->components_.pop_back();
+                if (comp)
+                    comp->OnDetach();
+            }
+            root_->tags_.clear();
+            root_->localTransform_ = Transform();
+            root_->active_ = true;
+            root_->name_ = "Root";
+            root_->flags_ = SceneNodeFlags::Locked;
+            root_->MarkTransformDirty();
+        }
         nextNodeId_ = 2;
         BumpRevision("scene.clear");
         return;
@@ -404,8 +529,22 @@ const SceneNode* Scene::ResolveNode(const json& idOrPath, std::string& error) co
 {
     if (idOrPath.is_number_unsigned() || idOrPath.is_number_integer())
     {
-        const std::int64_t raw = idOrPath.get<std::int64_t>();
-        if (raw <= 0)
+        std::uint64_t raw = 0;
+        if (idOrPath.is_number_unsigned())
+        {
+            raw = idOrPath.get<std::uint64_t>();
+        }
+        else
+        {
+            const std::int64_t s = idOrPath.get<std::int64_t>();
+            if (s <= 0)
+            {
+                error = "Invalid node id.";
+                return nullptr;
+            }
+            raw = static_cast<std::uint64_t>(s);
+        }
+        if (raw == InvalidNodeId)
         {
             error = "Invalid node id.";
             return nullptr;
@@ -521,7 +660,10 @@ std::uint64_t Scene::BumpRevision(std::string_view reason)
 {
     ++revision_;
     if (!suppressNotify_ && onChanged_)
-        onChanged_(reason);
+    {
+        const auto cb = onChanged_;
+        cb(reason);
+    }
     return revision_;
 }
 
@@ -538,7 +680,10 @@ void Scene::SetOnRestoredCallback(std::function<void(Scene&)> callback)
 void Scene::NotifyRestored()
 {
     if (onRestored_)
-        onRestored_(*this);
+    {
+        const auto cb = onRestored_;
+        cb(*this);
+    }
 }
 
 json Scene::Serialize(AgentDetailLevel detail, int maxDepth) const
@@ -551,6 +696,79 @@ json Scene::Serialize(AgentDetailLevel detail, int maxDepth) const
         {"next_node_id", nextNodeId_},
         {"root", root_->SerializeNode(detail, true, maxDepth)},
     };
+}
+
+bool Scene::DeserializeNodeBody(SceneNode& node, const json& entry, std::string& error)
+{
+    if (const auto it = entry.find("active"); it != entry.end())
+    {
+        if (!it->is_boolean())
+        {
+            error = "Node field 'active' must be a boolean.";
+            return false;
+        }
+        node.active_ = it->get<bool>();
+    }
+    else
+    {
+        node.active_ = true;
+    }
+
+    node.tags_.clear();
+    if (const auto it = entry.find("tags"); it != entry.end())
+    {
+        if (!it->is_array())
+        {
+            error = "Node field 'tags' must be an array of strings.";
+            return false;
+        }
+        for (const auto& t : *it)
+        {
+            if (!t.is_string())
+            {
+                error = "Node field 'tags' must contain only strings.";
+                return false;
+            }
+            node.tags_.push_back(t.get<std::string>());
+        }
+    }
+
+    if (const auto it = entry.find("transform"); it != entry.end())
+    {
+        if (!it->is_object())
+        {
+            error = "Node field 'transform' must be an object.";
+            return false;
+        }
+        if (!DeserializeJson(&node.localTransform_, Transform::StaticTypeDesc(), *it, error))
+            return false;
+        node.MarkTransformDirty();
+    }
+
+    while (!node.components_.empty())
+    {
+        auto comp = std::move(node.components_.back());
+        node.components_.pop_back();
+        if (comp)
+            comp->OnDetach();
+    }
+    if (const auto it = entry.find("components"); it != entry.end())
+    {
+        if (!it->is_object())
+        {
+            error = "Node field 'components' must be an object.";
+            return false;
+        }
+        for (auto cit = it->begin(); cit != it->end(); ++cit)
+        {
+            SceneComponent* comp = node.AddComponentByType(cit.key(), error);
+            if (!comp)
+                return false;
+            if (!comp->Deserialize(cit.value(), error))
+                return false;
+        }
+    }
+    return true;
 }
 
 bool Scene::DeserializeChildren(SceneNode& parent, const json& childrenJson, std::string& error)
@@ -568,40 +786,44 @@ bool Scene::DeserializeChildren(SceneNode& parent, const json& childrenJson, std
             error = "Expected node object in 'children'.";
             return false;
         }
-        const NodeId id = entry.value("id", nextNodeId_);
-        const std::string name = entry.value("name", std::string("Node"));
-        const auto flags = static_cast<SceneNodeFlags>(entry.value("flags", 0u));
-        SceneNode& node = CreateNodeWithId(id, name, &parent, flags);
-        node.active_ = entry.value("active", true);
-        if (const auto it = entry.find("tags"); it != entry.end() && it->is_array())
+        NodeId id = nextNodeId_;
+        if (const auto it = entry.find("id"); it != entry.end())
         {
-            node.tags_.clear();
-            for (const auto& t : *it)
+            if (!ReflectionDetail::ParseUInt64(*it, id, std::nullopt, std::nullopt, error))
             {
-                if (t.is_string())
-                    node.tags_.push_back(t.get<std::string>());
-            }
-        }
-        if (const auto it = entry.find("transform"); it != entry.end() && it->is_object())
-        {
-            if (!DeserializeJson(&node.localTransform_, Transform::StaticTypeDesc(), *it, error))
+                error = "Invalid node 'id': " + error;
                 return false;
-            node.MarkTransformDirty();
-        }
-        if (const auto it = entry.find("components"); it != entry.end() && it->is_object())
-        {
-            for (auto cit = it->begin(); cit != it->end(); ++cit)
-            {
-                SceneComponent* comp = node.AddComponentByType(cit.key(), error);
-                if (!comp)
-                    return false;
-                if (!comp->Deserialize(cit.value(), error))
-                    return false;
             }
         }
+        std::string name = "Node";
+        if (const auto it = entry.find("name"); it != entry.end())
+        {
+            if (!it->is_string())
+            {
+                error = "Node field 'name' must be a string.";
+                return false;
+            }
+            name = it->get<std::string>();
+        }
+        SceneNodeFlags flags = SceneNodeFlags::None;
+        if (const auto it = entry.find("flags"); it != entry.end())
+        {
+            std::uint64_t rawFlags = 0;
+            if (!ReflectionDetail::ParseUInt64(*it, rawFlags, 0.0, static_cast<double>((std::numeric_limits<std::uint32_t>::max)()), error))
+            {
+                error = "Invalid node 'flags': " + error;
+                return false;
+            }
+            flags = static_cast<SceneNodeFlags>(static_cast<std::uint32_t>(rawFlags));
+        }
+        SceneNode* node = CreateNodeWithId(id, std::move(name), &parent, flags, &error);
+        if (!node)
+            return false;
+        if (!DeserializeNodeBody(*node, entry, error))
+            return false;
         if (const auto it = entry.find("children"); it != entry.end())
         {
-            if (!DeserializeChildren(node, *it, error))
+            if (!DeserializeChildren(*node, *it, error))
                 return false;
         }
     }
@@ -616,27 +838,70 @@ bool Scene::Deserialize(const json& doc, std::string& error)
         return false;
     }
 
-    const bool prevSuppress = suppressNotify_;
-    suppressNotify_ = true;
+    struct SuppressGuard
+    {
+        bool& flag;
+        bool prev;
+        explicit SuppressGuard(bool& f) : flag(f), prev(f) { flag = true; }
+        ~SuppressGuard() { flag = prev; }
+    } suppressGuard(suppressNotify_);
 
     const json prevBackup = Serialize(AgentDetailLevel::Full);
     const json& rootJson = doc["root"];
 
-    root_->children_.clear();
-    nodes_.clear();
-    nextNodeId_ = 2;
-    root_->active_ = rootJson.value("active", true);
-    root_->name_ = rootJson.value("name", std::string("Root"));
+    auto resetAndLoad = [&](const json& sourceDoc, const json& srcRoot, std::string& loadErr) -> bool {
+        DetachAndDestroyAllNodes();
+        nextNodeId_ = 2;
+        if (const auto it = srcRoot.find("name"); it != srcRoot.end())
+        {
+            if (!it->is_string())
+            {
+                loadErr = "Root field 'name' must be a string.";
+                return false;
+            }
+            root_->name_ = it->get<std::string>();
+        }
+        else
+        {
+            root_->name_ = "Root";
+        }
+        root_->flags_ = SceneNodeFlags::Locked;
+        root_->localTransform_ = Transform();
+        root_->MarkTransformDirty();
+        if (!DeserializeNodeBody(*root_, srcRoot, loadErr))
+            return false;
+        if (const auto it = srcRoot.find("children"); it != srcRoot.end())
+        {
+            if (!DeserializeChildren(*root_, *it, loadErr))
+                return false;
+        }
+        if (const auto it = sourceDoc.find("next_node_id"); it != sourceDoc.end())
+        {
+            std::uint64_t savedNext = nextNodeId_;
+            if (!ReflectionDetail::ParseUInt64(*it, savedNext, 2.0, std::nullopt, loadErr))
+            {
+                loadErr = "Invalid 'next_node_id': " + loadErr;
+                return false;
+            }
+            nextNodeId_ = (std::max)(nextNodeId_, savedNext);
+        }
+        return true;
+    };
 
-    bool ok = true;
-    if (const auto it = rootJson.find("children"); it != rootJson.end())
-        ok = DeserializeChildren(*root_, *it, error);
+    bool ok = false;
+    try
+    {
+        ok = resetAndLoad(doc, rootJson, error);
+    }
+    catch (const std::exception& e)
+    {
+        error = e.what();
+        ok = false;
+    }
 
     if (ok)
     {
-        const NodeId savedNext = doc.value("next_node_id", nextNodeId_);
-        nextNodeId_ = (std::max)(nextNodeId_, savedNext);
-        suppressNotify_ = prevSuppress;
+        suppressNotify_ = suppressGuard.prev;
         NotifyRestored();
         BumpRevision("scene.deserialize");
         return true;
@@ -644,14 +909,9 @@ bool Scene::Deserialize(const json& doc, std::string& error)
 
     // Rollback on failure
     const std::string originalError = error;
-    root_->children_.clear();
-    nodes_.clear();
-    nextNodeId_ = 2;
     std::string rollbackErr;
-    if (const auto it = prevBackup["root"].find("children"); it != prevBackup["root"].end())
-        DeserializeChildren(*root_, *it, rollbackErr);
-    nextNodeId_ = (std::max)(nextNodeId_, prevBackup.value("next_node_id", nextNodeId_));
-    suppressNotify_ = prevSuppress;
+    resetAndLoad(prevBackup, prevBackup["root"], rollbackErr);
+    suppressNotify_ = suppressGuard.prev;
     NotifyRestored();
     error = originalError;
     return false;
@@ -672,11 +932,14 @@ bool Scene::SaveToFile(const std::string& utf8Path, std::string& error) const
             error = "Failed to open file for writing: " + utf8Path;
             return false;
         }
-        const std::string payload = Serialize(AgentDetailLevel::Full).dump(2) + "\n";
+        const std::string payload =
+            Serialize(AgentDetailLevel::Full).dump(2, ' ', false, json::error_handler_t::replace) + "\n";
         out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
         out.flush();
         if (!out)
         {
+            out.close();
+            fs::remove(tmpPath, ec);
             error = "Failed to write scene file: " + utf8Path;
             return false;
         }

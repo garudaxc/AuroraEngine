@@ -117,6 +117,8 @@ public:
                 return Fail(error);
 
             BuildDefaultScene();
+            if (!options_.Offscreen() && !EnableGui(CPlatform::MainScreen))
+                return Fail("Failed to initialize GUI.");
             return true;
         }
         catch (const std::exception& e)
@@ -177,7 +179,10 @@ public:
                 GLog->Error("DigitalHuman render error: %s", error.c_str());
         }
         if (ImGui::GetCurrentContext())
+        {
+            GuiNewFrame();
             ui_.Draw(scene_, agentBridge_.get(), model_, fpsSmoothed_, frameMsSmoothed_);
+        }
     }
 
     void OnShutdownApp() override
@@ -257,6 +262,7 @@ private:
         m.source_ = ModelSource::External;
         m.externalKey_ = "digital_human";
         m.SetStats(model_.Bounds(), model_.TotalTriangles() * 3, model_.TotalTriangles(), 1, 1, false);
+        ui_.Inspector().SelectNode(subject.Id());
 
         auto& mat = subject.AddComponent<DigitalHumanMaterialComponent>();
         mat.cameraPreset_ = options_.cameraPreset;
@@ -411,6 +417,8 @@ int wmain(int argc, wchar_t** argv)
             }
         }
 
+        AgentServer agentServer;
+        AgentPipeOptions agentPipe;
         DigitalHumanApp app(options);
         WindowsApplicationOptions window;
         window.title = L"AuroraEngine DigitalHumanSample";
@@ -418,8 +426,6 @@ int wmain(int argc, wchar_t** argv)
         window.height = static_cast<int>(options.height);
         window.rendererOverride = options.renderer;
         window.headless = options.headless;
-        AgentServer agentServer;
-        AgentPipeOptions agentPipe;
         if (options.Offscreen())
         {
             window.captureFrame = [&] { return app.RunOffscreen(); };

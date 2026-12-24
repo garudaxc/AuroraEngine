@@ -12,12 +12,12 @@ nlohmann::json SceneComponent::Serialize(AgentDetailLevel detail) const
     opt.detail = detail;
     opt.includeReadOnly = true;
     opt.includeHidden = false;
-    return SerializeJson(this, GetTypeDesc(), opt);
+    return SerializeJson(ReflectedPtr(), GetTypeDesc(), opt);
 }
 
 bool SceneComponent::Deserialize(const nlohmann::json& data, std::string& error)
 {
-    if (!DeserializeJson(this, GetTypeDesc(), data, error))
+    if (!DeserializeJson(ReflectedPtr(), GetTypeDesc(), data, error))
         return false;
     MarkSceneDirty("component.deserialize");
     return true;
@@ -29,7 +29,7 @@ bool SceneComponent::ApplyPatch(const nlohmann::json& patch, bool dryRun, std::s
     opt.dryRun = dryRun;
     opt.rejectUnknownFields = true;
     opt.allowReadOnly = false;
-    if (!ApplyPatchJson(this, GetTypeDesc(), patch, opt, error))
+    if (!ApplyPatchJson(ReflectedPtr(), GetTypeDesc(), patch, opt, error))
         return false;
     if (!dryRun)
         MarkSceneDirty("component.patch");
@@ -46,7 +46,7 @@ nlohmann::json SceneComponent::InvokeAction(std::string_view actionName, const n
         error = "Unknown action '" + std::string(actionName) + "' on component '" + std::string(TypeName()) + "'.";
         return nlohmann::json::object();
     }
-    return action->invoke(this, params, ok, error);
+    return action->invoke(ReflectedPtr(), params, ok, error);
 }
 
 void SceneComponent::SetEnabled(bool enabled)
@@ -71,12 +71,10 @@ void SceneComponent::MarkSceneDirty(std::string_view reason)
 SceneComponentRegistry& SceneComponentRegistry::Get()
 {
     static SceneComponentRegistry instance;
-    static bool builtinsRegistered = false;
-    if (!builtinsRegistered)
-    {
-        builtinsRegistered = true;
-        RegisterBuiltinSceneComponents();
-    }
+    static std::once_flag initFlag;
+    std::call_once(initFlag, []() {
+        RegisterBuiltinSceneComponents(&instance);
+    });
     return instance;
 }
 
@@ -84,30 +82,39 @@ void SceneComponentRegistry::Register(std::string typeName, const TypeDesc* desc
 {
     if (typeName.empty() || !factory)
         return;
+    std::lock_guard<std::mutex> lock(mutex_);
     entries_[std::move(typeName)] = Entry{desc, std::move(factory)};
 }
 
 std::unique_ptr<SceneComponent> SceneComponentRegistry::Create(std::string_view typeName) const
 {
-    const auto it = entries_.find(typeName);
-    if (it == entries_.end() || !it->second.factory)
-        return nullptr;
-    return it->second.factory();
+    FactoryFn factory;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = entries_.find(typeName);
+        if (it == entries_.end() || !it->second.factory)
+            return nullptr;
+        factory = it->second.factory;
+    }
+    return factory();
 }
 
 bool SceneComponentRegistry::Has(std::string_view typeName) const
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     return entries_.find(typeName) != entries_.end();
 }
 
 const TypeDesc* SceneComponentRegistry::FindTypeDesc(std::string_view typeName) const
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = entries_.find(typeName);
     return it == entries_.end() ? nullptr : it->second.desc;
 }
 
 std::vector<std::string> SceneComponentRegistry::TypeNames() const
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     std::vector<std::string> result;
     result.reserve(entries_.size());
     for (const auto& [name, _] : entries_)
@@ -117,6 +124,7 @@ std::vector<std::string> SceneComponentRegistry::TypeNames() const
 
 nlohmann::json SceneComponentRegistry::DescribeAllSchemas(std::string_view filterType, AgentDetailLevel detail) const
 {
+    std::lock_guard<std::mutex> lock(mutex_);
     nlohmann::json schemas = nlohmann::json::object();
     for (const auto& [name, entry] : entries_)
     {
@@ -147,27 +155,26 @@ nlohmann::json SceneComponentRegistry::DescribeAllSchemas(std::string_view filte
     return schemas;
 }
 
-void RegisterBuiltinSceneComponents()
+void RegisterBuiltinSceneComponents(SceneComponentRegistry* registry)
 {
-    static bool registered = false;
-    if (registered)
-        return;
-    registered = true;
+    static std::once_flag regFlag;
+    std::call_once(regFlag, [registry]() {
+        SceneComponentRegistry& target = registry ? *registry : SceneComponentRegistry::Get();
+        TypeRegistry::Get().Register(&Transform::StaticTypeDesc());
+        TypeRegistry::Get().Register(&GetBloomSettingsTypeDesc());
+        TypeRegistry::Get().Register(&GetFogSettingsTypeDesc());
+        TypeRegistry::Get().Register(&GetEnvironmentSettingsTypeDesc());
+        TypeRegistry::Get().Register(&GetInfiniteGroundSettingsTypeDesc());
+        TypeRegistry::Get().Register(&GetRtaoSettingsTypeDesc());
+        TypeRegistry::Get().Register(&GetRtShadowSettingsTypeDesc());
 
-    TypeRegistry::Get().Register(&Transform::StaticTypeDesc());
-    TypeRegistry::Get().Register(&GetBloomSettingsTypeDesc());
-    TypeRegistry::Get().Register(&GetFogSettingsTypeDesc());
-    TypeRegistry::Get().Register(&GetEnvironmentSettingsTypeDesc());
-    TypeRegistry::Get().Register(&GetInfiniteGroundSettingsTypeDesc());
-    TypeRegistry::Get().Register(&GetRtaoSettingsTypeDesc());
-    TypeRegistry::Get().Register(&GetRtShadowSettingsTypeDesc());
-
-    RegisterSceneComponent<CameraComponent>();
-    RegisterSceneComponent<LightComponent>();
-    RegisterSceneComponent<ModelComponent>();
-    RegisterSceneComponent<EnvironmentComponent>();
-    RegisterSceneComponent<PostProcessComponent>();
-    RegisterSceneComponent<ParticleSystemComponent>();
+        RegisterSceneComponent<CameraComponent>(&target);
+        RegisterSceneComponent<LightComponent>(&target);
+        RegisterSceneComponent<ModelComponent>(&target);
+        RegisterSceneComponent<EnvironmentComponent>(&target);
+        RegisterSceneComponent<PostProcessComponent>(&target);
+        RegisterSceneComponent<ParticleSystemComponent>(&target);
+    });
 }
 
 } // namespace Aurora

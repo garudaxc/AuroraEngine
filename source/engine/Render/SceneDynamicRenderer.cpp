@@ -20,9 +20,17 @@ namespace
 constexpr SamplerDesc kWrapSampler{TextureFilter::Linear, TextureAddress::Wrap,
     TextureAddress::Wrap, TextureAddress::Wrap, 4};
 
-std::uint8_t ToByte(float v)
+float SrgbToLinear(float c)
 {
-    return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+    c = std::clamp(c, 0.0f, 1.0f);
+    return c <= 0.04045f ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+float SrgbToLinearHdr(float c)
+{
+    if (!std::isfinite(c) || c <= 0.0f)
+        return 0.0f;
+    return c <= 1.0f ? SrgbToLinear(c) : c;
 }
 
 std::uint16_t FloatToHalf(float value)
@@ -135,20 +143,15 @@ std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticV
 
 } // namespace
 
-bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& error)
+bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
 {
-    error.clear();
-    Reset();
-
-    auto shader = assets.Load("forward-pbr", error);
-    if (!shader)
+    if (!shaderAsset_)
     {
-        if (error.empty())
-            error = "SceneDynamicRenderer: missing 'forward-pbr' shader.";
+        error = "SceneDynamicRenderer: missing shader asset.";
         return false;
     }
     program_ = std::make_unique<ShaderProgram>();
-    if (!program_->Create(shader, error))
+    if (!program_->Create(shaderAsset_, error))
     {
         program_.reset();
         return false;
@@ -184,9 +187,36 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
     aoMap_ = program_->FindShaderResource(ShaderValueType::Texture2D, "AmbientOcclusionMap");
     opacityMap_ = program_->FindShaderResource(ShaderValueType::Texture2D, "OpacityMap");
     alphaCutoff_ = program_->Find(ShaderScope::Material, "AlphaCutoff");
+    useMaterialFactors_ = program_->Find(ShaderScope::Material, "UseMaterialFactors");
+    metallicFactor_ = program_->Find(ShaderScope::Material, "MetallicFactor");
+    roughnessFactor_ = program_->Find(ShaderScope::Material, "RoughnessFactor");
+    baseColorFactor_ = program_->Find(ShaderScope::Material, "BaseColorFactor");
+    emissiveFactor_ = program_->Find(ShaderScope::Material, "EmissiveFactor");
+    disableShadowReceive_ = program_->Find(ShaderScope::Material, "DisableShadowReceive");
     baseSampler_ = program_->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
 
     deviceGeneration_ = GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0;
+    return true;
+}
+
+bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& error)
+{
+    error.clear();
+    Reset();
+
+    auto shader = assets.Load("forward-pbr", error);
+    if (!shader)
+    {
+        if (error.empty())
+            error = "SceneDynamicRenderer: missing 'forward-pbr' shader.";
+        return false;
+    }
+    shaderAsset_ = std::move(shader);
+    if (!BindProgramHandles(error))
+    {
+        shaderAsset_.reset();
+        return false;
+    }
     initialized_ = true;
     return true;
 }
@@ -194,11 +224,12 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
 void SceneDynamicRenderer::Reset()
 {
     meshCache_.clear();
-    solidColorCache_.clear();
+    failedGltfCache_.clear();
     whiteTex_.reset();
     blackTex_.reset();
     flatNormalTex_.reset();
     program_.reset();
+    shaderAsset_.reset();
     initialized_ = false;
     deviceGeneration_ = 0;
 }
@@ -211,10 +242,13 @@ void SceneDynamicRenderer::EnsureDefaults()
     if (gen != deviceGeneration_)
     {
         meshCache_.clear();
-        solidColorCache_.clear();
+        failedGltfCache_.clear();
         whiteTex_.reset();
         blackTex_.reset();
         flatNormalTex_.reset();
+        std::string rebuildErr;
+        if (shaderAsset_)
+            BindProgramHandles(rebuildErr);
         deviceGeneration_ = gen;
     }
     if (!whiteTex_)
@@ -225,26 +259,21 @@ void SceneDynamicRenderer::EnsureDefaults()
         flatNormalTex_ = UploadFlatNormal();
 }
 
-Texture* SceneDynamicRenderer::GetOrCreateSolidColor(const Vector4f& color, bool srgb)
+void SceneDynamicRenderer::EvictUnusedMeshes()
 {
-    const std::uint8_t r = ToByte(color.x);
-    const std::uint8_t g = ToByte(color.y);
-    const std::uint8_t b = ToByte(color.z);
-    const std::uint8_t a = ToByte(color.w);
-    const std::uint64_t key = (static_cast<std::uint64_t>(srgb ? 1u : 0u) << 32) |
-                              (static_cast<std::uint64_t>(r) << 24) |
-                              (static_cast<std::uint64_t>(g) << 16) |
-                              (static_cast<std::uint64_t>(b) << 8) |
-                              static_cast<std::uint64_t>(a);
-    const auto it = solidColorCache_.find(key);
-    if (it != solidColorCache_.end())
-        return it->second.get();
-    auto tex = UploadSingleRgba8(r, g, b, a, srgb);
-    if (!tex)
-        return whiteTex_.get();
-    Texture* raw = tex.get();
-    solidColorCache_.emplace(key, std::move(tex));
-    return raw;
+    constexpr std::uint64_t kMaxIdleFrames = 120;
+    for (auto it = meshCache_.begin(); it != meshCache_.end(); )
+    {
+        if (frameCounter_ > it->second.lastUseFrame &&
+            (frameCounter_ - it->second.lastUseFrame) > kMaxIdleFrames)
+        {
+            it = meshCache_.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
 std::string SceneDynamicRenderer::BuildPrimitiveKey(const ModelComponent& model) const
@@ -297,17 +326,28 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateGltf(
         it->second.lastUseFrame = frameCounter_;
         return &it->second;
     }
+    if (const auto fit = failedGltfCache_.find(key); fit != failedGltfCache_.end() && fit->second == model.geometryRevision_)
+        return nullptr;
 
     GltfStaticScene scene;
     if (!LoadGltfStaticScene(std::filesystem::u8path(model.assetPath_), scene, error))
+    {
+        failedGltfCache_[key] = model.geometryRevision_;
         return nullptr;
+    }
+
+    // Align glTF UV origin with pbr.ps.hlsl's TextureUv(uv) = (uv.x, 1.0 - uv.y), matching GltfSceneLoader.
+    for (auto& v : scene.vertices)
+        v.uv0[1] = 1.0f - v.uv0[1];
 
     auto buffer = BuildGpuBuffer(scene.vertices, scene.indices, vertexFactory_);
     if (!buffer)
     {
         error = "Failed to build GPU buffer for glTF model: " + model.assetPath_;
+        failedGltfCache_[key] = model.geometryRevision_;
         return nullptr;
     }
+    failedGltfCache_.erase(key);
 
     GpuMeshEntry entry;
     entry.buffer = std::move(buffer);
@@ -346,7 +386,28 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateGltf(
         gm.emissiveFactor = Vector3f(mat.emissiveFactor[0], mat.emissiveFactor[1], mat.emissiveFactor[2]);
         gm.alphaCutoff = mat.alphaMode == GltfAlphaMode::Mask ? mat.alphaCutoff : 0.0f;
         gm.base = getImg(mat.baseColorImage, true);
-        if (mat.normalImage >= 0)
+        if (mat.alphaMode == GltfAlphaMode::Mask &&
+            mat.baseColorImage >= 0 && static_cast<std::size_t>(mat.baseColorImage) < scene.images.size())
+        {
+            const auto& img = scene.images[mat.baseColorImage];
+            if (img.width > 0 && img.height > 0 && !img.rgba.empty())
+            {
+                const std::size_t pixels = static_cast<std::size_t>(img.width) * img.height;
+                std::vector<std::uint8_t> op(pixels * 4, 255);
+                for (std::size_t i = 0; i < pixels; ++i)
+                {
+                    const float a = (img.rgba[i * 4 + 3] / 255.0f) * mat.baseColorFactor[3];
+                    const auto b = static_cast<std::uint8_t>(std::lround(std::clamp(a, 0.0f, 1.0f) * 255.0f));
+                    op[i * 4 + 0] = op[i * 4 + 1] = op[i * 4 + 2] = b;
+                }
+                if (auto tex = UploadRgba8(img.width, img.height, op.data(), false))
+                {
+                    gm.opacity = tex.get();
+                    entry.ownedTextures.push_back(std::move(tex));
+                }
+            }
+        }
+        if (mat.normalImage >= 0 && static_cast<std::size_t>(mat.normalImage) < scene.images.size())
         {
             const auto& img = scene.images[mat.normalImage];
             if (img.width > 0 && img.height > 0 && !img.rgba.empty())
@@ -360,7 +421,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateGltf(
             }
         }
         // glTF packs occlusion=R, roughness=G, metallic=B into metallicRoughnessImage.
-        if (mat.metallicRoughnessImage >= 0)
+        if (mat.metallicRoughnessImage >= 0 && static_cast<std::size_t>(mat.metallicRoughnessImage) < scene.images.size())
         {
             const auto& img = scene.images[mat.metallicRoughnessImage];
             if (img.width > 0 && img.height > 0 && !img.rgba.empty())
@@ -421,6 +482,12 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
 
         if (!entry)
         {
+            if (draw.mutableModel && draw.mutableModel->geometryDirty_)
+            {
+                draw.mutableModel->SetStats(AABB(), 0, 0, 0, 0, false);
+                draw.mutableModel->geometryDirty_ = false;
+                boundsChanged = true;
+            }
             if (!itemErr.empty() && error.empty())
                 error = itemErr;
             continue;
@@ -449,6 +516,7 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         for (const auto& draw : extracted.externalModels)
             extracted.sceneBounds.Merge(draw.worldBounds);
     }
+    EvictUnusedMeshes();
     return true;
 }
 
@@ -567,35 +635,50 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
 
             Texture* baseTex = whiteTex_.get();
             Texture* nrmTex = flatNormalTex_.get();
-            Texture* metTex = blackTex_.get();
-            Texture* roughTex = GetOrCreateSolidColor({0.5f, 0.5f, 0.5f, 1.0f}, false);
-            Texture* emiTex = blackTex_.get();
+            Texture* metTex = whiteTex_.get();
+            Texture* roughTex = whiteTex_.get();
+            Texture* emiTex = whiteTex_.get();
             Texture* aoTex = whiteTex_.get();
             Texture* opTex = whiteTex_.get();
             float cutoff = 0.0f;
+            float metFactor = 0.0f;
+            float roughFactor = 0.5f;
+            Vector4f baseFactor{1.0f, 1.0f, 1.0f, 1.0f};
+            Vector4f emiFactor{0.0f, 0.0f, 0.0f, 1.0f};
 
             if (useOverride)
             {
-                baseTex = GetOrCreateSolidColor(draw.model->baseColor_, true);
-                metTex = GetOrCreateSolidColor({draw.model->metallic_, draw.model->metallic_, draw.model->metallic_, 1.0f}, false);
-                const float r = std::clamp(draw.model->roughness_, 0.04f, 1.0f);
-                roughTex = GetOrCreateSolidColor({r, r, r, 1.0f}, false);
+                baseFactor = Vector4f(
+                    SrgbToLinear(draw.model->baseColor_.x),
+                    SrgbToLinear(draw.model->baseColor_.y),
+                    SrgbToLinear(draw.model->baseColor_.z),
+                    std::clamp(draw.model->baseColor_.w, 0.0f, 1.0f));
+                metFactor = std::clamp(draw.model->metallic_, 0.0f, 1.0f);
+                roughFactor = std::clamp(draw.model->roughness_, 0.04f, 1.0f);
                 if (draw.model->emissive_.LengthSQ() > 1e-6f)
-                    emiTex = GetOrCreateSolidColor({draw.model->emissive_.x, draw.model->emissive_.y, draw.model->emissive_.z, 1.0f}, true);
+                {
+                    emiFactor = Vector4f(
+                        SrgbToLinearHdr(draw.model->emissive_.x),
+                        SrgbToLinearHdr(draw.model->emissive_.y),
+                        SrgbToLinearHdr(draw.model->emissive_.z),
+                        1.0f);
+                }
             }
             else
             {
                 const auto& gm = entry.materials[static_cast<std::size_t>(sm.materialIndex)];
-                baseTex = gm.base ? gm.base : GetOrCreateSolidColor(gm.baseColorFactor, true);
+                baseTex = gm.base ? gm.base : whiteTex_.get();
                 nrmTex = gm.normal ? gm.normal : flatNormalTex_.get();
-                metTex = gm.metallic ? gm.metallic : GetOrCreateSolidColor({gm.metallicFactor, gm.metallicFactor, gm.metallicFactor, 1.0f}, false);
-                roughTex = gm.roughness ? gm.roughness : GetOrCreateSolidColor({gm.roughnessFactor, gm.roughnessFactor, gm.roughnessFactor, 1.0f}, false);
-                emiTex = gm.emissive ? gm.emissive : (gm.emissiveFactor.LengthSQ() > 1e-6f
-                    ? GetOrCreateSolidColor({gm.emissiveFactor.x, gm.emissiveFactor.y, gm.emissiveFactor.z, 1.0f}, true)
-                    : blackTex_.get());
+                metTex = gm.metallic ? gm.metallic : whiteTex_.get();
+                roughTex = gm.roughness ? gm.roughness : whiteTex_.get();
+                emiTex = gm.emissive ? gm.emissive : (gm.emissiveFactor.LengthSQ() > 1e-6f ? whiteTex_.get() : blackTex_.get());
                 aoTex = gm.ao ? gm.ao : whiteTex_.get();
                 opTex = gm.opacity ? gm.opacity : whiteTex_.get();
                 cutoff = gm.alphaCutoff;
+                baseFactor = gm.baseColorFactor;
+                metFactor = gm.metallicFactor;
+                roughFactor = std::clamp(gm.roughnessFactor, 0.04f, 1.0f);
+                emiFactor = Vector4f(gm.emissiveFactor.x, gm.emissiveFactor.y, gm.emissiveFactor.z, 1.0f);
             }
 
             if (baseTexture_) material_.SetTexture(baseTexture_, baseTex);
@@ -606,6 +689,12 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
             if (aoMap_) material_.SetTexture(aoMap_, aoTex);
             if (opacityMap_) material_.SetTexture(opacityMap_, opTex);
             if (alphaCutoff_) material_.Set(alphaCutoff_, cutoff);
+            if (useMaterialFactors_) material_.Set(useMaterialFactors_, 1.0f);
+            if (metallicFactor_) material_.Set(metallicFactor_, metFactor);
+            if (roughnessFactor_) material_.Set(roughnessFactor_, roughFactor);
+            if (baseColorFactor_) material_.Set(baseColorFactor_, baseFactor);
+            if (emissiveFactor_) material_.Set(emissiveFactor_, emiFactor);
+            if (disableShadowReceive_) material_.Set(disableShadowReceive_, draw.model->receiveShadow_ ? 0.0f : 1.0f);
 
             RenderOperator op(
                 entry.buffer.get(),

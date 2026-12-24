@@ -177,7 +177,7 @@ std::string HarmonyHost::DispatchAgentRequestJson(const std::string& requestJson
 std::string HarmonyHost::ProcessAgentRequestJson(const std::string& requestJson)
 {
     using nlohmann::json;
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     const json envelope = json::parse(requestJson, nullptr, false);
     if (envelope.is_discarded() || !envelope.is_object())
         return R"({"ok":false,"error":{"code":"invalid_json","message":"Request must be a JSON object."}})";
@@ -331,7 +331,7 @@ void HarmonyHost::WorkerLoop()
     ScopedInspectNode simInspect;
     ScopedCheckpointProvider simCheckpoint;
 
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     const std::string modeLower = ToLowerAscii(agentMode_);
     AgentServer& agentServer = GetAgentServer();
     agentServer.SetMode(modeLower == "readonly" ? AgentMode::ReadOnly : AgentMode::Dev);
@@ -456,7 +456,7 @@ void HarmonyHost::WorkerLoop()
     if (callbacks_.coreStarted)
         callbacks_.coreStarted();
 
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     if (!agentSocketSpec_.empty())
     {
         agentSocket_ = std::make_unique<MobileAgentSocketServer>();
@@ -512,7 +512,7 @@ void HarmonyHost::WorkerLoop()
     if (callbacks_.coreStopping)
         callbacks_.coreStopping();
 
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
     InputInjector::Get().Reset(GEventDisPatcher);
     GetAgentServer().ClearHostHooks();
 #endif

@@ -84,12 +84,12 @@ Aurora::AndroidHostCallbacks BuildHostCallbacks()
 {
     Aurora::AndroidHostCallbacks cb;
     cb.onCoreStarted = []() {
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
         FbxViewer::AndroidFbxViewerApp::Instance().RegisterAgentBindings(Aurora::GetAgentServer());
 #endif
     };
     cb.onCoreStopping = []() {
-#if defined(GA_ENABLE_AGENT_RUNTIME)
+#if defined(GA_ENABLE_AGENT_RUNTIME) && GA_ENABLE_AGENT_RUNTIME
         FbxViewer::AndroidFbxViewerApp::Instance().UnregisterAgentBindings(Aurora::GetAgentServer());
 #endif
     };
