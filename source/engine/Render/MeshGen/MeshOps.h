@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Render/MeshGen/MeshGenTypes.h"
+#include "Scene/Transform.h"
 
 #include <cstdint>
 #include <string>
@@ -61,6 +62,17 @@ struct MeshScatterParams
     float offsetAlongNormal = 0.0f;
 };
 
+struct MeshScatterStats
+{
+    std::uint32_t requested = 0;
+    std::uint32_t placed = 0;
+    std::uint32_t rejected = 0; // Requested copies left unplaced after all retries.
+    std::uint32_t attempts = 0;
+    std::uint32_t distanceRejected = 0; // Attempts, not copies.
+    std::uint32_t slopeRejectedTriangles = 0;
+    std::uint32_t eligibleTriangles = 0;
+};
+
 struct UvMapParams
 {
     UvMapMode mode = UvMapMode::TriplanarBox;
@@ -86,6 +98,14 @@ bool BuildMeshArray(const RawTriangleMesh& source,
     const MeshArrayParams& params,
     const MeshEvalBudget& budget,
     RawTriangleMesh& outMesh,
+    std::string& error);
+
+// Shared by baked geometry and instanced rendering. No geometry is duplicated here.
+bool SampleMeshScatter(const RawTriangleMesh& target,
+    const MeshScatterParams& params,
+    const MeshEvalBudget& budget,
+    std::vector<Transform>& outTransforms,
+    MeshScatterStats& stats,
     std::string& error);
 
 bool BuildMeshScatter(const RawTriangleMesh& target,

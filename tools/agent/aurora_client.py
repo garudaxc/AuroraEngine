@@ -52,9 +52,9 @@ class AuroraAgentError(RuntimeError):
 
 
 if __package__:
-    from .scene_templates import expand_scene, export_template
+    from .scene_templates import expand_scene, export_template, normalize_create_node
 else:
-    from scene_templates import expand_scene, export_template
+    from scene_templates import expand_scene, export_template, normalize_create_node
 
 
 def scene_operations(payload: Any, *, base_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
@@ -581,6 +581,7 @@ class AuroraAgentClient(ABC):
         flags: Optional[Sequence[str]] = None,
         transform: Optional[Dict[str, Any]] = None,
         components: Optional[Dict[str, Any]] = None,
+        **shorthands,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {"name": name, "active": active}
         if parent is not None:
@@ -593,13 +594,18 @@ class AuroraAgentClient(ABC):
             params["transform"] = transform
         if components is not None:
             params["components"] = components
+        if shorthands:
+            params = normalize_create_node({**params, **shorthands})
+            unknown = params.keys() - {"name", "parent", "active", "tags", "flags", "transform", "components"}
+            if unknown:
+                raise ValueError(f"Unknown scene create fields: {', '.join(sorted(unknown))}")
         return self.request("scene.create_node", params)
 
     def scene_delete_node(self, node: int | str, *, force: bool = False) -> Dict[str, Any]:
         return self.request("scene.delete_node", {"node": node, "force": force})
 
-    def mesh_schema(self, detail: str = "summary") -> Dict[str, Any]:
-        return self.request("mesh.schema", {}, detail=detail)
+    def mesh_schema(self, detail: str = "summary", **filters) -> Dict[str, Any]:
+        return self.request("mesh.schema", filters, detail=detail)
 
     def mesh_validate(
         self,
@@ -610,6 +616,7 @@ class AuroraAgentClient(ABC):
         params: Optional[Dict[str, Any]] = None,
         materials: Optional[Dict[str, Any]] = None,
         evaluate: bool = True,
+        detail: Optional[str] = None,
     ) -> Dict[str, Any]:
         body: Dict[str, Any] = {"evaluate": evaluate}
         if mesh_graph is not None:
@@ -622,7 +629,7 @@ class AuroraAgentClient(ABC):
             body["params"] = params
         if materials is not None:
             body["materials"] = materials
-        return self.request("mesh.validate", body)
+        return self.request("mesh.validate", body, detail=detail)
 
     def mesh_define(
         self,
@@ -633,6 +640,7 @@ class AuroraAgentClient(ABC):
         materials: Optional[Dict[str, Any]] = None,
         material: Optional[Dict[str, Any]] = None,
         kind: str = "mesh",
+        detail: Optional[str] = None,
     ) -> Dict[str, Any]:
         body: Dict[str, Any] = {"name": name, "kind": kind}
         if kind == "material":
@@ -645,16 +653,17 @@ class AuroraAgentClient(ABC):
                 body["file"] = str(file)
             if materials is not None:
                 body["materials"] = materials
-        return self.request("mesh.define", body)
+        return self.request("mesh.define", body, detail=detail)
 
     def mesh_list(self, detail: str = "summary") -> Dict[str, Any]:
         return self.request("mesh.list", {}, detail=detail)
 
-    def mesh_inspect(self, name: str, *, kind: str = "mesh") -> Dict[str, Any]:
-        return self.request("mesh.inspect", {"name": name, "kind": kind}, detail="full")
+    def mesh_inspect(self, name: str, *, kind: str = "mesh", detail: str = "full") -> Dict[str, Any]:
+        return self.request("mesh.inspect", {"name": name, "kind": kind}, detail=detail)
 
-    def mesh_delete(self, name: str, *, kind: str = "mesh", force: bool = False) -> Dict[str, Any]:
-        return self.request("mesh.delete", {"name": name, "kind": kind, "force": force})
+    def mesh_delete(self, name: str, *, kind: str = "mesh", force: bool = False,
+                    detail: Optional[str] = None) -> Dict[str, Any]:
+        return self.request("mesh.delete", {"name": name, "kind": kind, "force": force}, detail=detail)
 
     def mesh_export(
         self,
@@ -664,6 +673,7 @@ class AuroraAgentClient(ABC):
         node: Optional[int | str] = None,
         params: Optional[Dict[str, Any]] = None,
         bake_textures: bool = False,
+        detail: Optional[str] = None,
     ) -> Dict[str, Any]:
         body: Dict[str, Any] = {"path": str(path), "bake_textures": bake_textures}
         if asset is not None:
@@ -672,7 +682,41 @@ class AuroraAgentClient(ABC):
             body["node"] = node
         if params is not None:
             body["params"] = params
-        return self.request("mesh.export", body)
+        return self.request("mesh.export", body, detail=detail)
+
+    def mesh_sample_field(self, points, *, detail: str = "summary", **params) -> Dict[str, Any]:
+        """Sample a field selected by graph_node from a mesh_graph, asset or scene node."""
+        return self.request("mesh.sample_field", {"points": points, **params}, detail=detail)
+
+    def mesh_sample_surface(self, points, *, detail: str = "summary", **params) -> Dict[str, Any]:
+        """Sample a mesh surface at the requested positions in local or world space."""
+        return self.request("mesh.sample_surface", {"points": points, **params}, detail=detail)
+
+    def mesh_preview(self, path: str | Path, *, detail: str = "summary", **params) -> Dict[str, Any]:
+        """Write a PNG preview on the engine host."""
+        return self.request("mesh.preview", {"path": str(path), **params}, detail=detail)
+
+    def mesh_scatter_instances(
+        self, target_node: int | str, count: int, *, expected_revision: Optional[int] = None,
+        detail: str = "summary", **params,
+    ) -> Dict[str, Any]:
+        """Place instances of target_node on a procedural source surface."""
+        body = {"target_node": target_node, "count": count, **params}
+        return self.request("mesh.scatter_instances", body, detail=detail, expected_revision=expected_revision)
+
+    def instance_query(self, node: int | str, *, detail: str = "summary", **params) -> Dict[str, Any]:
+        return self.request("instance.query", {"node": node, **params}, detail=detail)
+
+    def texture_schema(self, detail: str = "summary", **filters) -> Dict[str, Any]:
+        return self.request("texture.schema", filters, detail=detail)
+
+    def texture_preview(
+        self, path: Optional[str | Path] = None, *, detail: str = "summary", **params,
+    ) -> Dict[str, Any]:
+        """Preview a recipe or graph via a host PNG, uv samples, or both."""
+        if path is not None:
+            params["path"] = str(path)
+        return self.request("texture.preview", params, detail=detail)
 
     def texture_list_recipes(self, detail: str = "summary") -> Dict[str, Any]:
         return self.request("texture.list_recipes", {}, detail=detail)
@@ -682,17 +726,21 @@ class AuroraAgentClient(ABC):
         *,
         graph: Optional[Dict[str, Any]] = None,
         recipe: Optional[str] = None,
+        graph_node: Optional[str] = None,
         materials: Optional[Dict[str, Any]] = None,
         tileable: bool = True,
+        detail: Optional[str] = None,
     ) -> Dict[str, Any]:
         body: Dict[str, Any] = {"tileable": tileable}
         if graph is not None:
             body["graph"] = graph
         if recipe is not None:
             body["recipe"] = recipe
+        if graph_node is not None:
+            body["graph_node"] = graph_node
         if materials is not None:
             body["materials"] = materials
-        return self.request("texture.validate", body)
+        return self.request("texture.validate", body, detail=detail)
 
     def scene_duplicate_node(
         self,
@@ -790,10 +838,11 @@ class AuroraAgentClient(ABC):
         expected_revision: Optional[int] = None, raise_on_error: bool = True,
     ) -> Dict[str, Any]:
         """Send one atomic batch. Path arguments refer to UTF-8 files on the client."""
-        if isinstance(ops, (str, Path)):
-            path = Path(ops)
-            ops = scene_operations(json.loads(path.read_text(encoding="utf-8-sig")), base_dir=path.parent)
-        elif isinstance(ops, dict):
+        if isinstance(ops, list):
+            # Keep native operations on the fast path, including already expanded templates.
+            ops = [normalize_create_node(op) if isinstance(op, dict) and op.get("op") == "create_node" else op
+                   for op in ops]
+        else:
             ops = scene_operations(ops)
         params: Dict[str, Any] = {"ops": ops}
         if compact:

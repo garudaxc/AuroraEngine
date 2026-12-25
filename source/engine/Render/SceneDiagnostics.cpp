@@ -1,6 +1,7 @@
 #include "Render/SceneDiagnostics.h"
 #include "Core/SimulationControl.h"
 #include "Render/CameraProjectionUtils.h"
+#include "Render/TextureGen/MaterialTextureStatus.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,18 @@ struct NodeRecord
     Vector4f base{0, 0, 0, 0};
     Vector3f emissive = Vector3f::ZERO;
     float metallic = 0, roughness = 0;
+    std::shared_ptr<const MaterialTextureStatus> textureStatus;
+
+    bool TextureOverride() const
+    {
+        return textureStatus && textureStatus->channels && draws && solidDraws && overrideMaterial;
+    }
+
+    bool HasMaterialWarning() const
+    {
+        return Clamped() || (draws && !solidDraws && overrideMaterial) || TextureOverride() ||
+            (textureStatus && !textureStatus->firstError.empty());
+    }
 
     bool Clamped() const
     {
@@ -64,6 +77,23 @@ struct NodeRecord
             row["source"] = draws ? "asset" : "not_submitted";
             if (draws && overrideMaterial)
                 warnings.push_back("override_ignored_by_host");
+        }
+        if (textureStatus)
+        {
+            const auto& status = *textureStatus;
+            auto& summary = row["texture_summary"];
+            summary = {{"slots", status.slots.size()}, {"channels", status.channels}, {"failed", status.failed},
+                {"cache_hits", status.cacheHits}, {"dispatches", status.dispatches},
+                {"bound", draws > solidDraws ? status.channels - status.failed : 0}};
+            if (!status.firstError.empty())
+            {
+                warnings.push_back(status.failed ? "texture_generation_failed" : "procedural_material_failed");
+                summary["first_error"] = status.firstError;
+            }
+            if (TextureOverride())
+                warnings.push_back("procedural_textures_overridden");
+            if (full)
+                row["texture_slots"] = status.slots;
         }
         row["warnings"] = std::move(warnings);
         if (full)
@@ -321,6 +351,7 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
             continue;
         auto& item = snap.nodes[idxIt->second];
         item.ready = d.meshReady;
+        item.textureStatus = d.textureStatus;
         item.draws = d.submittedDraws;
         item.solidDraws = d.solidDraws;
         item.instanceCount = d.instances ? d.instanceCount : (d.submittedDraws ? 1u : 0u);
@@ -432,7 +463,7 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
         for (auto i : selection)
         {
             const auto& n = nodes[i];
-            if (!warningsOnly || n.Clamped() || (n.draws && !n.solidDraws && n.overrideMaterial))
+            if (!warningsOnly || n.HasMaterialWarning())
                 matches.push_back(i);
         }
     }
@@ -519,7 +550,7 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
         {"render.stats", "RHI draw and triangle counters per pass, excluding UI."},
         {"render.lights", "All scene lights ordered by selection rank, slot and exclusion reason."},
         {"render.node_status", "Per-model render route, resources, submissions and shadows."},
-        {"render.material_status", "Requested vs applied material values, clamp and override warnings."},
+        {"render.material_status", "Material values and warnings. Use full detail for per-slot texture generation, fallbacks and cache stats."},
         {"render.visibility", "Frame bounds, frustum and submission evidence, without assuming pixel visibility."},
         {"camera.project", "Project world points to top-left framebuffer pixels and device depth."},
         {"camera.screen_ray", "Compute world rays from framebuffer pixels."},

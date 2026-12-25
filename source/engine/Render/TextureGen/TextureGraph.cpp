@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "TexturePlan.h"
+#include "TextureGraphSchema.h"
 #include "tinygltf/json.hpp"
 
 #include <cmath>
@@ -191,6 +192,24 @@ size_t TextureGraph::Validate(bool tileable) const
     return std::count_if(steps.begin(), steps.end(), [](const Step& s) { return s.params.op != Op::Input; });
 }
 
+std::vector<std::string> TextureGraph::RequiredInputs() const
+{
+    std::set<std::string> slots;
+    for (const auto& step : data_->Compile(false).steps)
+        if (step.params.op == Op::Input)
+            slots.insert(step.slot);
+    return {slots.begin(), slots.end()};
+}
+
+const std::string& TextureGraph::OutputName() const { return data_->description->output; }
+bool TextureGraph::IsScalarOutput() const { return data_->Compile(false).steps.back().scalar; }
+
+bool TextureGraph::IsSignedNormalOutput() const
+{
+    const auto& p = data_->Compile(false).steps.back().params;
+    return p.op == Op::NormalFromHeight && p.mode == 0;
+}
+
 namespace
 {
 void ColorStop(const std::string& code, float* out)
@@ -207,7 +226,7 @@ void ColorStop(const std::string& code, float* out)
 }
 
 // Decode both front ends here so defaults, validation and the GPU ABI cannot diverge.
-void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool tileable)
+void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool tileable, Json* parameters = nullptr)
 {
     auto& u = step.params;
     auto& p = u.p;
@@ -216,6 +235,9 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
     auto number = [&](const char* key, double fallback, double lo, double hi, bool integral = false)
     {
         fields.insert(key);
+        if (parameters)
+            (*parameters)[key] = {{"type", integral ? "integer" : "number"}, {"default", fallback},
+                                  {"minimum", lo}, {"maximum", hi}};
         if (node.contains(key) && !node.at(key).is_number())
             throw std::invalid_argument(key);
         double x = node.value(key, fallback);
@@ -226,6 +248,8 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
     auto flag = [&](const char* key)
     {
         fields.insert(key);
+        if (parameters)
+            (*parameters)[key] = {{"type", "boolean"}, {"default", false}};
         if (node.contains(key) && !node.at(key).is_boolean())
             throw std::invalid_argument(key);
         return node.value(key, false);
@@ -233,6 +257,8 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
     auto choice = [&](const char* key, std::initializer_list<std::string> names)
     {
         fields.insert(key);
+        if (parameters)
+            (*parameters)[key] = {{"type", "string"}, {"default", *names.begin()}, {"enum", std::vector<std::string>(names)}};
         auto name = node.value(key, *names.begin());
         auto it = std::find(names.begin(), names.end(), name);
         if (it == names.end())
@@ -242,6 +268,8 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
     auto ref = [&](const char* key)
     {
         fields.insert(key);
+        if (parameters)
+            (*parameters)[key] = {{"type", "node"}, {"required", std::string(key) != "mask"}};
         auto id = node.at(key).get<std::string>();
         auto it = std::find_if(steps.begin(), steps.end(), [&](const Step& s) { return s.name == id; });
         if (it == steps.end())
@@ -255,6 +283,8 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
     {
         u.op = Op::Input;
         fields.insert("slot");
+        if (parameters)
+            (*parameters)["slot"] = {{"type", "string"}, {"required", true}, {"minLength", 1}};
         step.slot = node.at("slot").get<std::string>();
         if (step.slot.empty())
             throw std::invalid_argument("empty slot");
@@ -264,6 +294,8 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
     {
         p[0] = number("frequency", 4, 1, 16384, true);
         fields.insert("offset");
+        if (parameters)
+            (*parameters)["offset"] = {{"type", "integer"}, {"default", 0}, {"minimum", 0}, {"maximum", UINT32_MAX}};
         if (node.contains("offset") &&
             (!node.at("offset").is_number_unsigned() || node.at("offset").get<uint64_t>() > UINT32_MAX))
             throw std::invalid_argument("offset");
@@ -371,6 +403,9 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
         {
             u.op = Op::GradientMap;
             fields.insert("colors");
+            if (parameters)
+                (*parameters)["colors"] = {{"type", "array"}, {"required", true}, {"minItems", 2}, {"maxItems", 4},
+                    {"items", {{"type", "string"}, {"pattern", "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"}}}};
             auto& colors = node.at("colors");
             if (!colors.is_array() || colors.size() < 2 || colors.size() > 4)
                 throw std::invalid_argument("expected 2 to 4 colors");
@@ -399,6 +434,65 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
             throw std::invalid_argument("unknown field " + it.key());
 }
 } // namespace
+
+Json DescribeTextureOperators(bool full, const std::string& filter)
+{
+    static constexpr const char* ops[] = {"Input", "Noise", "FBM", "Voronoi", "Gradient", "Stripes",
+        "Tile", "Shape", "Scatter", "Warp", "Transform", "Levels", "GradientMap", "Invert", "Blend",
+        "Add", "Multiply", "Channel", "NormalFromHeight"};
+    if (filter.empty() && !full)
+        return Json(ops);
+    Json result = Json::object();
+    for (const std::string op : ops)
+    {
+        if (!filter.empty() && op != filter)
+            continue;
+        // Decode an example, collecting numeric limits, enums and defaults from the validation path.
+        Json n = {{"op", op}};
+        Json nodes = Json::object();
+        std::vector<Step> dependencies;
+        if (op == "Input")
+            n["slot"] = "metal";
+        else if (op == "Blend" || op == "Add" || op == "Multiply")
+        {
+            n["base"] = "noise";
+            n["layer"] = "stripes";
+            n["mask"] = "noise";
+            nodes["noise"] = {{"op", "Noise"}};
+            nodes["stripes"] = {{"op", "Stripes"}};
+        }
+        else if (op == "Warp" || op == "Transform" || op == "Levels" || op == "GradientMap" ||
+                 op == "Invert" || op == "Channel" || op == "NormalFromHeight")
+        {
+            n["source"] = "noise";
+            nodes["noise"] = {{"op", "Noise"}};
+            if (op == "Warp")
+                n["field"] = "noise";
+            if (op == "GradientMap")
+                n["colors"] = {"#293a27", "#d3d7c4"};
+        }
+        for (auto it = nodes.begin(); it != nodes.end(); ++it)
+            dependencies.emplace_back().name = it.key();
+        Step step;
+        Json& info = result[op];
+        Decode(n, step, dependencies, false, &info["parameters"]);
+        nodes["sample"] = n;
+        if (op == "Input")
+        {
+            nodes["out"] = {{"op", "Channel"}, {"source", "sample"}};
+            info["constraint"] = "Requires an external 2D texture. Cannot be the output.";
+        }
+        if (op == "Gradient") info["constraint"] = "Requires tileable=false.";
+        if (op == "Tile") info["constraint"] = "When tileable, stagger requires even rows.";
+        if (op == "Transform") info["constraint"] = "When tileable, sx and sy must be integers.";
+        if (op == "Scatter") info["constraint"] = "radius * stretch <= 1.0001";
+        if (op == "Levels") info["constraint"] = "high > low";
+        info["example"] = {{"nodes", std::move(nodes)}, {"output", op == "Input" ? "out" : "sample"}};
+    }
+    if (result.empty())
+        throw std::invalid_argument("Unknown texture operator: " + filter);
+    return result;
+}
 
 const Plan& TextureGraph::Data::Compile(bool tileable) const
 {

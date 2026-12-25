@@ -74,6 +74,18 @@ struct TextureRecipeInfo
 // Locates dev/data/texturegen relative to working directory or executable.
 std::filesystem::path FindTextureRecipeDirectory();
 std::vector<TextureRecipeInfo> ListBuiltinTextureRecipes();
+nlohmann::json DescribeTextureSchema(bool full, const std::string& recipe = {}, const std::string& op = {});
+
+// Validate arguments and extract just the selected node's dependencies before allocating GPU resources.
+struct TexturePreviewRequest
+{
+    TextureGraph graph;
+    TextureGenParams params;
+    std::string channel;
+    std::filesystem::path path;
+    std::vector<std::pair<double, double>> uv;
+};
+TexturePreviewRequest ParseTexturePreview(const nlohmann::json& doc);
 
 // Resolves a single material object JSON (scalar factors + textures/shared_graph) into ProceduralMaterialDesc.
 bool ParseProceduralMaterial(const std::string& slotName,
@@ -88,10 +100,10 @@ bool ParseProceduralMaterialSet(const nlohmann::json& doc,
 
 // Pure CPU validation of all referenced TextureGraphs (no GPU device needed).
 bool ValidateProceduralMaterials(const nlohmann::json& doc, std::string& error,
-    std::size_t* outTotalDispatches = nullptr);
+    std::size_t* outTotalDispatches = nullptr, std::vector<std::string>* requiredInputs = nullptr);
 
 // Validates a standalone TextureGraph JSON or recipe reference.
 bool ValidateTextureGraphRequest(const nlohmann::json& doc, bool tileable,
-    std::size_t& outDispatches, std::string& error);
+    std::size_t& outDispatches, std::string& error, std::vector<std::string>* requiredInputs = nullptr);
 
 } // namespace Aurora::MeshGen

@@ -841,7 +841,8 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
     const std::string& kind = op["op"].get_ref<const std::string&>();
     if (const auto it = op.find("ref"); it != op.end())
     {
-        if (kind != "create_node" && kind != "duplicate_node" && kind != "spawn_primitive" && kind != "load_model")
+        if (kind != "create_node" && kind != "duplicate_node" && kind != "spawn_primitive" &&
+            kind != "spawn_procedural" && kind != "load_model")
         {
             error = "'ref' is only supported when creating or loading a node.";
             return false;
@@ -877,6 +878,27 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
 
     if (kind == "create_node")
     {
+        for (const auto* shorthand : {"mesh", "mesh_params", "material", "material_overrides", "primitive",
+            "segments", "size", "pivot", "base_color", "metallic", "roughness", "emissive"})
+        {
+            if (op.contains(shorthand))
+            {
+                error = std::string("Native create_node expects components.Model. Expand '") + shorthand +
+                    "' via the SDK/CLI before sending.";
+                return false;
+            }
+        }
+        json transform = op.value("transform", json::object());
+        for (const auto* key : {"position", "rotation_euler_deg", "rotation_quat", "scale"})
+        {
+            if (!op.contains(key)) continue;
+            if (!transform.is_object() || transform.contains(key))
+            {
+                error = std::string("Invalid or duplicate transform field: ") + key;
+                return false;
+            }
+            transform[key] = op.at(key);
+        }
         SceneNode* parent = &scene_.Root();
         if (op.contains("parent") && !op["parent"].is_null())
         {
@@ -899,7 +921,7 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
                 return false;
             node.SetTags(std::move(tags));
         }
-        if (op.contains("transform") && !ApplyTransformPatch(node, op["transform"], false, error))
+        if ((op.contains("transform") || !transform.empty()) && !ApplyTransformPatch(node, transform, false, error))
             return false;
         if (op.contains("components") && !ApplyComponentsPatch(node, op["components"], true, false, error))
             return false;
@@ -1888,7 +1910,9 @@ void SceneAgentBridge::Attach(AgentServer& server)
             SceneComponent* comp = node->GetComponentByType(compName);
             if (!comp)
                 return AgentResponse::Fail("component_not_found", "Component '" + compName + "' not found on " + node->Path());
-            json before = scene_.Serialize(AgentDetailLevel::Full);
+            const ActionDesc* action = comp->GetTypeDesc().FindAction(actionName);
+            const bool readOnly = action && action->permission == AgentPermission::ReadOnly;
+            json before = readOnly ? json{} : scene_.Serialize(AgentDetailLevel::Full);
             bool ok = false;
             json res;
             const json args = params.contains("args") ? params["args"] : json::object();
@@ -1901,6 +1925,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 err = e.what();
                 ok = false;
             }
+            if (!ok && readOnly)
+                return AgentResponse::Fail("action_failed", err);
             if (!ok)
             {
                 std::string rbErr;
@@ -1912,8 +1938,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 }
                 return AgentResponse::Fail("action_failed", err);
             }
-            PushUndoSnapshot(std::move(before));
-            NotifyMutated("scene.invoke:" + compName + "." + actionName);
+            if (!readOnly)
+            {
+                PushUndoSnapshot(std::move(before));
+                NotifyMutated("scene.invoke:" + compName + "." + actionName);
+            }
             return AgentResponse::Ok(json{
                 {"node", node->Path()},
                 {"component", compName},
@@ -2127,13 +2156,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
         return true;
     };
 
-    registerCmd(
-        AgentCommandSpec{"mesh.schema", "mesh", "Describe supported procedural MeshGen operators, ports, UV modes, and budgets.",
-            json{{"type", "object"}, {"properties", json::object()}},
-            AgentPermission::ReadOnly, false},
-        [](const json&, const AgentRequestContext& ctx) -> AgentResponse {
-            return AgentResponse::Ok(MeshGen::MeshGraph::DescribeSchema(ctx.detail), ctx.detail);
-        });
+    RegisterProceduralCommands(server);
 
     registerCmd(
         AgentCommandSpec{"mesh.validate", "mesh", "Validate a procedural MeshGraph (and optional materials) on CPU and optionally evaluate stats.",
@@ -2264,19 +2287,31 @@ void SceneAgentBridge::Attach(AgentServer& server)
             return AgentResponse::Ok(std::move(outRes));
         });
 
+    auto visitReferences = [this](auto visit) {
+        auto slots = [&](const json& materials) {
+            for (const auto& slot : materials)
+                if (slot.is_string()) visit(true, slot.get_ref<const std::string&>());
+        };
+        for (const auto* asset : scene_.ProceduralAssets().ListMeshes())
+            slots(asset->materials);
+        scene_.VisitPreOrder([&](const SceneNode& n) {
+            if (const auto* m = n.GetComponent<ModelComponent>())
+            {
+                if (!m->proceduralAsset_.empty()) visit(false, m->proceduralAsset_);
+                if (!m->proceduralMaterial_.empty()) visit(true, m->proceduralMaterial_);
+                slots(m->proceduralMaterialOverrides_);
+            }
+        });
+    };
     registerCmd(
         AgentCommandSpec{"mesh.list", "mesh", "List named procedural meshes and materials stored in the scene.",
             json{{"type", "object"}, {"properties", json::object()}},
             AgentPermission::ReadOnly, false},
-        [this](const json&, const AgentRequestContext& ctx) -> AgentResponse {
+        [this, visitReferences](const json&, const AgentRequestContext& ctx) -> AgentResponse {
             std::unordered_map<std::string, std::size_t> meshRefs;
             std::unordered_map<std::string, std::size_t> matRefs;
-            scene_.VisitPreOrder([&](const SceneNode& n) {
-                if (const auto* m = n.GetComponent<ModelComponent>())
-                {
-                    if (!m->proceduralAsset_.empty()) ++meshRefs[m->proceduralAsset_];
-                    if (!m->proceduralMaterial_.empty()) ++matRefs[m->proceduralMaterial_];
-                }
+            visitReferences([&](bool material, const std::string& name) {
+                ++(material ? matRefs : meshRefs)[name];
             });
             json meshes = json::array();
             for (const auto* a : scene_.ProceduralAssets().ListMeshes())
@@ -2343,24 +2378,22 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"force", json{{"type", "boolean"}}},
             }}},
             AgentPermission::RuntimeMutate, false},
-        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+        [this, visitReferences](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("name") || !params["name"].is_string())
                 return AgentResponse::Fail("invalid_params", "Expected string 'name'.");
             const std::string name = params["name"].get<std::string>();
             const std::string kind = params.value("kind", std::string("mesh"));
+            if (kind != "mesh" && kind != "material")
+                return AgentResponse::Fail("invalid_params", "kind must be mesh or material.");
             const bool force = params.value("force", false);
             if (!force)
             {
                 std::size_t refCount = 0;
-                scene_.VisitPreOrder([&](const SceneNode& n) {
-                    if (const auto* m = n.GetComponent<ModelComponent>())
-                    {
-                        if (kind == "material" ? (m->proceduralMaterial_ == name) : (m->proceduralAsset_ == name))
-                            ++refCount;
-                    }
+                visitReferences([&](bool material, const std::string& ref) {
+                    if (material == (kind == "material") && ref == name) ++refCount;
                 });
                 if (refCount > 0)
-                    return AgentResponse::Fail("asset_in_use", "Asset '" + name + "' is still referenced by nodes; pass force=true.");
+                    return AgentResponse::Fail("asset_in_use", "Asset '" + name + "' is still referenced by nodes or slots; pass force=true.");
             }
             json before = scene_.Serialize(AgentDetailLevel::Full);
             const bool removed = kind == "material"
@@ -2492,7 +2525,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
     registerCmd(
         AgentCommandSpec{"texture.list_recipes", "texture", "List built-in TextureGen JSON recipes.",
             json{{"type", "object"}, {"properties", json::object()}},
-            AgentPermission::ReadOnly, false},
+            AgentPermission::ReadOnly, true},
         [](const json&, const AgentRequestContext& ctx) -> AgentResponse {
             const auto recipes = MeshGen::ListBuiltinTextureRecipes();
             json list = json::array();
@@ -2512,6 +2545,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
             json{{"type", "object"}, {"properties", json{
                 {"graph", json{{"type", "object"}}},
                 {"recipe", json{{"type", "string"}}},
+                {"graph_node", json{{"type", "string"}}},
                 {"materials", json{{"type", "object"}}},
                 {"tileable", json{{"type", "boolean"}}},
             }}},
@@ -2519,20 +2553,28 @@ void SceneAgentBridge::Attach(AgentServer& server)
         [resolveMatsForValidation](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
             std::size_t dispatches = 0;
+            std::vector<std::string> requiredInputs;
+            if (params.contains("materials") + params.contains("recipe") + params.contains("graph") != 1 ||
+                (params.contains("graph_node") && (params.contains("materials") || !params["graph_node"].is_string())) ||
+                (params.contains("tileable") && !params["tileable"].is_boolean()))
+                return AgentResponse::Fail("invalid_params", "Expected graph, recipe or materials. graph_node applies to graph or recipe only.");
+            const bool tileable = params.value("tileable", true);
             if (params.contains("materials"))
             {
                 json resolved;
                 if (!resolveMatsForValidation(params["materials"], resolved, err) ||
-                    !MeshGen::ValidateProceduralMaterials(resolved, err, &dispatches))
+                    !MeshGen::ValidateProceduralMaterials(resolved, err, &dispatches, &requiredInputs))
                 {
                     return AgentResponse::Fail("validation_failed", err);
                 }
-                return AgentResponse::Ok(json{{"valid", true}, {"dispatches", dispatches}});
             }
-            const bool tileable = params.value("tileable", true);
-            if (!MeshGen::ValidateTextureGraphRequest(params, tileable, dispatches, err))
+            else if (!MeshGen::ValidateTextureGraphRequest(params, tileable, dispatches, err, &requiredInputs))
                 return AgentResponse::Fail("validation_failed", err);
-            return AgentResponse::Ok(json{{"valid", true}, {"dispatches", dispatches}, {"tileable", tileable}});
+            json result = {{"valid", true}, {"dispatches", dispatches}, {"required_inputs", requiredInputs},
+                {"missing_inputs", requiredInputs}};
+            if (!params.contains("materials"))
+                result["tileable"] = tileable;
+            return AgentResponse::Ok(std::move(result));
         });
 
     inspectNode_ = ScopedInspectNode(InspectHub::Get(), "scene",

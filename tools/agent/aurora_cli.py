@@ -19,6 +19,7 @@ from aurora_client import (
     AuroraTcpClient,
     HarmonyHdcSession,
     compare_png,
+    normalize_create_node,
     scene_operations,
 )
 from playthrough_suite import (
@@ -65,8 +66,9 @@ def _help_tree() -> Dict[str, Any]:
             "diff-png": "Compare two PNG images (MAE/PSNR/changed_ratio).",
             "rhi": "Capture RHI frame model, inspect draws/dispatches, dump pass targets, or pick pixels.",
             "asset": "Validate, dry-run/apply patch, or rollback JSON assets.",
-            "mesh": "Procedural modeling schema, validation, asset library CRUD, and GLB export.",
-            "texture": "Builtin TextureGen recipe discovery and offline graph/material validation.",
+            "mesh": "Schema, validate, define, list, inspect, delete, export GLB, sample-field, sample-surface, preview PNG, scatter-instances.",
+            "texture": "Schema, list-recipes, validate graph/materials, preview PNG or UV samples.",
+            "instance": "Query a node's instances with --node, --offset and --limit.",
             "scene": "Query, duplicate, export-template, expand offline, or batch --file FILE [--capture PNG --check-errors].",
             "render": "Query capabilities, lights, node-status, material-status, visibility or stats for the last rendered scene.",
             "camera": "Project, screen-ray, unproject, screen-bounds or frustum using the rendered viewport.",
@@ -253,6 +255,151 @@ def _read_json(args: argparse.Namespace) -> Any:
     return json.loads(raw)
 
 
+_MESH_INPUT = {"mesh_graph", "asset", "node", "graph_node", "params"}
+_MATERIAL_FIELDS = {"textures", "shared_graph", "base_color", "metallic", "roughness", "emissive", "alpha_cutoff"}
+_PROCEDURAL_FIELDS = {
+    "mesh.schema": {"op"},
+    "mesh.validate": {"mesh_graph", "asset", "file", "materials", "params", "evaluate"},
+    "mesh.define": {"name", "kind", "mesh_graph", "file", "materials", "material"},
+    "mesh.list": set(),
+    "mesh.inspect": {"name", "kind"},
+    "mesh.delete": {"name", "kind", "force"},
+    "mesh.export": {"path", "node", "asset", "params", "bake_textures"},
+    "mesh.sample_field": _MESH_INPUT | {"points", "space", "base_z", "scale_z", "epsilon"},
+    "mesh.sample_surface": _MESH_INPUT | {"points", "space"},
+    "mesh.preview": _MESH_INPUT | {"path", "resolution", "axis", "slice", "mode", "bounds", "base_z", "scale_z"},
+    "mesh.scatter_instances": _MESH_INPUT | {"target_node", "count", "seed", "expected_revision", "align_normal",
+                                             "max_slope_deg", "min_distance", "offset_along_normal",
+                                             "yaw_range_deg", "scale_range"},
+    "texture.schema": {"op", "recipe"},
+    "texture.list_recipes": set(),
+    "texture.validate": {"recipe", "graph", "graph_node", "materials", "tileable"},
+    "texture.preview": {"recipe", "graph", "graph_node", "path", "resolution", "seed", "tileable", "uv",
+                        "width", "height", "channel", "measure_gpu"},
+    "instance.query": {"node", "offset", "limit"},
+}
+_PROCEDURAL_OPTIONS = {"detail"}.union(*_PROCEDURAL_FIELDS.values()) - {"file"}
+
+
+def _procedural_document(command: str, args: argparse.Namespace) -> dict:
+    """Accept a local graph file, parameters object or matching command envelope."""
+    data = _read_json(args)
+    if not isinstance(data, dict):
+        raise ValueError(f"{command} expects a JSON object")
+    if "command" in data:
+        if data["command"] != command or not isinstance(data.get("params"), dict):
+            raise ValueError(f"Expected a {command} envelope with an object 'params'")
+        if data.keys() - {"command", "params", "detail", "expected_revision"}:
+            raise ValueError("Unknown command envelope fields")
+        data = {**data["params"], **{k: data[k] for k in ("detail", "expected_revision") if k in data}}
+    if "nodes" in data:
+        key = "mesh_graph" if args.subcommand == "mesh" else "graph"
+        if key in data:
+            raise ValueError(f"Provide a bare graph or '{key}', not both")
+        graph_fields = ("nodes", "output", "parameters", "schema_version") if key == "mesh_graph" else ("nodes", "output")
+        data[key] = {k: data.pop(k) for k in graph_fields if k in data}
+    if command == "mesh.define" and (args.kind or data.get("kind")) == "material" and "material" not in data:
+        # A material file may contain the definition itself without the request wrapper.
+        definition = {k: data.pop(k) for k in data.keys() & _MATERIAL_FIELDS}
+        if definition:
+            data["material"] = definition
+    if command == "texture.validate" and "materials" not in data:
+        if "material" in data:
+            data["materials"] = {"default": data.pop("material")}
+        elif data.keys() & _MATERIAL_FIELDS:
+            data["materials"] = {"default": {k: data.pop(k) for k in data.keys() & _MATERIAL_FIELDS}}
+    if "mesh_graph" in data and _MESH_INPUT <= _PROCEDURAL_FIELDS[command]:
+        # Mesh files can include material bindings. Geometry-only commands do not consume them.
+        data.pop("materials", None)
+    return data
+
+
+def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
+    """Validate before connecting. Explicit CLI options override document fields."""
+    data = _procedural_document(command, args)
+    fields = _PROCEDURAL_FIELDS[command] | {"detail"}
+    unknown = data.keys() - fields
+    if unknown:
+        raise ValueError(f"Unknown {command} fields: {', '.join(sorted(unknown))}")
+    for key in _PROCEDURAL_OPTIONS:
+        value = getattr(args, key, None)
+        if value is None:
+            continue
+        if key not in fields:
+            raise ValueError(f"{command} does not accept --{key.replace('_', '-')}")
+        data[key] = value
+
+    def require(*keys):
+        for key in keys:
+            if key not in data:
+                raise ValueError(f"{command} requires '{key}'")
+
+    def source(*keys):
+        if len(data.keys() & set(keys)) != 1:
+            raise ValueError(f"{command} requires exactly one of: {', '.join(keys)}")
+
+    if command in ("mesh.define", "mesh.inspect", "mesh.delete"):
+        require("name")
+        if data.get("kind", "mesh") not in ("mesh", "material"):
+            raise ValueError("kind must be mesh or material")
+    if command == "mesh.define":
+        if data.get("kind", "mesh") == "material":
+            require("material")
+            if data.keys() & {"mesh_graph", "file", "materials"}:
+                raise ValueError("A material definition cannot also define a mesh")
+        else:
+            source("mesh_graph", "file")
+            if "material" in data:
+                raise ValueError("Use --kind material to define a material")
+    elif command == "mesh.validate":
+        source("mesh_graph", "asset", "file")
+    elif command == "mesh.export":
+        require("path")
+        source("node", "asset")
+    elif command in ("mesh.sample_field", "mesh.sample_surface", "mesh.preview", "mesh.scatter_instances"):
+        source("mesh_graph", "asset", "node")
+        if command == "mesh.preview":
+            require("path")
+        elif command == "mesh.scatter_instances":
+            require("target_node", "count")
+        else:
+            require("points")
+    elif command == "texture.validate":
+        source("recipe", "graph", "materials")
+        if "materials" in data and "graph_node" in data:
+            raise ValueError("graph_node requires a recipe or graph")
+    elif command == "texture.preview":
+        source("recipe", "graph")
+        if "path" not in data and "uv" not in data:
+            raise ValueError("texture.preview requires 'path' or 'uv'")
+    elif command == "instance.query":
+        require("node")
+
+    for key in data.keys() & {"mesh_graph", "graph", "material", "materials", "params"}:
+        if not isinstance(data[key], dict):
+            raise ValueError(f"{key} must be a JSON object")
+    for key in data.keys() & {"name", "path", "file", "asset", "graph_node", "op", "recipe"}:
+        if not isinstance(data[key], str) or not data[key].strip():
+            raise ValueError(f"{key} must be a non-empty string")
+    for key in data.keys() & {"node", "target_node"}:
+        value = data[key]
+        if not ((type(value) is int and value > 0) or (isinstance(value, str) and value.strip())):
+            raise ValueError(f"{key} must be a node path or positive ID")
+    for key in data.keys() & {"points", "uv"}:
+        if not isinstance(data[key], list) or not data[key]:
+            raise ValueError(f"{key} must be a non-empty array")
+    for key in data.keys() & {"force", "evaluate", "bake_textures", "tileable", "align_normal", "measure_gpu"}:
+        if type(data[key]) is not bool:
+            raise ValueError(f"{key} must be a boolean")
+    for key in data.keys() & {"offset", "expected_revision", "count", "limit"}:
+        minimum = 0 if key in ("offset", "expected_revision") else 1
+        if type(data[key]) is not int or data[key] < minimum:
+            raise ValueError(f"{key} must be an integer >= {minimum}")
+    if data.get("detail", "summary") not in ("summary", "full"):
+        raise ValueError("detail must be summary or full")
+    return data
+
+
 def _diagnostic_payload(args: argparse.Namespace) -> Dict[str, Any]:
     payload = _read_json(args)
     if not isinstance(payload, dict):
@@ -336,6 +483,7 @@ def _scene_payload(args: argparse.Namespace) -> Any:
         if args.action == "set" and not args.name and not any(value is not None for value in payload.values()):
             raise ValueError("scene set requires a patch or --name")
     elif args.action == "create":
+        payload = normalize_create_node(payload)
         unknown = set(payload) - {"name", "parent", "active", "tags", "flags", "transform", "components"}
         if unknown:
             raise ValueError(f"Unknown scene create fields: {', '.join(sorted(unknown))}")
@@ -386,6 +534,49 @@ def _scene_payload(args: argparse.Namespace) -> Any:
         if key in payload and not isinstance(payload[key], list):
             raise ValueError(f"{key} must be an array")
     return payload
+
+
+def _add_procedural_parser(sub, domain: str, description: str) -> None:
+    parser = sub.add_parser(domain, help=description, description=description)
+    _add_target_args(parser)
+    actions = [key.split(".")[1].replace("_", "-") for key in _PROCEDURAL_FIELDS if key.startswith(domain + ".")]
+    parser.add_argument("action", choices=actions)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--file", help="Local UTF-8 JSON document, or - for stdin")
+    source.add_argument("--json", dest="payload", help="JSON parameters or bare graph. Explicit options override fields")
+    parser.add_argument("--detail", choices=["summary", "full"])
+    if domain in ("mesh", "instance"):
+        parser.add_argument("--node", type=_parse_node_token, help="Scene path or numeric node ID")
+    if domain == "instance":
+        parser.add_argument("--offset", type=int)
+        parser.add_argument("--limit", type=int)
+        return
+    parser.add_argument("--op", help="Filter schema by operator name")
+    parser.add_argument("--graph-node", help="Select an intermediate graph node instead of the output")
+    parser.add_argument("--path", help="Engine-side PNG preview path or .glb export path")
+    parser.add_argument("--resolution", type=int, help="Preview resolution")
+    parser.add_argument("--seed", type=int)
+    if domain == "texture":
+        parser.add_argument("--recipe", help="Built-in recipe name for schema, validate or preview")
+        tiling = parser.add_mutually_exclusive_group()
+        tiling.add_argument("--tileable", action="store_true", default=None)
+        tiling.add_argument("--non-tileable", dest="tileable", action="store_false", default=None)
+        parser.add_argument("--uv", type=json.loads, help="Preview samples as JSON [[u,v], ...] (optional with --path)")
+        return
+    parser.add_argument("--name", help="Asset name for define, inspect or delete")
+    parser.add_argument("--asset", help="Source mesh asset name instead of a graph or --node")
+    parser.add_argument("--kind", choices=["mesh", "material"], help="Asset kind (default mesh)")
+    parser.add_argument("--bake-textures", action="store_true", default=None, help="Embed textures in exported GLB")
+    parser.add_argument("--no-evaluate", dest="evaluate", action="store_false", default=None, help="Validate only")
+    parser.add_argument("--force", action="store_true", default=None)
+    parser.add_argument("--points", type=json.loads, help="Sample points as JSON [[x,y], ...] or [[x,y,z], ...]")
+    parser.add_argument("--space", choices=["local", "world"], help="Sample coordinates (default local)")
+    parser.add_argument("--axis", choices=["x", "y", "z"], help="Preview slice axis")
+    parser.add_argument("--slice", type=float, help="Preview slice coordinate")
+    parser.add_argument("--mode", choices=["shaded", "normal", "wireframe", "uv", "value"])
+    parser.add_argument("--target-node", type=_parse_node_token, help="Scatter onto this existing Model node")
+    parser.add_argument("--count", type=int, help="Number of instances to scatter")
+    parser.add_argument("--expected-revision", type=int, help="Guard scatter-instances against stale edits")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -557,29 +748,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_scene.add_argument("--force", action="store_true")
     p_scene.add_argument("--dry-run", action="store_true")
 
-    p_mesh = sub.add_parser("mesh", help="Procedural MeshGen modeling and GLB export")
-    _add_target_args(p_mesh, required=True)
-    p_mesh.add_argument("action", choices=["schema", "validate", "define", "list", "inspect", "delete", "export"])
-    p_mesh.add_argument("--name")
-    p_mesh.add_argument("--asset")
-    p_mesh.add_argument("--node")
-    p_mesh.add_argument("--kind", choices=["mesh", "material"], default="mesh")
-    p_mesh.add_argument("--path")
-    p_mesh.add_argument("--file")
-    p_mesh.add_argument("--json", dest="payload")
-    p_mesh.add_argument("--bake-textures", action="store_true")
-    p_mesh.add_argument("--no-evaluate", action="store_true")
-    p_mesh.add_argument("--force", action="store_true")
-    p_mesh.add_argument("--detail", choices=["summary", "full"], default="summary")
-
-    p_tex = sub.add_parser("texture", help="Procedural TextureGen recipes and validation")
-    _add_target_args(p_tex, required=True)
-    p_tex.add_argument("action", choices=["list-recipes", "validate"])
-    p_tex.add_argument("--recipe")
-    p_tex.add_argument("--file")
-    p_tex.add_argument("--json", dest="payload")
-    p_tex.add_argument("--non-tileable", action="store_true")
-    p_tex.add_argument("--detail", choices=["summary", "full"], default="summary")
+    _add_procedural_parser(sub, "mesh", "Procedural MeshGen modeling, sampling, preview, scatter and GLB export")
+    _add_procedural_parser(sub, "texture", "TextureGen schema, recipes, validation and preview")
+    _add_procedural_parser(sub, "instance", "Page through the instances of a scene Model")
 
     p_ver = sub.add_parser("verify", help="Run automated verification suite")
     p_ver.add_argument(
@@ -675,8 +846,15 @@ def main() -> int:
                 raise ValueError("A scene command requires a target such as --session NAME (except expand)")
         if args.subcommand in ("render", "camera"):
             payload = _diagnostic_payload(args)
+        if args.subcommand in ("mesh", "texture", "instance"):
+            command = args.subcommand + "." + args.action.replace("-", "_")
+            payload = _procedural_payload(command, args)
         ctx, client = _open_target(args)
         with ctx:
+            if args.subcommand in ("mesh", "texture", "instance"):
+                # Both command segments are constrained by argparse and _PROCEDURAL_FIELDS.
+                _print_json(getattr(client, command.replace(".", "_"))(**payload))
+                return 0
             if args.subcommand in ("render", "camera"):
                 command = args.subcommand + "." + args.action.replace("-", "_")
                 response = client.request(command, payload, detail=args.detail, raise_on_error=False)
@@ -787,62 +965,6 @@ def main() -> int:
                 else:
                     _assert(bool(args.token), "--token is required")
                     _print_json(client.asset_rollback(args.token))
-                return 0
-            if args.subcommand == "mesh":
-                node_tok = _parse_node_token(args.node) if args.node is not None else None
-                if args.action == "schema":
-                    _print_json(client.mesh_schema(args.detail))
-                elif args.action == "list":
-                    _print_json(client.mesh_list(args.detail))
-                elif args.action == "inspect":
-                    _assert(bool(args.name), "--name is required")
-                    _print_json(client.mesh_inspect(args.name, kind=args.kind))
-                elif args.action == "delete":
-                    _assert(bool(args.name), "--name is required")
-                    _print_json(client.mesh_delete(args.name, kind=args.kind, force=args.force))
-                elif args.action == "validate":
-                    _print_json(client.mesh_validate(
-                        mesh_graph=payload.get("mesh_graph", payload if payload and "nodes" in payload else None),
-                        file=args.file,
-                        asset=args.asset,
-                        params=payload.get("params") if payload else None,
-                        materials=payload.get("materials") if payload else None,
-                        evaluate=not args.no_evaluate,
-                    ))
-                elif args.action == "define":
-                    _assert(bool(args.name), "--name is required")
-                    if args.kind == "material":
-                        mat_doc = payload.get("material", payload) if payload else {}
-                        _print_json(client.mesh_define(args.name, kind="material", material=mat_doc))
-                    else:
-                        graph_doc = payload.get("mesh_graph", payload if payload and "nodes" in payload else None)
-                        mats_doc = payload.get("materials") if payload else None
-                        _print_json(client.mesh_define(args.name, kind="mesh", mesh_graph=graph_doc,
-                                                       file=args.file, materials=mats_doc))
-                else:
-                    _assert(bool(args.path), "--path is required")
-                    _print_json(client.mesh_export(
-                        args.path,
-                        asset=args.asset,
-                        node=node_tok,
-                        params=payload.get("params") if payload else None,
-                        bake_textures=args.bake_textures,
-                    ))
-                return 0
-            if args.subcommand == "texture":
-                if args.action == "list-recipes":
-                    _print_json(client.texture_list_recipes(args.detail))
-                else:
-                    mats_doc = payload.get("materials") if payload and "materials" in payload else None
-                    graph_doc = None if mats_doc is not None else (
-                        payload.get("graph", payload if payload and "nodes" in payload else None)
-                    )
-                    _print_json(client.texture_validate(
-                        graph=graph_doc,
-                        recipe=args.recipe,
-                        materials=mats_doc,
-                        tileable=not args.non_tileable,
-                    ))
                 return 0
             if args.subcommand == "scene":
                 component = args.component[0] if args.component else None

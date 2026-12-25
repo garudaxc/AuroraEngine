@@ -1193,6 +1193,66 @@ void TestSceneGraphAndComponents()
     }
 }
 
+void TestProceduralAgentBridge()
+{
+    using nlohmann::json;
+    Scene scene;
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    SceneAgentBridge bridge(scene);
+    bridge.Attach(server);
+    auto call = [&](const char* command, json params) {
+        return server.DispatchEnvelope(json{{"command", command}, {"params", std::move(params)}});
+    };
+    const json graph = {{"nodes", {
+        {"h", {{"op", "ramp_height"}, {"direction", {1, 0}}, {"start", -1}, {"end", 1}}},
+        {"m", {{"op", "heightfield_to_mesh"}, {"size_xy", {2, 2}}, {"height", "h"}, {"resolution_xy", 8}}}
+    }}, {"output", "m"}};
+    const auto setup = call("scene.batch", {{"ops", json::array({
+        {{"op", "define_material"}, {"name", "stone"}, {"material", {{"roughness", 0.8}}}},
+        {{"op", "define_mesh"}, {"name", "hill"}, {"mesh_graph", graph}, {"materials", {{"default", "stone"}}}},
+        {{"op", "spawn_procedural"}, {"asset", "hill"}, {"name", "Hill"}, {"ref", "hill"},
+            {"position", {5, 2, 1}}},
+        {{"op", "create_node"}, {"name", "Tag"}, {"parent", "$hill"}, {"position", {0, 0, 1}}},
+        {{"op", "spawn_primitive"}, {"name", "Pine"}, {"primitive", "cone"}, {"position", {2, 0, 0}}},
+    })}});
+    GA_CHECK(setup["ok"] == true);
+    if (!setup["ok"].get<bool>()) return;
+    auto* tag = scene.FindByPath("/Hill/Tag");
+    GA_CHECK(tag && Near(tag->WorldPosition().z, 2.0f, 1e-4f));
+    GA_CHECK(call("mesh.delete", {{"name", "stone"}, {"kind", "material"}})["error"]["code"] == "asset_in_use");
+    const auto start = bridge.UndoDepth();
+    json scatter{{"node", "/Hill"}, {"target_node", "/Pine"}, {"count", 20}, {"seed", 6}};
+    const auto edit = call("mesh.scatter_instances", scatter);
+    GA_CHECK(edit["ok"] == true && edit["result"]["placed"] == 20);
+    if (!edit["ok"].get<bool>()) return;
+    GA_CHECK(bridge.UndoDepth() == start + 1);
+    const auto page = call("instance.query", {{"node", "/Pine"}, {"limit", 2}});
+    GA_CHECK(page["result"]["next_offset"] == 2 && page["revision"] == edit["revision"]);
+    const auto old = call("scene.invoke", {{"node", "/Pine"}, {"component", "Instance"},
+        {"action", "query_instances"}, {"args", {{"limit", 2}}}});
+    GA_CHECK(old["revision"] == edit["revision"] && old["result"]["result"] == page["result"]);
+    scatter["count"] = -1;
+    GA_CHECK(call("mesh.scatter_instances", scatter)["ok"] == false);
+    GA_CHECK(bridge.UndoDepth() == start + 1);
+    server.SetMode(AgentMode::ReadOnly);
+    GA_CHECK(call("instance.query", {{"node", "/Pine"}})["result"]["total"] == 20);
+    GA_CHECK(call("mesh.scatter_instances", scatter)["error"]["code"] == "permission_denied");
+    GA_CHECK(call("mesh.preview", json::object())["error"]["code"] == "permission_denied");
+    GA_CHECK(call("texture.preview", json::object())["error"]["code"] == "permission_denied");
+    json sample{{"node", "/Hill"}, {"space", "world"}, {"points", {{5, 2}, {10, 10}}}};
+    GA_CHECK(call("mesh.sample_surface", sample)["result"]["hits"] == 1);
+    sample["graph_node"] = "h";
+    const auto field = call("mesh.sample_field", sample);
+    GA_CHECK(field["ok"] == true && field["result"]["hits"] == 2 && field["revision"] == edit["revision"]);
+    server.SetMode(AgentMode::Dev);
+    std::string error;
+    GA_CHECK(bridge.Undo(error));
+    GA_CHECK(!scene.FindByPath("/Pine")->HasComponent<InstanceComponent>());
+    GA_CHECK(bridge.Redo(error));
+    GA_CHECK(call("instance.query", {{"node", "/Pine"}, {"limit", 2}})["result"] == page["result"]);
+}
+
 void TestSceneAgentBridge()
 {
     Scene scene;
@@ -3051,6 +3111,7 @@ int main()
     TestInstanceComponentProcedural();
     TestSceneGraphAndComponents();
     TestSceneAgentBridge();
+    TestProceduralAgentBridge();
     TestSceneAgentQueriesAndBatch();
     TestSceneAgentDuplicate();
     TestSceneAgentPropertyHistory();

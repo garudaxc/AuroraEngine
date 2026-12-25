@@ -1,0 +1,23 @@
+{
+  "mesh_graph": {
+    "parameters": {"gain": 1.3},
+    "nodes": {
+      "height": {"op": "ridged_height", "frequency": 0.38, "octaves": 4, "seed": 233},
+      "surface": {
+        "op": "heightfield_to_mesh", "height": "height",
+        "size_xy": [12, 10], "resolution_xy": [64, 48],
+        "scale_z": {"$param": "gain"}, "uv_world_scale": 0.4
+      }
+    },
+    "output": "surface"
+  },
+  "materials": {
+    "default": {
+      "roughness": 0.75,
+      "shared_graph": {
+        "recipe": "rock", "resolution": 128, "seed": 57, "tileable": true,
+        "outputs": {"base_color": "surface", "height": "stone", "roughness": "noise"}
+      }
+    }
+  }
+}

@@ -9,9 +9,12 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 
 namespace Aurora::MeshGen
@@ -194,11 +197,32 @@ struct FieldReader
 {
     const std::string& nodeId;
     const json& obj;
+    // Only set while validating the examples for full discovery. Keep defaults
+    // and limits on the same path as the actual operator decoder.
+    json* fields = nullptr;
     std::set<std::string> consumed{"op"};
+
+    void DescribeVector(const char* key, bool required, const json& fallback)
+    {
+        auto& field = (*fields)[key];
+        field = {{"type", "array"}, {"required", required}, {"items", {{"type", "number"}}},
+            {"minItems", fallback.size()}, {"maxItems", fallback.size()}};
+        if (!required) field["default"] = fallback;
+    }
+
+    void DescribeScale(const char* key, int size, bool allowNegative)
+    {
+        auto& field = (*fields)[key];
+        field = {{"type", {"number", "array"}}, {"required", false}, {"default", 1.0},
+            {"minItems", size}, {"maxItems", size}, {"items", {{"type", "number"}}}};
+        const char* constraint = allowNegative ? "exclusive_abs_minimum" : "exclusiveMinimum";
+        field[constraint] = field["items"][constraint] = 1e-4;
+    }
 
     bool RequireNum(const char* key, float& out, float lo, float hi, std::string& err)
     {
         consumed.insert(key);
+        if (fields) (*fields)[key] = {{"type", "number"}, {"required", true}, {"minimum", lo}, {"maximum", hi}};
         if (!obj.contains(key) || !obj[key].is_number())
         {
             err = nodeId + ": missing or non-numeric field '" + key + "'.";
@@ -217,6 +241,8 @@ struct FieldReader
     bool OptNum(const char* key, float fallback, float lo, float hi, float& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) (*fields)[key] = {{"type", "number"}, {"required", false},
+            {"default", fallback}, {"minimum", lo}, {"maximum", hi}};
         if (!obj.contains(key))
         {
             out = fallback;
@@ -240,6 +266,8 @@ struct FieldReader
     bool OptInt(const char* key, int fallback, int lo, int hi, int& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) (*fields)[key] = {{"type", "integer"}, {"required", false},
+            {"default", fallback}, {"minimum", lo}, {"maximum", hi}};
         if (!obj.contains(key))
         {
             out = fallback;
@@ -263,6 +291,8 @@ struct FieldReader
     bool OptU64(const char* key, std::uint64_t fallback, std::uint64_t& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) (*fields)[key] = {{"type", "integer"}, {"required", false}, {"default", fallback},
+            {"minimum", 0}, {"maximum", (std::numeric_limits<std::int64_t>::max)()}};
         if (!obj.contains(key))
         {
             out = fallback;
@@ -280,6 +310,7 @@ struct FieldReader
     bool OptBool(const char* key, bool fallback, bool& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) (*fields)[key] = {{"type", "boolean"}, {"required", false}, {"default", fallback}};
         if (!obj.contains(key))
         {
             out = fallback;
@@ -297,6 +328,7 @@ struct FieldReader
     bool OptStr(const char* key, const std::string& fallback, std::string& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) (*fields)[key] = {{"type", "string"}, {"required", false}, {"default", fallback}};
         if (!obj.contains(key))
         {
             out = fallback;
@@ -314,6 +346,7 @@ struct FieldReader
     bool ReqStr(const char* key, std::string& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) (*fields)[key] = {{"type", "string"}, {"required", true}};
         if (!obj.contains(key) || !obj[key].is_string())
         {
             err = nodeId + ": missing or non-string field '" + key + "'.";
@@ -326,6 +359,7 @@ struct FieldReader
     bool ReadVec2(const char* key, bool required, const Vector2f& fallback, Vector2f& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) DescribeVector(key, required, {fallback.x, fallback.y});
         if (!obj.contains(key))
         {
             if (required) { err = nodeId + ": missing vec2 field '" + key + "'."; return false; }
@@ -345,6 +379,7 @@ struct FieldReader
     bool ReadVec3(const char* key, bool required, const Vector3f& fallback, Vector3f& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) DescribeVector(key, required, {fallback.x, fallback.y, fallback.z});
         if (!obj.contains(key))
         {
             if (required) { err = nodeId + ": missing vec3 field '" + key + "'."; return false; }
@@ -364,6 +399,7 @@ struct FieldReader
     bool ReadScaleVec2(const char* key, Vector2f& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) DescribeScale(key, 2, false);
         if (!obj.contains(key)) { out = Vector2f(1.0f, 1.0f); return true; }
         const json& v = obj[key];
         if (v.is_number())
@@ -384,6 +420,7 @@ struct FieldReader
     bool ReadScaleVec3(const char* key, Vector3f& out, bool allowNegative, std::string& err)
     {
         consumed.insert(key);
+        if (fields) DescribeScale(key, 3, allowNegative);
         if (!obj.contains(key)) { out = Vector3f::ONE; return true; }
         const json& v = obj[key];
         auto ok = [&](float s) {
@@ -409,6 +446,8 @@ struct FieldReader
     bool ReadAxis(const char* key, int fallback, int& out, std::string& err)
     {
         consumed.insert(key);
+        if (fields) (*fields)[key] = {{"type", "string"}, {"required", false},
+            {"default", std::string(1, "xyz"[fallback])}, {"enum", {"x", "y", "z"}}};
         if (!obj.contains(key)) { out = fallback; return true; }
         if (!obj[key].is_string()) { err = nodeId + ": axis must be 'x', 'y', or 'z'."; return false; }
         const std::string s = obj[key].get<std::string>();
@@ -451,16 +490,28 @@ bool IsBoolOp(const std::string& op)
         op == "smooth_union_2d" || op == "smooth_subtract_2d" || op == "smooth_intersect_2d";
 }
 
-bool CollectNodeRefs(const std::string& nodeId, const json& obj, std::vector<std::string>& outRefs, std::string& error)
+// One mapping for dependency traversal and the machine-readable schema. In
+// particular, capsule.a/b and the numeric height of an extrusion are values.
+const char* ReferenceType(const std::string& op, std::string_view key, PortType output)
+{
+    if (key == "source") return op == "sdf_to_mesh" ? "sdf3d" : PortTypeName(output);
+    if (key == "profile" || key == "profiles") return "sdf2d";
+    if (key == "height" && (op == "heightfield_3d" || op == "heightfield_to_mesh")) return "height2d";
+    if (key == "field_x" || key == "field_y") return "height2d";
+    if (key == "target" || key == "instance") return "mesh";
+    if ((key == "a" || key == "b") && (IsBoolOp(op) || op == "blend_height")) return PortTypeName(output);
+    if (key == "inputs") return PortTypeName(output);
+    return nullptr;
+}
+
+bool CollectNodeRefs(const std::string& nodeId, const json& obj, PortType output,
+    std::vector<std::string>& outRefs, std::string& error)
 {
     outRefs.clear();
     const std::string op = obj.value("op", std::string{});
-    const bool heightIsNodeRef = (op == "heightfield_3d" || op == "heightfield_to_mesh");
     for (const char* k : {"source", "a", "b", "profile", "height", "field_x", "field_y", "target", "instance"})
     {
-        if (!obj.contains(k))
-            continue;
-        if (std::string_view(k) == "height" && !heightIsNodeRef)
+        if (!obj.contains(k) || !ReferenceType(op, k, output))
             continue;
         if (!obj[k].is_string())
         {
@@ -500,7 +551,8 @@ struct CompiledDag
     std::unordered_map<std::string, PortType> types;
 };
 
-bool CompileDag(const json& resolved, const MeshEvalBudget& budget, CompiledDag& out, std::string& error)
+bool CompileDag(const json& resolved, const MeshEvalBudget& budget, CompiledDag& out, std::string& error,
+    bool requireMesh = true)
 {
     if (!resolved.is_object() || !resolved.contains("nodes") || !resolved["nodes"].is_object() ||
         !resolved.contains("output") || !resolved["output"].is_string())
@@ -539,7 +591,7 @@ bool CompileDag(const json& resolved, const MeshEvalBudget& budget, CompiledDag&
         out.types.emplace(it.key(), meta->outType);
     }
 
-    if (out.types.at(out.output) != PortType::Mesh)
+    if (requireMesh && out.types.at(out.output) != PortType::Mesh)
     {
         error = "MeshGraph output node '" + out.output + "' must have type 'mesh', got '" +
             PortTypeName(out.types.at(out.output)) + "'.";
@@ -562,7 +614,7 @@ bool CompileDag(const json& resolved, const MeshEvalBudget& budget, CompiledDag&
             return false;
         }
         std::vector<std::string> refs;
-        if (!CollectNodeRefs(id, out.nodes[id], refs, error))
+        if (!CollectNodeRefs(id, out.nodes[id], out.types.at(id), refs, error))
             return false;
         for (const auto& r : refs)
         {
@@ -589,10 +641,10 @@ bool CompileDag(const json& resolved, const MeshEvalBudget& budget, CompiledDag&
     return true;
 }
 
-bool ExecuteDag(const CompiledDag& dag, const MeshEvalBudget& budget, bool dryValidateOnly,
-    ProceduralModelData& outModel, std::string& error)
+bool ExecuteDag(const CompiledDag& dag, const MeshEvalBudget& budget, MeshNodeValue* result, std::string& error,
+    json* outputFields = nullptr)
 {
-    const auto startTime = std::chrono::steady_clock::now();
+    const bool dryValidateOnly = result == nullptr;
     std::unordered_map<std::string, Sdf2DPtr> v2d;
     std::unordered_map<std::string, Height2DPtr> vH2d;
     std::unordered_map<std::string, Sdf3DPtr> v3d;
@@ -641,7 +693,7 @@ bool ExecuteDag(const CompiledDag& dag, const MeshEvalBudget& budget, bool dryVa
     {
         const json& obj = dag.nodes[id];
         const std::string op = obj["op"].get<std::string>();
-        FieldReader fr{id, obj};
+        FieldReader fr{id, obj, outputFields && id == dag.output ? outputFields : nullptr};
 
         // ---- 2D SDF ----
         if (op == "circle_2d")
@@ -1302,7 +1354,9 @@ bool ExecuteDag(const CompiledDag& dag, const MeshEvalBudget& budget, bool dryVa
                 const json& bv = obj["bounds"];
                 if (!bv.is_object() || !bv.contains("min") || !bv.contains("max") ||
                     !bv["min"].is_array() || bv["min"].size() != 3 ||
-                    !bv["max"].is_array() || bv["max"].size() != 3)
+                    !bv["max"].is_array() || bv["max"].size() != 3 ||
+                    !std::all_of(bv["min"].begin(), bv["min"].end(), [](const json& v) { return v.is_number(); }) ||
+                    !std::all_of(bv["max"].begin(), bv["max"].end(), [](const json& v) { return v.is_number(); }))
                 {
                     error = id + ": bounds must be {\"min\":[x,y,z], \"max\":[x,y,z]}.";
                     return false;
@@ -1667,37 +1721,207 @@ bool ExecuteDag(const CompiledDag& dag, const MeshEvalBudget& budget, bool dryVa
     if (dryValidateOnly)
         return true;
 
-    const auto itOut = vMesh.find(dag.output);
-    if (itOut == vMesh.end())
+    result->id = dag.output;
+    const PortType type = dag.types.at(dag.output);
+    result->type = PortTypeName(type);
+    result->creaseAngleDeg = finalCreaseDeg;
+    switch (type)
     {
-        error = "Internal error: output mesh missing.";
-        return false;
+    case PortType::Sdf2D: result->sdf2d = std::move(v2d.at(dag.output)); break;
+    case PortType::Height2D: result->height2d = std::move(vH2d.at(dag.output)); break;
+    case PortType::Sdf3D:
+        result->sdf3d = std::move(v3d.at(dag.output));
+        result->materials = std::move(slotTable);
+        break;
+    case PortType::Mesh:
+        result->mesh = std::move(vMesh.at(dag.output));
+        result->materials = result->mesh.materials;
+        break;
     }
-    if (!FinalizeMesh(itOut->second, finalCreaseDeg, budget, outModel, error))
-        return false;
-    const auto endTime = std::chrono::steady_clock::now();
-    outModel.evalTimeMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
     return true;
 }
 
-} // namespace
-
-bool MeshGraph::FromJson(const json& doc, MeshGraph& outGraph, std::string& error)
+bool ReadGraphBody(const json& doc, json& body, std::string& error)
 {
     if (!doc.is_object())
     {
         error = "MeshGraph JSON must be an object.";
         return false;
     }
-    json body = doc.contains("mesh_graph") && doc["mesh_graph"].is_object() ? doc["mesh_graph"] : doc;
+    body = doc.contains("mesh_graph") && doc["mesh_graph"].is_object() ? doc["mesh_graph"] : doc;
     if (!body.contains("nodes") || !body["nodes"].is_object() ||
         !body.contains("output") || !body["output"].is_string())
     {
         error = "MeshGraph requires object 'nodes' and string 'output'.";
         return false;
     }
-    outGraph.doc_ = std::move(body);
-    return outGraph.Validate(error);
+    if (body.contains("schema_version") && !body["schema_version"].is_number())
+    {
+        error = "MeshGraph 'schema_version' must be numeric.";
+        return false;
+    }
+    return true;
+}
+
+bool SampleMeshXY(const RawTriangleMesh& mesh, const std::vector<Vector3f>& points,
+    std::vector<MeshNodeSample>& out, std::string& error)
+{
+    // Bin queries, not faces. This keeps scratch storage linear in the number of
+    // queries even if many triangles span the entire query rectangle.
+    AABB2D bounds;
+    for (const auto& p : points)
+        bounds.Merge(Vector2f(p.x, p.y));
+    const int side = std::clamp(static_cast<int>(std::sqrt(points.size())), 1, 256);
+    auto bin = [side](double x, double lo, double hi) {
+        if (x <= lo || lo == hi) return 0;
+        if (x >= hi) return side - 1;
+        return (std::min)(side - 1, static_cast<int>((x - lo) / (hi - lo) * side));
+    };
+    auto binX = [&](float x) { return bin(x, bounds.vMin.x, bounds.vMax.x); };
+    auto binY = [&](float y) { return bin(y, bounds.vMin.y, bounds.vMax.y); };
+    std::vector<std::vector<std::size_t>> bins(side * side);
+    for (std::size_t i = 0; i < points.size(); ++i)
+        bins[binY(points[i].y) * side + binX(points[i].x)].push_back(i);
+
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t)
+    {
+        const auto& tri = mesh.triangles[t];
+        const auto [a, b, c] = tri.idx;
+        if ((std::max)({a, b, c}) >= mesh.positions.size())
+        {
+            error = "Mesh sample: invalid triangle index.";
+            return false;
+        }
+        const Vector3f& p = mesh.positions[a];
+        const Vector3f& q = mesh.positions[b];
+        const Vector3f& r = mesh.positions[c];
+        const float x0 = (std::min)({p.x, q.x, r.x}), x1 = (std::max)({p.x, q.x, r.x});
+        const float y0 = (std::min)({p.y, q.y, r.y}), y1 = (std::max)({p.y, q.y, r.y});
+        if (x1 < bounds.vMin.x || x0 > bounds.vMax.x || y1 < bounds.vMin.y || y0 > bounds.vMax.y)
+            continue;
+
+        const double ux = double(q.x) - p.x, uy = double(q.y) - p.y;
+        const double vx = double(r.x) - p.x, vy = double(r.y) - p.y;
+        const double det = ux * vy - uy * vx;
+        if (det == 0.0 || !std::isfinite(det))
+            continue; // Vertical or degenerate face.
+        Vector3f normal = Vector3f::Cross(q - p, r - p);
+        const float len = normal.Length();
+        if (!(len > 0.0f) || !std::isfinite(len))
+            continue;
+        normal = normal * (1.0f / len);
+        const int left = binX(x0), right = binX(x1), top = binY(y0), bottom = binY(y1);
+        for (int y = top; y <= bottom; ++y)
+        for (int x = left; x <= right; ++x)
+        for (const auto i : bins[y * side + x])
+        {
+            const double dx = double(points[i].x) - p.x, dy = double(points[i].y) - p.y;
+            const double u = (dx * vy - dy * vx) / det;
+            const double v = (ux * dy - uy * dx) / det;
+            const double w = 1.0 - u - v;
+            if (u < -1e-9 || v < -1e-9 || w < -1e-9)
+                continue;
+            const float z = static_cast<float>(w * p.z + u * q.z + v * r.z);
+            auto& hit = out[i];
+            if (hit.hit && z <= hit.value)
+                continue; // Stable face order on shared edges and coincident faces.
+            hit.hit = true;
+            hit.value = hit.position.z = z;
+            hit.triangle = static_cast<std::uint32_t>(t);
+            hit.matId = tri.matId;
+            hit.normal = normal;
+            if (mesh.uvs.size() == mesh.positions.size())
+                hit.uv = mesh.uvs[a] * float(w) + mesh.uvs[b] * float(u) + mesh.uvs[c] * float(v);
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool MeshNodeValue::Sample(const std::vector<Vector3f>& points, std::vector<MeshNodeSample>& out,
+    std::string& error, float epsilon) const
+{
+    out.clear();
+    if (points.empty() || !std::isfinite(epsilon) || epsilon <= 0.0f)
+    {
+        error = "Sampling requires points and a finite positive epsilon.";
+        return false;
+    }
+    out.reserve(points.size());
+    for (const auto& p : points)
+    {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+        {
+            error = "Sample coordinates must be finite.";
+            return false;
+        }
+        MeshNodeSample sample;
+        sample.position = p;
+        out.push_back(sample);
+    }
+    if (type == "mesh")
+        return SampleMeshXY(mesh, points, out, error);
+    if (!height2d && !sdf2d && !sdf3d)
+    {
+        error = "Cannot sample an empty MeshGraph node.";
+        return false;
+    }
+    for (auto& sample : out)
+    {
+        const Vector3f p = sample.position;
+        sample.hit = true;
+        if (sdf3d)
+        {
+            const SdfSample value = sdf3d->Eval(p);
+            sample.value = value.dist;
+            sample.matId = value.matId;
+            auto diff = [&](const Vector3f& axis) {
+                return sdf3d->Eval(p + axis * epsilon).dist - sdf3d->Eval(p - axis * epsilon).dist;
+            };
+            sample.normal = Vector3f(diff(Vector3f::UNIT_X), diff(Vector3f::UNIT_Y), diff(Vector3f::UNIT_Z));
+        }
+        else
+        {
+            const Vector2f xy(p.x, p.y);
+            auto eval = [&](const Vector2f& q) { return height2d ? height2d->Eval(q) : sdf2d->Eval(q); };
+            sample.value = eval(xy);
+            const float dx = eval(xy + Vector2f(epsilon, 0)) - eval(xy - Vector2f(epsilon, 0));
+            const float dy = eval(xy + Vector2f(0, epsilon)) - eval(xy - Vector2f(0, epsilon));
+            sample.normal = height2d ? Vector3f(-dx, -dy, 2.0f * epsilon) : Vector3f(dx, dy, 0);
+            sample.position.z = height2d ? sample.value : 0.0f;
+        }
+        const float len = sample.normal.Length();
+        if (!std::isfinite(sample.value) || !std::isfinite(len))
+        {
+            error = id + ": non-finite field sample.";
+            return false;
+        }
+        if (len > 0.0f)
+            sample.normal = sample.normal * (1.0f / len);
+    }
+    return true;
+}
+
+bool MeshGraph::FromJson(const json& doc, MeshGraph& outGraph, std::string& error)
+{
+    return ReadGraphBody(doc, outGraph.doc_, error) && outGraph.Validate(error);
+}
+
+bool MeshGraph::EvaluateNode(const json& doc, const std::string& node, MeshNodeValue& out,
+    std::string& error, const json& paramOverrides, const MeshEvalBudget& budget)
+{
+    out = {};
+    MeshGraph graph;
+    if (!ReadGraphBody(doc, graph.doc_, error))
+        return false;
+    if (!node.empty())
+        graph.doc_["output"] = node;
+    json resolved;
+    CompiledDag dag;
+    return graph.ResolveWithParams(paramOverrides, resolved, error) &&
+        CompileDag(resolved, budget, dag, error, false) &&
+        ExecuteDag(dag, budget, &out, error);
 }
 
 bool MeshGraph::Load(const std::filesystem::path& file, MeshGraph& outGraph, std::string& error)
@@ -1734,7 +1958,7 @@ bool MeshGraph::ResolveWithParams(const json& paramOverrides, json& outResolved,
         }
         params = doc_["parameters"];
     }
-    if (!paramOverrides.is_null() && !paramOverrides.empty())
+    if (!paramOverrides.is_null())
     {
         if (!paramOverrides.is_object())
         {
@@ -1764,8 +1988,7 @@ bool MeshGraph::Validate(std::string& error, const json& paramOverrides, const M
     CompiledDag dag;
     if (!CompileDag(resolved, budget, dag, error))
         return false;
-    ProceduralModelData unused;
-    return ExecuteDag(dag, budget, true, unused, error);
+    return ExecuteDag(dag, budget, nullptr, error);
 }
 
 bool MeshGraph::Evaluate(ProceduralModelData& outModel, std::string& error,
@@ -1777,8 +2000,172 @@ bool MeshGraph::Evaluate(ProceduralModelData& outModel, std::string& error,
     CompiledDag dag;
     if (!CompileDag(resolved, budget, dag, error))
         return false;
-    return ExecuteDag(dag, budget, false, outModel, error);
+    const auto startTime = std::chrono::steady_clock::now();
+    MeshNodeValue value;
+    if (!ExecuteDag(dag, budget, &value, error) ||
+        !FinalizeMesh(value.mesh, value.creaseAngleDeg, budget, outModel, error))
+        return false;
+    const auto endTime = std::chrono::steady_clock::now();
+    outModel.evalTimeMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
+    return true;
 }
+
+namespace
+{
+
+// All examples can be evaluated by adding the example node to this shared set.
+json SchemaExampleNodes()
+{
+    return {
+        {"disc", {{"op", "circle_2d"}, {"radius", 0.4}}},
+        {"rect", {{"op", "box_2d"}, {"size", {1, 0.5}}}},
+        {"hill", {{"op", "radial_height"}, {"radius", 2}}},
+        {"noise", {{"op", "noise_height"}, {"seed", 7}}},
+        {"ball", {{"op", "sphere"}, {"radius", 0.5}}},
+        {"cube", {{"op", "box"}, {"size", {1, 1, 1}}}},
+        {"ground", {{"op", "heightfield_to_mesh"}, {"height", "hill"}, {"size_xy", {5, 5}}, {"resolution_xy", 8}}},
+        {"post", {{"op", "contour_extrude"}, {"profile", "disc"}, {"height", 1}, {"resolution", 24}}},
+    };
+}
+
+json SchemaExample(const std::string& op, PortType output)
+{
+    json n = {{"op", op}};
+    if (IsBoolOp(op) || op == "blend_height")
+    {
+        n["a"] = output == PortType::Sdf2D ? "disc" : output == PortType::Sdf3D ? "ball" : "hill";
+        n["b"] = output == PortType::Sdf2D ? "rect" : output == PortType::Sdf3D ? "cube" : "noise";
+    }
+    else if (op == "circle_2d" || op == "regular_polygon_2d" || op == "sphere") n["radius"] = 0.5;
+    else if (op == "box_2d") n["size"] = {1, 0.6};
+    else if (op == "box") n["size"] = {1, 1, 1};
+    else if (op == "ellipse_2d") n["radii"] = {1, 0.5};
+    else if (op == "ellipsoid") n["radii"] = {1, 0.5, 0.75};
+    else if (op == "ring_2d" || op == "star_2d") { n["outer_radius"] = 1; n["inner_radius"] = 0.5; }
+    else if (op == "capsule_2d") { n["a"] = {-1, 0}; n["b"] = {1, 0}; n["radius"] = 0.2; }
+    else if (op == "capsule") { n["a"] = {0, 0, -1}; n["b"] = {0, 0, 1}; n["radius"] = 0.2; }
+    else if (op == "arc_2d") { n["radius"] = 1; n["aperture_deg"] = 180; n["thickness"] = 0.1; }
+    else if (op == "polygon_2d") n["points"] = {{0, 0}, {1, 0}, {0, 1}};
+    else if (op == "sdf2d_height" || op == "extrude_2d" || op == "contour_extrude")
+    {
+        n["profile"] = "disc";
+        n["height"] = 1;
+    }
+    else if (op == "lathe_2d" || op == "contour_lathe") { n["profile"] = "disc"; n["offset"] = 1; }
+    else if (op == "loft_2d") { n["profiles"] = {"rect", "disc"}; n["heights"] = {0, 1}; }
+    else if (op == "sweep_2d") { n["profile"] = "disc"; n["points"] = {{0, 0, 0}, {0, 0, 2}}; }
+    else if (op == "heightfield_3d" || op == "heightfield_to_mesh")
+    {
+        n["height"] = "hill";
+        n["size_xy"] = {4, 4};
+    }
+    else if (op == "cylinder" || op == "cone") { n["radius"] = 0.5; n["height"] = 1; }
+    else if (op == "capped_cone") { n["radius_bottom"] = 0.5; n["radius_top"] = 0.25; n["height"] = 1; }
+    else if (op == "torus") { n["major_radius"] = 1; n["minor_radius"] = 0.25; }
+    else if (op == "plane") n["normal"] = {0, 0, 1};
+    else if (op == "sdf_to_mesh") { n["source"] = "ball"; n["resolution"] = 16; }
+    else if (op == "mesh_merge") n["inputs"] = {"ground", "post"};
+    else if (op == "mesh_scatter") { n["target"] = "ground"; n["instance"] = "post"; n["count"] = 4; }
+    else if (output == PortType::Height2D && op != "warp_height" && op != "clamp_height" &&
+        op != "terrace_height" && op != "remap_height")
+        n[op == "radial_height" ? "radius" : op == "ramp_height" ? "end" : "frequency"] = 1;
+    else
+    {
+        n["source"] = output == PortType::Sdf2D ? "disc" : output == PortType::Sdf3D ? "ball" :
+            output == PortType::Height2D ? "hill" : "post";
+        if (op == "repeat_2d") n["spacing"] = {1, 1};
+        if (op == "repeat") n["spacing"] = {2, 2, 2};
+        if (op == "round" || op == "round_2d") n["radius"] = 0.05;
+        if (op == "shell" || op == "onion_2d") n["thickness"] = 0.1;
+        if (op == "warp_height") n["field_x"] = "noise";
+        if (op == "clamp_height") { n["min"] = 0; n["max"] = 0.8; }
+        if (op == "bend") n["angle_deg"] = 30;
+        if (op == "twist") n["rate_deg"] = 45;
+        if (op == "taper") { n["scale_bottom"] = 1; n["scale_top"] = 0.5; n["z_min"] = -1; n["z_max"] = 1; }
+        if (op == "material" || op == "assign_material") n["slot"] = "stone";
+        if (op == "mesh_array") n["mode"] = "linear";
+    }
+    return n;
+}
+
+json DescribeOperator(const OpMeta& meta, const json& dependencies, const MeshEvalBudget& budget)
+{
+    const std::string op = meta.name;
+    const json example = SchemaExample(op, meta.outType);
+    json graph = {{"nodes", dependencies}, {"output", "example"}};
+    graph["nodes"]["example"] = example;
+    json fields = json::object();
+    CompiledDag dag;
+    std::string error;
+    if (!CompileDag(graph, budget, dag, error, false) || !ExecuteDag(dag, budget, nullptr, error, &fields))
+        throw std::logic_error("Invalid MeshGraph schema example for " + op + ": " + error);
+
+    // These variadic/union fields have custom decoding outside FieldReader.
+    auto arrayField = [](const json& items, int minItems) {
+        return json{{"type", "array"}, {"required", true}, {"items", items}, {"minItems", minItems}};
+    };
+    auto vectorType = [](int size) {
+        return json{{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", size}, {"maxItems", size}};
+    };
+    if (op == "polygon_2d") fields["points"] = arrayField(vectorType(2), 3);
+    if (op == "sweep_2d") fields["points"] = arrayField(vectorType(3), 2);
+    if (op == "loft_2d")
+    {
+        fields["profiles"] = arrayField({{"type", "node"}}, 2);
+        fields["heights"] = arrayField({{"type", "number"}}, 2);
+        fields["heights"]["length_matches"] = "profiles";
+    }
+    if (op == "mesh_merge") fields["inputs"] = arrayField({{"type", "node"}}, 1);
+    if (IsBoolOp(op))
+    {
+        fields["inputs"] = arrayField({{"type", "node"}}, 2);
+        for (const char* key : {"inputs", "a", "b"}) fields[key]["required"] = false;
+    }
+    if (op == "sdf_to_mesh" || op == "heightfield_to_mesh")
+    {
+        const bool voxel = op == "sdf_to_mesh";
+        const int dims = voxel ? 3 : 2;
+        const json limits = {{"minimum", voxel ? 8 : 2},
+            {"maximum", voxel ? budget.maxVoxelAxis : budget.maxHeightfieldAxis}};
+        auto& resolution = fields[voxel ? "resolution" : "resolution_xy"];
+        resolution = limits;
+        resolution["type"] = {"integer", "array"};
+        resolution["required"] = false;
+        resolution["default"] = voxel ? DualContouringParams{}.resX : 64u;
+        resolution["minItems"] = resolution["maxItems"] = dims;
+        resolution["items"] = limits;
+        resolution["items"]["type"] = "integer";
+        if (voxel)
+            fields["bounds"] = {{"type", "object"}, {"required", false}, {"auto", "source_bounds"},
+                {"properties", {{"min", vectorType(3)}, {"max", vectorType(3)}}}, {"required_keys", {"min", "max"}}};
+    }
+    if (op == "mirror_2d") fields["axis"]["enum"] = {"x", "y"};
+    if (op == "blend_height") fields["mode"]["enum"] = {"add", "multiply", "max", "min", "mix"};
+    if (op == "displace") fields["noise_type"]["enum"] = {"fbm", "ridged", "voronoi", "gyroid"};
+    if (op == "mesh_transform") fields["pivot"]["enum"] = {"none", "center", "bottom", "top"};
+    if (op == "mesh_array") fields["mode"]["enum"] = {"linear", "radial", "grid"};
+    if (op == "uv_map") fields["mode"]["enum"] = {"triplanar_box", "planar", "cylindrical", "spherical", "uv_transform"};
+    if (op == "warp_height")
+    {
+        fields["field_y"].erase("default");
+        fields["field_y"]["default_ref"] = "field_x";
+    }
+    for (auto it = fields.begin(); it != fields.end(); ++it)
+    {
+        if (const char* ref = ReferenceType(op, it.key(), meta.outType))
+        {
+            it.value()["ref_type"] = ref;
+            if (it.value()["type"] == "array") it.value()["items"]["ref_type"] = ref;
+            else it.value()["type"] = "node";
+        }
+    }
+    json description = {{"op", op}, {"output_type", PortTypeName(meta.outType)}, {"params", meta.paramsHint},
+        {"fields", std::move(fields)}, {"example", example}};
+    if (IsBoolOp(op)) description["one_of_required"] = {{"a", "b"}, {"inputs"}};
+    return description;
+}
+
+} // namespace
 
 json MeshGraph::DescribeSchema(AgentDetailLevel detail)
 {
@@ -1811,20 +2198,19 @@ json MeshGraph::DescribeSchema(AgentDetailLevel detail)
         };
     }
 
-    json ops = json::array();
-    for (const auto& m : kOpRegistry)
-    {
-        ops.push_back(json{
-            {"op", m.name},
-            {"output_type", PortTypeName(m.outType)},
-            {"params", m.paramsHint},
-        });
-    }
+    static const json dependencies = SchemaExampleNodes();
+    static const json ops = [] {
+        json entries = json::array();
+        for (const auto& m : kOpRegistry)
+            entries.push_back(DescribeOperator(m, dependencies, MeshEvalBudget{}));
+        return entries;
+    }();
     return json{
         {"schema_version", 1},
         {"coordinate_system", "right_handed_z_up"},
         {"unit", "meter"},
-        {"ops", std::move(ops)},
+        {"ops", ops},
+        {"example_nodes", dependencies},
         {"uv_modes", {"triplanar_box", "planar", "cylindrical", "spherical", "uv_transform"}},
         {"texture_channels", {"base_color", "normal", "roughness", "metallic", "ao", "emissive", "opacity"}},
         {"budgets", std::move(budgetJson)},

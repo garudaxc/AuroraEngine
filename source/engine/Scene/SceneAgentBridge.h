@@ -28,6 +28,7 @@ struct SceneAgentHooks
         std::string& error)> onBakeProceduralTextures;
     std::function<void(std::string_view reason)> onSceneMutated;
     std::function<void(Scene& scene)> onSceneRestored;
+    std::function<bool(const nlohmann::json&, nlohmann::json&, std::string&)> onPreviewTexture;
 };
 
 class SceneAgentBridge
@@ -59,6 +60,7 @@ public:
     nlohmann::json BuildInspectValue(AgentDetailLevel detail, std::string_view subPath = {}) const;
 
 private:
+    void RegisterProceduralCommands(AgentServer& server);
     nlohmann::json CaptureBeforeEdit(const nlohmann::json& edits) const;
     bool RestoreEdit(const nlohmann::json& snapshot, std::string& error);
     bool TransferHistory(std::deque<nlohmann::json>& from, std::deque<nlohmann::json>& to,

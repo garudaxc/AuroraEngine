@@ -71,6 +71,11 @@ public:
     // Throws with node context on invalid input. No device is needed for validation.
     size_t Validate(bool tileable = false) const;
     std::string ToJson() const;
+    // Reflect only the compiled output and its dependencies, excluding unused declarations.
+    std::vector<std::string> RequiredInputs() const;
+    const std::string& OutputName() const;
+    bool IsScalarOutput() const;
+    bool IsSignedNormalOutput() const;
 
 private:
     friend class TextureGenerator;

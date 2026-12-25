@@ -101,6 +101,9 @@ void PreviewController::AttachAgent(AgentServer& server)
         BindModelCallbacks();
         agentMutatedScene_ = true;
     };
+    hooks.onPreviewTexture = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
+        return renderer_.DynamicRenderer().PreviewTexture(request, result, error);
+    };
     hooks.onBakeProceduralTextures = [this](const Aurora::MeshGen::ProceduralMaterialSet& mats,
         std::unordered_map<std::string, Aurora::MeshGen::BakedMaterialImages>& outImages,
         std::string& error) {

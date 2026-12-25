@@ -59,6 +59,10 @@ python -B -m unittest discover -s tools/agent/tests -p "test_*.py" -v
 | [test_scene_templates.py](../../../tools/agent/tests/test_scene_templates.py) | 模板展开、阵列、导出及 SDK 与 CLI 的一致性 |
 | [test_windows_pipe.py](../../../tools/agent/tests/test_windows_pipe.py) | 4 MiB 和多 1 字节的请求、超限后重连、跨进程会话、分页、过期写入、原子回滚及退出 |
 | [test_scene_diagnostics.py](../../../tools/agent/tests/test_scene_diagnostics.py) | 实景材质、灯光、视口、像素和坐标往返，导出、复制并重载月下庭院 |
+| [test_procedural_mesh.py](../../../tools/agent/tests/test_procedural_mesh.py) | 离线检查 MeshGen、TextureGen、实例查询的 SDK 和 CLI 分发与模板简写 |
+| [test_procedural_runtime.py](../../../tools/agent/tests/test_procedural_runtime.py) | CharacterSample 北欧山坡，PNG 与 UV 读回、96 个实例逐点贴地、撤销重做、场景重载、相机拖动、命令系统、烘焙 GLB、材质覆盖与缺失纹理输入回退 |
+
+程序化场景改动应一起构建 `Engine,FBXViewer,CharacterSample,Tests,TextureGen`。CPU 套件中 `GaUnitTests` 覆盖算子示例、批量采样、散布和权限，`TextureGraphCPU` 覆盖纹理图与预览参数。运行 `ctest --test-dir intermediate\windows\Vulkan\Release -R '^TextureGen_vulkan$' --output-on-failure` 验证真实 GPU 纹理计算，再用对应 Release 环境变量执行 `python -B tools/agent/tests/test_procedural_runtime.py -v`。用例刻意请求缺少 metal 输入的 rust 配方，预期产生可查询的警告，error 数仍应为 0。
 
 `GaUnitTests` 另覆盖子树深拷贝、循环保护和相机数学边界。测试用的截图和场景存档写入临时目录，结束后删除。命名会话的日志保留在 `tools/out/agent_sessions/`。
 

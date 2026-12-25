@@ -376,6 +376,9 @@ public:
         hooks.onSceneMutated = [this](std::string_view) {
             SetRenderVisualizationCVar(PostProcessComp().visualizationMode_);
         };
+        hooks.onPreviewTexture = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
+            return dynamicRenderer_.PreviewTexture(request, result, error);
+        };
         hooks.onBakeProceduralTextures = [this](const MeshGen::ProceduralMaterialSet& mats,
             std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
             std::string& error) {

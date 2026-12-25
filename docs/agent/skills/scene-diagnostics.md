@@ -50,6 +50,13 @@ try {
 
 如需分析具体像素，继续使用 [RHI 调试指南](rhi-render-debugging.md)。只想排查强度截断时，可使用 `render stats` 的 `emissive_clamped` 计数，或 `render material-status --warnings-only --fields path,warnings` 定位。
 
+### 程序化材质与实例
+
+1. 在暂停状态修改后运行 `render refresh`，先用 `render material-status --warnings-only` 定位，再用 `render material-status --node /Hill --detail full` 展开。对照同一次 `render_serial` 并确认 `stale=false`。
+2. `texture_summary` 提供材质槽数、配置通道数、失败数、绑定数和首条错误。`texture_slots[].channels` 区分 `generated`、`cached`、`fallback`。检查 `error`、`missing_inputs`、`fallback` 和生成参数。缓存命中与派发记录对应最近一次材质构建，不能直接算成本帧 GPU 开销。
+3. `texture_generation_failed` 表示通道回退，`procedural_material_failed` 表示定义或引用异常，`procedural_textures_overridden` 表示模型的纯色覆盖使程序化纹理未用于当前绘制。核对 `Model.override_material` 和 [TextureGen 预览](assets-and-texturegen.md)。
+4. 散布后用 `instance query --node /Rocks --limit 5` 读目标局部变换。用 `render node-status --node /Rocks` 对照 `submitted` 和 `instance_count`，再看 `render stats --detail full` 的 `passes[].instances`。同一实例可进入多个渲染通道，全帧之和不能直接当成唯一物件数。
+
 ## 3. 用实际视口计算构图
 
 左上角为屏幕原点，向右为 X 正方向，向下为 Y 正方向。`viewport=[x,y,width,height]`，含 FBXViewer 侧栏偏移。世界坐标使用右手系 Z 向上。以下输入可保存为 UTF-8 JSON 文档，传给 `python $cli camera <子命令> --session court --file <文件>`。点和像素批次上限为 4096。

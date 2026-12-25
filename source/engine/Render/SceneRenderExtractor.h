@@ -8,10 +8,12 @@
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 
+#include <memory>
 #include <vector>
 
 namespace Aurora
 {
+struct MaterialTextureStatus;
 
 struct ExtractedCamera
 {
@@ -46,6 +48,7 @@ struct ExtractedModelDraw
     mutable std::uint32_t submittedDraws = 0;
     mutable std::uint32_t solidDraws = 0;
     mutable std::uint32_t instanceCount = 0;
+    std::shared_ptr<const MaterialTextureStatus> textureStatus;
 };
 
 struct ExtractedRenderScene

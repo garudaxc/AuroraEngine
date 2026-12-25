@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <unordered_map>
 
@@ -298,20 +299,23 @@ bool BuildMeshArray(const RawTriangleMesh& source,
     return true;
 }
 
-bool BuildMeshScatter(const RawTriangleMesh& target,
-    const RawTriangleMesh& instance,
+bool SampleMeshScatter(const RawTriangleMesh& target,
     const MeshScatterParams& params,
     const MeshEvalBudget& budget,
-    RawTriangleMesh& outMesh,
+    std::vector<Transform>& outTransforms,
+    MeshScatterStats& stats,
     std::string& error)
 {
-    outMesh.Clear();
-    if (target.triangles.empty() || instance.triangles.empty())
+    outTransforms.clear();
+    stats = {};
+    stats.requested = stats.rejected = params.count;
+    if (target.triangles.empty())
     {
-        error = "BuildMeshScatter: target or instance mesh is empty.";
+        error = "BuildMeshScatter: target mesh is empty.";
         return false;
     }
-    if (params.count < 1 || params.count > budget.maxArrayCopies)
+    if (params.count < 1 || params.count > budget.maxArrayCopies ||
+        params.count > ((std::numeric_limits<std::uint32_t>::max)() - 64u) / 32u)
     {
         error = "BuildMeshScatter: count out of budget.";
         return false;
@@ -327,33 +331,72 @@ bool BuildMeshScatter(const RawTriangleMesh& target,
     float totalArea = 0.0f;
     for (std::size_t i = 0; i < target.triangles.size(); ++i)
     {
+        for (const auto index : target.triangles[i].idx)
+        {
+            if (index >= target.positions.size())
+            {
+                error = "BuildMeshScatter: invalid target index.";
+                return false;
+            }
+        }
         const Vector3f cross = ComputeTriNormal(target, target.triangles[i]);
         const float area = 0.5f * cross.Length();
         if (area <= 1e-8f || !std::isfinite(area))
             continue;
         const Vector3f nrm = cross * (0.5f / area);
         if (nrm.z < minNz - 1e-5f)
+        {
+            ++stats.slopeRejectedTriangles;
             continue;
+        }
         totalArea += area;
         cdf.push_back(totalArea);
         triIdx.push_back(i);
         triNormals.push_back(nrm);
     }
-    if (cdf.empty() || totalArea <= 1e-8f)
+    stats.eligibleTriangles = static_cast<std::uint32_t>(cdf.size());
+    if (cdf.empty() || totalArea <= 1e-8f || !std::isfinite(totalArea))
     {
         error = "BuildMeshScatter: no eligible target triangles match slope filter.";
         return false;
     }
 
     DeterministicRng rng(params.seed, 0x5CA77E2ull);
-    std::vector<Vector3f> placed;
-    placed.reserve(params.count);
+    outTransforms.reserve(params.count);
     const float minDistSq = (std::max)(0.0f, params.minDistance) * (std::max)(0.0f, params.minDistance);
     const std::uint32_t maxAttempts = params.count * 32u + 64u;
-    std::uint32_t attempts = 0;
 
-    while (placed.size() < params.count && attempts++ < maxAttempts)
+    // Keep RNG consumption and exact 3D distance tests identical for both paths.
+    // A grid avoids scanning all previously placed copies for dense instance sets.
+    using Cell = std::array<int, 3>;
+    struct CellHash
     {
+        std::size_t operator()(const Cell& c) const noexcept
+        {
+            return (c[0] * 73856093u) ^ (c[1] * 19349663u) ^ (c[2] * 83492791u);
+        }
+    };
+    std::unordered_multimap<Cell, std::size_t, CellHash> cells;
+    auto coord = [&](float v) {
+        const double index = std::floor(static_cast<double>(v) / params.minDistance);
+        return static_cast<int>(std::clamp(index, -2.0e9, 2.0e9));
+    };
+    auto tooClose = [&](const Cell& c, const Vector3f& pos) {
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx)
+                {
+                    const auto range = cells.equal_range(Cell{c[0] + dx, c[1] + dy, c[2] + dz});
+                    for (auto it = range.first; it != range.second; ++it)
+                        if ((pos - outTransforms[it->second].GetTranslation()).LengthSQ() < minDistSq)
+                            return true;
+                }
+        return false;
+    };
+
+    while (outTransforms.size() < params.count && stats.attempts < maxAttempts)
+    {
+        ++stats.attempts;
         const float r = rng.NextFloat01() * totalArea;
         const auto it = std::lower_bound(cdf.begin(), cdf.end(), r);
         const std::size_t slot = static_cast<std::size_t>(it == cdf.end() ? cdf.size() - 1 : (it - cdf.begin()));
@@ -366,21 +409,22 @@ bool BuildMeshScatter(const RawTriangleMesh& target,
             target.positions[tri.idx[1]] * u + target.positions[tri.idx[2]] * v +
             triNormals[slot] * params.offsetAlongNormal;
 
+        if (!IsFiniteVec3(pos))
+        {
+            error = "BuildMeshScatter: placement is not finite.";
+            outTransforms.clear();
+            return false;
+        }
         if (minDistSq > 0.0f)
         {
-            bool tooClose = false;
-            for (const auto& prev : placed)
+            const Cell cell{coord(pos.x), coord(pos.y), coord(pos.z)};
+            if (tooClose(cell, pos))
             {
-                if ((pos - prev).LengthSQ() < minDistSq)
-                {
-                    tooClose = true;
-                    break;
-                }
-            }
-            if (tooClose)
+                ++stats.distanceRejected;
                 continue;
+            }
+            cells.emplace(cell, outTransforms.size());
         }
-        placed.push_back(pos);
 
         const float yawRad = rng.RangeFloat(params.yawRangeDeg.x, params.yawRangeDeg.y) * kDegToRad;
         const float s = (std::max)(1e-4f, rng.RangeFloat(params.scaleRange.x, params.scaleRange.y));
@@ -408,19 +452,49 @@ bool BuildMeshScatter(const RawTriangleMesh& target,
         xf.SetTranslation(pos);
         xf.SetRotation(rot);
         xf.SetScale(Vector3f(s, s, s));
-        if (outMesh.positions.size() + instance.positions.size() > budget.maxVertices ||
-            outMesh.triangles.size() + instance.triangles.size() > budget.maxTriangles)
-        {
-            error = "BuildMeshScatter: scattered mesh exceeds vertex/triangle budget.";
-            return false;
-        }
-        AppendTransformed(outMesh, instance, xf, false);
+        outTransforms.push_back(xf);
     }
-    if (outMesh.triangles.empty())
+    stats.placed = static_cast<std::uint32_t>(outTransforms.size());
+    stats.rejected = stats.requested - stats.placed;
+    return true;
+}
+
+bool BuildMeshScatter(const RawTriangleMesh& target,
+    const RawTriangleMesh& instance,
+    const MeshScatterParams& params,
+    const MeshEvalBudget& budget,
+    RawTriangleMesh& outMesh,
+    std::string& error)
+{
+    outMesh.Clear();
+    if (instance.triangles.empty())
+    {
+        error = "BuildMeshScatter: instance mesh is empty.";
+        return false;
+    }
+    MeshScatterStats stats;
+    std::vector<Transform> placements;
+    if (!SampleMeshScatter(target, params, budget, placements, stats, error))
+        return false;
+    if (placements.empty() || instance.positions.empty())
     {
         error = "BuildMeshScatter: failed to place any instances.";
         return false;
     }
+    // Check actual placements, since min_distance can leave the result under-filled.
+    if (placements.size() > budget.maxVertices / instance.positions.size() ||
+        placements.size() > budget.maxTriangles / instance.triangles.size())
+    {
+        error = "BuildMeshScatter: scattered mesh exceeds vertex/triangle budget.";
+        return false;
+    }
+    const auto vertices = instance.positions.size() * placements.size();
+    outMesh.positions.reserve(vertices);
+    outMesh.normals.reserve(vertices);
+    outMesh.uvs.reserve(vertices);
+    outMesh.triangles.reserve(instance.triangles.size() * placements.size());
+    for (const Transform& xf : placements)
+        AppendTransformed(outMesh, instance, xf, false);
     return true;
 }
 

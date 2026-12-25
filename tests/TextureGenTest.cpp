@@ -1,6 +1,7 @@
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
 #include "Render/TextureGen/TextureGraph.h"
+#include "Render/SceneDynamicRenderer.h"
 #include "Render/FrameReadback.h"
 #include "Shader/ShaderProgram.h"
 #include "PlatformWin.h"
@@ -9,6 +10,7 @@
 #include <DirectXPackedVector.h>
 #include <chrono>
 #include <iostream>
+#include <limits>
 
 namespace
 {
@@ -46,8 +48,110 @@ TextureGraph Rust()
 const char* const Recipes[] = {"marble", "wood", "rock", "bricks",    "planks", "clouds",
                                "stars",  "fire", "rust", "scratches", "energy", "lightning"};
 
+void CheckTextureRequests()
+{
+    using nlohmann::json;
+    using namespace Aurora::MeshGen;
+    const auto names = DescribeTextureSchema(false).at("operators");
+    const auto schema = DescribeTextureSchema(true);
+    Require(names.is_array() && names.size() == 19 && schema.at("operators").size() == names.size(), "operator count");
+    for (const auto& name : names)
+    {
+        const auto& entry = schema.at("operators").at(name.get<std::string>());
+        auto g = TextureGraph::FromJson(entry.at("example").dump());
+        Require(g.Validate() > 0, "schema example " + name.dump());
+    }
+    const auto op = DescribeTextureSchema(false, {}, "FBM").at("operators");
+    Require(op.size() == 1 && op.at("FBM").at("parameters").at("octaves").at("maximum") == 12, "op schema");
+    const auto rust = DescribeTextureSchema(false, "rust").at("recipe");
+    Require(rust.at("required_inputs") == json::array({"metal"}) && rust.at("graph").at("nodes").contains("oxide"),
+        "recipe with missing input");
+    std::size_t count = 0;
+    std::string error;
+    std::vector<std::string> inputs;
+    Require(ValidateTextureGraphRequest({{"recipe", "rust"}}, true, count, error, &inputs) &&
+        count == 4 && inputs == std::vector<std::string>{"metal"}, "external graph input dependency");
+    json material = {{"textures", {{"base_color", "rust"}, {"roughness", "rust"}}}};
+    Require(ValidateProceduralMaterials(material, error, &count, &inputs) &&
+        count == 8 && inputs == std::vector<std::string>{"metal"}, "deduplicated material inputs");
+    material["textures"]["base_color"] = {{"graph", rust.at("graph")}, {"output_node", "oxide"}};
+    material["textures"]["roughness"] = {{"recipe", "rust"}, {"output_node", "mask"}};
+    Require(ValidateProceduralMaterials(material, error, &count, &inputs) &&
+        count == 3 && inputs.empty(), "material output dependency pruning");
+    material["textures"]["resolution"] = 128.5;
+    Require(!ValidateProceduralMaterials(material, error), "fractional texture resolution");
+    material = {{"shared_graph", schema.at("material").at("shared_graph_example")}};
+    Require(ValidateProceduralMaterials(material, error, &count, &inputs) &&
+        count == 11 && inputs.empty(), "rock shared graph");
+    material["shared_graph"]["resolution"] = 2049;
+    Require(!ValidateProceduralMaterials(material, error), "shared graph resolution budget");
+    Reject([] { DescribeTextureSchema(false, "../rock"); });
+    Reject([] { DescribeTextureSchema(false, {}, "Missing"); });
+
+    json request = {{"recipe", "rust"}, {"graph_node", "oxide"}, {"uv", {{0.0, 1.0}}}};
+    auto preview = ParseTexturePreview(request);
+    Require(ValidateTextureGraphRequest(request, true, count, error, &inputs) &&
+        count == 2 && inputs.empty(), "preview vs validation");
+    Require(preview.graph.OutputName() == "oxide" && preview.graph.Validate() == 2 &&
+        preview.graph.RequiredInputs().empty() && preview.graph.IsScalarOutput(), "pruned rust preview");
+    Require(preview.params.width == 256 && preview.params.height == 256 && preview.params.seed == 42 &&
+        !preview.params.tileable && preview.uv.size() == 1, "preview defaults");
+    request.erase("recipe");
+    request["graph"] = rust.at("graph");
+    Require(ParseTexturePreview(request).graph.ToJson() == preview.graph.ToJson(), "recipe vs inline preview");
+    for (const auto& bad : std::vector<json>{{{"graph_node", "missing"}}, {{"recipe", "rust"}},
+            {{"resolution", 0}}, {{"height", 2049}}, {{"width", 1.25}}, {{"seed", -1}}, {{"seed", 4294967296ULL}},
+            {{"tileable", 1}}, {{"measure_gpu", "true"}}, {{"graph", "invalid"}}, {{"graph_node", false}},
+            {{"uv", {{0.0, std::numeric_limits<double>::infinity()}}}}, {{"path", std::string("x\0.png", 6)}},
+            {{"channel", "xy"}}, {{"uv", {{0.2, 2.0}}}}, {{"uv", json::array()}}, {{"path", "invalid.txt"}}})
+    {
+        json q = request;
+        q.update(bad);
+        Reject([&] { ParseTexturePreview(q); });
+    }
+    request.erase("uv");
+    Reject([&] { ParseTexturePreview(request); });
+    request["path"] = "normal.png";
+    request.erase("graph_node");
+    request["graph"] = schema.at("operators").at("NormalFromHeight").at("example");
+    Require(ParseTexturePreview(request).params.format == TextureOutput::RGBA16F, "signed output precision");
+}
+
+void CheckTexturePreview(TextureGenerator& gen, const fs::path& dir)
+{
+    using nlohmann::json;
+    SceneDynamicRenderer renderer;
+    renderer.SetTextureGenerator(&gen);
+    const auto path = dir / "preview-oxide.png";
+    json request = {{"recipe", "rust"}, {"graph_node", "oxide"}, {"path", path.u8string()},
+        {"width", 33}, {"height", 65}, {"uv", {{0.0, 0.0}, {1.0, 1.0}}}};
+    json result;
+    std::string error;
+    if (!renderer.PreviewTexture(request, result, error))
+        throw std::runtime_error(error);
+    Require(result.at("dispatches") == 2 && !result.at("cache_hit").get<bool>() && result.at("temporary_bytes") > 0,
+        "preview actual dispatches");
+    Require(result.at("samples").at(1).at("pixel") == json::array({32, 64}), "UV edge samples");
+    std::ifstream image(path, std::ios::binary);
+    std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>()};
+    int w = 0, h = 0, n = 0;
+    auto* rgba = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &n, 4);
+    Require(rgba && w == 33 && h == 65, "preview PNG");
+    const auto red = rgba[(w * h - 1) * 4];
+    stbi_image_free(rgba);
+    Require(std::abs(result.at("samples").at(1).at("rgba").at(0).get<double>() * 255.0 - red) < 0.5,
+        "preview pixel and PNG disagree");
+    request.erase("path");
+    Require(renderer.PreviewTexture(request, result, error) && result.at("cache_hit").get<bool>() &&
+        result.at("dispatches") == 0, "preview cache");
+    request.erase("graph_node");
+    Require(!renderer.PreviewTexture(request, result, error) && error.find("metal") != std::string::npos,
+        "missing external texture reported");
+}
+
 void CheckGraph(const fs::path& dir)
 {
+    CheckTextureRequests();
     for (const auto* name : Recipes)
     {
         auto g = TextureGraph::Load(dir / (std::string(name) + ".json"));
@@ -481,6 +585,7 @@ int wmain(int argc, wchar_t** argv)
                 CheckFormats(gen, graphics);
                 CheckNormalFromHeight(gen);
                 CheckCache(gen);
+                CheckTexturePreview(gen, argv[5]);
                 Examples(gen, argv[2], argv[5]);
                 TextureGraph graph;
                 graph.Output(graph.Stripes(7));

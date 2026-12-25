@@ -31,6 +31,7 @@ _MODEL = {"primitive": "primitive_kind", "size": "primitive_size", "segments": "
           "mesh": "procedural_asset", "mesh_params": "procedural_params",
           "material": "procedural_material", "material_overrides": "procedural_material_overrides"}
 _NODE = {"name", "children", "active", "tags", "flags", "components", "transform", "pivot"} | set(_TRANSFORM) | _MODEL.keys()
+_SHORTHANDS = set(_TRANSFORM) | _MODEL.keys() | {"pivot"}
 _ZERO = [0, 0, 0]
 _BUDGET = 4 * 1024 * 1024
 _ENVELOPE_RESERVE = 128
@@ -233,18 +234,22 @@ def _normalize(node):
         _object(value, key)
     if node.keys() & _MODEL.keys():
         model = comps.setdefault("Model", {})
-        if "mesh" in node:
-            if "primitive" in node:
-                raise ValueError("Cannot specify both 'primitive' and 'mesh' on the same node")
-            model.setdefault("source", "procedural")
-        elif "primitive" in node:
+        if "mesh" in node and "primitive" in node:
+            raise ValueError("Cannot specify both 'primitive' and 'mesh' on the same node")
+        for key in ("mesh", "material"):
+            if key in node and (not isinstance(node[key], str) or not node[key].strip()):
+                raise ValueError(f"{key} must be a non-empty asset name")
+        for key in ("mesh_params", "material_overrides"):
+            if key in node and node[key] is not None:
+                _object(node[key], key)
+        if "mesh" in node or "primitive" in node:
+            source = "procedural" if "mesh" in node else "primitive"
+            if model.setdefault("source", source) != source:
+                raise ValueError(f"Model.source conflicts with {source} shorthand")
+        if "primitive" in node:
             has_proc_mat = "material" in node or "procedural_material" in model
             has_scalar_override = bool(node.keys() & {"base_color", "metallic", "roughness", "emissive"})
-            model["source"] = "primitive"
-            if has_scalar_override or not has_proc_mat:
-                model["override_material"] = True
-            else:
-                model["override_material"] = False
+            model.setdefault("override_material", has_scalar_override or not has_proc_mat)
         for key in _MODEL:
             if key in node:
                 mapped = _MODEL[key]
@@ -271,6 +276,32 @@ def _normalize(node):
             if not size:
                 raise ValueError("pivot 'bottom'/'top' requires primitive_size or size")
             node["_pivot_z"] = (size[2] * 0.5) if pivot == "bottom" else -(size[2] * 0.5)
+
+
+def _finish_node(node):
+    """Resolve pivots only after any array placement and scaling."""
+    if "_pivot_z" in node:
+        tx = node["transform"]
+        scale_z = tx["scale"][2] if "scale" in tx else 1.0
+        tx.setdefault("position", _ZERO.copy())[2] += node.pop("_pivot_z") * scale_z
+    for key in ("transform", "components"):
+        if not node[key]:
+            del node[key]
+    return node
+
+
+def normalize_create_node(payload):
+    """Accept template shorthands on a single native create, preserving native-only requests."""
+    if "children" in payload:
+        raise ValueError("Use a template to create a hierarchy with children")
+    if not payload.keys() & _SHORTHANDS:
+        return payload
+    node = copy.deepcopy(payload)
+    metadata = {key: node.pop(key) for key in ("op", "parent", "ref") if key in node}
+    _normalize(node)
+    if payload.keys() & _MODEL.keys() and node["components"]["Model"].get("source", "empty") == "empty":
+        raise ValueError("Model shorthands require mesh, primitive or an explicit Model.source")
+    return {**metadata, **_finish_node(node)}
 
 
 def _build_tree(template, op):
@@ -429,16 +460,7 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
     def emit_tree(node, parent, ref=None, depth=0):
         _check_depth(depth, "template hierarchy")
         children = node.pop("children", [])
-        if "_pivot_z" in node:
-            pivot_z = node.pop("_pivot_z")
-            tx = node.setdefault("transform", {})
-            scale_z = tx["scale"][2] if "scale" in tx else 1.0
-            tx.setdefault("position", _ZERO.copy())[2] += pivot_z * scale_z
-        item = {"op": "create_node", **node}
-        if not item["transform"]:
-            del item["transform"]
-        if not item["components"]:
-            del item["components"]
+        item = {"op": "create_node", **_finish_node(node)}
         if parent is not None:
             item["parent"] = parent
         if children and ref is None:
@@ -457,7 +479,8 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
             if not isinstance(kind, str) or not kind:
                 raise ValueError("Expected a non-empty string 'op'")
             if kind not in _ARRAY_FIELDS:
-                emit(copy.deepcopy(op))
+                item = normalize_create_node(op) if kind == "create_node" else op
+                emit(copy.deepcopy(item) if item is op else item)
                 continue
             _object(op, kind, _COMMON | _ARRAY_FIELDS[kind])
             key = _name(op.get("template"), "template")

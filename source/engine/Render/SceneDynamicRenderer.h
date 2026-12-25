@@ -35,6 +35,7 @@ public:
     void SetTextureGenerator(TextureGenerator* external);
     void SetTexturePackPath(const std::filesystem::path& packPath);
     bool HasTextureGenerator() const;
+    bool PreviewTexture(const nlohmann::json& request, nlohmann::json& result, std::string& error);
 
     // Bakes TextureGen channels of a ProceduralMaterialSet into CPU RGBA8 images for GLB export.
     bool BakeProceduralMaterialImages(const MeshGen::ProceduralMaterialSet& materials,
@@ -85,6 +86,7 @@ private:
         std::vector<std::shared_ptr<Texture>> sharedTextures;
         std::vector<GpuSubMesh> subMeshes;
         std::vector<GpuMaterial> materials;
+        std::shared_ptr<const MaterialTextureStatus> textureStatus;
         AABB bounds;
         std::uint64_t vertexCount = 0;
         std::uint64_t triangleCount = 0;

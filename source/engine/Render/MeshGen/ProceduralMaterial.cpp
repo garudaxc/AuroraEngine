@@ -1,4 +1,5 @@
 #include "Render/MeshGen/ProceduralMaterial.h"
+#include "Render/TextureGen/TextureGraphSchema.h"
 #include "Core/DeterministicRandom.h"
 
 #if defined(_WIN32)
@@ -6,10 +7,12 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 namespace Aurora::MeshGen
 {
@@ -22,6 +25,18 @@ namespace fs = std::filesystem;
 bool IsFiniteNumber(const json& v)
 {
     return v.is_number() && std::isfinite(v.get<double>());
+}
+
+std::uint32_t UnsignedField(const json& doc, const char* field, std::uint32_t fallback,
+    std::uint32_t minVal, std::uint32_t maxVal)
+{
+    if (!doc.contains(field))
+        return fallback;
+    const auto& value = doc[field];
+    if (!value.is_number_integer() || value < minVal || value > maxVal)
+        throw std::invalid_argument(std::string(field) + " must be an integer in [" +
+            std::to_string(minVal) + ", " + std::to_string(maxVal) + "].");
+    return value.get<std::uint32_t>();
 }
 
 bool ReadVec3(const json& v, Vector3f& out, std::string& error, const char* field)
@@ -67,6 +82,19 @@ bool ReadFileText(const fs::path& p, std::string& out, std::string& error)
     ss << in.rdbuf();
     out = ss.str();
     return true;
+}
+
+// Introspection must never expose arbitrary local file contents to read-only sessions.
+json ReadBuiltinRecipe(const std::string& recipe)
+{
+    if (recipe.empty() || recipe.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=
+        std::string::npos)
+        throw std::invalid_argument("Expected a built-in texture recipe name.");
+    const auto dir = FindTextureRecipeDirectory();
+    std::string text, error;
+    if (dir.empty() || !ReadFileText(dir / (recipe + ".json"), text, error))
+        throw std::invalid_argument("Unknown built-in texture recipe: " + recipe);
+    return json::parse(text);
 }
 
 fs::path ResolveRecipePath(const std::string& recipe)
@@ -140,14 +168,10 @@ bool LoadChannelJson(const json& rawDoc, const std::string& channelName,
             return false;
         }
 
-        const std::uint32_t width = spec.value("width", spec.value("resolution", defaultRes));
-        const std::uint32_t height = spec.value("height", spec.value("resolution", defaultRes));
-        if (width < 16 || height < 16 || width > 2048 || height > 2048)
-        {
-            error = "Texture channel '" + channelName + "' resolution must be in [16, 2048].";
-            return false;
-        }
-        const std::uint32_t seed = spec.value("seed", defaultSeed);
+        const auto size = UnsignedField(spec, "resolution", defaultRes, 16, 2048);
+        const auto width = UnsignedField(spec, "width", size, 16, 2048);
+        const auto height = UnsignedField(spec, "height", size, 16, 2048);
+        const auto seed = UnsignedField(spec, "seed", defaultSeed, 0, UINT32_MAX);
         const bool tileable = spec.value("tileable", defaultTileable);
 
         json graphDoc;
@@ -225,6 +249,9 @@ bool LoadChannelJson(const json& rawDoc, const std::string& channelName,
         else if (spec.contains("graph") && spec["graph"].is_object())
         {
             graphDoc = spec["graph"];
+            if (spec.contains("output_node") &&
+                !PruneGraphJson(graphDoc.at("nodes"), spec.at("output_node").get<std::string>(), graphDoc, error))
+                return false;
             label = "inline";
         }
         else if (spec.contains("nodes") && spec.contains("output"))
@@ -308,6 +335,8 @@ fs::path FindTextureRecipeDirectory()
         candidates.push_back(exeDir / "assets" / "texturegen");
         candidates.push_back(exeDir / ".." / ".." / "dev" / "data" / "texturegen");
         candidates.push_back(exeDir / ".." / ".." / ".." / "dev" / "data" / "texturegen");
+        // CTest may launch from intermediate/windows/Vulkan/<Config>.
+        candidates.push_back(exeDir / ".." / ".." / ".." / ".." / "dev" / "data" / "texturegen");
     }
     for (const auto& c : candidates)
     {
@@ -351,10 +380,110 @@ std::vector<TextureRecipeInfo> ListBuiltinTextureRecipes()
     return out;
 }
 
+json DescribeTextureSchema(bool full, const std::string& recipe, const std::string& op)
+{
+    json result = {{"operators", DescribeTextureOperators(full && recipe.empty(), op)},
+        {"max_nodes", 512}, {"external_inputs_supported", false},
+        {"material_channels", {"base_color", "normal", "metallic", "roughness", "ao", "opacity", "emissive"}},
+        {"preview", {{"default_resolution", 256}, {"min_resolution", 1}, {"max_resolution", 2048},
+            {"seed", 42}, {"tileable", false}, {"channels", {"auto", "rgba", "rgb", "r", "g", "b", "a"}},
+            {"max_uv_samples", 64}, {"max_pixel_dispatches", 134217728}}}};
+    if (!recipe.empty())
+    {
+        auto doc = ReadBuiltinRecipe(recipe);
+        auto graph = TextureGraph::FromJson(doc.dump());
+        result["recipe"] = {{"name", recipe}, {"output", graph.OutputName()}, {"required_inputs", graph.RequiredInputs()},
+            {"dispatches", graph.Validate()}, {"graph", std::move(doc)}};
+    }
+    else if (op.empty())
+    {
+        auto& names = result["recipes"] = json::array();
+        for (const auto& item : ListBuiltinTextureRecipes())
+            names.push_back(item.name);
+    }
+    if (full && recipe.empty() && op.empty())
+    {
+        result["material"] = {{"resolution", 512}, {"min_resolution", 16}, {"max_resolution", 2048},
+            {"seed", 42}, {"tileable", true}, {"shared_graph_example", {{"recipe", "rock"},
+                {"outputs", {{"base_color", "surface"}, {"height", "stone"}, {"roughness", "noise"}}}}}};
+    }
+    return result;
+}
+
+TexturePreviewRequest ParseTexturePreview(const json& doc)
+{
+    if (!doc.is_object() || doc.contains("graph") == doc.contains("recipe"))
+        throw std::invalid_argument("Specify exactly one of graph or recipe.");
+    for (const auto* key : {"tileable", "measure_gpu"})
+        if (doc.contains(key) && !doc.at(key).is_boolean())
+            throw std::invalid_argument(std::string(key) + " must be a boolean.");
+    for (const auto* key : {"recipe", "graph_node", "channel", "path"})
+        if (doc.contains(key) && (!doc.at(key).is_string() || doc.at(key).get_ref<const std::string&>().empty()))
+            throw std::invalid_argument(std::string(key) + " must be a nonempty string.");
+    if (doc.contains("graph") && !doc.at("graph").is_object())
+        throw std::invalid_argument("graph must be a TextureGraph object.");
+    TexturePreviewRequest request;
+    auto& p = request.params;
+    const auto size = UnsignedField(doc, "resolution", 256, 1, 2048);
+    p.width = UnsignedField(doc, "width", size, 1, 2048);
+    p.height = UnsignedField(doc, "height", size, 1, 2048);
+    p.seed = UnsignedField(doc, "seed", 42, 0, UINT32_MAX);
+    p.tileable = doc.value("tileable", false);
+    p.measureGpu = doc.value("measure_gpu", false);
+    request.channel = doc.value("channel", std::string("auto"));
+    if (request.channel != "auto" && request.channel != "rgba" && request.channel != "rgb" &&
+        request.channel != "r" && request.channel != "g" && request.channel != "b" && request.channel != "a")
+        throw std::invalid_argument("Expected channel auto, rgba, rgb, r, g, b or a.");
+    if (doc.contains("path"))
+    {
+        const auto path = doc.at("path").get<std::string>();
+        request.path = fs::u8path(path);
+        auto extension = request.path.extension().u8string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (path.find('\0') != std::string::npos || extension != ".png")
+            throw std::invalid_argument("Texture preview path must end in .png.");
+        if (fs::exists(request.path) && !fs::is_regular_file(request.path))
+            throw std::invalid_argument("Texture preview path must be a regular file.");
+    }
+    if (doc.contains("uv"))
+    {
+        const auto& uv = doc.at("uv");
+        if (!uv.is_array() || uv.empty() || uv.size() > 64)
+            throw std::invalid_argument("Expected 1..64 UV pairs.");
+        for (const auto& point : uv)
+        {
+            if (!point.is_array() || point.size() != 2 || !IsFiniteNumber(point[0]) || !IsFiniteNumber(point[1]) ||
+                point[0] < 0 || point[0] > 1 || point[1] < 0 || point[1] > 1)
+                throw std::invalid_argument("Expected [u, v] in [0, 1].");
+            request.uv.emplace_back(point[0].get<double>(), point[1].get<double>());
+        }
+    }
+    if (request.path.empty() && request.uv.empty())
+        throw std::invalid_argument("Texture preview requires path or uv.");
+    const json source = doc.contains("graph") ? doc.at("graph") : ReadBuiltinRecipe(doc.at("recipe").get<std::string>());
+    const auto& nodes = source.at("nodes");
+    if (!nodes.is_object() || nodes.empty() || nodes.size() > 512)
+        throw std::invalid_argument("Expected 1..512 texture nodes.");
+    const auto node = doc.contains("graph_node") ? doc.at("graph_node").get<std::string>() :
+        source.at("output").get<std::string>();
+    json pruned;
+    std::string error;
+    if (!PruneGraphJson(nodes, node, pruned, error))
+        throw std::invalid_argument(error);
+    request.graph = TextureGraph::FromJson(pruned.dump());
+    const auto dispatches = request.graph.Validate(p.tileable);
+    if (dispatches * static_cast<std::uint64_t>(p.width) * p.height > 134217728)
+        throw std::invalid_argument("Texture preview exceeds 134217728 pixels across passes. Reduce resolution.");
+    p.format = request.graph.IsSignedNormalOutput() ? TextureOutput::RGBA16F : TextureOutput::RGBA8;
+    return request;
+}
+
 bool ParseProceduralMaterial(const std::string& slotName,
     const json& doc,
     ProceduralMaterialDesc& outDesc,
     std::string& error)
+try
 {
     if (!doc.is_object())
     {
@@ -397,8 +526,8 @@ bool ParseProceduralMaterial(const std::string& slotName,
             error = "Material '" + slotName + "': 'textures' must be an object.";
             return false;
         }
-        const std::uint32_t defRes = tex.value("resolution", 512u);
-        const std::uint32_t defSeed = tex.value("seed", 42u);
+        const auto defRes = UnsignedField(tex, "resolution", 512, 16, 2048);
+        const auto defSeed = UnsignedField(tex, "seed", 42, 0, UINT32_MAX);
         const bool defTile = tex.value("tileable", true);
 
         auto loadOpt = [&](const char* key, TextureOutput fmt, bool isNrm,
@@ -458,8 +587,8 @@ bool ParseProceduralMaterial(const std::string& slotName,
             return false;
         }
 
-        const std::uint32_t res = sg.value("resolution", 512u);
-        const std::uint32_t seed = sg.value("seed", 42u);
+        const auto res = UnsignedField(sg, "resolution", 512, 16, 2048);
+        const auto seed = UnsignedField(sg, "seed", 42, 0, UINT32_MAX);
         const bool tileable = sg.value("tileable", true);
         const double normalStrength = sg.value("normal_strength", 2.5);
         const bool flipY = sg.value("flip_y", false);
@@ -530,6 +659,11 @@ bool ParseProceduralMaterial(const std::string& slotName,
 
     return true;
 }
+catch (const std::exception& e)
+{
+    error = "Material '" + slotName + "': " + e.what();
+    return false;
+}
 
 bool ParseProceduralMaterialSet(const json& doc, ProceduralMaterialSet& outSet, std::string& error)
 {
@@ -562,15 +696,24 @@ bool ParseProceduralMaterialSet(const json& doc, ProceduralMaterialSet& outSet, 
     return true;
 }
 
-bool ValidateProceduralMaterials(const json& doc, std::string& error, std::size_t* outTotalDispatches)
+bool ValidateProceduralMaterials(const json& doc, std::string& error, std::size_t* outTotalDispatches,
+    std::vector<std::string>* requiredInputs)
 {
+    if (requiredInputs)
+        requiredInputs->clear();
     ProceduralMaterialSet set;
     if (!ParseProceduralMaterialSet(doc, set, error))
         return false;
     std::size_t total = 0;
+    std::set<std::string> slots;
     auto countOpt = [&](const std::optional<ProceduralTextureChannel>& ch) {
         if (ch)
+        {
             total += ch->graph.Validate(ch->tileable);
+            if (requiredInputs)
+                for (const auto& name : ch->graph.RequiredInputs())
+                    slots.insert(name);
+        }
     };
     for (const auto& [_, mat] : set.slots)
     {
@@ -584,12 +727,17 @@ bool ValidateProceduralMaterials(const json& doc, std::string& error, std::size_
     }
     if (outTotalDispatches)
         *outTotalDispatches = total;
+    if (requiredInputs)
+        requiredInputs->assign(slots.begin(), slots.end());
     return true;
 }
 
-bool ValidateTextureGraphRequest(const json& doc, bool tileable, std::size_t& outDispatches, std::string& error)
+bool ValidateTextureGraphRequest(const json& doc, bool tileable, std::size_t& outDispatches, std::string& error,
+    std::vector<std::string>* requiredInputs)
 {
     outDispatches = 0;
+    if (requiredInputs)
+        requiredInputs->clear();
     try
     {
         json graphDoc;
@@ -620,8 +768,13 @@ bool ValidateTextureGraphRequest(const json& doc, bool tileable, std::size_t& ou
             error = "Expected 'recipe', 'graph', or TextureGraph with 'nodes' and 'output'.";
             return false;
         }
+        if (doc.contains("graph_node") &&
+            !PruneGraphJson(graphDoc.at("nodes"), doc.at("graph_node").get<std::string>(), graphDoc, error))
+            return false;
         TextureGraph g = TextureGraph::FromJson(graphDoc.dump());
         outDispatches = g.Validate(tileable);
+        if (requiredInputs)
+            *requiredInputs = g.RequiredInputs();
         return true;
     }
     catch (const std::exception& e)

@@ -1,0 +1,415 @@
+#include "Scene/SceneAgentBridge.h"
+#include "Scene/InstanceComponent.h"
+#include "Scene/ProceduralPreview.h"
+#include "Render/MeshGen/MeshOps.h"
+#include "Render/ProceduralMesh.h"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <stdexcept>
+
+namespace Aurora
+{
+namespace
+{
+using nlohmann::json;
+using namespace MeshGen;
+using namespace ReflectionDetail;
+
+constexpr std::size_t MaxSamples = 4096;
+
+AgentResponse Invalid(std::string message)
+{
+    return AgentResponse::Fail("invalid_params", std::move(message));
+}
+
+bool ImportSurface(const ModelComponent& model, MeshNodeValue& value, std::string& error)
+{
+    GltfStaticScene data;
+    if (model.source_ == ModelSource::Primitive)
+    {
+        auto generated = GenerateProceduralMesh(model.primitiveKind_, model.primitiveSize_, model.primitiveSegments_);
+        data.vertices = std::move(generated.vertices);
+        data.indices = std::move(generated.indices);
+    }
+    else if (model.source_ != ModelSource::GltfStatic)
+    {
+        error = "Source node needs a procedural, primitive or gltf_static Model.";
+        return false;
+    }
+    else if (!LoadGltfStaticScene(std::filesystem::u8path(model.assetPath_), data, error))
+        return false;
+
+    const MeshEvalBudget budget;
+    if (data.vertices.size() > budget.maxVertices || data.indices.size() / 3 > budget.maxTriangles)
+    {
+        error = "Static surface exceeds MeshGen vertex or triangle budget.";
+        return false;
+    }
+    value.type = "mesh";
+    auto& mesh = value.mesh;
+    for (const auto& v : data.vertices)
+    {
+        mesh.positions.emplace_back(v.position[0], v.position[1], v.position[2]);
+        mesh.uvs.emplace_back(v.uv0[0], v.uv0[1]);
+    }
+    for (std::size_t i = 0; i + 2 < data.indices.size(); i += 3)
+        mesh.triangles.push_back({{data.indices[i], data.indices[i + 1], data.indices[i + 2]}, 0});
+    for (const auto& part : data.subMeshes)
+    {
+        if (part.materialIndex < 0 || static_cast<std::size_t>(part.materialIndex) >= data.materials.size())
+            continue;
+        const auto id = mesh.materials.Intern(data.materials[part.materialIndex].name);
+        const std::size_t end = (static_cast<std::size_t>(part.firstIndex) + part.indexCount) / 3;
+        for (std::size_t i = part.firstIndex / 3; i < end && i < mesh.triangles.size(); ++i)
+            mesh.triangles[i].matId = id;
+    }
+    return true;
+}
+
+// Resolve exactly the same parameter overrides that a node uses, then overlay
+// optional hypothetical parameters. No cache, renderer or scene state is changed.
+bool EvaluateSource(Scene& scene, const json& p, MeshNodeValue& value, const SceneNode*& node, std::string& error)
+{
+    if (p.contains("node") + p.contains("asset") + p.contains("mesh_graph") != 1 ||
+        (p.contains("params") && !p["params"].is_object()))
+    {
+        error = "Specify exactly one of mesh_graph, asset or node, and optional object params.";
+        return false;
+    }
+    json overrides = json::object();
+    std::string asset = p.value("asset", "");
+    if (p.contains("node"))
+    {
+        node = scene.ResolveNode(p.at("node"), error);
+        if (!node) return false;
+        const auto* model = node->GetComponent<ModelComponent>();
+        if (!model)
+        {
+            error = "Source node has no Model component.";
+            return false;
+        }
+        if (model->source_ != ModelSource::Procedural)
+        {
+            if (p.contains("graph_node") || p.contains("params"))
+            {
+                error = "graph_node and params require a procedural source.";
+                return false;
+            }
+            return ImportSurface(*model, value, error);
+        }
+        asset = model->proceduralAsset_;
+        overrides = model->proceduralParams_;
+    }
+    if (p.contains("params")) overrides.update(p.at("params"));
+    const std::string id = p.value("graph_node", "");
+    if (p.contains("mesh_graph"))
+        return MeshGraph::EvaluateNode(p.at("mesh_graph"), id, value, error, overrides);
+    if (const auto* named = scene.ProceduralAssets().FindMesh(asset))
+        return MeshGraph::EvaluateNode(named->meshGraph, id, value, error, overrides);
+    std::ifstream file(std::filesystem::u8path(asset), std::ios::binary);
+    if (!file)
+    {
+        error = "Unknown procedural asset: " + asset;
+        return false;
+    }
+    const json doc = json::parse(file);
+    return MeshGraph::EvaluateNode(doc.contains("mesh_graph") ? doc.at("mesh_graph") : doc, id, value, error, overrides);
+}
+
+bool IsUniform(const Matrix4f& m)
+{
+    const Vector3f x(m._11, m._12, m._13), y(m._21, m._22, m._23), z(m._31, m._32, m._33);
+    const float eps = x.LengthSQ() * 1e-4f;
+    return x.Cross(y).Dot(z) > 0 && std::abs(x.LengthSQ() - y.LengthSQ()) < eps &&
+        std::abs(x.LengthSQ() - z.LengthSQ()) < eps &&
+        std::abs(x.Dot(y)) < eps && std::abs(y.Dot(z)) < eps && std::abs(z.Dot(x)) < eps;
+}
+
+void ToWorld(RawTriangleMesh& mesh, const SceneNode& node)
+{
+    const auto& m = node.WorldMatrix();
+    for (auto& v : mesh.positions) v *= m;
+    if (node.WorldScale().x < 0.0f)
+        for (auto& tri : mesh.triangles) std::swap(tri.idx[1], tri.idx[2]);
+}
+
+AgentResponse SampleSource(Scene& scene, const json& p, bool surface)
+{
+    if (!p.contains("points") || !p.at("points").is_array() || p.at("points").empty() ||
+        p.at("points").size() > MaxSamples)
+        return Invalid("Provide an array of 1..4096 points.");
+    const std::string space = p.value("space", "local");
+    if (space != "local" && space != "world") return Invalid("space must be local or world.");
+    std::string error;
+    MeshNodeValue value;
+    const SceneNode* node = nullptr;
+    if (!EvaluateSource(scene, p, value, node, error)) return Invalid(error);
+    if (surface != (value.type == "mesh"))
+        return Invalid(surface ? "sample_surface needs a mesh node." : "Select a height2d, sdf2d or sdf3d graph_node.");
+    const bool world = node && space == "world";
+    Matrix4f inverse = Matrix4f::IDENTITY;
+    if (world)
+    {
+        const auto& m = node->WorldMatrix();
+        inverse = m.Inverse();
+        if (inverse._44 == 0) return Invalid("Source transform is singular.");
+        if (surface) ToWorld(value.mesh, *node);
+        else
+        {
+            if (!value.sdf3d && (std::abs(m._31) > 1e-6f || std::abs(m._32) > 1e-6f || m._33 <= 0))
+                return Invalid("World XY field sampling requires an upright source. Use sample_surface for tilted terrain.");
+            if (!value.height2d && !IsUniform(m))
+                return Invalid("World SDF distance requires uniform scale. Use local space.");
+        }
+    }
+    const float base = p.value("base_z", 0.0f), scale = p.value("scale_z", 1.0f);
+    if (!std::isfinite(base) || !std::isfinite(scale) || std::abs(base) > 1e4f || std::abs(scale) > 1e4f ||
+        (!value.height2d && (p.contains("base_z") || p.contains("scale_z"))))
+        return Invalid("base_z and scale_z apply only to height2d, range +/-10000.");
+    std::vector<Vector3f> points;
+    for (const auto& point : p.at("points"))
+    {
+        Vector3f v;
+        if (value.sdf3d)
+        {
+            if (!ParseVec3(point, v, -1e7, 1e7, error)) return Invalid("Expected XYZ: " + error);
+        }
+        else
+        {
+            Vector2f xy;
+            if (!ParseVec2(point, xy, -1e7, 1e7, error)) return Invalid("Expected XY: " + error);
+            v.Set(xy.x, xy.y, 0);
+        }
+        points.push_back(world && !surface ? v * inverse : v);
+    }
+    std::vector<MeshNodeSample> samples;
+    if (!value.Sample(points, samples, error, p.value("epsilon", 0.001f))) return Invalid(error);
+    json rows = json::array();
+    std::size_t hits = 0;
+    for (auto& s : samples)
+    {
+        if (!s.hit)
+        {
+            rows.push_back(json{{"hit", false}});
+            continue;
+        }
+        ++hits;
+        json row{{"hit", true}, {"value", s.value}};
+        if (value.height2d)
+        {
+            s.position.z = base + scale * s.value;
+            s.normal.x *= scale;
+            s.normal.y *= scale;
+            s.normal.Normalize();
+        }
+        if (world && !surface)
+        {
+            if (value.sdf2d) s.position.z = 0.0f;
+            s.position *= node->WorldMatrix();
+            s.normal *= node->WorldNormalMatrix();
+            s.normal.Normalize();
+        }
+        if (surface || value.height2d)
+        {
+            row["height"] = s.position.z;
+            row["slope_deg"] = std::acos(std::clamp(s.normal.z, -1.0f, 1.0f)) * kRadToDeg;
+        }
+        else
+            row["distance"] = s.value * (world ? node->WorldScale().x : 1.0f);
+        row["position"] = {s.position.x, s.position.y, s.position.z};
+        row["normal"] = {s.normal.x, s.normal.y, s.normal.z};
+        if (surface)
+        {
+            row["triangle"] = s.triangle;
+            row["uv"] = {s.uv.x, s.uv.y};
+            row["material"] = value.mesh.materials.NameOf(s.matId);
+        }
+        if (value.sdf3d) row["material"] = value.materials.NameOf(s.matId);
+        rows.push_back(std::move(row));
+    }
+    return AgentResponse::Ok(json{{"graph_node", value.id}, {"type", value.type}, {"space", space},
+        {"count", samples.size()}, {"hits", hits}, {"samples", std::move(rows)}});
+}
+
+AgentResponse Scatter(Scene& scene, SceneAgentBridge& bridge, const json& p)
+{
+    std::string error;
+    if (!p.contains("target_node") || !p.contains("count")) return Invalid("Expected target_node and count.");
+    SceneNode* target = scene.ResolveNode(p.at("target_node"), error);
+    if (!target) return AgentResponse::Fail("node_not_found", error);
+    if (target->IsLocked()) return AgentResponse::Fail("node_locked", "Target node is locked.");
+    const auto* prototype = target->GetComponent<ModelComponent>();
+    if (!prototype || (prototype->source_ != ModelSource::Primitive && prototype->source_ != ModelSource::GltfStatic &&
+        prototype->source_ != ModelSource::Procedural))
+        return Invalid("target_node needs a primitive, gltf_static or procedural Model prototype.");
+    const auto inverse = target->WorldMatrix().Inverse();
+    if (inverse._44 == 0 || !IsUniform(target->WorldMatrix()))
+        return Invalid("target_node requires an invertible, uniform world scale without shear.");
+    MeshScatterParams sp;
+    std::uint64_t count = 0;
+    if (!ParseUInt64(p.at("count"), count, 1, InstanceComponent::kMaxInstances, error) ||
+        (p.contains("seed") && !ParseUInt64(p.at("seed"), sp.seed, 0, std::nullopt, error)) ||
+        (p.contains("yaw_range_deg") && !ParseVec2(p.at("yaw_range_deg"), sp.yawRangeDeg, -1e6, 1e6, error)) ||
+        (p.contains("scale_range") && !ParseVec2(p.at("scale_range"), sp.scaleRange, 0.0001, 1e4, error)))
+        return Invalid(error);
+    sp.count = static_cast<std::uint32_t>(count);
+    sp.alignNormal = p.value("align_normal", sp.alignNormal);
+    sp.maxSlopeDeg = p.value("max_slope_deg", sp.maxSlopeDeg);
+    sp.minDistance = p.value("min_distance", sp.minDistance);
+    sp.offsetAlongNormal = p.value("offset_along_normal", sp.offsetAlongNormal);
+    if (!(sp.maxSlopeDeg >= 0 && sp.maxSlopeDeg <= 180 && sp.minDistance >= 0 && sp.minDistance <= 1e4f &&
+        std::abs(sp.offsetAlongNormal) <= 1e3f && sp.scaleRange.x <= sp.scaleRange.y &&
+        sp.yawRangeDeg.x <= sp.yawRangeDeg.y))
+        return Invalid("Invalid scatter slope, distance, offset or inverted scale/yaw range.");
+
+    MeshNodeValue value;
+    const SceneNode* source = nullptr;
+    if (!EvaluateSource(scene, p, value, source, error)) return Invalid(error);
+    if (value.type != "mesh" || source == target)
+        return Invalid("Use a mesh surface distinct from target_node.");
+    if (source) ToWorld(value.mesh, *source);
+
+    MeshEvalBudget budget;
+    budget.maxArrayCopies = InstanceComponent::kMaxInstances;
+    MeshScatterStats stats;
+    std::vector<Transform> placements;
+    const bool success = SampleMeshScatter(value.mesh, sp, budget, placements, stats, error);
+    json result{{"target_node", target->Path()}, {"graph_node", value.id}, {"seed", sp.seed},
+        {"requested", stats.requested}, {"placed", stats.placed}, {"rejected", stats.rejected},
+        {"attempts", stats.attempts}, {"distance_rejected", stats.distanceRejected},
+        {"slope_rejected_triangles", stats.slopeRejectedTriangles}, {"eligible_triangles", stats.eligibleTriangles}};
+    if (!success || placements.empty())
+        return AgentResponse::Fail("scatter_failed", error.empty() ? "No placements." : error, {}, std::move(result));
+    std::vector<InstanceRecord> records;
+    records.reserve(placements.size());
+    for (const auto& placement : placements)
+    {
+        const auto local = Transform::FromMatrix(placement.GetMatrix() * inverse);
+        const auto& scale = local.GetScale();
+        if (!(scale.x >= 0.0001f && scale.x <= 10000 && scale.y >= 0.0001f && scale.y <= 10000 &&
+            scale.z >= 0.0001f && scale.z <= 10000 && std::isfinite(local.GetTranslation().LengthSQ())))
+            return Invalid("Placement outside serializable local transform range.");
+        records.push_back({local.GetTranslation(), local.GetRotation(), scale});
+    }
+    // Commit as a single undoable edit only once every placement is valid.
+    auto before = bridge.CaptureUndoState();
+    auto& instances = target->AddComponent<InstanceComponent>();
+    instances.SetExplicitInstances(std::move(records));
+    bridge.CommitExternalEdit(std::move(before), "mesh.scatter_instances");
+    return AgentResponse::Ok(std::move(result));
+}
+
+json Properties(std::initializer_list<std::pair<const char*, const char*>> fields)
+{
+    json result = json::object();
+    for (const auto& field : fields)
+        result[field.first] = *field.second ? json{{"type", field.second}} : json::object();
+    return result;
+}
+} // namespace
+
+void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
+{
+    auto add = [&](std::string name, const char* summary, json properties, AgentPermission permission,
+                   AgentCommandHandler handler, bool detail = false, json required = json::array()) {
+        registeredCommands_.push_back(name);
+        json schema{{"type", "object"}, {"properties", std::move(properties)}};
+        if (!required.empty()) schema["required"] = std::move(required);
+        if (schema["properties"].contains("mesh_graph"))
+            for (const auto* key : {"node", "mesh_graph", "asset"})
+                schema["oneOf"].push_back(json{{"required", json::array({key})}});
+        server.RegisterCommand({name, name.substr(0, name.find('.')), summary, std::move(schema), permission, detail},
+            [handler = std::move(handler)](const json& p, const AgentRequestContext& ctx) {
+                try { return handler(p, ctx); }
+                catch (const json::exception& e) { return Invalid(e.what()); }
+                catch (const std::invalid_argument& e) { return Invalid(e.what()); }
+                catch (const std::filesystem::filesystem_error& e) { return AgentResponse::Fail("io_error", e.what()); }
+            });
+    };
+    add("mesh.schema", "Describe MeshGen operators, port types, examples and budgets. op selects one full entry.",
+        Properties({{"op", "string"}}), AgentPermission::ReadOnly,
+        [](const json& p, const AgentRequestContext& ctx) {
+            const auto op = p.value("op", "");
+            auto detail = op.empty() ? ctx.detail : AgentDetailLevel::Full;
+            auto schema = MeshGraph::DescribeSchema(detail);
+            if (!op.empty())
+            {
+                auto& ops = schema.at("ops");
+                auto found = std::find_if(ops.begin(), ops.end(), [&](const json& item) { return item.at("op") == op; });
+                if (found == ops.end()) return Invalid("Unknown MeshGen operator: " + op);
+                ops = json::array({*found});
+            }
+            return AgentResponse::Ok(std::move(schema), detail);
+        }, true);
+
+    json source = Properties({{"mesh_graph", "object"}, {"asset", "string"}, {"node", ""},
+        {"graph_node", "string"}, {"params", "object"}});
+    json sample = source;
+    sample["points"] = {{"type", "array"}, {"minItems", 1}, {"maxItems", MaxSamples}};
+    sample["space"] = {{"enum", {"local", "world"}}, {"default", "local"}};
+    add("mesh.sample_surface", "Project XY points down onto the topmost triangle. Returns hits, Z, UV, material and slope.",
+        sample, AgentPermission::ReadOnly, [this](const json& p, const AgentRequestContext&) {
+            return SampleSource(scene_, p, true);
+        }, false, {"points"});
+    sample.update(Properties({{"base_z", "number"}, {"scale_z", "number"}, {"epsilon", "number"}}));
+    add("mesh.sample_field", "Sample height2d or sdf2d at XY, sdf3d at XYZ. Returns values, gradients and positions.",
+        sample, AgentPermission::ReadOnly, [this](const json& p, const AgentRequestContext&) {
+            return SampleSource(scene_, p, false);
+        }, false, {"points"});
+    json preview = source;
+    preview.update(Properties({{"path", "string"}, {"resolution", "integer"}, {"bounds", "object"},
+        {"mode", "string"}, {"axis", "string"}, {"slice", "number"}, {"base_z", "number"}, {"scale_z", "number"}}));
+    add("mesh.preview", "Preview a local field, SDF slice or triangle mesh to PNG without spawning a scene node.",
+        preview, AgentPermission::AssetPersist, [this](const json& p, const AgentRequestContext&) {
+            MeshNodeValue value;
+            const SceneNode* node = nullptr;
+            std::string error;
+            if (!EvaluateSource(scene_, p, value, node, error)) return Invalid(error);
+            return PreviewMeshNode(value, p);
+        }, false, {"path"});
+    json scatter = source;
+    scatter.update(Properties({{"target_node", ""}, {"seed", "integer"}, {"align_normal", "boolean"},
+        {"max_slope_deg", "number"}, {"min_distance", "number"}, {"offset_along_normal", "number"},
+        {"yaw_range_deg", "array"}, {"scale_range", "array"}}));
+    scatter["count"] = {{"type", "integer"}, {"minimum", 1}, {"maximum", InstanceComponent::kMaxInstances}};
+    add("mesh.scatter_instances", "Replace target Model's Instance records with world-space surface placements in one edit.",
+        scatter, AgentPermission::RuntimeMutate, [this](const json& p, const AgentRequestContext&) {
+            return Scatter(scene_, *this, p);
+        }, false, {"target_node", "count"});
+    add("instance.query", "Read a page of local instance records without changing history or revision.",
+        Properties({{"node", ""}, {"offset", "integer"}, {"limit", "integer"}}), AgentPermission::ReadOnly,
+        [this](const json& p, const AgentRequestContext&) {
+            std::string error;
+            if (!p.contains("node")) return Invalid("Expected node.");
+            auto* node = scene_.ResolveNode(p.at("node"), error);
+            if (!node) return AgentResponse::Fail("node_not_found", error);
+            auto* comp = node->GetComponent<InstanceComponent>();
+            if (!comp) return AgentResponse::Fail("component_not_found", "No Instance on " + node->Path());
+            bool ok = false;
+            auto result = comp->InvokeAction("query_instances", p, ok, error);
+            return ok ? AgentResponse::Ok(std::move(result)) : Invalid(error);
+        }, false, {"node"});
+
+    add("texture.schema", "Describe TextureGen operators, parameters, examples and recipe graphs with required inputs.",
+        Properties({{"op", "string"}, {"recipe", "string"}}), AgentPermission::ReadOnly,
+        [](const json& p, const AgentRequestContext& ctx) {
+            const auto detail = p.contains("op") || p.contains("recipe") ? AgentDetailLevel::Full : ctx.detail;
+            return AgentResponse::Ok(DescribeTextureSchema(detail == AgentDetailLevel::Full, p.value("recipe", ""),
+                p.value("op", "")), detail);
+        }, true);
+    add("texture.preview", "Evaluate graph or recipe on GPU. Request path (PNG), uv samples, or both.",
+        Properties({{"graph", "object"}, {"recipe", "string"}, {"graph_node", "string"}, {"path", "string"},
+            {"resolution", "integer"}, {"width", "integer"}, {"height", "integer"}, {"channel", "string"},
+            {"measure_gpu", "boolean"}, {"tileable", "boolean"}, {"seed", "integer"}, {"uv", "array"}}),
+        AgentPermission::AssetPersist, [this](const json& p, const AgentRequestContext&) {
+            if (!hooks_.onPreviewTexture)
+                return AgentResponse::Fail("unsupported", "Application has no GPU TextureGen preview hook.");
+            json result;
+            std::string error;
+            if (!hooks_.onPreviewTexture(p, result, error)) return AgentResponse::Fail("preview_failed", error);
+            return AgentResponse::Ok(std::move(result));
+        });
+}
+} // namespace Aurora

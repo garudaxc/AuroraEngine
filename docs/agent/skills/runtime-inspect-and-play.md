@@ -35,6 +35,22 @@ try {
 - 已有进程需在启动时提供 `--agent-pipe <管道名>`。使用 `session attach --name night --pipe <管道名>` 登记，或直接传 `--pipe`。`session detach night` 只删除记录。`session stop night` 会向目标发送 `sim.quit` 并等待退出（对由 `session start --agent-mode readonly` 启动的进程，在校验 PID 与 `session_id` 后可安全终止，也可传 `--force`），借用已有实例时避免调用。
 - `tools/out/agent_sessions/` 保存本地会话记录与日志。退出后检查启动响应的 `result.log_dir` 下的 `stdout.log`、`stderr.log`，尤其是 Vulkan 的 `Validation Error`。`--check-errors` 只统计当前批次及后续预览期间的新错误，启动阶段错误另用 `logs --min-severity error` 查。
 
+### 交还 CharacterSample 的相机与实时输入
+
+需要手动接管时启动有窗口的实例。编辑前记录 `status` 的 `result.simulation.mode` 和 `/MainCamera` 的 `Camera.rig_mode`。自动化截图可临时暂停。在暂停态，Windows 主循环仍接收命名管道请求，连续更新和交互 UI 帧会停止。单次 `step`、`render refresh` 或截图都不能证明已经恢复实时运行。
+
+仅当本轮注入过输入、暂停了原本实时的窗口时，按需执行以下步骤。保留用户主动设置的暂停或镜头模式。
+
+```powershell
+python $cli input clear --session nordic
+python $cli cmd sim.resume --session nordic
+python $cli status --session nordic
+```
+
+检查两次状态间 `frame_index` 递增。CharacterSample 默认使用 `follow`，本轮临时切到固定机位时需还原原来的相机参数。左键捕获鼠标，Esc 或 Alt 释放。在非 UI 区按住右键拖动旋转，滚轮缩放。预览命令本身不切换相机，不暂停模拟。交给用户继续操作的窗口保持运行。
+
+检查引擎命令系统可用性时通过 SDK 调用 `client.request("cmd.exec", {"line": "cmd.list"})` 并检查 `result.success`。命令系统运行正常并不能证明当前应用有屏幕内控制台或绑定了反引号快捷键。
+
 ### 控制查询体积
 
 下面的命令用于仍在运行的 `night` 会话。先用 `help --tree --json` 发现 CLI 命令，`capabilities --session night --detail full` 查看进程实际支持的协议。
@@ -91,6 +107,11 @@ with AuroraSession(
 | `capture` | `capture.screenshot` | ReadOnly | 输出 PNG 并返回 `mean_rgb`、`luma_stddev`、`non_black_ratio` |
 | `render` | `render.capabilities`、`render.refresh`、`render.lights`、`render.node_status`、`render.material_status`、`render.visibility`、`render.stats` | ReadOnly | 场景最近一次绘制的灯光、材质、节点及渲染通道统计；`render.refresh` 支持无像素回读刷新快照 |
 | `camera` | `camera.project`、`camera.screen_ray`、`camera.unproject`、`camera.screen_bounds`、`camera.frustum` | ReadOnly | 使用实际矩阵与视口批量转换坐标 |
+| `mesh` | `mesh.schema`、`validate`、`list`、`inspect`、`sample_field`、`sample_surface` | ReadOnly | [MeshGen 自省与采样](procedural-modeling.md)，使用 `graph_node` 选择图内节点，`node` 指场景节点 |
+| `mesh` | `mesh.define`、`delete`、`scatter_instances` | RuntimeMutate | 替换原型节点上的实例是单次可撤销编辑。传顶层 `expected_revision` 防过期写入 |
+| `instance` | `instance.query` | ReadOnly | 局部变换分页，默认 32、最大 256，按 `next_offset` 继续。旧 `scene.invoke` 查询同样不写历史，但通用命令仍需 dev |
+| `texture` | `texture.schema`、`list_recipes`、`validate` | ReadOnly | 查[纹理算子、配方及输入依赖](assets-and-texturegen.md) |
+| 资源输出 | `mesh.preview`、`texture.preview`、`mesh.export` | AssetPersist | 预览 PNG 或导出 GLB。只查询 UV 的 `texture.preview` 也需要 dev |
 
 ## 3. 通用场景动态编辑示例
 

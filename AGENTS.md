@@ -9,10 +9,10 @@
 - **关键目录**：
   - `source/engine/Core/`：`Engine`、`CmdSystem`/`CVar`、`Log`（含环形缓冲）、`Profiler`、`SimulationControl`、`InspectHub`、`CheckpointRegistry`、`AgentServer`、`Reflection`、`Serialization`。
   - `source/engine/Scene/`：`Scene`、`SceneNode`、`SceneComponent`、`SceneComponents`（`Camera`/`Light`/`Model`/`Environment`/`PostProcess`/`ParticleSystem`）、`SceneAgentBridge`、`Transform`、`AABB`、`EventDispatcher`、`InputState`、`InputInjector`。
-  - `source/engine/Render/`：渲染通道、`SceneRenderExtractor`、`SceneDynamicRenderer`、`SceneInspectorUi`、`ProceduralMesh`、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`TextureGen/`。
+  - `source/engine/Render/`：渲染通道、`SceneRenderExtractor`、`SceneDynamicRenderer`、`SceneInspectorUi`、`ProceduralMesh`、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`MeshGen/`、`TextureGen/`。程序化 Agent 命令见 `source/engine/Scene/ProceduralAgent.cpp` 和 `SceneAgentBridge.cpp`。
   - `source/platform/windows/`：`entry.cpp`（主循环、Headless、AgentServer 挂载）、`NamedPipe.cpp`、`FrameReadbackWin.cpp`。
   - `source/sample/`：`FBXViewer`、`CharacterSample`、`ParticleViewer`、`DigitalHuman`。
-  - `tests/`：`GaUnitTests.cpp`、`TextureGenTest.cpp` 与测试资产。
+  - `tests/`：`GaUnitTests.cpp`、`MeshGenTests.cpp`、`TextureGenTest.cpp` 与测试资产。
   - `tools/agent/`：零依赖 Python SDK（`aurora_client.py`）、CLI（`aurora_cli.py`）、Windows 命名会话（`agent_sessions.py`）与双应用自动试玩套件（`playthrough_suite.py`）。
   - [tools/agent/examples/](tools/agent/examples/) 存放场景与模板示例，[tools/agent/tests/](tools/agent/tests/) 存放 Python 回归测试。
 
@@ -55,6 +55,10 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - **上下文预算**：所有支持 `detail` 的命令默认返回 `summary`（包含 `truncated` 和 `omitted`），按需传入 `detail: "full"`。
 - **跨命令会话**：Windows 先用 `session start` 或 `session attach`，后续传 `--session <名称>`。用 `session stop` 关闭本次启动的 dev 实例，借用已有进程时用 `session detach` 解除关联。
 - **按需查询**：优先 `scene query --component Light --fields id,path,components.Light.intensity --limit 10`，只需数量时用 `--count-only`。单值用 `inspect scene.by_name.<节点>.<字段>`。
+- **程序化建模与纹理**：生成地形、岩石或植被前，先读[建模指南](docs/agent/skills/procedural-modeling.md)和[纹理指南](docs/agent/skills/assets-and-texturegen.md)。在目标进程用 `mesh schema --op heightfield_to_mesh`、`texture schema --recipe rock` 查签名与示例，优先复用引擎图，Python 负责外部编排。可从 [nordic_slope.json](tools/agent/examples/nordic_slope.json) 开始，先校验和预览中间节点，再定义资产、创建节点和检查实帧。
+- **地形采样与实例**：`mesh sample-field` 查数学高度场或 SDF，`mesh sample-surface --space world` 查网格在世界 XY 的最高交点。大量同一原型用 `mesh scatter-instances --node /Hill --target-node /Rocks --count 32 --expected-revision <revision>` 一次替换目标实例，`instance query` 只读分页。核对 `placed`、`rejected`、`render node-status` 和 `render stats --detail full`。单次查询上限 4096 点。
+- **纹理排障**：`texture validate` 查看 `missing_inputs`，`texture preview` 可读回中间节点 PNG 和 UV 样本。用 `render material-status --detail full` 检查材质槽、通道、回退和覆盖警告。CPU 校验无法保证 GPU 生成或绑定成功。
+- **交还交互**：需要用户操作时启动有窗口的 CharacterSample。保留原相机控制方式，检查 `status` 的模拟模式，恢复本次自动化改变的暂停与输入状态，详见[运行时指南](docs/agent/skills/runtime-inspect-and-play.md)。
 - **实帧诊断**：CharacterSample 和 FBXViewer 使用 `render lights`、`render material-status --warnings-only`、`render visibility` 与 `camera screen-bounds` 分析最近一次绘制。暂停态修改后可用 `render refresh` 轻量刷新快照（无需步进或读回 PNG）。动态材质覆盖已走 ConstantBuffer 真 HDR（`cbuffer_hdr`）。对照 `render_serial` 和 `stale`。已提交绘制不保证像素可见。
 - **复用场景与空间检查**：先用 `scene expand --file tools/agent/examples/moon_court.json --output tools/out/court.batch.json` 离线检查模板与阵列（支持 `pivot` 底/顶对齐与 `group_name` 自动分组）。可直接将源文档传给 `scene batch`，支持原生 `set_where`/`delete_where` 条件批量操作及 `scene overlaps` 3D 重叠检测。重复物件仍为普通节点。
 - **批量编辑**：`scene batch --file <JSON> --settle-frames 6 --capture <PNG> --check-errors`。完整请求上限 4 MiB。若 `result.committed=true` 且 `ok=false`，只检查失败阶段，避免重复创建。详见[运行时指南](docs/agent/skills/runtime-inspect-and-play.md)。

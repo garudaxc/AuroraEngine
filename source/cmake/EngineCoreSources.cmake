@@ -35,6 +35,8 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAssetLibrary.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAgent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPreview.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp

@@ -65,6 +65,38 @@ try {
 - `parameters` 定义默认值，操作只需给出要改的键。`{"$param":"glow"}` 替换整个值并保留数组或数字类型。只做数据替换，不执行表达式。`overrides` 以相对路径（如 `Head/Bulb`）为键，`.` 表示根。按字段覆盖，数组整体替换。
 - `parent` 接受原生节点路径、数字 ID 或此前定义的 `$ref`。阵列给 `name` 和 `ref` 加从 0 开始的后缀，如 `L_0` 和 `$lamps_0`。引用只在本批次内有效。后续命令改用 `/Bridge/L_0` 等完整路径。
 
+### 普通节点也能使用程序化简写
+
+`scene create`、`scene batch` 中的 `create_node`、模板节点以及 Python SDK 的 `scene_create_node` 和 `scene_batch` 都支持下表中的简写。离线展开后检查 `components.Model.source`、资产名和 `transform`。直接发送底层 RPC 时使用展开后的字段。`scene spawn` 用于基础原语。
+
+| 本地字段 | 发送给引擎的字段 |
+| --- | --- |
+| `mesh` | `components.Model.procedural_asset`，同时设置 `source="procedural"` |
+| `mesh_params` | `components.Model.procedural_params`，覆盖图中 `parameters` 的默认值 |
+| `material` | `components.Model.procedural_material`，引用已注册的默认材质 |
+| `material_overrides` | `components.Model.procedural_material_overrides`，按槽指定材质或引用 |
+| `position`、`rotation_euler_deg`、`rotation_quat`、`scale` | 对应的 `transform` 字段，标量缩放展开为三轴 |
+
+例如将下列文档放在 [nordic_slope.json](../../../tools/agent/examples/nordic_slope.json) 的同一目录。`scene expand` 先按文档目录解析相对路径，再依次发出 `define_material`、`define_mesh` 和创建操作。原文档一次提交即可注册网格、创建山坡和石块原型。`ref` 与 `parent` 的用法保持不变。
+
+```json
+{
+  "materials": {"stone": {"textures": {"base_color": {"recipe": "rock", "resolution": 128}}}},
+  "meshes": {"ridge": "nordic_slope.json"},
+  "ops": [
+    {"op": "create_node", "name": "Slope", "ref": "slope"},
+    {"op": "create_node", "name": "Hill", "parent": "$slope", "mesh": "ridge",
+     "mesh_params": {"gain": 1.3}, "position": [0, 5.5, -0.2]},
+    {"op": "create_node", "name": "Rocks", "parent": "$slope", "primitive": "sphere",
+     "size": [0.28, 0.22, 0.2], "material": "stone"}
+  ]
+}
+```
+
+- 顶层 `materials`、`meshes` 都接受内联对象或客户端文件。网格可以是裸图，也可以是带 `mesh_graph` 和 `materials` 的文档。`mesh` 必须引用一个名称或引擎可读的资产路径。已注册网格也可在批次中直接写 `{"op":"spawn_procedural","asset":"ridge","name":"Hill","ref":"hill","params":{"gain":1.3}}`，这里的字段是 `asset` 和 `params`。
+- 单个节点的 `mesh` 与 `primitive` 互斥。不能同时提供 `position` 和 `transform.position`，也不能重复提供简写与对应的 Model 字段。`pivot` 的上下对齐需要给出原语尺寸。层级子树请放在模板的 `root.children`，或使用多个带 `parent` 的创建操作。
+- 要让上例的石块贴合山坡，可在提交后执行 `python $cli mesh scatter-instances --session court --node /Slope/Hill --target-node /Slope/Rocks --count 32 --seed 7`。这是一次独立编辑，覆盖目标实例记录。用 `python $cli instance query --session court --node /Slope/Rocks --limit 5` 查看结果。详见[程序化建模、采样和预览](procedural-modeling.md)。
+
 ## 3. 摆放方式
 
 所有生成操作均指定 `op` 和 `template`，可选 `name`、`ref`、`parent`、`group_name`（及 `group_tags`，自动包裹分组父节点）、`parameters`、`overrides`、`rotation_euler_deg`、`scale`。操作上的位置、欧拉角和缩放覆盖模板根的对应字段，缩放接受正标量或三个正数。下表中的点和步长均为三维数组。
@@ -81,7 +113,7 @@ try {
 | `scatter` | `count`、`min`、`max`、整数 `seed` | 在包围盒内均匀取点，可固定某个轴。`min_distance` 检查本组根节点间的三维距离。`yaw_range_deg:[下限,上限]` 和 `scale_range:[下限,上限]` 分别追加旋转和缩放倍率 |
 | `path_array` | `count`、`points` | 至少两个点，相邻点不能重合。沿折线全长等间距，数量大于 1 时含首尾。`align:true` 追加沿线段 XY 方向的偏航 |
 
-固定种子和相同参数可复现散布结果。若最小间距和密度使采样无法放下全部物件，展开会失败。可增大范围、减少数量或缩小间距，然后再试。该间距只约束生成点，不检测已有物体或几何碰撞。
+模板 `scatter` 用固定种子复现摆放结果。它在本机按包围盒取点，生成独立节点，不读取地表。若最小间距和密度使采样无法放下全部物件，展开会失败。可增大范围、减少数量或缩小间距，然后再试。该间距只约束生成点，不检测已有物体或几何碰撞。需要独立节点贴地时，先批量调用 `mesh sample-surface`，检查命中后再组装创建操作。
 
 ## 4. 从场景导出
 
@@ -130,4 +162,4 @@ ops = expand_scene("tools/agent/examples/moon_court.json")
 print(len(ops))
 ```
 
-运行 `python -B tools/agent/tests/test_scene_templates.py -v` 验证展开、相对路径、覆盖、导出、阵列、散布与边界条件。在线验证需另按[构建和测试指南](build-and-test.md)运行实景用例。
+运行 `python -B tools/agent/tests/test_scene_templates.py -v` 验证展开、相对路径、覆盖、导出、阵列、散布与边界条件。运行 `python -B tools/agent/tests/test_procedural_mesh.py -v` 检查程序化简写与 CLI/SDK 请求。在线验证需另按[构建和测试指南](build-and-test.md)运行实景用例。
