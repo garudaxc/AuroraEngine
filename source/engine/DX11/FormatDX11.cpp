@@ -5,97 +5,54 @@ namespace Aurora
 
 Surface::Format FormatD3DToEngine(uint fmt)
 {
-    static Surface::Format table[] =
+    switch (static_cast<DXGI_FORMAT>(fmt))
     {
-        (Surface::Format)0,					//	= 0,
-        (Surface::Format)0,					//	= 1,
-        Surface::FMT_A32B32G32R32F,			//	= 2,
-        (Surface::Format)0,					//	= 3,
-        (Surface::Format)0,					//	= 4,
-        (Surface::Format)0,					//	= 5,
-        (Surface::Format)0,					//	= 6,
-        (Surface::Format)0,					//	= 7,
-        (Surface::Format)0,					//	= 8,
-        (Surface::Format)0,					//	= 9,
-        Surface::FMT_A16B16G16R16F,			//	= 10,
-        Surface::FMT_A16B16G16R16,			//	= 11,
-        (Surface::Format)0,					//	= 12,
-        (Surface::Format)0,					//	= 13,
-        (Surface::Format)0,					//	= 14,
-        (Surface::Format)0,					//	= 15,
-        (Surface::Format)0,					//	= 16,
-        (Surface::Format)0,					//	= 17,
-        (Surface::Format)0,					//	= 18,
-        (Surface::Format)0,					//	= 19,
-        (Surface::Format)0,					//	= 20,
-        (Surface::Format)0,					//	= 21,
-        (Surface::Format)0,					//	= 22,
-        (Surface::Format)0,					//	= 23,
-        (Surface::Format)0,					//	= 24,
-        (Surface::Format)0,					//	= 25,
-        (Surface::Format)0,					//	= 26,
-        (Surface::Format)0,					//	= 27,
-        Surface::FMT_R8G8B8A8,				//	= 28,
-        Surface::FMT_R8G8B8A8_SRGB,			//	= 29,
-        (Surface::Format)0,					//	= 30,
-        (Surface::Format)0,					//	= 31,
-        (Surface::Format)0,					//	= 32,
-        (Surface::Format)0,					//	= 33,
-        (Surface::Format)0,					//	= 34,
-        (Surface::Format)0,					//	= 35,
-        (Surface::Format)0,					//	= 36,
-        (Surface::Format)0,					//	= 37,
-        (Surface::Format)0,					//	= 38,
-        (Surface::Format)0,					//	= 39,
-        Surface::FMT_D32F,					//	= 40,
-        Surface::FMT_R32F,					//	= 41,
-        (Surface::Format)0,					//	= 42,
-        (Surface::Format)0,					//	= 43,
-        (Surface::Format)0,					//	= 44,
-        Surface::FMT_D24S8,					//	= 45,
-        (Surface::Format)0,					//	= 46,
-        (Surface::Format)0,					//	= 47,
-        (Surface::Format)0,					//	= 48,
-        (Surface::Format)0,					//	= 49,
-        (Surface::Format)0,					//	= 50,
-        (Surface::Format)0,					//	= 51,
-        (Surface::Format)0,					//	= 52,
-        (Surface::Format)0,					//	= 53,
-        Surface::FMT_R16F,					//	= 54,
-        Surface::FMT_D16,					//	= 55,
-        (Surface::Format)0,					//	= 56,
-    };
-
-    return fmt < ARRAYSIZE(table) ? table[fmt] : Surface::FMT_NULL;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: return Surface::FMT_A32B32G32R32F;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return Surface::FMT_A16B16G16R16F;
+    case DXGI_FORMAT_R16G16B16A16_UNORM: return Surface::FMT_A16B16G16R16;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: return Surface::FMT_R8G8B8A8;
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return Surface::FMT_R8G8B8A8_SRGB;
+    case DXGI_FORMAT_R16G16_FLOAT: return Surface::FMT_R16G16F;
+    case DXGI_FORMAT_D32_FLOAT: return Surface::FMT_D32F;
+    case DXGI_FORMAT_R32_FLOAT: return Surface::FMT_R32F;
+    case DXGI_FORMAT_R32_TYPELESS: return Surface::FMT_R32_TYPELESS;
+    case DXGI_FORMAT_D24_UNORM_S8_UINT: return Surface::FMT_D24S8;
+    case DXGI_FORMAT_R16_FLOAT: return Surface::FMT_R16F;
+    case DXGI_FORMAT_D16_UNORM: return Surface::FMT_D16;
+    case DXGI_FORMAT_BC1_UNORM: return Surface::FMT_BC1_UNORM;
+    case DXGI_FORMAT_BC1_UNORM_SRGB: return Surface::FMT_BC1_SRGB;
+    case DXGI_FORMAT_BC4_UNORM: return Surface::FMT_BC4_UNORM;
+    case DXGI_FORMAT_BC5_UNORM: return Surface::FMT_BC5_UNORM;
+    case DXGI_FORMAT_BC7_UNORM: return Surface::FMT_BC7_UNORM;
+    case DXGI_FORMAT_BC7_UNORM_SRGB: return Surface::FMT_BC7_SRGB;
+    default: return Surface::FMT_NULL;
+    }
 }
 
 DXGI_FORMAT FormatEngineToD3D(Surface::Format fmt)
 {
-    static DXGI_FORMAT table[] =
+    switch (fmt)
     {
-        DXGI_FORMAT_R32G32B32A32_FLOAT,
-        DXGI_FORMAT_R16G16B16A16_FLOAT,
-        DXGI_FORMAT_R16G16B16A16_UNORM,
-        DXGI_FORMAT_R8G8B8A8_UNORM,
-        DXGI_FORMAT_R32_FLOAT,
-        DXGI_FORMAT_R32_TYPELESS,
-        DXGI_FORMAT_R16_FLOAT,
-        DXGI_FORMAT_D24_UNORM_S8_UINT,
-        DXGI_FORMAT_D16_UNORM,
-        DXGI_FORMAT_UNKNOWN,
-        DXGI_FORMAT_UNKNOWN,
-        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-        DXGI_FORMAT_D32_FLOAT,
-        DXGI_FORMAT_R16G16_FLOAT,
-        DXGI_FORMAT_UNKNOWN,
-        DXGI_FORMAT_UNKNOWN,
-        DXGI_FORMAT_UNKNOWN,
-        DXGI_FORMAT_UNKNOWN,
-        DXGI_FORMAT_BC7_UNORM,
-        DXGI_FORMAT_BC7_UNORM_SRGB,
-    };
-
-    return table[(int)fmt];
+    case Surface::FMT_A32B32G32R32F: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+    case Surface::FMT_A16B16G16R16F: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    case Surface::FMT_A16B16G16R16: return DXGI_FORMAT_R16G16B16A16_UNORM;
+    case Surface::FMT_R8G8B8A8: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case Surface::FMT_R32F: return DXGI_FORMAT_R32_FLOAT;
+    case Surface::FMT_R32_TYPELESS: return DXGI_FORMAT_R32_TYPELESS;
+    case Surface::FMT_R16F: return DXGI_FORMAT_R16_FLOAT;
+    case Surface::FMT_D24S8: return DXGI_FORMAT_D24_UNORM_S8_UINT;
+    case Surface::FMT_D16: return DXGI_FORMAT_D16_UNORM;
+    case Surface::FMT_R8G8B8A8_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    case Surface::FMT_D32F: return DXGI_FORMAT_D32_FLOAT;
+    case Surface::FMT_R16G16F: return DXGI_FORMAT_R16G16_FLOAT;
+    case Surface::FMT_BC1_UNORM: return DXGI_FORMAT_BC1_UNORM;
+    case Surface::FMT_BC1_SRGB: return DXGI_FORMAT_BC1_UNORM_SRGB;
+    case Surface::FMT_BC4_UNORM: return DXGI_FORMAT_BC4_UNORM;
+    case Surface::FMT_BC5_UNORM: return DXGI_FORMAT_BC5_UNORM;
+    case Surface::FMT_BC7_UNORM: return DXGI_FORMAT_BC7_UNORM;
+    case Surface::FMT_BC7_SRGB: return DXGI_FORMAT_BC7_UNORM_SRGB;
+    default: return DXGI_FORMAT_UNKNOWN;
+    }
 }
 
 D3D11_PRIMITIVE_TOPOLOGY D3D11Mapping::PrimitiveTopology(RenderOperator::EPrimitiveType priType)

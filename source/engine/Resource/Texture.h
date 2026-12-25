@@ -31,6 +31,10 @@ struct Surface
 		FMT_ASTC_6x6_SRGB,
 		FMT_BC7_UNORM,
 		FMT_BC7_SRGB,
+		FMT_BC1_UNORM,
+		FMT_BC1_SRGB,
+		FMT_BC4_UNORM,
+		FMT_BC5_UNORM,
 	};
 
 	enum Usage
@@ -51,6 +55,8 @@ struct Surface
 	static uint GetBlockBytes(Format fmt);
 
 	static size_t ComputeMipSize(Format fmt, uint width, uint height);
+
+	static size_t ComputeMipChainSize(Format fmt, uint width, uint height, uint mipLevels, uint layers = 1);
 };
 
 

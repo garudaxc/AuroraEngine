@@ -137,7 +137,7 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         next->object = next->program.MakeParameters(ShaderScope::Draw);
         next->lightProjection = next->program.Find(ShaderScope::View, "ShadowWorldToClip");
         next->world = next->program.Find(ShaderScope::Draw, "World");
-        next->opacity = next->program.FindShaderResource(ShaderValueType::Texture2D, "OpacityMap");
+        next->opacity = next->program.FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
         next->cutoff = next->program.Find(ShaderScope::Material, "AlphaCutoff");
         if (const auto sampler = next->program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler"))
         {

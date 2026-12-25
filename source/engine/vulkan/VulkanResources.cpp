@@ -13,7 +13,10 @@ bool RenderDeviceVulkan::SupportsTextureFormat(Surface::Format format) const
             format == Surface::FMT_ASTC_6x6_UNORM || format == Surface::FMT_ASTC_6x6_SRGB) &&
         !supportsAstcLdr_)
         return false;
-    if ((format == Surface::FMT_BC7_UNORM || format == Surface::FMT_BC7_SRGB) && !supportsBc_)
+    if ((format == Surface::FMT_BC1_UNORM || format == Surface::FMT_BC1_SRGB ||
+            format == Surface::FMT_BC4_UNORM || format == Surface::FMT_BC5_UNORM ||
+            format == Surface::FMT_BC7_UNORM || format == Surface::FMT_BC7_SRGB) &&
+        !supportsBc_)
         return false;
     const VkFormat vkFormat = MapVulkanFormat(format);
     if (vkFormat == VK_FORMAT_UNDEFINED)

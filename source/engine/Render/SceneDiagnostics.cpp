@@ -235,7 +235,10 @@ struct SceneDiagnostics::Snapshot
         const bool brief = breakdown.size() != passes.size();
         return AgentResponse::Ok({{"model_count", models}, {"submitted_models", submitted},
             {"emissive_clamped", clamped}, {"draw_calls", draws}, {"triangles", triangles},
-            {"instanced_instances", instances}, {"scope", "scene_render_without_ui"}, {"passes", std::move(breakdown)}},
+            {"instanced_instances", instances}, {"texture_count", info.textureCount},
+            {"compressed_texture_count", info.compressedTextureCount},
+            {"texture_vram_bytes", info.textureVramBytes},
+            {"scope", "scene_render_without_ui"}, {"passes", std::move(breakdown)}},
             detail, brief, brief ? std::vector<std::string>{"empty_passes"} : std::vector<std::string>{});
     }
 
@@ -380,12 +383,27 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
     {
         const auto backend = GActiveRendererType == RendererType::Vulkan ? "vulkan" :
             GActiveRendererType == RendererType::DirectX11 ? "dx11" : "other";
+        json compressed = json::array();
+        if (GRenderDevice)
+        {
+            if (GRenderDevice->SupportsTextureFormat(Surface::FMT_BC1_SRGB) &&
+                GRenderDevice->SupportsTextureFormat(Surface::FMT_BC1_UNORM))
+                compressed.push_back("bc1");
+            if (GRenderDevice->SupportsTextureFormat(Surface::FMT_BC4_UNORM))
+                compressed.push_back("bc4");
+            if (GRenderDevice->SupportsTextureFormat(Surface::FMT_BC5_UNORM))
+                compressed.push_back("bc5");
+            if (GRenderDevice->SupportsTextureFormat(Surface::FMT_BC7_SRGB) &&
+                GRenderDevice->SupportsTextureFormat(Surface::FMT_BC7_UNORM))
+                compressed.push_back("bc7");
+        }
         return AgentResponse::Ok({{"renderer", backend}, {"max_lights", LightRig::MaxLights},
             {"hdr_available", info.hdrAvailable}, {"shadow_map_path", true},
             {"hdr_active", info.hdr}, {"shadow_map_active", info.shadowMap},
             {"ray_tracing_supported", GRenderDevice && GRenderDevice->SupportsRayTracing()},
             {"rt_shadow_active", info.rtShadow}, {"rtao_active", info.rtao},
             {"dynamic_geometry_in_tlas", false}, {"mesh_instancing", true},
+            {"pbr_layout", "orm_4slot"}, {"compressed_textures", std::move(compressed)},
             {"pixel_visibility", "unknown"}, {"solid_material_texture", "cbuffer_hdr"},
             {"hdr_emissive_supported", true},
             {"procedural_mesh", true},

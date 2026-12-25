@@ -2,6 +2,7 @@
 
 #include "Render/AtmosphereFog.h"
 #include "Render/DirectionalShadow.h"
+#include "Render/GpuTextureCache.h"
 #include "Render/MeshGen/GlbExporter.h"
 #include "Render/MeshGen/ProceduralMaterial.h"
 #include "Render/RenderVisualization.h"
@@ -36,6 +37,9 @@ public:
     void SetTexturePackPath(const std::filesystem::path& packPath);
     bool HasTextureGenerator() const;
     bool PreviewTexture(const nlohmann::json& request, nlohmann::json& result, std::string& error);
+    GpuTextureCache& TextureCache() { return textureCache_; }
+    const GpuTextureCache& TextureCache() const { return textureCache_; }
+    GpuTextureCacheStats GetTextureMemoryStats() const;
 
     // Bakes TextureGen channels of a ProceduralMaterialSet into CPU RGBA8 images for GLB export.
     bool BakeProceduralMaterialImages(const MeshGen::ProceduralMaterialSet& materials,
@@ -67,12 +71,12 @@ private:
     {
         Texture* base = nullptr;
         Texture* normal = nullptr;
-        Texture* metallic = nullptr;
-        Texture* roughness = nullptr;
+        Texture* orm = nullptr;
         Texture* emissive = nullptr;
-        Texture* ao = nullptr;
-        Texture* opacity = nullptr;
         float alphaCutoff = 0.0f;
+        float normalScale = 1.0f;
+        float occlusionStrength = 1.0f;
+        bool doubleSided = false;
         Vector4f baseColorFactor{1.0f, 1.0f, 1.0f, 1.0f};
         float metallicFactor = 0.0f;
         float roughnessFactor = 0.5f;
@@ -121,11 +125,8 @@ private:
 
         ShaderProgram::Parameter baseTexture;
         ShaderProgram::Parameter normalMap;
-        ShaderProgram::Parameter metallicMap;
-        ShaderProgram::Parameter roughnessMap;
+        ShaderProgram::Parameter ormMap;
         ShaderProgram::Parameter emissiveMap;
-        ShaderProgram::Parameter aoMap;
-        ShaderProgram::Parameter opacityMap;
         ShaderProgram::Parameter alphaCutoff;
         ShaderProgram::Parameter useMaterialFactors;
         ShaderProgram::Parameter metallicFactor;
@@ -133,6 +134,8 @@ private:
         ShaderProgram::Parameter baseColorFactor;
         ShaderProgram::Parameter emissiveFactor;
         ShaderProgram::Parameter disableShadowReceive;
+        ShaderProgram::Parameter normalScale;
+        ShaderProgram::Parameter occlusionStrength;
         ShaderProgram::Parameter baseSampler;
 
         bool Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error);
@@ -184,6 +187,7 @@ private:
     std::unique_ptr<Texture> whiteTex_;
     std::unique_ptr<Texture> blackTex_;
     std::unique_ptr<Texture> flatNormalTex_;
+    GpuTextureCache textureCache_;
     std::unordered_map<std::string, GpuMeshEntry> meshCache_;
     std::unordered_map<std::string, std::uint64_t> failedGltfCache_;
     std::unordered_map<std::string, std::uint64_t> failedProceduralCache_;

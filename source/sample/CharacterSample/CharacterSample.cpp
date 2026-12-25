@@ -1178,6 +1178,13 @@ private:
             info.rtao = rtaoActiveLastFrame_;
             info.dynamicReceivesShadow = true;
             info.infiniteGroundLightSlots = 1;
+            {
+                const auto texStats = dynamicRenderer_.GetTextureMemoryStats();
+                info.textureCount = texStats.cachedTextures + texStats.trackedExternalTextures;
+                info.compressedTextureCount = texStats.compressedTextures;
+                info.textureVramBytes = texStats.totalVramBytes;
+                model_.AccumulateTextureStats(info.textureCount, info.compressedTextureCount, info.textureVramBytes);
+            }
             if (const SceneNode* charNode = scene_.FindByPath("/Character"))
             {
                 ExternalNodeRenderState charState;

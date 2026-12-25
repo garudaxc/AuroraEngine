@@ -35,6 +35,7 @@ struct PreviewSourceImage
 struct PreviewRoutedDraw
 {
     std::array<std::shared_ptr<Aurora::Texture>, PbrInputCount> images;
+    std::shared_ptr<Aurora::Texture> orm;
     float cutoff = 0.0f;
     std::string diagnostic;
     std::string sources;
@@ -172,13 +173,13 @@ private:
 
     struct GpuRouteTexture
     {
-        std::shared_ptr<const RoutedPixels> pixels;
+        std::size_t bytes = 0;
         std::shared_ptr<Aurora::Texture> texture;
-        std::uint64_t lastUse;
+        std::uint64_t lastUse = 0;
     };
     bool routeTextures_;
     std::shared_ptr<TextureRouteCache> cpuRouteCache_ = std::make_shared<TextureRouteCache>();
-    std::unordered_map<const RoutedPixels*, GpuRouteTexture> gpuRouteCache_;
+    std::unordered_map<std::string, GpuRouteTexture> gpuRouteCache_;
     std::uint64_t routeDevice_ = 0, gpuRouteAge_ = 0, sourceRevision_ = 0;
     std::size_t gpuRouteBytes_ = 0;
     std::vector<std::pair<std::filesystem::path, std::shared_ptr<const TextureRoutePreset>>> routePresets_;

@@ -63,6 +63,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DirectionalShadow.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/FullscreenDraw.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/GpuTextureCache.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GPUParticleSystem.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp

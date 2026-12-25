@@ -19,6 +19,7 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_set>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -209,62 +210,40 @@ std::unique_ptr<Texture> UploadRgba8(int w, int h, const std::uint8_t* rgba, boo
     return GRenderDevice->CreateTexture2D(desc, {rgba, rowBytes * static_cast<std::size_t>(h), static_cast<uint>(rowBytes)});
 }
 
+std::unique_ptr<Texture> UploadRgba8Mips(int w, int h, const std::uint8_t* rgba, bool srgb)
+{
+    Texture::Desc desc{};
+    desc.nWidth = static_cast<uint>(w);
+    desc.nHeight = static_cast<uint>(h);
+    desc.nDepth = 1;
+    desc.nMipLevels = 0; // Let backend build full mip chain.
+    desc.nFormat = srgb ? Surface::FMT_R8G8B8A8_SRGB : Surface::FMT_R8G8B8A8;
+    const std::size_t rowBytes = static_cast<std::size_t>(w) * 4;
+    const Texture::InitialData init{rgba, rowBytes * static_cast<std::size_t>(h), static_cast<uint>(rowBytes)};
+    if (auto tex = GRenderDevice->CreateTexture2DMips(desc, &init, 1, true))
+        return tex;
+    return UploadRgba8(w, h, rgba, srgb);
+}
+
 std::unique_ptr<Texture> UploadSingleRgba8(std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a, bool srgb)
 {
     const std::array<std::uint8_t, 4> px{r, g, b, a};
     return UploadRgba8(1, 1, px.data(), srgb);
 }
 
-std::unique_ptr<Texture> UploadNormalHalf(int w, int h, const std::uint8_t* rgba, float normalScale)
-{
-    const std::size_t count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    std::vector<std::uint16_t> pixels(count * 4);
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        float nx = (rgba[i * 4 + 0] / 255.0f) * 2.0f - 1.0f;
-        float ny = (rgba[i * 4 + 1] / 255.0f) * 2.0f - 1.0f;
-        float nz = (rgba[i * 4 + 2] / 255.0f) * 2.0f - 1.0f;
-        nx *= normalScale;
-        ny *= normalScale;
-        const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-        if (len > 1e-6f)
-        {
-            nx /= len;
-            ny /= len;
-            nz /= len;
-        }
-        else
-        {
-            nx = 0.0f;
-            ny = 0.0f;
-            nz = 1.0f;
-        }
-        pixels[i * 4 + 0] = FloatToHalf(nx);
-        pixels[i * 4 + 1] = FloatToHalf(ny);
-        pixels[i * 4 + 2] = FloatToHalf(nz);
-        pixels[i * 4 + 3] = FloatToHalf(1.0f);
-    }
-    Texture::Desc desc{};
-    desc.nWidth = static_cast<uint>(w);
-    desc.nHeight = static_cast<uint>(h);
-    desc.nDepth = 1;
-    desc.nMipLevels = 1;
-    desc.nFormat = Surface::FMT_A16B16G16R16F;
-    const std::size_t rowBytes = static_cast<std::size_t>(w) * 4 * sizeof(std::uint16_t);
-    return GRenderDevice->CreateTexture2D(desc, {pixels.data(), rowBytes * static_cast<std::size_t>(h), static_cast<uint>(rowBytes)});
-}
-
 std::unique_ptr<Texture> UploadFlatNormal()
 {
-    const std::array<std::uint16_t, 4> px{
-        FloatToHalf(0.0f), FloatToHalf(0.0f), FloatToHalf(1.0f), FloatToHalf(1.0f)};
-    Texture::Desc desc{};
-    desc.nWidth = 1;
-    desc.nHeight = 1;
-    desc.nDepth = 1;
-    desc.nMipLevels = 1;
-    desc.nFormat = Surface::FMT_A16B16G16R16F;
-    return GRenderDevice->CreateTexture2D(desc, {px.data(), sizeof(px), sizeof(px)});
+    // Standard UNORM tangent-space flat normal (0, 0, 1) -> (128, 128, 255).
+    return UploadSingleRgba8(128, 128, 255, 255, false);
+}
+
+std::uint8_t SampleChannelNearest(const std::vector<std::uint8_t>& rgba, int w, int h, int x, int y, int outW, int outH, int ch)
+{
+    if (rgba.empty() || w <= 0 || h <= 0)
+        return 255;
+    const int sx = (std::min)(w - 1, (x * w) / (std::max)(1, outW));
+    const int sy = (std::min)(h - 1, (y * h) / (std::max)(1, outH));
+    return rgba[(static_cast<std::size_t>(sy) * w + sx) * 4 + static_cast<std::size_t>(ch)];
 }
 
 std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticVertex>& vertices,
@@ -325,11 +304,8 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
 
     baseTexture = program->FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
     normalMap = program->FindShaderResource(ShaderValueType::Texture2D, "NormalMap");
-    metallicMap = program->FindShaderResource(ShaderValueType::Texture2D, "MetallicMap");
-    roughnessMap = program->FindShaderResource(ShaderValueType::Texture2D, "RoughnessMap");
+    ormMap = program->FindShaderResource(ShaderValueType::Texture2D, "OrmMap");
     emissiveMap = program->FindShaderResource(ShaderValueType::Texture2D, "EmissiveMap");
-    aoMap = program->FindShaderResource(ShaderValueType::Texture2D, "AmbientOcclusionMap");
-    opacityMap = program->FindShaderResource(ShaderValueType::Texture2D, "OpacityMap");
     alphaCutoff = program->Find(ShaderScope::Material, "AlphaCutoff");
     useMaterialFactors = program->Find(ShaderScope::Material, "UseMaterialFactors");
     metallicFactor = program->Find(ShaderScope::Material, "MetallicFactor");
@@ -337,6 +313,8 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
     baseColorFactor = program->Find(ShaderScope::Material, "BaseColorFactor");
     emissiveFactor = program->Find(ShaderScope::Material, "EmissiveFactor");
     disableShadowReceive = program->Find(ShaderScope::Material, "DisableShadowReceive");
+    normalScale = program->Find(ShaderScope::Material, "NormalScale");
+    occlusionStrength = program->Find(ShaderScope::Material, "OcclusionStrength");
     baseSampler = program->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
     return true;
 }
@@ -426,6 +404,7 @@ void SceneDynamicRenderer::Reset()
     whiteTex_.reset();
     blackTex_.reset();
     flatNormalTex_.reset();
+    textureCache_.Clear();
     standard_.Reset();
     instanced_.Reset();
     shaderAsset_.reset();
@@ -509,6 +488,7 @@ void SceneDynamicRenderer::EnsureDefaults()
         failedGltfCache_.clear();
         failedProceduralCache_.clear();
         instanceCache_.clear();
+        textureCache_.Clear();
         ownedTextureGen_.reset();
         whiteTex_.reset();
         blackTex_.reset();
@@ -744,14 +724,108 @@ bool SceneDynamicRenderer::BuildProceduralGpuMaterials(GpuMeshEntry& entry,
                     SrgbToLinearHdr(desc->emissive.z));
             }
             gm.alphaCutoff = desc->alphaCutoff;
-            gm.base = generateChannel(slotInfo, "base_color", "white", desc->baseColorTex);
+            Texture* baseRaw = generateChannel(slotInfo, "base_color", "white", desc->baseColorTex);
             gm.normal = generateChannel(slotInfo, "normal", "flat_normal", desc->normalTex);
-            gm.roughness = generateChannel(slotInfo, "roughness", "white", desc->roughnessTex);
-            gm.metallic = generateChannel(slotInfo, "metallic", "white", desc->metallicTex);
-            gm.ao = generateChannel(slotInfo, "ao", "white", desc->aoTex);
+            Texture* roughRaw = generateChannel(slotInfo, "roughness", "white", desc->roughnessTex);
+            Texture* metalRaw = generateChannel(slotInfo, "metallic", "white", desc->metallicTex);
+            Texture* aoRaw = generateChannel(slotInfo, "ao", "white", desc->aoTex);
             gm.emissive = generateChannel(slotInfo, "emissive",
                 gm.emissiveFactor.LengthSQ() > 1e-6f ? "white" : "black", desc->emissiveTex);
-            gm.opacity = generateChannel(slotInfo, "opacity", "white", desc->opacityTex);
+            Texture* opRaw = generateChannel(slotInfo, "opacity", "white", desc->opacityTex);
+
+            gm.base = baseRaw;
+            gm.orm = nullptr;
+#if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
+            // Pack procedural AO (R), Roughness (G), Metallic (B) into one unified OrmMap.
+            if (aoRaw || roughRaw || metalRaw)
+            {
+                std::vector<std::uint8_t> aoBytes, roughBytes, metalBytes;
+                int aw = 0, ah = 0, rw = 0, rh = 0, mw = 0, mh = 0;
+                int outW = 1, outH = 1;
+                if (aoRaw)
+                {
+                    aw = static_cast<int>(aoRaw->GetDesc().nWidth);
+                    ah = static_cast<int>(aoRaw->GetDesc().nHeight);
+                    aoBytes = ReadGeneratedTexture(*aoRaw);
+                    outW = (std::max)(outW, aw);
+                    outH = (std::max)(outH, ah);
+                }
+                if (roughRaw)
+                {
+                    rw = static_cast<int>(roughRaw->GetDesc().nWidth);
+                    rh = static_cast<int>(roughRaw->GetDesc().nHeight);
+                    roughBytes = ReadGeneratedTexture(*roughRaw);
+                    outW = (std::max)(outW, rw);
+                    outH = (std::max)(outH, rh);
+                }
+                if (metalRaw)
+                {
+                    mw = static_cast<int>(metalRaw->GetDesc().nWidth);
+                    mh = static_cast<int>(metalRaw->GetDesc().nHeight);
+                    metalBytes = ReadGeneratedTexture(*metalRaw);
+                    outW = (std::max)(outW, mw);
+                    outH = (std::max)(outH, mh);
+                }
+                std::vector<std::uint8_t> orm(static_cast<std::size_t>(outW) * outH * 4, 255);
+                for (int y = 0; y < outH; ++y)
+                {
+                    for (int x = 0; x < outW; ++x)
+                    {
+                        const std::size_t dst = (static_cast<std::size_t>(y) * outW + x) * 4;
+                        orm[dst + 0] = aoRaw ? SampleChannelNearest(aoBytes, aw, ah, x, y, outW, outH, 0) : 255;
+                        orm[dst + 1] = roughRaw ? SampleChannelNearest(roughBytes, rw, rh, x, y, outW, outH, 0) : 255;
+                        orm[dst + 2] = metalRaw ? SampleChannelNearest(metalBytes, mw, mh, x, y, outW, outH, 0) : 255;
+                        orm[dst + 3] = 255;
+                    }
+                }
+                if (auto packedOrm = UploadRgba8Mips(outW, outH, orm.data(), false))
+                {
+                    gm.orm = packedOrm.get();
+                    entry.ownedTextures.push_back(std::move(packedOrm));
+                }
+            }
+            // Merge procedural opacity mask into BaseTexture.a.
+            if (opRaw)
+            {
+                const int ow = static_cast<int>(opRaw->GetDesc().nWidth);
+                const int oh = static_cast<int>(opRaw->GetDesc().nHeight);
+                const auto opBytes = ReadGeneratedTexture(*opRaw);
+                std::vector<std::uint8_t> baseBytes;
+                int bw = ow, bh = oh;
+                if (baseRaw)
+                {
+                    bw = static_cast<int>(baseRaw->GetDesc().nWidth);
+                    bh = static_cast<int>(baseRaw->GetDesc().nHeight);
+                    baseBytes = ReadGeneratedTexture(*baseRaw);
+                }
+                const int outW = (std::max)(bw, ow);
+                const int outH = (std::max)(bh, oh);
+                std::vector<std::uint8_t> merged(static_cast<std::size_t>(outW) * outH * 4, 255);
+                for (int y = 0; y < outH; ++y)
+                {
+                    for (int x = 0; x < outW; ++x)
+                    {
+                        const std::size_t dst = (static_cast<std::size_t>(y) * outW + x) * 4;
+                        if (baseRaw)
+                        {
+                            merged[dst + 0] = SampleChannelNearest(baseBytes, bw, bh, x, y, outW, outH, 0);
+                            merged[dst + 1] = SampleChannelNearest(baseBytes, bw, bh, x, y, outW, outH, 1);
+                            merged[dst + 2] = SampleChannelNearest(baseBytes, bw, bh, x, y, outW, outH, 2);
+                        }
+                        merged[dst + 3] = SampleChannelNearest(opBytes, ow, oh, x, y, outW, outH, 0);
+                    }
+                }
+                if (auto mergedBase = UploadRgba8Mips(outW, outH, merged.data(), false))
+                {
+                    gm.base = mergedBase.get();
+                    entry.ownedTextures.push_back(std::move(mergedBase));
+                }
+            }
+#else
+            (void)opRaw;
+            (void)aoRaw;
+            gm.orm = roughRaw ? roughRaw : metalRaw;
+#endif
         }
         else if (!matSet.slots.empty())
         {
@@ -965,7 +1039,10 @@ bool SceneDynamicRenderer::BakeProceduralMaterialImages(
             }
             else
             {
+                // Flip tangent Y from Aurora convention (tangent_unorm) to glTF convention.
                 img.rgba = std::move(raw);
+                for (std::size_t i = 0; i + 3 < img.rgba.size(); i += 4)
+                    img.rgba[i + 1] = static_cast<std::uint8_t>(255u - img.rgba[i + 1]);
             }
             baked.normalUnorm = std::move(img);
         }
@@ -1232,7 +1309,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateGltf(
         const auto& img = scene.images[idx];
         if (img.width <= 0 || img.height <= 0 || img.rgba.empty())
             return nullptr;
-        auto tex = UploadRgba8(img.width, img.height, img.rgba.data(), srgb);
+        auto tex = UploadRgba8Mips(img.width, img.height, img.rgba.data(), srgb);
         if (!tex)
             return nullptr;
         slot = tex.get();
@@ -1250,70 +1327,61 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateGltf(
         gm.roughnessFactor = mat.roughnessFactor;
         gm.emissiveFactor = Vector3f(mat.emissiveFactor[0], mat.emissiveFactor[1], mat.emissiveFactor[2]);
         gm.alphaCutoff = mat.alphaMode == GltfAlphaMode::Mask ? mat.alphaCutoff : 0.0f;
+        gm.normalScale = mat.normalScale;
+        gm.occlusionStrength = mat.occlusionStrength;
+        gm.doubleSided = mat.doubleSided;
         gm.base = getImg(mat.baseColorImage, true);
-        if (mat.alphaMode == GltfAlphaMode::Mask &&
-            mat.baseColorImage >= 0 && static_cast<std::size_t>(mat.baseColorImage) < scene.images.size())
+        gm.normal = getImg(mat.normalImage, false);
+
+        // Unified ORM packing: R = AO, G = Roughness, B = Metallic (matches glTF channel layout).
+        const bool hasAo = mat.occlusionImage >= 0 && static_cast<std::size_t>(mat.occlusionImage) < scene.images.size() &&
+            scene.images[mat.occlusionImage].width > 0 && scene.images[mat.occlusionImage].height > 0 &&
+            !scene.images[mat.occlusionImage].rgba.empty();
+        const bool hasMr = mat.metallicRoughnessImage >= 0 &&
+            static_cast<std::size_t>(mat.metallicRoughnessImage) < scene.images.size() &&
+            scene.images[mat.metallicRoughnessImage].width > 0 && scene.images[mat.metallicRoughnessImage].height > 0 &&
+            !scene.images[mat.metallicRoughnessImage].rgba.empty();
+        if (hasAo && !hasMr)
         {
-            const auto& img = scene.images[mat.baseColorImage];
-            if (img.width > 0 && img.height > 0 && !img.rgba.empty())
+            // glTF stores occlusion in R; if no MR map exists, upload AO directly and force G=255, B=255.
+            const auto& aoImg = scene.images[mat.occlusionImage];
+            const std::size_t pixels = static_cast<std::size_t>(aoImg.width) * aoImg.height;
+            std::vector<std::uint8_t> orm(pixels * 4, 255);
+            for (std::size_t i = 0; i < pixels; ++i)
+                orm[i * 4 + 0] = aoImg.rgba[i * 4 + 0];
+            if (auto tex = UploadRgba8Mips(aoImg.width, aoImg.height, orm.data(), false))
             {
-                const std::size_t pixels = static_cast<std::size_t>(img.width) * img.height;
-                std::vector<std::uint8_t> op(pixels * 4, 255);
-                for (std::size_t i = 0; i < pixels; ++i)
-                {
-                    const float a = (img.rgba[i * 4 + 3] / 255.0f) * mat.baseColorFactor[3];
-                    const auto b = static_cast<std::uint8_t>(std::lround(std::clamp(a, 0.0f, 1.0f) * 255.0f));
-                    op[i * 4 + 0] = op[i * 4 + 1] = op[i * 4 + 2] = b;
-                }
-                if (auto tex = UploadRgba8(img.width, img.height, op.data(), false))
-                {
-                    gm.opacity = tex.get();
-                    entry.ownedTextures.push_back(std::move(tex));
-                }
+                gm.orm = tex.get();
+                entry.ownedTextures.push_back(std::move(tex));
             }
         }
-        if (mat.normalImage >= 0 && static_cast<std::size_t>(mat.normalImage) < scene.images.size())
+        else if (hasMr)
         {
-            const auto& img = scene.images[mat.normalImage];
-            if (img.width > 0 && img.height > 0 && !img.rgba.empty())
+            const auto& mrImg = scene.images[mat.metallicRoughnessImage];
+            const int outW = hasAo ? (std::max)(mrImg.width, scene.images[mat.occlusionImage].width) : mrImg.width;
+            const int outH = hasAo ? (std::max)(mrImg.height, scene.images[mat.occlusionImage].height) : mrImg.height;
+            const std::size_t pixels = static_cast<std::size_t>(outW) * outH;
+            std::vector<std::uint8_t> orm(pixels * 4, 255);
+            for (int y = 0; y < outH; ++y)
             {
-                auto tex = UploadNormalHalf(img.width, img.height, img.rgba.data(), mat.normalScale);
-                if (tex)
+                for (int x = 0; x < outW; ++x)
                 {
-                    gm.normal = tex.get();
-                    entry.ownedTextures.push_back(std::move(tex));
+                    const std::size_t dst = (static_cast<std::size_t>(y) * outW + x) * 4;
+                    orm[dst + 0] = hasAo
+                        ? SampleChannelNearest(scene.images[mat.occlusionImage].rgba,
+                            scene.images[mat.occlusionImage].width, scene.images[mat.occlusionImage].height, x, y, outW, outH, 0)
+                        : 255;
+                    orm[dst + 1] = SampleChannelNearest(mrImg.rgba, mrImg.width, mrImg.height, x, y, outW, outH, 1);
+                    orm[dst + 2] = SampleChannelNearest(mrImg.rgba, mrImg.width, mrImg.height, x, y, outW, outH, 2);
+                    orm[dst + 3] = 255;
                 }
             }
-        }
-        // glTF packs occlusion=R, roughness=G, metallic=B into metallicRoughnessImage.
-        if (mat.metallicRoughnessImage >= 0 && static_cast<std::size_t>(mat.metallicRoughnessImage) < scene.images.size())
-        {
-            const auto& img = scene.images[mat.metallicRoughnessImage];
-            if (img.width > 0 && img.height > 0 && !img.rgba.empty())
+            if (auto tex = UploadRgba8Mips(outW, outH, orm.data(), false))
             {
-                const std::size_t pixels = static_cast<std::size_t>(img.width) * img.height;
-                std::vector<std::uint8_t> metal(pixels * 4, 255);
-                std::vector<std::uint8_t> rough(pixels * 4, 255);
-                for (std::size_t i = 0; i < pixels; ++i)
-                {
-                    const std::uint8_t rVal = img.rgba[i * 4 + 1];
-                    const std::uint8_t mVal = img.rgba[i * 4 + 2];
-                    metal[i * 4 + 0] = metal[i * 4 + 1] = metal[i * 4 + 2] = mVal;
-                    rough[i * 4 + 0] = rough[i * 4 + 1] = rough[i * 4 + 2] = rVal;
-                }
-                if (auto tex = UploadRgba8(img.width, img.height, metal.data(), false))
-                {
-                    gm.metallic = tex.get();
-                    entry.ownedTextures.push_back(std::move(tex));
-                }
-                if (auto tex = UploadRgba8(img.width, img.height, rough.data(), false))
-                {
-                    gm.roughness = tex.get();
-                    entry.ownedTextures.push_back(std::move(tex));
-                }
+                gm.orm = tex.get();
+                entry.ownedTextures.push_back(std::move(tex));
             }
         }
-        gm.ao = getImg(mat.occlusionImage, false);
         gm.emissive = getImg(mat.emissiveImage, true);
         entry.materials.push_back(gm);
     }
@@ -1455,6 +1523,16 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
                 caster.draw.FirstInstance = 0u;
             }
             caster.world = draw.world;
+            if (!draw.model->overrideMaterial_ && sm.materialIndex >= 0 &&
+                static_cast<std::size_t>(sm.materialIndex) < it->second.materials.size())
+            {
+                const auto& gm = it->second.materials[static_cast<std::size_t>(sm.materialIndex)];
+                if (gm.alphaCutoff > 0.0f && gm.base)
+                {
+                    caster.opacity = gm.base;
+                    caster.cutoff = gm.alphaCutoff;
+                }
+            }
             casters.push_back(caster);
         }
     }
@@ -1515,6 +1593,10 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
     if (state.world) state.object.Set(state.world, draw.world);
     if (state.normalTransform) state.object.Set(state.normalTransform, draw.normalTransform);
 
+    static constexpr RasterizerDesc kBackCull{true, CullMode::Back, FillMode::Solid};
+    static constexpr RasterizerDesc kNoCull{true, CullMode::None, FillMode::Solid};
+    bool isNoCull = false;
+
     for (const auto& sm : entry.subMeshes)
     {
         const bool useOverride = draw.model->overrideMaterial_ ||
@@ -1523,14 +1605,14 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
 
         Texture* baseTex = whiteTex_.get();
         Texture* nrmTex = flatNormalTex_.get();
-        Texture* metTex = whiteTex_.get();
-        Texture* roughTex = whiteTex_.get();
+        Texture* ormTex = whiteTex_.get();
         Texture* emiTex = whiteTex_.get();
-        Texture* aoTex = whiteTex_.get();
-        Texture* opTex = whiteTex_.get();
         float cutoff = 0.0f;
         float metFactor = 0.0f;
         float roughFactor = 0.5f;
+        float nrmScale = 1.0f;
+        float occStrength = 1.0f;
+        bool doubleSided = false;
         Vector4f baseFactor{1.0f, 1.0f, 1.0f, 1.0f};
         Vector4f emiFactor{0.0f, 0.0f, 0.0f, 1.0f};
 
@@ -1557,25 +1639,28 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
             const auto& gm = entry.materials[static_cast<std::size_t>(sm.materialIndex)];
             baseTex = gm.base ? gm.base : whiteTex_.get();
             nrmTex = gm.normal ? gm.normal : flatNormalTex_.get();
-            metTex = gm.metallic ? gm.metallic : whiteTex_.get();
-            roughTex = gm.roughness ? gm.roughness : whiteTex_.get();
+            ormTex = gm.orm ? gm.orm : whiteTex_.get();
             emiTex = gm.emissive ? gm.emissive : (gm.emissiveFactor.LengthSQ() > 1e-6f ? whiteTex_.get() : blackTex_.get());
-            aoTex = gm.ao ? gm.ao : whiteTex_.get();
-            opTex = gm.opacity ? gm.opacity : whiteTex_.get();
             cutoff = gm.alphaCutoff;
+            nrmScale = gm.normalScale;
+            occStrength = gm.occlusionStrength;
+            doubleSided = gm.doubleSided;
             baseFactor = gm.baseColorFactor;
             metFactor = gm.metallicFactor;
             roughFactor = std::clamp(gm.roughnessFactor, 0.04f, 1.0f);
             emiFactor = Vector4f(gm.emissiveFactor.x, gm.emissiveFactor.y, gm.emissiveFactor.z, 1.0f);
         }
 
+        if (doubleSided != isNoCull)
+        {
+            GRenderDevice->SetRasterizerState(doubleSided ? kNoCull : kBackCull);
+            isNoCull = doubleSided;
+        }
+
         if (state.baseTexture) state.material.SetTexture(state.baseTexture, baseTex);
         if (state.normalMap) state.material.SetTexture(state.normalMap, nrmTex);
-        if (state.metallicMap) state.material.SetTexture(state.metallicMap, metTex);
-        if (state.roughnessMap) state.material.SetTexture(state.roughnessMap, roughTex);
+        if (state.ormMap) state.material.SetTexture(state.ormMap, ormTex);
         if (state.emissiveMap) state.material.SetTexture(state.emissiveMap, emiTex);
-        if (state.aoMap) state.material.SetTexture(state.aoMap, aoTex);
-        if (state.opacityMap) state.material.SetTexture(state.opacityMap, opTex);
         if (state.alphaCutoff) state.material.Set(state.alphaCutoff, cutoff);
         if (state.useMaterialFactors) state.material.Set(state.useMaterialFactors, 1.0f);
         if (state.metallicFactor) state.material.Set(state.metallicFactor, metFactor);
@@ -1583,6 +1668,8 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
         if (state.baseColorFactor) state.material.Set(state.baseColorFactor, baseFactor);
         if (state.emissiveFactor) state.material.Set(state.emissiveFactor, emiFactor);
         if (state.disableShadowReceive) state.material.Set(state.disableShadowReceive, draw.model->receiveShadow_ ? 0.0f : 1.0f);
+        if (state.normalScale) state.material.Set(state.normalScale, nrmScale);
+        if (state.occlusionStrength) state.material.Set(state.occlusionStrength, occStrength);
 
         RenderOperator op(
             entry.buffer.get(),
@@ -1604,6 +1691,8 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
                 ++draw.solidDraws;
         }
     }
+    if (isNoCull)
+        GRenderDevice->SetRasterizerState(kBackCull);
 }
 
 bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
@@ -1679,6 +1768,36 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
         }
     }
     return true;
+}
+
+GpuTextureCacheStats SceneDynamicRenderer::GetTextureMemoryStats() const
+{
+    GpuTextureCacheStats stats = textureCache_.Stats();
+    std::unordered_set<const Texture*> seen;
+    auto accumulate = [&](const Texture* tex) {
+        if (!tex || !seen.insert(tex).second)
+            return;
+        const std::uint64_t bytes = GpuTextureCache::EstimateTextureBytes(tex);
+        ++stats.trackedExternalTextures;
+        stats.trackedExternalVramBytes += bytes;
+        stats.totalVramBytes += bytes;
+        if (Surface::IsCompressed(tex->GetDesc().nFormat))
+        {
+            ++stats.compressedTextures;
+            stats.compressedVramBytes += bytes;
+        }
+    };
+    accumulate(whiteTex_.get());
+    accumulate(blackTex_.get());
+    accumulate(flatNormalTex_.get());
+    for (const auto& [_, entry] : meshCache_)
+    {
+        for (const auto& tex : entry.ownedTextures)
+            accumulate(tex.get());
+        for (const auto& tex : entry.sharedTextures)
+            accumulate(tex.get());
+    }
+    return stats;
 }
 
 } // namespace Aurora

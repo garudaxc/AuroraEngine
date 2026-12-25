@@ -33,6 +33,9 @@ struct SceneFrameInfo
     bool rtao = false;
     bool dynamicReceivesShadow = false;
     std::uint32_t infiniteGroundLightSlots = 0;
+    std::uint32_t textureCount = 0;
+    std::uint32_t compressedTextureCount = 0;
+    std::uint64_t textureVramBytes = 0;
     std::vector<ExternalNodeRenderState> externalNodes;
 };
 

@@ -935,6 +935,67 @@ bool PreviewSession::UploadRoutes(TextureRouteResult result, std::vector<Preview
         gpuRouteBytes_ = 0;
         routeDevice_ = device;
     }
+    auto halfToFloat = [](std::uint16_t h) -> float {
+        const std::uint32_t sign = (static_cast<std::uint32_t>(h) & 0x8000u) << 16;
+        const std::uint32_t exp = (static_cast<std::uint32_t>(h) >> 10) & 0x1Fu;
+        const std::uint32_t mant = static_cast<std::uint32_t>(h) & 0x3FFu;
+        std::uint32_t out = 0;
+        if (exp == 0)
+        {
+            if (mant == 0) out = sign;
+            else
+            {
+                float v = static_cast<float>(mant) / 1024.0f * std::pow(2.0f, -14.0f);
+                return (sign != 0u) ? -v : v;
+            }
+        }
+        else if (exp == 31)
+            out = sign | 0x7F800000u | (mant << 13);
+        else
+            out = sign | ((exp - 15u + 127u) << 23) | (mant << 13);
+        float f = 0.0f;
+        std::memcpy(&f, &out, sizeof(f));
+        return f;
+    };
+    auto floatToHalf = [](float value) -> std::uint16_t {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        const std::uint32_t sign = (bits >> 16) & 0x8000u;
+        const int exp = static_cast<int>((bits >> 23) & 0xFFu) - 127 + 15;
+        const std::uint32_t mant = bits & 0x7FFFFFu;
+        if (exp <= 0) return static_cast<std::uint16_t>(sign);
+        if (exp >= 31) return static_cast<std::uint16_t>(sign | 0x7C00u);
+        return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exp) << 10) | (mant >> 13));
+    };
+    auto sampleScalarNearest = [&](const RoutedPixels* img, unsigned x, unsigned y, unsigned outW, unsigned outH) -> float {
+        if (!img || img->pixels.empty() || !img->width || !img->height || !img->channels)
+            return 1.0f;
+        const unsigned sx = (std::min)(img->width - 1, (x * img->width) / (std::max)(1u, outW));
+        const unsigned sy = (std::min)(img->height - 1, (y * img->height) / (std::max)(1u, outH));
+        return halfToFloat(img->pixels[(static_cast<std::size_t>(sy) * img->width + sx) * img->channels]);
+    };
+    auto ptrKey = [](const void* p) -> std::string {
+        return std::to_string(reinterpret_cast<std::uintptr_t>(p));
+    };
+    auto getOrUpload = [&](const std::string& key, const std::function<std::unique_ptr<Aurora::Texture>(std::size_t&)>& create,
+        const char* label) -> std::shared_ptr<Aurora::Texture> {
+        auto found = gpuRouteCache_.find(key);
+        if (found == gpuRouteCache_.end())
+        {
+            std::size_t bytes = 0;
+            auto uploaded = create(bytes);
+            if (!uploaded)
+            {
+                error = std::string("Could not upload routed ") + label + " texture.";
+                return {};
+            }
+            found = gpuRouteCache_.emplace(key, GpuRouteTexture{bytes, std::move(uploaded), 0}).first;
+            gpuRouteBytes_ += bytes;
+        }
+        found->second.lastUse = ++gpuRouteAge_;
+        return found->second.texture;
+    };
+
     std::vector<PreviewRoutedDraw> next;
     next.reserve(result.draws.size());
     for (auto& draw : result.draws)
@@ -943,38 +1004,153 @@ bool PreviewSession::UploadRoutes(TextureRouteResult result, std::vector<Preview
         routed.cutoff = draw.cutoff;
         routed.diagnostic = std::move(draw.diagnostic);
         routed.sources = std::move(draw.sources);
-        for (std::size_t i = 0; i < draw.images.size(); ++i)
+
+        // BaseColor + Opacity merged into unified BaseTexture RGBA.
+        const auto& baseImg = draw.images[RouteBase];
+        const auto& opImg = draw.images[RouteOpacity];
+        const bool opIsConstantOne = !opImg || (opImg->width == 1 && opImg->height == 1 &&
+            !opImg->pixels.empty() && halfToFloat(opImg->pixels[0]) >= 0.999f);
+        if (baseImg)
         {
-            const auto& image = draw.images[i];
-            auto found = gpuRouteCache_.find(image.get());
-            if (found == gpuRouteCache_.end())
-            {
+            const std::string baseKey = opIsConstantOne
+                ? ("b:" + ptrKey(baseImg.get()))
+                : ("bo:" + ptrKey(baseImg.get()) + ":" + ptrKey(opImg.get()));
+            routed.images[RouteBase] = getOrUpload(baseKey, [&](std::size_t& outBytes) -> std::unique_ptr<Aurora::Texture> {
                 Aurora::Texture::Desc desc{};
-                desc.nWidth = image->width;
-                desc.nHeight = image->height;
                 desc.nDepth = desc.nMipLevels = 1;
-                desc.nFormat = image->channels == 1 ? Aurora::Surface::FMT_R16F : Aurora::Surface::FMT_A16B16G16R16F;
-                const auto bytes = image->pixels.size() * sizeof(std::uint16_t);
-                auto uploaded = Aurora::GRenderDevice->CreateTexture2D(desc,
-                    {image->pixels.data(), bytes, static_cast<unsigned>(image->width * image->channels * sizeof(std::uint16_t))});
-                if (!uploaded)
+                desc.nFormat = Aurora::Surface::FMT_A16B16G16R16F;
+                if (opIsConstantOne)
                 {
-                    error = std::string("Could not upload routed ") + PbrInputNames[i] + " texture.";
-                    return false;
+                    desc.nWidth = baseImg->width;
+                    desc.nHeight = baseImg->height;
+                    outBytes = baseImg->pixels.size() * sizeof(std::uint16_t);
+                    return Aurora::GRenderDevice->CreateTexture2D(desc,
+                        {baseImg->pixels.data(), outBytes, static_cast<unsigned>(baseImg->width * 4u * sizeof(std::uint16_t))});
                 }
-                found = gpuRouteCache_.emplace(image.get(), GpuRouteTexture{image, std::move(uploaded), 0}).first;
-                gpuRouteBytes_ += bytes;
-            }
-            found->second.lastUse = ++gpuRouteAge_;
-            routed.images[i] = found->second.texture;
+                const unsigned outW = (std::max)(baseImg->width, opImg->width);
+                const unsigned outH = (std::max)(baseImg->height, opImg->height);
+                desc.nWidth = outW;
+                desc.nHeight = outH;
+                std::vector<std::uint16_t> merged(static_cast<std::size_t>(outW) * outH * 4u);
+                for (unsigned y = 0; y < outH; ++y)
+                {
+                    for (unsigned x = 0; x < outW; ++x)
+                    {
+                        const unsigned sx = (std::min)(baseImg->width - 1, (x * baseImg->width) / outW);
+                        const unsigned sy = (std::min)(baseImg->height - 1, (y * baseImg->height) / outH);
+                        const std::size_t srcIdx = (static_cast<std::size_t>(sy) * baseImg->width + sx) * baseImg->channels;
+                        const std::size_t dstIdx = (static_cast<std::size_t>(y) * outW + x) * 4u;
+                        merged[dstIdx + 0] = baseImg->pixels[srcIdx + 0];
+                        merged[dstIdx + 1] = baseImg->channels > 1 ? baseImg->pixels[srcIdx + 1] : baseImg->pixels[srcIdx + 0];
+                        merged[dstIdx + 2] = baseImg->channels > 2 ? baseImg->pixels[srcIdx + 2] : baseImg->pixels[srcIdx + 0];
+                        merged[dstIdx + 3] = floatToHalf(std::clamp(sampleScalarNearest(opImg.get(), x, y, outW, outH), 0.0f, 1.0f));
+                    }
+                }
+                outBytes = merged.size() * sizeof(std::uint16_t);
+                return Aurora::GRenderDevice->CreateTexture2D(desc,
+                    {merged.data(), outBytes, static_cast<unsigned>(outW * 4u * sizeof(std::uint16_t))});
+            }, "baseColor");
+            if (!routed.images[RouteBase])
+                return false;
+        }
+
+        // Normal encoded to UNORM [0,1] tangent space (matches DecodeTangentNormal).
+        if (const auto& nrmImg = draw.images[RouteNormal])
+        {
+            routed.images[RouteNormal] = getOrUpload("n:" + ptrKey(nrmImg.get()),
+                [&](std::size_t& outBytes) -> std::unique_ptr<Aurora::Texture> {
+                std::vector<std::uint16_t> encoded(static_cast<std::size_t>(nrmImg->width) * nrmImg->height * 4u);
+                for (std::size_t i = 0; i < static_cast<std::size_t>(nrmImg->width) * nrmImg->height; ++i)
+                {
+                    const std::size_t srcIdx = i * nrmImg->channels;
+                    const float nx = halfToFloat(nrmImg->pixels[srcIdx + 0]);
+                    const float ny = nrmImg->channels > 1 ? halfToFloat(nrmImg->pixels[srcIdx + 1]) : 0.0f;
+                    const float nz = nrmImg->channels > 2 ? halfToFloat(nrmImg->pixels[srcIdx + 2]) : 1.0f;
+                    encoded[i * 4 + 0] = floatToHalf(std::clamp(nx * 0.5f + 0.5f, 0.0f, 1.0f));
+                    encoded[i * 4 + 1] = floatToHalf(std::clamp(ny * 0.5f + 0.5f, 0.0f, 1.0f));
+                    encoded[i * 4 + 2] = floatToHalf(std::clamp(nz * 0.5f + 0.5f, 0.0f, 1.0f));
+                    encoded[i * 4 + 3] = floatToHalf(1.0f);
+                }
+                Aurora::Texture::Desc desc{};
+                desc.nWidth = nrmImg->width;
+                desc.nHeight = nrmImg->height;
+                desc.nDepth = desc.nMipLevels = 1;
+                desc.nFormat = Aurora::Surface::FMT_A16B16G16R16F;
+                outBytes = encoded.size() * sizeof(std::uint16_t);
+                return Aurora::GRenderDevice->CreateTexture2D(desc,
+                    {encoded.data(), outBytes, static_cast<unsigned>(nrmImg->width * 4u * sizeof(std::uint16_t))});
+            }, "normal");
+            if (!routed.images[RouteNormal])
+                return false;
+        }
+
+        // Unified ORM (R=AO, G=Roughness, B=Metallic).
+        {
+            const auto& aoImg = draw.images[RouteAo];
+            const auto& roughImg = draw.images[RouteRoughness];
+            const auto& metImg = draw.images[RouteMetallic];
+            const std::string ormKey = "orm:" + ptrKey(aoImg.get()) + ":" + ptrKey(roughImg.get()) + ":" + ptrKey(metImg.get());
+            routed.orm = getOrUpload(ormKey, [&](std::size_t& outBytes) -> std::unique_ptr<Aurora::Texture> {
+                unsigned outW = 1, outH = 1;
+                for (const auto* src : {aoImg.get(), roughImg.get(), metImg.get()})
+                {
+                    if (src)
+                    {
+                        outW = (std::max)(outW, src->width);
+                        outH = (std::max)(outH, src->height);
+                    }
+                }
+                std::vector<std::uint8_t> orm(static_cast<std::size_t>(outW) * outH * 4u, 255);
+                for (unsigned y = 0; y < outH; ++y)
+                {
+                    for (unsigned x = 0; x < outW; ++x)
+                    {
+                        const std::size_t dstIdx = (static_cast<std::size_t>(y) * outW + x) * 4u;
+                        const float a = aoImg ? sampleScalarNearest(aoImg.get(), x, y, outW, outH) : 1.0f;
+                        const float r = roughImg ? sampleScalarNearest(roughImg.get(), x, y, outW, outH) : 0.5f;
+                        const float m = metImg ? sampleScalarNearest(metImg.get(), x, y, outW, outH) : 0.0f;
+                        orm[dstIdx + 0] = static_cast<std::uint8_t>(std::lround(std::clamp(a, 0.0f, 1.0f) * 255.0f));
+                        orm[dstIdx + 1] = static_cast<std::uint8_t>(std::lround(std::clamp(r, 0.0f, 1.0f) * 255.0f));
+                        orm[dstIdx + 2] = static_cast<std::uint8_t>(std::lround(std::clamp(m, 0.0f, 1.0f) * 255.0f));
+                        orm[dstIdx + 3] = 255;
+                    }
+                }
+                Aurora::Texture::Desc desc{};
+                desc.nWidth = outW;
+                desc.nHeight = outH;
+                desc.nDepth = desc.nMipLevels = 1;
+                desc.nFormat = Aurora::Surface::FMT_R8G8B8A8;
+                outBytes = orm.size();
+                return Aurora::GRenderDevice->CreateTexture2D(desc, {orm.data(), outBytes, outW * 4u});
+            }, "orm");
+            if (!routed.orm)
+                return false;
+        }
+
+        // Emissive
+        if (const auto& emImg = draw.images[RouteEmissive])
+        {
+            routed.images[RouteEmissive] = getOrUpload("e:" + ptrKey(emImg.get()),
+                [&](std::size_t& outBytes) -> std::unique_ptr<Aurora::Texture> {
+                Aurora::Texture::Desc desc{};
+                desc.nWidth = emImg->width;
+                desc.nHeight = emImg->height;
+                desc.nDepth = desc.nMipLevels = 1;
+                desc.nFormat = Aurora::Surface::FMT_A16B16G16R16F;
+                outBytes = emImg->pixels.size() * sizeof(std::uint16_t);
+                return Aurora::GRenderDevice->CreateTexture2D(desc,
+                    {emImg->pixels.data(), outBytes, static_cast<unsigned>(emImg->width * 4u * sizeof(std::uint16_t))});
+            }, "emissive");
+            if (!routed.images[RouteEmissive])
+                return false;
         }
     }
     constexpr std::size_t budget = 128u * 1024u * 1024u;
-    while (gpuRouteBytes_ > budget)
+    while (gpuRouteBytes_ > budget && !gpuRouteCache_.empty())
     {
         const auto victim = std::min_element(gpuRouteCache_.begin(), gpuRouteCache_.end(),
             [](const auto& a, const auto& b) { return a.second.lastUse < b.second.lastUse; });
-        gpuRouteBytes_ -= victim->second.pixels->pixels.size() * sizeof(std::uint16_t);
+        gpuRouteBytes_ -= victim->second.bytes;
         gpuRouteCache_.erase(victim);
     }
     draws = std::move(next);

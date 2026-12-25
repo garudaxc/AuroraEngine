@@ -51,8 +51,8 @@ struct PreviewProgram
     float defaultRoughness = 0.5f;
     Aurora::ShaderProgram::Parameter projection, direction, intensity, lightColor, baseColor, pattern, texture;
     Aurora::ShaderProgram::Parameter cameraPosition, metallic, roughness, pbrMaps, pbrChannels;
-    Aurora::ShaderProgram::Parameter normalMap, metallicMap, roughnessMap;
-    Aurora::ShaderProgram::Parameter opacityMap, emissiveMap, aoMap, alphaCutoff;
+    Aurora::ShaderProgram::Parameter normalMap, ormMap, emissiveMap;
+    Aurora::ShaderProgram::Parameter alphaCutoff, normalScale, occlusionStrength;
     Aurora::ShaderProgram::Parameter world, normalTransform;
     Aurora::DirectionalShadowReceiver shadow;
     bool linearHdr = false;
@@ -60,7 +60,7 @@ struct PreviewProgram
     bool Create(const std::shared_ptr<const Aurora::ShaderAsset>& asset, const char* pass,
         const Aurora::CVertexFactory& factory, const Aurora::StudioEnvironment& environment, std::string& error);
     void SetView(const PreviewDrawView& frame, const PreviewShaders& settings);
-    bool SupportsRoutedTextures() const { return opacityMap && emissiveMap && alphaCutoff; }
+    bool SupportsRoutedTextures() const { return ormMap && emissiveMap && alphaCutoff; }
     bool SupportsNormalMaps() const { return normalMap && (SupportsRoutedTextures() || pbrMaps); }
     void SetPbrMaps(const PreviewModel& model, const DrawRange& range, const Material* source,
         Aurora::Texture* baseImage, bool normalMapsEnabled);

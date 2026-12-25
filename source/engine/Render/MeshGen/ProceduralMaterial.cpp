@@ -221,7 +221,7 @@ bool LoadChannelJson(const json& rawDoc, const std::string& channelName,
                 {"op", "NormalFromHeight"},
                 {"source", srcOutput},
                 {"strength", spec.value("strength", 2.5)},
-                {"mode", spec.value("mode", std::string("tangent_signed"))},
+                {"mode", spec.value("mode", std::string("tangent_unorm"))},
                 {"flip_y", spec.value("flip_y", false)},
             };
             graphDoc["output"] = nrmId;
@@ -542,7 +542,7 @@ try
         };
 
         if (!loadOpt("base_color", TextureOutput::RGBA8, false, outDesc.baseColorTex)) return false;
-        if (!loadOpt("normal", TextureOutput::RGBA16F, true, outDesc.normalTex)) return false;
+        if (!loadOpt("normal", TextureOutput::RGBA8, true, outDesc.normalTex)) return false;
         if (!loadOpt("roughness", TextureOutput::RGBA8, false, outDesc.roughnessTex)) return false;
         if (!loadOpt("metallic", TextureOutput::RGBA8, false, outDesc.metallicTex)) return false;
         if (!loadOpt("ao", TextureOutput::RGBA8, false, outDesc.aoTex)) return false;
@@ -609,7 +609,7 @@ try
                     {"op", "NormalFromHeight"},
                     {"source", nodeName},
                     {"strength", normalStrength},
-                    {"mode", "tangent_signed"},
+                    {"mode", "tangent_unorm"},
                     {"flip_y", flipY},
                 };
                 pruned["output"] = nrmId;
@@ -637,8 +637,8 @@ try
         };
 
         if (!compileOut("base_color", TextureOutput::RGBA8, false, outDesc.baseColorTex)) return false;
-        if (!compileOut("height", TextureOutput::RGBA16F, true, outDesc.normalTex)) return false;
-        if (!compileOut("normal", TextureOutput::RGBA16F, false, outDesc.normalTex)) return false;
+        if (!compileOut("height", TextureOutput::RGBA8, true, outDesc.normalTex)) return false;
+        if (!compileOut("normal", TextureOutput::RGBA8, false, outDesc.normalTex)) return false;
         if (!compileOut("roughness", TextureOutput::RGBA8, false, outDesc.roughnessTex)) return false;
         if (!compileOut("metallic", TextureOutput::RGBA8, false, outDesc.metallicTex)) return false;
         if (!compileOut("ao", TextureOutput::RGBA8, false, outDesc.aoTex)) return false;

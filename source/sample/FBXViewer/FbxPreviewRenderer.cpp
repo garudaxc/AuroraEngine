@@ -80,12 +80,11 @@ bool PreviewProgram::Create(const std::shared_ptr<const ShaderAsset>& asset, con
     pbrMaps = program.Find(ShaderScope::Material, "PbrMaps");
     pbrChannels = program.Find(ShaderScope::Material, "PbrChannels");
     normalMap = program.FindShaderResource(ShaderValueType::Texture2D, "NormalMap");
-    metallicMap = program.FindShaderResource(ShaderValueType::Texture2D, "MetallicMap");
-    roughnessMap = program.FindShaderResource(ShaderValueType::Texture2D, "RoughnessMap");
-    opacityMap = program.FindShaderResource(ShaderValueType::Texture2D, "OpacityMap");
+    ormMap = program.FindShaderResource(ShaderValueType::Texture2D, "OrmMap");
     emissiveMap = program.FindShaderResource(ShaderValueType::Texture2D, "EmissiveMap");
-    aoMap = program.FindShaderResource(ShaderValueType::Texture2D, "AmbientOcclusionMap");
     alphaCutoff = program.Find(ShaderScope::Material, "AlphaCutoff");
+    normalScale = program.Find(ShaderScope::Material, "NormalScale");
+    occlusionStrength = program.Find(ShaderScope::Material, "OcclusionStrength");
     if (const auto sampler = program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler"))
         material.SetSampler(sampler, &BaseColorSampler);
 
@@ -112,7 +111,8 @@ bool PreviewProgram::Create(const std::shared_ptr<const ShaderAsset>& asset, con
         !Assign(material, baseColor, defaultColor) ||
         !Assign(material, pattern, 0.0f) || !Assign(material, metallic, defaultMetallic) ||
         !Assign(material, roughness, defaultRoughness) || !Assign(material, pbrMaps, Vector4f::ZERO) ||
-        !Assign(material, pbrChannels, Vector3f::ZERO) || !Assign(material, alphaCutoff, 0.0f))
+        !Assign(material, pbrChannels, Vector3f::ZERO) || !Assign(material, alphaCutoff, 0.0f) ||
+        !Assign(material, normalScale, 1.0f) || !Assign(material, occlusionStrength, 1.0f))
     {
         error = asset->id + ": incompatible parameter type for FBXViewer";
         return false;
@@ -142,8 +142,6 @@ void PreviewProgram::SetPbrMaps(const PreviewModel& model, const DrawRange& rang
     auto* metallicImage = source ? model.DataTexture(source->metallic.texture, range) : nullptr;
     auto* roughnessImage = source ? model.DataTexture(source->roughness.texture, range) : nullptr;
     material.SetTexture(normalMap, normalImage);
-    material.SetTexture(metallicMap, metallicImage);
-    material.SetTexture(roughnessMap, roughnessImage);
     material.Set(pbrMaps, Vector4f(baseImage ? 1.0f : 0.0f, normalImage ? 1.0f : 0.0f,
         metallicImage ? 1.0f : 0.0f, roughnessImage ? 1.0f : 0.0f));
     material.Set(pbrChannels, source
@@ -160,12 +158,11 @@ bool PreviewProgram::SetRoutedTextures(const PreviewRoutedDraw& draw, Texture* f
 {
     return material.SetTexture(texture, draw.images[RouteBase].get()) &&
         material.SetTexture(normalMap, flatNormal ? flatNormal : draw.images[RouteNormal].get()) &&
-        material.SetTexture(metallicMap, draw.images[RouteMetallic].get()) &&
-        material.SetTexture(roughnessMap, draw.images[RouteRoughness].get()) &&
-        material.SetTexture(opacityMap, draw.images[RouteOpacity].get()) &&
+        material.SetTexture(ormMap, draw.orm.get()) &&
         material.SetTexture(emissiveMap, draw.images[RouteEmissive].get()) &&
-        (!aoMap || material.SetTexture(aoMap, draw.images[RouteAo].get())) &&
-        material.Set(alphaCutoff, draw.cutoff);
+        material.Set(alphaCutoff, draw.cutoff) &&
+        (!normalScale || material.Set(normalScale, 1.0f)) &&
+        (!occlusionStrength || material.Set(occlusionStrength, 1.0f));
 }
 
 void PreviewProgram::SetSurface(const Vector4f& color, float displayPattern, Texture* image)
@@ -475,7 +472,7 @@ DirectionalShadowFrame PreviewRenderer::RenderShadows(const PreviewSession& sess
                 const auto& range = model.scene.ranges[i];
                 const auto& draw = model.routedDraws[i];
                 casters.push_back({ModelTriangles(session, model, range.firstIndex, range.indexCount), view.world,
-                    draw.images[RouteOpacity].get(), draw.cutoff});
+                    draw.images[RouteBase].get(), draw.cutoff});
             }
             frame = shadowPass_.Render(maskedShadowCaster_, view.bounds, Vector3f(settings.lightDirection.data()),
                 casters.data(), casters.size(), error);
@@ -534,8 +531,8 @@ void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewMode
     {
         Texture::Desc desc{};
         desc.nWidth = desc.nHeight = desc.nDepth = desc.nMipLevels = 1;
-        desc.nFormat = Surface::FMT_A16B16G16R16F;
-        constexpr std::uint16_t pixels[]{0, 0, 0x3c00, 0x3c00};
+        desc.nFormat = Surface::FMT_R8G8B8A8;
+        constexpr std::uint8_t pixels[]{128, 128, 255, 255};
         flatNormal_ = GRenderDevice->CreateTexture2D(desc, {pixels, sizeof(pixels), sizeof(pixels)});
         flatNormalGeneration_ = GRenderDevice->GetDeviceGeneration();
         if (!flatNormal_)

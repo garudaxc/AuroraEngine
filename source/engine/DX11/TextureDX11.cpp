@@ -203,6 +203,162 @@ bool RendererDx11::DispatchTextures(const TextureDispatch* passes, size_t count,
     return true;
 }
 
+bool RendererDx11::SupportsTextureFormat(Surface::Format format) const
+{
+    if (!D3D11Device || format == Surface::FMT_NULL)
+        return false;
+    const DXGI_FORMAT dxgiFormat = FormatEngineToD3D(format);
+    if (dxgiFormat == DXGI_FORMAT_UNKNOWN)
+        return false;
+    UINT support = 0;
+    if (FAILED(D3D11Device->CheckFormatSupport(dxgiFormat, &support)))
+        return false;
+    constexpr UINT required = D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+    return (support & required) == required;
+}
+
+std::unique_ptr<Texture> RendererDx11::CreateTexture2DMips(const Texture::Desc& desc,
+    const Texture::InitialData* mips, size_t mipCount, bool generateMips)
+{
+    if (!D3D11Device || !ImmediateContext || !mips || mipCount == 0 ||
+        desc.nWidth == 0 || desc.nHeight == 0 ||
+        desc.nWidth > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        desc.nHeight > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        desc.nDepth != 1 || desc.nUsage != Surface::USAGE_DEFAULT ||
+        desc.bDynamic || desc.bMultiSample)
+        return {};
+    if (!SupportsTextureFormat(desc.nFormat))
+        return {};
+
+    const bool compressed = Surface::IsCompressed(desc.nFormat);
+    if (generateMips && compressed)
+        return {};
+
+    const DXGI_FORMAT dxgiFormat = FormatEngineToD3D(desc.nFormat);
+    const uint blockExtent = Surface::GetBlockExtent(desc.nFormat);
+    const uint blockBytes = Surface::GetBlockBytes(desc.nFormat);
+
+    if (generateMips)
+    {
+        const auto& base = mips[0];
+        const size_t baseRowBytes = static_cast<size_t>(desc.nWidth) * blockBytes;
+        const size_t baseRequired = static_cast<size_t>(desc.nHeight - 1) * base.rowPitch + baseRowBytes;
+        if (!base.pixels || base.rowPitch < baseRowBytes || base.size < baseRequired)
+            return {};
+
+        UINT support = 0;
+        const bool canAutoGen = SUCCEEDED(D3D11Device->CheckFormatSupport(dxgiFormat, &support)) &&
+            (support & (D3D11_FORMAT_SUPPORT_MIP_AUTOGEN | D3D11_FORMAT_SUPPORT_RENDER_TARGET)) ==
+                (D3D11_FORMAT_SUPPORT_MIP_AUTOGEN | D3D11_FORMAT_SUPPORT_RENDER_TARGET);
+
+        uint finalMips = 1;
+        if (canAutoGen)
+        {
+            uint maxDim = (std::max)(desc.nWidth, desc.nHeight);
+            while (maxDim > 1)
+            {
+                maxDim >>= 1;
+                ++finalMips;
+            }
+            if (desc.nMipLevels > 0 && desc.nMipLevels < finalMips)
+                finalMips = desc.nMipLevels;
+        }
+
+        if (finalMips == 1)
+        {
+            Texture::Desc singleDesc = desc;
+            singleDesc.nMipLevels = 1;
+            return CreateTexture2D(singleDesc, base);
+        }
+
+        D3D11_TEXTURE2D_DESC native{};
+        native.Width = desc.nWidth;
+        native.Height = desc.nHeight;
+        native.MipLevels = finalMips;
+        native.ArraySize = 1;
+        native.Format = dxgiFormat;
+        native.SampleDesc.Count = 1;
+        native.Usage = D3D11_USAGE_DEFAULT;
+        native.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        native.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+
+        D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+        viewDesc.Format = dxgiFormat;
+        viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        viewDesc.Texture2D.MostDetailedMip = 0;
+        viewDesc.Texture2D.MipLevels = finalMips;
+
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11ShaderResourceView> view;
+        if (FAILED(D3D11Device->CreateTexture2D(&native, nullptr, texture.GetAddressOf())) ||
+            FAILED(D3D11Device->CreateShaderResourceView(texture.Get(), &viewDesc, view.GetAddressOf())))
+            return {};
+
+        ImmediateContext->UpdateSubresource(texture.Get(), 0, nullptr, base.pixels, base.rowPitch, 0);
+        ImmediateContext->GenerateMips(view.Get());
+
+        Texture::Desc outDesc = desc;
+        outDesc.nMipLevels = finalMips;
+        return std::make_unique<SampledTextureDx11>(outDesc, Texture::TP_2D, std::move(view));
+    }
+
+    const uint finalMips = static_cast<uint>(mipCount);
+    vector<D3D11_SUBRESOURCE_DATA> subresources(finalMips);
+    for (uint mip = 0; mip < finalMips; ++mip)
+    {
+        const uint mw = (std::max)(1u, desc.nWidth >> mip);
+        const uint mh = (std::max)(1u, desc.nHeight >> mip);
+        const size_t blocksX = (static_cast<size_t>(mw) + blockExtent - 1) / blockExtent;
+        const size_t blocksY = (static_cast<size_t>(mh) + blockExtent - 1) / blockExtent;
+        const size_t tightRow = blocksX * blockBytes;
+        const size_t mipBytes = tightRow * blocksY;
+        const auto& sub = mips[mip];
+        if (!sub.pixels)
+            return {};
+        if (compressed)
+        {
+            if (sub.size < mipBytes)
+                return {};
+            subresources[mip].pSysMem = sub.pixels;
+            subresources[mip].SysMemPitch = static_cast<UINT>(tightRow);
+        }
+        else
+        {
+            const size_t required = static_cast<size_t>(mh - 1) * sub.rowPitch + tightRow;
+            if (sub.rowPitch < tightRow || sub.size < required)
+                return {};
+            subresources[mip].pSysMem = sub.pixels;
+            subresources[mip].SysMemPitch = sub.rowPitch;
+        }
+    }
+
+    D3D11_TEXTURE2D_DESC native{};
+    native.Width = desc.nWidth;
+    native.Height = desc.nHeight;
+    native.MipLevels = finalMips;
+    native.ArraySize = 1;
+    native.Format = dxgiFormat;
+    native.SampleDesc.Count = 1;
+    native.Usage = D3D11_USAGE_IMMUTABLE;
+    native.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+    viewDesc.Format = dxgiFormat;
+    viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    viewDesc.Texture2D.MostDetailedMip = 0;
+    viewDesc.Texture2D.MipLevels = finalMips;
+
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(D3D11Device->CreateTexture2D(&native, subresources.data(), texture.GetAddressOf())) ||
+        FAILED(D3D11Device->CreateShaderResourceView(texture.Get(), &viewDesc, view.GetAddressOf())))
+        return {};
+
+    Texture::Desc outDesc = desc;
+    outDesc.nMipLevels = finalMips;
+    return std::make_unique<SampledTextureDx11>(outDesc, Texture::TP_2D, std::move(view));
+}
+
 std::unique_ptr<Texture> RendererDx11::CreateTexture2D(const Texture::Desc& desc, const Texture::InitialData& data)
 {
     if (!data.pixels || desc.nWidth == 0 || desc.nHeight == 0 ||

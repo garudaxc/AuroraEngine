@@ -57,6 +57,10 @@ inline VkFormat MapVulkanFormat(Surface::Format format)
     case Surface::FMT_ASTC_6x6_SRGB: return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
     case Surface::FMT_BC7_UNORM: return VK_FORMAT_BC7_UNORM_BLOCK;
     case Surface::FMT_BC7_SRGB: return VK_FORMAT_BC7_SRGB_BLOCK;
+    case Surface::FMT_BC1_UNORM: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case Surface::FMT_BC1_SRGB: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+    case Surface::FMT_BC4_UNORM: return VK_FORMAT_BC4_UNORM_BLOCK;
+    case Surface::FMT_BC5_UNORM: return VK_FORMAT_BC5_UNORM_BLOCK;
     default: return VK_FORMAT_UNDEFINED;
     }
 }

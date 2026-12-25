@@ -19,12 +19,11 @@ struct PbrMaterialBindingHandles
 {
     ShaderProgram::Parameter baseTexture;
     ShaderProgram::Parameter normalMap;
-    ShaderProgram::Parameter metallicMap;
-    ShaderProgram::Parameter roughnessMap;
-    ShaderProgram::Parameter opacityMap;
+    ShaderProgram::Parameter ormMap;
     ShaderProgram::Parameter emissiveMap;
-    ShaderProgram::Parameter aoMap;
     ShaderProgram::Parameter alphaCutoff;
+    ShaderProgram::Parameter normalScale;
+    ShaderProgram::Parameter occlusionStrength;
     ShaderProgram::Parameter baseSampler;
 
     void Find(const ShaderProgram& program);
@@ -58,26 +57,23 @@ public:
     float GroundOffsetZ() const { return groundOffsetZ_; }
     float CharacterHeight() const { return characterHeight_; }
     std::size_t SubMeshCount() const { return subMeshes_.size(); }
+    void AccumulateTextureStats(std::uint32_t& outCount, std::uint32_t& outCompressed, std::uint64_t& outBytes) const;
 
 private:
     struct MaterialSlotGpu
     {
         std::unique_ptr<Texture> ownedBase;
         std::unique_ptr<Texture> ownedNormal;
-        std::unique_ptr<Texture> ownedMetallic;
-        std::unique_ptr<Texture> ownedRoughness;
-        std::unique_ptr<Texture> ownedOpacity;
+        std::unique_ptr<Texture> ownedOrm;
         std::unique_ptr<Texture> ownedEmissive;
-        std::unique_ptr<Texture> ownedAo;
 
         Texture* base = nullptr;
         Texture* normal = nullptr;
-        Texture* metallic = nullptr;
-        Texture* roughness = nullptr;
-        Texture* opacity = nullptr;
+        Texture* orm = nullptr;
         Texture* emissive = nullptr;
-        Texture* ao = nullptr;
         float alphaCutoff = 0.0f;
+        float normalScale = 1.0f;
+        float occlusionStrength = 1.0f;
     };
 
     CVertexFactory vertexFactory_;

@@ -20,6 +20,12 @@ constexpr uint32_t VkFmtR8G8B8A8Unorm = 37;
 constexpr uint32_t VkFmtR8G8B8A8Srgb = 43;
 constexpr uint32_t VkFmtR16G16Sfloat = 83;
 constexpr uint32_t VkFmtR16G16B16A16Sfloat = 97;
+constexpr uint32_t VkFmtBc1RgbUnormBlock = 131;
+constexpr uint32_t VkFmtBc1RgbSrgbBlock = 132;
+constexpr uint32_t VkFmtBc1RgbaUnormBlock = 133;
+constexpr uint32_t VkFmtBc1RgbaSrgbBlock = 134;
+constexpr uint32_t VkFmtBc4UnormBlock = 139;
+constexpr uint32_t VkFmtBc5UnormBlock = 141;
 constexpr uint32_t VkFmtBc7UnormBlock = 145;
 constexpr uint32_t VkFmtBc7SrgbBlock = 146;
 constexpr uint32_t VkFmtAstc4x4UnormBlock = 157;
@@ -53,6 +59,12 @@ Surface::Format MapKtx2VkFormat(uint32_t vkFormat)
     case VkFmtAstc4x4SrgbBlock: return Surface::FMT_ASTC_4x4_SRGB;
     case VkFmtAstc6x6UnormBlock: return Surface::FMT_ASTC_6x6_UNORM;
     case VkFmtAstc6x6SrgbBlock: return Surface::FMT_ASTC_6x6_SRGB;
+    case VkFmtBc1RgbUnormBlock:
+    case VkFmtBc1RgbaUnormBlock: return Surface::FMT_BC1_UNORM;
+    case VkFmtBc1RgbSrgbBlock:
+    case VkFmtBc1RgbaSrgbBlock: return Surface::FMT_BC1_SRGB;
+    case VkFmtBc4UnormBlock: return Surface::FMT_BC4_UNORM;
+    case VkFmtBc5UnormBlock: return Surface::FMT_BC5_UNORM;
     case VkFmtBc7UnormBlock: return Surface::FMT_BC7_UNORM;
     case VkFmtBc7SrgbBlock: return Surface::FMT_BC7_SRGB;
     default: return Surface::FMT_NULL;

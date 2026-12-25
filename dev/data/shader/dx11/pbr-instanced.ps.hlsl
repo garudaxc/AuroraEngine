@@ -10,7 +10,7 @@ struct PbrInstancedVertexOutput
     float4 instanceColor : COLOR0;
 };
 
-float4 Main(PbrInstancedVertexOutput input) : SV_TARGET
+float4 Main(PbrInstancedVertexOutput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
 {
     PbrVertexOutput baseInput;
     baseInput.position = input.position;
@@ -18,5 +18,5 @@ float4 Main(PbrInstancedVertexOutput input) : SV_TARGET
     baseInput.normal = input.normal;
     baseInput.tangent = input.tangent;
     baseInput.uv0 = input.uv0;
-    return EvaluateForwardPbrPixel(baseInput, input.instanceColor);
+    return EvaluateForwardPbrPixel(baseInput, input.instanceColor, isFrontFace);
 }

@@ -19,6 +19,7 @@
 #include "Math/Quaternion.h"
 #include "Render/BloomPass.h"
 #include "Render/FrameReadback.h"
+#include "Render/GpuTextureCache.h"
 #include "Render/ProceduralMesh.h"
 #include "Render/RenderState.h"
 #include "Render/RenderVisualization.h"
@@ -2073,28 +2074,58 @@ void TestSurfaceFormatsAndKtx2()
 
     GA_CHECK(Surface::IsCompressed(Surface::FMT_BC7_UNORM));
     GA_CHECK(Surface::GetBlockExtent(Surface::FMT_BC7_UNORM) == 4);
+    GA_CHECK(Surface::GetBlockBytes(Surface::FMT_BC7_UNORM) == 16);
     GA_CHECK(Surface::ComputeMipSize(Surface::FMT_BC7_UNORM, 8, 8) == 64);
 
+    // M0.1 desktop BC formats (BC1/BC4 = 8 B/block, BC5/BC7 = 16 B/block) + mip chain accounting.
+    GA_CHECK(Surface::IsCompressed(Surface::FMT_BC1_UNORM));
+    GA_CHECK(Surface::IsCompressed(Surface::FMT_BC1_SRGB));
+    GA_CHECK(Surface::GetBlockExtent(Surface::FMT_BC1_SRGB) == 4);
+    GA_CHECK(Surface::GetBlockBytes(Surface::FMT_BC1_SRGB) == 8);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_BC1_SRGB, 8, 8) == 32);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_BC1_SRGB, 5, 3) == 16); // 2x1 blocks * 8 B
+    GA_CHECK(Surface::ComputeMipChainSize(Surface::FMT_BC1_SRGB, 8, 8, 4) == 32 + 8 + 8 + 8);
+
+    GA_CHECK(Surface::IsCompressed(Surface::FMT_BC4_UNORM));
+    GA_CHECK(Surface::GetBlockBytes(Surface::FMT_BC4_UNORM) == 8);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_BC4_UNORM, 4, 4) == 8);
+
+    GA_CHECK(Surface::IsCompressed(Surface::FMT_BC5_UNORM));
+    GA_CHECK(Surface::GetBlockExtent(Surface::FMT_BC5_UNORM) == 4);
+    GA_CHECK(Surface::GetBlockBytes(Surface::FMT_BC5_UNORM) == 16);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_BC5_UNORM, 8, 8) == 64);
+    GA_CHECK(Surface::ComputeMipChainSize(Surface::FMT_BC5_UNORM, 8, 8, 4) == 64 + 16 + 16 + 16);
+    GA_CHECK(Surface::ComputeMipChainSize(Surface::FMT_R8G8B8A8, 4, 4, 3) == 64 + 16 + 4);
+    GA_CHECK(Surface::ComputeMipChainSize(Surface::FMT_R8G8B8A8, 2, 2, 1, 6) == 96);
+
+    auto makeKtx2 = [](uint32_t vkFmt, uint32_t w, uint32_t h, const std::vector<size_t>& mipSizes) {
+        size_t tableEnd = 80 + mipSizes.size() * 24;
+        size_t total = tableEnd;
+        for (size_t s : mipSizes)
+            total += s;
+        std::vector<uint8_t> buf(total, 0);
+        const uint8_t m[12] = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+        std::memcpy(buf.data(), m, 12);
+        auto wu32 = [&](size_t off, uint32_t v) { std::memcpy(buf.data() + off, &v, 4); };
+        auto wu64 = [&](size_t off, uint64_t v) { std::memcpy(buf.data() + off, &v, 8); };
+        wu32(12, vkFmt);
+        wu32(20, w);
+        wu32(24, h);
+        wu32(36, 1);
+        wu32(40, static_cast<uint32_t>(mipSizes.size()));
+        size_t offset = tableEnd;
+        for (size_t i = 0; i < mipSizes.size(); ++i)
+        {
+            wu64(80 + i * 24 + 0, offset);
+            wu64(80 + i * 24 + 8, mipSizes[i]);
+            wu64(80 + i * 24 + 16, mipSizes[i]);
+            offset += mipSizes[i];
+        }
+        return buf;
+    };
+
     // Synthesize a valid 2-mip uncompressed KTX2 ASTC 4x4 UNORM buffer (4x4 + 2x2).
-    std::vector<uint8_t> ktx(80 + 2 * 24 + 32, 0);
-    const uint8_t magic[12] = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
-    std::memcpy(ktx.data(), magic, 12);
-    auto writeU32 = [&](size_t off, uint32_t v) { std::memcpy(ktx.data() + off, &v, 4); };
-    auto writeU64 = [&](size_t off, uint64_t v) { std::memcpy(ktx.data() + off, &v, 8); };
-    writeU32(12, 157); // VK_FORMAT_ASTC_4x4_UNORM_BLOCK
-    writeU32(20, 4);   // pixelWidth
-    writeU32(24, 4);   // pixelHeight
-    writeU32(28, 0);   // pixelDepth
-    writeU32(32, 0);   // layerCount
-    writeU32(36, 1);   // faceCount
-    writeU32(40, 2);   // levelCount
-    writeU32(44, 0);   // supercompressionScheme
-    writeU64(80 + 0, 80 + 48);
-    writeU64(80 + 8, 16);
-    writeU64(80 + 16, 16);
-    writeU64(80 + 24 + 0, 80 + 48 + 16);
-    writeU64(80 + 24 + 8, 16);
-    writeU64(80 + 24 + 16, 16);
+    std::vector<uint8_t> ktx = makeKtx2(157, 4, 4, {16, 16});
 
     Ktx2ImageData parsed;
     std::string err;
@@ -2105,6 +2136,42 @@ void TestSurfaceFormatsAndKtx2()
 
     ktx[0] = 0x00;
     GA_CHECK(!ParseKtx2Memory(ktx.data(), ktx.size(), parsed, err));
+
+    // Verify BC1_SRGB (134), BC4_UNORM (139), BC5_UNORM (141), BC7_UNORM (145) KTX2 parsing.
+    const auto ktxBc1 = makeKtx2(134, 8, 8, {32, 8, 8, 8});
+    GA_CHECK(ParseKtx2Memory(ktxBc1.data(), ktxBc1.size(), parsed, err) &&
+        parsed.format == Surface::FMT_BC1_SRGB && parsed.mipLevels == 4 &&
+        parsed.mips[0].size() == 32 && parsed.mips[3].size() == 8);
+
+    const auto ktxBc4 = makeKtx2(139, 4, 4, {8, 8});
+    GA_CHECK(ParseKtx2Memory(ktxBc4.data(), ktxBc4.size(), parsed, err) &&
+        parsed.format == Surface::FMT_BC4_UNORM && parsed.mipLevels == 2 && parsed.mips[0].size() == 8);
+
+    const auto ktxBc5 = makeKtx2(141, 8, 8, {64, 16, 16, 16});
+    GA_CHECK(ParseKtx2Memory(ktxBc5.data(), ktxBc5.size(), parsed, err) &&
+        parsed.format == Surface::FMT_BC5_UNORM && parsed.mipLevels == 4 &&
+        parsed.mips[0].size() == 64 && parsed.mips[1].size() == 16);
+
+    const auto ktxBc7 = makeKtx2(145, 8, 8, {64, 16});
+    GA_CHECK(ParseKtx2Memory(ktxBc7.data(), ktxBc7.size(), parsed, err) &&
+        parsed.format == Surface::FMT_BC7_UNORM && parsed.mipLevels == 2);
+
+    // Reject truncated mip payload.
+    std::vector<uint8_t> ktxShort = ktxBc5;
+    ktxShort.pop_back();
+    GA_CHECK(!ParseKtx2Memory(ktxShort.data(), ktxShort.size(), parsed, err));
+
+    // Reject unsupported supercompression scheme.
+    std::vector<uint8_t> ktxSuper = ktxBc5;
+    uint32_t zstd = 2;
+    std::memcpy(ktxSuper.data() + 44, &zstd, 4);
+    GA_CHECK(!ParseKtx2Memory(ktxSuper.data(), ktxSuper.size(), parsed, err));
+
+    // GpuTextureCache baseline stats & null estimate safety.
+    GpuTextureCache cache;
+    const auto cacheStats = cache.Stats();
+    GA_CHECK(cacheStats.cachedTextures == 0 && cacheStats.totalVramBytes == 0);
+    GA_CHECK(GpuTextureCache::EstimateTextureBytes(nullptr) == 0);
 }
 
 void TestGltfStaticScene()

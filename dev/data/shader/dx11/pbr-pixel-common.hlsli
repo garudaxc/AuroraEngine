@@ -8,21 +8,26 @@
 #include "rt-shadow.hlsli"
 #include "visualization.hlsli"
 
-Texture2D BaseTexture : register(t0);
 Texture2D NormalMap : register(t1);
-Texture2D MetallicMap : register(t2);
-Texture2D RoughnessMap : register(t3);
+Texture2D OrmMap : register(t2);
 Texture2D EmissiveMap : register(t7);
-Texture2D AmbientOcclusionMap : register(t8);
 
-float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor)
+float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool isFrontFace)
 {
-    ClipRoutedOpacity(input.uv0);
     const float2 uv = TextureUv(input.uv0);
-    float3 base = BaseTexture.Sample(BaseSampler, uv).rgb;
-    float metallic = MetallicMap.Sample(BaseSampler, uv).r;
-    float roughness = RoughnessMap.Sample(BaseSampler, uv).r;
-    const float ao = AmbientOcclusionMap.Sample(BaseSampler, uv).r;
+    const float4 baseSample = BaseTexture.Sample(BaseSampler, uv);
+    if (AlphaCutoff > 0.0)
+    {
+        const float alphaScale = UseMaterialFactors > 0.5 ? BaseColorFactor.a : 1.0;
+        clip(baseSample.a * alphaScale - AlphaCutoff);
+    }
+
+    float3 base = baseSample.rgb;
+    const float3 orm = OrmMap.Sample(BaseSampler, uv).rgb;
+    const float aoStrength = UseMaterialFactors > 0.5 ? saturate(OcclusionStrength) : 1.0;
+    const float ao = lerp(1.0, orm.r, aoStrength);
+    float roughness = orm.g;
+    float metallic = orm.b;
     float3 emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
     if (UseMaterialFactors > 0.5)
     {
@@ -33,14 +38,14 @@ float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor)
     }
     base *= instanceColor.rgb;
 
-    float3 normal = NormalizeOrZero(input.normal);
+    float3 normal = NormalizeOrZero(input.normal) * (isFrontFace ? 1.0 : -1.0);
     if (abs(input.tangent.w) > 0.5)
     {
         float3 tangent = NormalizeOrZero(input.tangent.xyz - normal * dot(normal, input.tangent.xyz));
         if (dot(tangent, tangent) > 0.5)
         {
             float3 bitangent = cross(normal, tangent) * sign(input.tangent.w);
-            const float3 mapped = NormalMap.Sample(BaseSampler, uv).xyz;
+            const float3 mapped = DecodeTangentNormal(NormalMap, uv);
             float3 transformed = tangent * mapped.x + bitangent * mapped.y + normal * mapped.z;
             if (dot(transformed, transformed) > 1e-8)
                 normal = NormalizeOrZero(transformed);

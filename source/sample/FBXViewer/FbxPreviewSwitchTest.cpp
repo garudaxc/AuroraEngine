@@ -474,10 +474,15 @@ bool CheckMaskedShadow(Aurora::DirectionalShadowPass& pass,
     Texture::Desc desc{};
     desc.nWidth = 16;
     desc.nHeight = desc.nDepth = desc.nMipLevels = 1;
-    desc.nFormat = Surface::FMT_R16F;
-    std::array<std::uint16_t, 16> texels;
-    texels.fill(0x3400); // Opacity 0.25 to the left of U=0.75.
-    std::fill(texels.begin() + 12, texels.end(), std::uint16_t{0x3c00});
+    desc.nFormat = Surface::FMT_R8G8B8A8;
+    std::array<std::uint8_t, 16 * 4> texels{};
+    for (std::size_t i = 0; i < 16; ++i)
+    {
+        texels[i * 4 + 0] = 255;
+        texels[i * 4 + 1] = 255;
+        texels[i * 4 + 2] = 255;
+        texels[i * 4 + 3] = i < 12 ? 64 : 255; // Opacity ~0.25 to the left of U=0.75.
+    }
     const auto opacity = GRenderDevice->CreateTexture2D(desc, {texels.data(), sizeof(texels), sizeof(texels)});
     if (!opacity)
         return false;
@@ -1194,6 +1199,67 @@ bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& a
 }
 #endif
 
+bool CheckCompressedTextureMipsUpload(Aurora::IRenderDevice& device)
+{
+    using namespace Aurora;
+    const Surface::Format formats[]{
+        Surface::FMT_BC1_UNORM,
+        Surface::FMT_BC1_SRGB,
+        Surface::FMT_BC4_UNORM,
+        Surface::FMT_BC5_UNORM,
+        Surface::FMT_BC7_UNORM,
+        Surface::FMT_BC7_SRGB,
+    };
+    for (const auto fmt : formats)
+    {
+        if (!device.SupportsTextureFormat(fmt))
+        {
+            std::cerr << "error: GPU backend does not report support for BC format " << static_cast<int>(fmt) << '\n';
+            return false;
+        }
+        std::vector<std::vector<uint8_t>> storage(4);
+        std::array<Texture::InitialData, 4> mips{};
+        for (uint32_t m = 0; m < 4; ++m)
+        {
+            const uint32_t dim = (std::max)(1u, 8u >> m);
+            const size_t bytes = Surface::ComputeMipSize(fmt, dim, dim);
+            storage[m].assign(bytes, 0x55);
+            const uint32_t blocksX = (dim + 3u) / 4u;
+            mips[m] = {storage[m].data(), bytes, blocksX * Surface::GetBlockBytes(fmt)};
+        }
+        Texture::Desc desc{};
+        desc.nWidth = 8;
+        desc.nHeight = 8;
+        desc.nDepth = 1;
+        desc.nMipLevels = 4;
+        desc.nFormat = fmt;
+        desc.nUsage = Surface::USAGE_DEFAULT;
+        auto tex = device.CreateTexture2DMips(desc, mips.data(), mips.size(), false);
+        if (!tex || tex->GetDesc().nMipLevels != 4 || tex->GetDesc().nFormat != fmt)
+        {
+            std::cerr << "error: CreateTexture2DMips failed for BC format " << static_cast<int>(fmt) << '\n';
+            return false;
+        }
+    }
+    // Also verify automatic mipmap generation for uncompressed RGBA8.
+    std::vector<uint8_t> rgba(16u * 16u * 4u, 200);
+    Texture::Desc desc{};
+    desc.nWidth = 16;
+    desc.nHeight = 16;
+    desc.nDepth = 1;
+    desc.nMipLevels = 0;
+    desc.nFormat = Surface::FMT_R8G8B8A8_SRGB;
+    desc.nUsage = Surface::USAGE_DEFAULT;
+    Texture::InitialData init{rgba.data(), rgba.size(), 16u * 4u};
+    auto mipped = device.CreateTexture2DMips(desc, &init, 1, true);
+    if (!mipped || mipped->GetDesc().nMipLevels != 5)
+    {
+        std::cerr << "error: CreateTexture2DMips auto-gen failed for RGBA8_SRGB 16x16\n";
+        return false;
+    }
+    return true;
+}
+
 #if defined(USE_VULKAN)
 bool CheckVulkanDrawing(const std::filesystem::path& root, bool checkTargets)
 {
@@ -1305,6 +1371,8 @@ bool CheckVulkanDrawing(const std::filesystem::path& root, bool checkTargets)
     }
 
     // RGBA16F color target creation, rendering, and ReadTexture2D readback.
+    if (!CheckCompressedTextureMipsUpload(device))
+        return false;
     const auto hdrTarget = device.CreateColorTarget(32, 32, Surface::FMT_A16B16G16R16F);
     if (!hdrTarget)
     {
@@ -1987,6 +2055,9 @@ bool CheckBloomViewport(const std::filesystem::path& shaderRoot)
 {
     using namespace Aurora;
     using namespace DirectX::PackedVector;
+
+    if (GRenderDevice && !CheckCompressedTextureMipsUpload(*GRenderDevice))
+        return false;
 
     ShaderAssetsDX11 assets;
     StudioEnvironment environment;

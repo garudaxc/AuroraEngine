@@ -55,6 +55,10 @@ namespace Aurora
 		{16, 4, "FMT_ASTC_6x6_SRGB"},
 		{16, 4, "FMT_BC7_UNORM"},
 		{16, 4, "FMT_BC7_SRGB"},
+		{8, 4, "FMT_BC1_UNORM"},
+		{8, 4, "FMT_BC1_SRGB"},
+		{8, 1, "FMT_BC4_UNORM"},
+		{16, 2, "FMT_BC5_UNORM"},
 	};
 
 
@@ -78,6 +82,10 @@ namespace Aurora
 		case FMT_ASTC_6x6_SRGB:
 		case FMT_BC7_UNORM:
 		case FMT_BC7_SRGB:
+		case FMT_BC1_UNORM:
+		case FMT_BC1_SRGB:
+		case FMT_BC4_UNORM:
+		case FMT_BC5_UNORM:
 			return true;
 		default:
 			return false;
@@ -92,6 +100,10 @@ namespace Aurora
 		case FMT_ASTC_4x4_SRGB:
 		case FMT_BC7_UNORM:
 		case FMT_BC7_SRGB:
+		case FMT_BC1_UNORM:
+		case FMT_BC1_SRGB:
+		case FMT_BC4_UNORM:
+		case FMT_BC5_UNORM:
 			return 4;
 		case FMT_ASTC_6x6_UNORM:
 		case FMT_ASTC_6x6_SRGB:
@@ -103,7 +115,23 @@ namespace Aurora
 
 	uint Surface::GetBlockBytes(Format fmt)
 	{
-		return IsCompressed(fmt) ? 16u : GetStride(fmt);
+		switch (fmt)
+		{
+		case FMT_BC1_UNORM:
+		case FMT_BC1_SRGB:
+		case FMT_BC4_UNORM:
+			return 8u;
+		case FMT_BC5_UNORM:
+		case FMT_BC7_UNORM:
+		case FMT_BC7_SRGB:
+		case FMT_ASTC_4x4_UNORM:
+		case FMT_ASTC_4x4_SRGB:
+		case FMT_ASTC_6x6_UNORM:
+		case FMT_ASTC_6x6_SRGB:
+			return 16u;
+		default:
+			return GetStride(fmt);
+		}
 	}
 
 	size_t Surface::ComputeMipSize(Format fmt, uint width, uint height)
@@ -114,6 +142,22 @@ namespace Aurora
 		const size_t blocksX = (static_cast<size_t>(width) + blockExtent - 1) / blockExtent;
 		const size_t blocksY = (static_cast<size_t>(height) + blockExtent - 1) / blockExtent;
 		return blocksX * blocksY * GetBlockBytes(fmt);
+	}
+
+	size_t Surface::ComputeMipChainSize(Format fmt, uint width, uint height, uint mipLevels, uint layers)
+	{
+		if (width == 0 || height == 0 || fmt == FMT_NULL)
+			return 0;
+		const uint actualMips = mipLevels == 0 ? 1u : mipLevels;
+		const size_t actualLayers = layers == 0 ? 1u : static_cast<size_t>(layers);
+		size_t total = 0;
+		for (uint mip = 0; mip < actualMips; ++mip)
+		{
+			const uint mw = width >> mip ? (width >> mip) : 1u;
+			const uint mh = height >> mip ? (height >> mip) : 1u;
+			total += ComputeMipSize(fmt, mw, mh);
+		}
+		return total * actualLayers;
 	}
 
 

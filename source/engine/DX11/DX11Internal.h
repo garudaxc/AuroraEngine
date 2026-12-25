@@ -139,6 +139,9 @@ public:
     Texture* CreateTexture(File* file) override;
     Texture* CreateTexture(Texture::Type type, const Texture::Desc& desc) override;
     std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc& desc, const Texture::InitialData& data) override;
+    std::unique_ptr<Texture> CreateTexture2DMips(const Texture::Desc& desc, const Texture::InitialData* mips,
+        size_t mipCount, bool generateMips = false) override;
+    bool SupportsTextureFormat(Surface::Format format) const override;
     std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc& desc, const Texture::InitialData* subresources,
         size_t subresourceCount) override;
     RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) override;
