@@ -18,7 +18,8 @@ $moduleTargets = [ordered]@{
     DigitalHuman = @('DigitalHumanPublish')
     TextureGen = @('TextureGenPublish')
     ShaderTools = @('ShaderPackDX11')
-    Tests = @('GaUnitTests', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer', 'CharacterSample')
+    AssetIngest = @('AssetIngest')
+    Tests = @('GaUnitTests', 'AssetIngestTests', 'AssetIngest', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer', 'CharacterSample')
 }
 $moduleNames = @($moduleTargets.Keys)
 $moduleTags = @{
@@ -29,6 +30,7 @@ $moduleTags = @{
     DigitalHuman = 'DigitalHuman'
     TextureGen = 'TexGen'
     ShaderTools = 'Shader'
+    AssetIngest = 'AssetIngest'
     Tests = 'Tests'
 }
 $moduleKeys = [ordered]@{
@@ -39,6 +41,7 @@ $moduleKeys = [ordered]@{
     D = 'DigitalHuman'
     T = 'TextureGen'
     S = 'ShaderTools'
+    I = 'AssetIngest'
     U = 'Tests'
 }
 
@@ -90,7 +93,7 @@ function Select-BuildModules {
         Write-Host '  B  Build selected'
         Write-Host '  Q  Quit'
 
-        $key = Select-BuildKey 'Select' 'EFPCTSUABQ'
+        $key = Select-BuildKey 'Select' 'EFPCDTSIUABQ'
         if ($key -eq 'Q') { return }
         if ($key -eq 'B') {
             if ($selected.Count) { return $selected }
@@ -170,8 +173,11 @@ function Publish-BuildModules {
             'ShaderTools' {
                 if ($RenderBackend -eq 'Vulkan') { 'ShaderPackVulkan.exe' } else { 'ShaderPackDX11.exe' }
             }
+            'AssetIngest' {
+                'AssetIngest.exe'
+            }
             'Tests' {
-                'GaUnitTests.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleViewer.exe', 'particle-clouds.json'
+                'GaUnitTests.exe', 'AssetIngestTests.exe', 'AssetIngest.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleViewer.exe', 'particle-clouds.json'
                 $packs
                 $texturePacks
                 if ($RenderBackend -eq 'Vulkan') { 'fbxviewer.vulkan', 'vulkan-rhi-test' }
