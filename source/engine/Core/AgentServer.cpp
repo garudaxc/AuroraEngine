@@ -7,7 +7,9 @@
 #include "Core/SimulationControl.h"
 #include "Core/StartupProfiler.h"
 #include "Render/FrameReadback.h"
+#include "Render/Renderer.h"
 #include "Render/RhiDebug.h"
+#include "Resource/AssetCatalog.h"
 #include "Scene/InputInjector.h"
 
 #include <algorithm>
@@ -2360,6 +2362,312 @@ void AgentServer::RegisterBuiltinCommands()
                 return AgentResponse::Fail("rollback_failed", error);
             BumpRevision("asset.rollback");
             return AgentResponse::Ok(std::move(result));
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
+            "asset.summary",
+            "asset",
+            "Summarize mounted scanned asset libraries by category, biome, scale class, and GPU compressed format support.",
+            json{{"type", "object"}, {"properties", json{
+                {"biome", json{{"type", "string"}}},
+            }}},
+            AgentPermission::ReadOnly,
+            false,
+        },
+        [](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            std::string biome;
+            if (params.contains("biome"))
+            {
+                if (!params["biome"].is_string())
+                    return AgentResponse::Fail("invalid_params", "'biome' must be a string.");
+                biome = params["biome"].get<std::string>();
+            }
+            json result = AssetCatalog::Global().Summary(biome);
+            json compressed = json::array();
+            if (GRenderDevice)
+            {
+                if (GRenderDevice->SupportsTextureFormat(Surface::FMT_BC1_SRGB) &&
+                    GRenderDevice->SupportsTextureFormat(Surface::FMT_BC1_UNORM))
+                    compressed.push_back("bc1");
+                if (GRenderDevice->SupportsTextureFormat(Surface::FMT_BC4_UNORM))
+                    compressed.push_back("bc4");
+                if (GRenderDevice->SupportsTextureFormat(Surface::FMT_BC5_UNORM))
+                    compressed.push_back("bc5");
+                if (GRenderDevice->SupportsTextureFormat(Surface::FMT_BC7_SRGB) &&
+                    GRenderDevice->SupportsTextureFormat(Surface::FMT_BC7_UNORM))
+                    compressed.push_back("bc7");
+                if (GRenderDevice->SupportsTextureFormat(Surface::FMT_ASTC_4x4_SRGB))
+                    compressed.push_back("astc_4x4");
+            }
+            result["compressed_textures"] = std::move(compressed);
+            return AgentResponse::Ok(std::move(result), ctx.detail);
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
+            "asset.search",
+            "asset",
+            "Search mounted scanned assets by keyword, category, biome, tags, physical size, triangle budget, or shading model.",
+            json{{"type", "object"}, {"properties", json{
+                {"query", json{{"type", "string"}}},
+                {"category", json{{"type", "string"}}},
+                {"subcategory", json{{"type", "string"}}},
+                {"biome", json{{"type", "string"}}},
+                {"tags", json{{"type", "array"}, {"items", json{{"type", "string"}}}}},
+                {"min_size_m", json{{"type", "number"}}},
+                {"max_size_m", json{{"type", "number"}}},
+                {"scale_class", json{{"type", "string"}}},
+                {"max_lod0_tris", json{{"type", "integer"}}},
+                {"shading_model", json{{"type", "string"}}},
+                {"offset", json{{"type", "integer"}}},
+                {"limit", json{{"type", "integer"}}},
+            }}},
+            AgentPermission::ReadOnly,
+            true,
+        },
+        [](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            AssetSearchQuery q;
+            auto readStr = [&](const char* key, std::string& dst) -> bool {
+                if (!params.contains(key))
+                    return true;
+                if (!params[key].is_string())
+                    return false;
+                dst = params[key].get<std::string>();
+                return true;
+            };
+            if (!readStr("query", q.query) || !readStr("category", q.category) ||
+                !readStr("subcategory", q.subcategory) || !readStr("biome", q.biome) ||
+                !readStr("scale_class", q.scaleClass) || !readStr("shading_model", q.shadingModel))
+                return AgentResponse::Fail("invalid_params", "String filter fields must be strings.");
+
+            if (params.contains("tags"))
+            {
+                if (!params["tags"].is_array())
+                    return AgentResponse::Fail("invalid_params", "'tags' must be an array of strings.");
+                for (const auto& t : params["tags"])
+                {
+                    if (!t.is_string())
+                        return AgentResponse::Fail("invalid_params", "Every tag in 'tags' must be a string.");
+                    q.tags.push_back(t.get<std::string>());
+                }
+            }
+            if (params.contains("min_size_m"))
+            {
+                if (!params["min_size_m"].is_number() || params["min_size_m"].get<double>() < 0.0)
+                    return AgentResponse::Fail("invalid_params", "'min_size_m' must be a non-negative number.");
+                q.minSizeM = params["min_size_m"].get<float>();
+            }
+            if (params.contains("max_size_m"))
+            {
+                if (!params["max_size_m"].is_number() || params["max_size_m"].get<double>() < 0.0)
+                    return AgentResponse::Fail("invalid_params", "'max_size_m' must be a non-negative number.");
+                q.maxSizeM = params["max_size_m"].get<float>();
+            }
+            if (params.contains("max_lod0_tris"))
+            {
+                if (!params["max_lod0_tris"].is_number_integer() || params["max_lod0_tris"].get<std::int64_t>() < 0)
+                    return AgentResponse::Fail("invalid_params", "'max_lod0_tris' must be a non-negative integer.");
+                q.maxLod0Tris = static_cast<std::uint32_t>(params["max_lod0_tris"].get<std::uint64_t>());
+            }
+            if (params.contains("offset"))
+            {
+                if (!params["offset"].is_number_integer() || params["offset"].get<std::int64_t>() < 0)
+                    return AgentResponse::Fail("invalid_params", "'offset' must be a non-negative integer.");
+                q.offset = static_cast<std::size_t>(params["offset"].get<std::uint64_t>());
+            }
+            if (params.contains("limit"))
+            {
+                if (!params["limit"].is_number_integer() || params["limit"].get<std::int64_t>() < 1 ||
+                    params["limit"].get<std::int64_t>() > 64)
+                    return AgentResponse::Fail("invalid_params", "'limit' must be an integer in [1, 64].");
+                q.limit = static_cast<std::size_t>(params["limit"].get<std::uint64_t>());
+            }
+
+            const AssetSearchResult sr = AssetCatalog::Global().Search(q);
+            const bool full = ctx.detail == AgentDetailLevel::Full;
+            json items = json::array();
+            for (const auto* e : sr.items)
+            {
+                if (e)
+                    items.push_back(full ? AssetCatalog::EntryToDetailJson(*e) : AssetCatalog::EntryToSummaryJson(*e));
+            }
+            json result = {
+                {"total", sr.total},
+                {"offset", sr.offset},
+                {"count", items.size()},
+                {"items", std::move(items)},
+            };
+            std::vector<std::string> omitted;
+            if (sr.offset + sr.items.size() < sr.total)
+                result["next_offset"] = sr.offset + sr.items.size();
+            if (sr.offset > 0 || sr.items.size() < sr.total)
+                omitted.push_back("outside_page");
+            if (!full && sr.total > 0)
+                omitted.push_back("materials_and_preview_paths");
+            const bool truncated = !omitted.empty();
+            return AgentResponse::Ok(std::move(result), ctx.detail, truncated, std::move(omitted));
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
+            "asset.inspect",
+            "asset",
+            "Return full metrics, LODs, material slots, VRAM estimate, and preview_sheet_path for one or more asset IDs.",
+            json{{"type", "object"}, {"properties", json{
+                {"id", json{{"type", "string"}}},
+                {"ids", json{{"type", "array"}, {"items", json{{"type", "string"}}}}},
+            }}},
+            AgentPermission::ReadOnly,
+            false,
+        },
+        [](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            const bool hasId = params.contains("id");
+            const bool hasIds = params.contains("ids");
+            if (hasId == hasIds)
+                return AgentResponse::Fail("invalid_params", "Provide exactly one of 'id' or 'ids'.");
+
+            if (hasId)
+            {
+                if (!params["id"].is_string() || params["id"].get_ref<const std::string&>().empty())
+                    return AgentResponse::Fail("invalid_params", "'id' must be a non-empty string.");
+                AssetCatalogEntry entry;
+                std::string error;
+                if (!AssetCatalog::Global().Resolve(params["id"].get_ref<const std::string&>(), entry, error))
+                    return AgentResponse::Fail("asset_not_found", error);
+                return AgentResponse::Ok(json{{"asset", AssetCatalog::EntryToDetailJson(entry)}}, ctx.detail);
+            }
+
+            if (!params["ids"].is_array() || params["ids"].empty() || params["ids"].size() > 32)
+                return AgentResponse::Fail("invalid_params", "'ids' must be an array of 1..32 strings.");
+            json assets = json::array();
+            json missing = json::array();
+            for (const auto& tok : params["ids"])
+            {
+                if (!tok.is_string() || tok.get_ref<const std::string&>().empty())
+                    return AgentResponse::Fail("invalid_params", "Every entry in 'ids' must be a non-empty string.");
+                AssetCatalogEntry entry;
+                std::string error;
+                if (AssetCatalog::Global().Resolve(tok.get_ref<const std::string&>(), entry, error))
+                    assets.push_back(AssetCatalog::EntryToDetailJson(entry));
+                else
+                    missing.push_back(tok);
+            }
+            if (assets.empty())
+                return AgentResponse::Fail("asset_not_found", "None of the requested asset IDs were found.");
+            return AgentResponse::Ok(json{{"assets", std::move(assets)}, {"missing", std::move(missing)}}, ctx.detail);
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
+            "asset.recommend_palette",
+            "asset",
+            "Recommend a color-coherent outdoor asset palette (surfaces, trees, shrubs, rocks, debris) using CIE Lab distance.",
+            json{{"type", "object"}, {"properties", json{
+                {"biome", json{{"type", "string"}}},
+                {"theme", json{{"type", "string"}}},
+                {"mood", json{{"type", "string"}}},
+                {"target_albedo_range", json{{"type", "array"}}},
+                {"terrain_surfaces", json{{"type", "integer"}}},
+                {"hero_trees", json{{"type", "integer"}}},
+                {"shrubs", json{{"type", "integer"}}},
+                {"large_rocks", json{{"type", "integer"}}},
+                {"medium_rocks", json{{"type", "integer"}}},
+                {"small_debris", json{{"type", "integer"}}},
+            }}},
+            AgentPermission::ReadOnly,
+            false,
+        },
+        [](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            AssetPaletteRequest req;
+            if (params.contains("biome"))
+            {
+                if (!params["biome"].is_string())
+                    return AgentResponse::Fail("invalid_params", "'biome' must be a string.");
+                req.biome = params["biome"].get<std::string>();
+            }
+            if (params.contains("theme"))
+            {
+                if (!params["theme"].is_string())
+                    return AgentResponse::Fail("invalid_params", "'theme' must be a string.");
+                req.theme = params["theme"].get<std::string>();
+            }
+            if (params.contains("mood"))
+            {
+                if (!params["mood"].is_string())
+                    return AgentResponse::Fail("invalid_params", "'mood' must be a string.");
+                req.mood = params["mood"].get<std::string>();
+            }
+            if (params.contains("target_albedo_range"))
+            {
+                const auto& r = params["target_albedo_range"];
+                if (!r.is_array() || r.size() != 2 || !r[0].is_number() || !r[1].is_number())
+                    return AgentResponse::Fail("invalid_params", "'target_albedo_range' must be [min, max].");
+                const float lo = r[0].get<float>();
+                const float hi = r[1].get<float>();
+                if (lo < 0.0f || hi > 1.0f || lo > hi)
+                    return AgentResponse::Fail("invalid_params", "'target_albedo_range' values must satisfy 0 <= min <= max <= 1.");
+                req.targetAlbedoRange = std::array<float, 2>{lo, hi};
+            }
+            auto readQuota = [&](const char* key, std::size_t& dst) -> bool {
+                if (!params.contains(key))
+                    return true;
+                if (!params[key].is_number_integer() || params[key].get<std::int64_t>() < 0 ||
+                    params[key].get<std::int64_t>() > 32)
+                    return false;
+                dst = static_cast<std::size_t>(params[key].get<std::uint64_t>());
+                return true;
+            };
+            if (!readQuota("terrain_surfaces", req.terrainSurfaces) ||
+                !readQuota("hero_trees", req.heroTrees) ||
+                !readQuota("shrubs", req.shrubs) ||
+                !readQuota("large_rocks", req.largeRocks) ||
+                !readQuota("medium_rocks", req.mediumRocks) ||
+                !readQuota("small_debris", req.smallDebris))
+                return AgentResponse::Fail("invalid_params", "Palette quotas must be integers in [0, 32].");
+
+            return AgentResponse::Ok(AssetCatalog::Global().RecommendPalette(req), ctx.detail);
+        });
+
+    RegisterCommand(
+        AgentCommandSpec{
+            "asset.reload_catalog",
+            "asset",
+            "Hot-reload catalog.json from all mounted asset libraries (optionally mounting an additional library directory).",
+            json{{"type", "object"}, {"properties", json{
+                {"library", json{{"type", "string"}}},
+            }}},
+            AgentPermission::RuntimeMutate,
+            false,
+        },
+        [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            std::string error;
+            AssetCatalogReloadStats stats;
+            if (!AssetCatalog::Global().Reload(stats, error))
+                return AgentResponse::Fail("reload_failed", error);
+            if (params.contains("library"))
+            {
+                if (!params["library"].is_string() || params["library"].get_ref<const std::string&>().empty())
+                    return AgentResponse::Fail("invalid_params", "'library' must be a non-empty directory path.");
+                const std::filesystem::path libPath = std::filesystem::absolute(
+                    std::filesystem::u8path(params["library"].get_ref<const std::string&>()));
+                const std::size_t beforeCount = AssetCatalog::Global().AssetCount();
+                if (!AssetCatalog::Global().MountLibrary(libPath, error))
+                    return AgentResponse::Fail("mount_failed", error);
+                const std::size_t afterCount = AssetCatalog::Global().AssetCount();
+                if (afterCount > beforeCount)
+                    stats.added += (afterCount - beforeCount);
+                stats.mountedLibraries = AssetCatalog::Global().MountedLibraries().size();
+                stats.totalAssets = afterCount;
+            }
+            BumpRevision("asset.reload_catalog");
+            return AgentResponse::Ok(json{
+                {"mounted_libraries", stats.mountedLibraries},
+                {"total_assets", stats.totalAssets},
+                {"added", stats.added},
+                {"updated", stats.updated},
+                {"removed", stats.removed},
+            }, ctx.detail);
         });
 }
 

@@ -32,6 +32,7 @@ endif()
 set(GA_ASSET_INGEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/AssetIngest/TextureCompressor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/AssetIngest/GeometryProcessor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/AssetIngest/PreviewRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/AssetIngest/SourceLoader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/AssetIngest/AssetIngestPipeline.cpp
 )

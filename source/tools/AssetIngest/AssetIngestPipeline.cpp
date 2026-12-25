@@ -1,6 +1,7 @@
 #include "AssetIngestPipeline.h"
 
 #include "GeometryProcessor.h"
+#include "PreviewRenderer.h"
 #include "SourceLoader.h"
 #include "TextureCompressor.h"
 
@@ -15,7 +16,7 @@ namespace
 namespace fs = std::filesystem;
 
 bool CanSkipUnchangedAsset(const fs::path& assetDir, const std::string& sourceHash,
-    AssetCatalogEntry& outExisting)
+    bool requirePreview, AssetCatalogEntry& outExisting)
 {
     std::error_code ec;
     const fs::path manifestPath = assetDir / "asset.json";
@@ -30,6 +31,12 @@ bool CanSkipUnchangedAsset(const fs::path& assetDir, const std::string& sourceHa
     if (!outExisting.meshFile.empty())
     {
         if (!fs::exists(outExisting.ResolveAssetFile(outExisting.meshFile), ec))
+            return false;
+    }
+    if (requirePreview)
+    {
+        if (outExisting.previewContactSheet.empty() ||
+            !fs::exists(outExisting.ResolveAssetFile(outExisting.previewContactSheet), ec))
             return false;
     }
     for (const auto& mat : outExisting.materials)
@@ -78,10 +85,12 @@ bool IngestSingleAsset(const fs::path& sourcePath, const IngestOptions& options,
     if (!options.forceRebuild)
     {
         AssetCatalogEntry existing;
-        if (CanSkipUnchangedAsset(assetDir, source.sourceHash, existing))
+        if (CanSkipUnchangedAsset(assetDir, source.sourceHash, !options.skipPreview, existing))
         {
             outEntry = std::move(existing);
             outResult.skipped = true;
+            if (!outEntry.previewContactSheet.empty())
+                outResult.previewSheetPath = outEntry.ResolveAssetFile(outEntry.previewContactSheet);
             for (const auto& l : outEntry.lods)
                 outResult.lodTriangles.push_back(l.triangles);
             outResult.compressedVramBytes = outEntry.estimatedVramBytes;
@@ -107,6 +116,7 @@ bool IngestSingleAsset(const fs::path& sourcePath, const IngestOptions& options,
     entry.assetDir = assetDir;
     entry.manifestPath = assetDir / "asset.json";
 
+    GeometryProcessOutput geom;
     if (source.isSurfaceMaterial)
     {
         entry.physicalTileSizeM = source.physicalTileSizeM;
@@ -115,7 +125,6 @@ bool IngestSingleAsset(const fs::path& sourcePath, const IngestOptions& options,
     }
     else
     {
-        GeometryProcessOutput geom;
         if (!ProcessSourceGeometry(source, options, geom, error))
             return false;
         outResult.warnings.insert(outResult.warnings.end(), geom.warnings.begin(), geom.warnings.end());
@@ -137,6 +146,16 @@ bool IngestSingleAsset(const fs::path& sourcePath, const IngestOptions& options,
     }
 
     // Process and compress all PBR material texture slots.
+    struct PreviewTexOwner
+    {
+        SourceImage albedo;
+        SourceImage normal;
+        SourceImage orm;
+        SourceImage height;
+    };
+    std::vector<PreviewTexOwner> previewOwners(source.materials.size());
+    std::vector<PreparedPreviewMaterial> previewMaterials(source.materials.size());
+
     double accumR = 0.0, accumG = 0.0, accumB = 0.0, accumRough = 0.0;
     std::size_t metricSlots = 0;
     std::uint64_t totalRawBytes = 0;
@@ -212,6 +231,27 @@ bool IngestSingleAsset(const fs::path& sourcePath, const IngestOptions& options,
         if (!emitTexture(heightImg, TextureKind::HeightUnorm, "height", outSlot.heightTex))
             return false;
 
+        if (!options.skipPreview)
+        {
+            previewOwners[matIdx].albedo = std::move(albedoImg);
+            previewOwners[matIdx].normal = std::move(normalImg);
+            previewOwners[matIdx].orm = std::move(ormImg);
+            previewOwners[matIdx].height = std::move(heightImg);
+            auto& pm = previewMaterials[matIdx];
+            pm.baseColorFactor = outSlot.baseColorFactor;
+            pm.metallicFactor = outSlot.metallicFactor;
+            pm.roughnessFactor = outSlot.roughnessFactor;
+            pm.normalScale = outSlot.normalScale;
+            pm.occlusionStrength = outSlot.occlusionStrength;
+            pm.alphaCutoff = outSlot.alphaCutoff;
+            pm.alphaMask = alphaMask;
+            pm.doubleSided = outSlot.doubleSided;
+            pm.albedo = previewOwners[matIdx].albedo.IsValid() ? &previewOwners[matIdx].albedo : nullptr;
+            pm.normal = previewOwners[matIdx].normal.IsValid() ? &previewOwners[matIdx].normal : nullptr;
+            pm.orm = previewOwners[matIdx].orm.IsValid() ? &previewOwners[matIdx].orm : nullptr;
+            pm.height = previewOwners[matIdx].height.IsValid() ? &previewOwners[matIdx].height : nullptr;
+        }
+
         entry.materials.push_back(std::move(outSlot));
     }
 
@@ -226,6 +266,28 @@ bool IngestSingleAsset(const fs::path& sourcePath, const IngestOptions& options,
     }
     entry.estimatedVramBytes = totalCompBytes;
     entry.scaleClass = InferScaleClass(entry);
+
+    if (!options.skipPreview)
+    {
+        const fs::path sheetPath = assetDir / "preview_sheet.png";
+        std::string previewErr;
+        const bool previewOk = source.isSurfaceMaterial
+            ? (!previewMaterials.empty() && RenderSurfacePreviewSheet(previewMaterials.front(),
+                entry.physicalTileSizeM, sheetPath, previewErr))
+            : RenderMeshPreviewSheet(geom.meshData, previewMaterials, sheetPath, previewErr);
+        if (previewOk)
+        {
+            entry.previewContactSheet = "preview_sheet.png";
+            entry.previewViews = source.isSurfaceMaterial
+                ? std::vector<std::string>{"sphere", "albedo", "normal", "orm_height"}
+                : std::vector<std::string>{"front", "side", "top", "iso45"};
+            outResult.previewSheetPath = sheetPath;
+        }
+        else if (!previewErr.empty())
+        {
+            outResult.warnings.push_back("Preview sheet generation failed: " + previewErr);
+        }
+    }
 
     if (!AssetCatalog::SaveAssetManifest(entry.manifestPath, entry, error))
         return false;

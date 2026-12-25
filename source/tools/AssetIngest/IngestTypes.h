@@ -66,6 +66,7 @@ struct IngestOptions
     std::uint32_t maxHullVertices = 64u;
     std::uint32_t workerThreads = 0u; // 0 = auto
     bool forceRebuild = false;
+    bool skipPreview = false;
 };
 
 struct SourceImage
@@ -163,6 +164,7 @@ struct AssetIngestResult
     std::string category;
     bool skipped = false;
     std::filesystem::path outputDir;
+    std::filesystem::path previewSheetPath;
     std::vector<std::uint32_t> lodTriangles;
     std::uint64_t rawRgba8VramBytes = 0;
     std::uint64_t compressedVramBytes = 0;

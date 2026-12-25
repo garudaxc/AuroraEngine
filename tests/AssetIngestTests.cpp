@@ -349,7 +349,7 @@ void TestEndToEndIngestBatchAndIncrementalSkip(const fs::path& tempRoot)
     INGEST_CHECK(report1.failed == 0u);
     INGEST_CHECK(report1.ingested == expectedAssets && report1.skipped == 0u);
 
-    // Check VRAM reduction >= 70% on textured assets.
+    // Check VRAM reduction >= 70% and valid 512x512 non-empty preview_sheet.png on all ingested assets.
     for (const auto& item : report1.items)
     {
         if (item.rawRgba8VramBytes > 0)
@@ -358,6 +358,20 @@ void TestEndToEndIngestBatchAndIncrementalSkip(const fs::path& tempRoot)
                 static_cast<double>(item.rawRgba8VramBytes));
             INGEST_CHECK(reduction >= 0.70);
         }
+        INGEST_CHECK(!item.previewSheetPath.empty() && fs::exists(item.previewSheetPath, ec));
+        SourceImage sheet;
+        std::string imgErr;
+        INGEST_CHECK(LoadImageFileRgba8(item.previewSheetPath, sheet, imgErr) && imgErr.empty());
+        INGEST_CHECK(sheet.width == 512 && sheet.height == 512);
+        // Verify preview sheet is non-uniform (rendered foreground + labels + scale bar, not blank/black).
+        std::uint8_t minLuma = 255u, maxLuma = 0u;
+        for (std::size_t i = 0; i < sheet.rgba.size(); i += 16)
+        {
+            const std::uint8_t l = static_cast<std::uint8_t>((sheet.rgba[i] + sheet.rgba[i + 1] + sheet.rgba[i + 2]) / 3);
+            if (l < minLuma) minLuma = l;
+            if (l > maxLuma) maxLuma = l;
+        }
+        INGEST_CHECK(maxLuma > 160u && (maxLuma - minLuma) > 80u);
     }
 
     // Second run without --force skips all unchanged assets via source_hash.
@@ -373,6 +387,7 @@ void TestEndToEndIngestBatchAndIncrementalSkip(const fs::path& tempRoot)
     const AssetCatalogEntry* surf = catalog.FindById("nordic_moss_ground");
     INGEST_CHECK(surf != nullptr && surf->category == "surface_material" && surf->meshFile.empty());
     INGEST_CHECK(surf && !surf->materials.empty() && !surf->materials[0].heightTex.empty());
+    INGEST_CHECK(surf && surf->previewContactSheet == "preview_sheet.png");
 
     if (fs::exists(fbxAsset, ec))
     {

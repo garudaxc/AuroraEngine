@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import agent_sessions
 from aurora_client import (
@@ -65,7 +67,7 @@ def _help_tree() -> Dict[str, Any]:
             "input": "Schedule injected key/mouse/touch input or clear.",
             "diff-png": "Compare two PNG images (MAE/PSNR/changed_ratio).",
             "rhi": "Capture RHI frame model, inspect draws/dispatches, dump pass targets, or pick pixels.",
-            "asset": "Validate, dry-run/apply patch, or rollback JSON assets.",
+            "asset": "Ingest scanned assets offline or query/inspect/recommend/reload/validate/patch catalog assets.",
             "mesh": "Schema, validate, define, list, inspect, delete, export GLB, sample-field, sample-surface, preview PNG, scatter-instances.",
             "texture": "Schema, list-recipes, validate graph/materials, preview PNG or UV samples.",
             "instance": "Query a node's instances with --node, --offset and --limit.",
@@ -94,6 +96,71 @@ def _add_target_args(p: argparse.ArgumentParser, *, required: bool = True) -> No
     p.add_argument("--package", default="com.gaengine.app", help="Android package name (with --android)")
     p.add_argument("--bundle", default="com.gaengine.fbxviewer", help="HarmonyOS bundle name (with --harmonyos)")
     p.add_argument("--socket", help="Mobile agent socket endpoint (Android default: aurora_agent; HarmonyOS default: tcp:19801)")
+
+
+def _resolve_asset_ingest_exe(explicit: Optional[Path]) -> Path:
+    if explicit is not None:
+        resolved = explicit.resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"AssetIngest executable not found: {resolved}")
+        return resolved
+    env_exe = os.environ.get("AURORA_ASSET_INGEST_EXE")
+    if env_exe and Path(env_exe).is_file():
+        return Path(env_exe).resolve()
+    repo_root = Path(__file__).resolve().parents[2]
+    candidates = (
+        repo_root / "Binaries" / "AssetIngest-vk-release" / "AssetIngest.exe",
+        repo_root / "Binaries" / "AssetIngest-dx11-release" / "AssetIngest.exe",
+        repo_root / "Binaries" / "AssetIngest-vk-debug" / "AssetIngest.exe",
+        repo_root / "Binaries" / "AssetIngest-dx11-debug" / "AssetIngest.exe",
+        repo_root / "Binaries" / "Tests-vk-debug" / "AssetIngest.exe",
+        repo_root / "Binaries" / "Tests-dx11-debug" / "AssetIngest.exe",
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(
+        "AssetIngest.exe not found. Build it with `.\\build.bat -Modules AssetIngest -Config Release` "
+        "or pass --tool <path> / set AURORA_ASSET_INGEST_EXE."
+    )
+
+
+def _run_asset_ingest_cli(args: argparse.Namespace) -> int:
+    _assert(bool(args.src), "--src is required for asset ingest")
+    _assert(bool(args.library), "--library is required for asset ingest")
+    exe = _resolve_asset_ingest_exe(args.tool)
+    cmd: List[str] = [str(exe), "--src", str(Path(args.src).resolve()), "--library", str(Path(args.library).resolve()), "--json"]
+    if args.asset_id and len(args.asset_id) == 1:
+        cmd.extend(["--id", args.asset_id[0]])
+    if args.display_name:
+        cmd.extend(["--name", args.display_name])
+    if args.category:
+        cmd.extend(["--category", args.category])
+    if args.subcategory:
+        cmd.extend(["--subcategory", args.subcategory])
+    if args.biome:
+        cmd.extend(["--biome", args.biome])
+    for tag in args.tag or []:
+        cmd.extend(["--tag", tag])
+    if args.max_tex is not None:
+        cmd.extend(["--max-tex", str(args.max_tex)])
+    if args.pivot:
+        cmd.extend(["--pivot", args.pivot])
+    if args.normal_convention:
+        cmd.extend(["--normal-convention", args.normal_convention])
+    if args.compression:
+        cmd.extend(["--compression", args.compression])
+    if args.skip_preview:
+        cmd.append("--skip-preview")
+    if args.force:
+        cmd.append("--force")
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.stdout.strip():
+        print(proc.stdout.strip())
+    elif proc.stderr.strip():
+        print(proc.stderr.strip(), file=sys.stderr)
+    return proc.returncode
 
 
 def _parse_node_token(token: str) -> int | str:
@@ -683,14 +750,46 @@ def build_parser() -> argparse.ArgumentParser:
     p_rhi.add_argument("--x", type=int)
     p_rhi.add_argument("--y", type=int)
 
-    p_asset = sub.add_parser("asset", help="Declarative asset validation and patch commands")
-    _add_target_args(p_asset)
-    p_asset.add_argument("action", choices=["validate", "patch", "rollback"])
+    p_asset = sub.add_parser("asset", help="Scanned asset ingestion, catalog discovery, and JSON asset patch commands")
+    _add_target_args(p_asset, required=False)
+    p_asset.add_argument(
+        "action",
+        choices=["ingest", "summary", "search", "inspect", "recommend", "reload", "validate", "patch", "rollback"],
+    )
     p_asset.add_argument("--kind", default="scene_preset")
     p_asset.add_argument("--path")
     p_asset.add_argument("--ops", default="[]")
     p_asset.add_argument("--apply", action="store_true")
     p_asset.add_argument("--token")
+    # Offline ingest options
+    p_asset.add_argument("--src", help="Source asset file or directory for offline ingest")
+    p_asset.add_argument("--library", help="Target catalog library root directory (ingest or reload)")
+    p_asset.add_argument("--tool", type=Path, help="Explicit path to AssetIngest.exe")
+    p_asset.add_argument("--display-name", help="Override display name for single-asset ingest")
+    p_asset.add_argument("--max-tex", type=int, help="Max texture dimension for ingest (64..4096)")
+    p_asset.add_argument("--pivot", choices=["bottom_center", "center", "preserve"])
+    p_asset.add_argument("--normal-convention", choices=["auto", "gl", "dx"])
+    p_asset.add_argument("--compression", choices=["bc7", "bc1"])
+    p_asset.add_argument("--skip-preview", action="store_true")
+    p_asset.add_argument("--force", action="store_true")
+    # Runtime discovery options
+    p_asset.add_argument("--id", dest="asset_id", action="append", help="Asset ID (repeatable for inspect)")
+    p_asset.add_argument("--query", help="Keyword filter for search")
+    p_asset.add_argument("--category", help="Asset category filter or ingest override")
+    p_asset.add_argument("--subcategory", help="Asset subcategory filter or ingest override")
+    p_asset.add_argument("--biome", help="Biome filter or ingest tag")
+    p_asset.add_argument("--tag", action="append", help="Tag filter or ingest tag (repeatable)")
+    p_asset.add_argument("--min-size", type=float, help="Minimum max-dimension in meters")
+    p_asset.add_argument("--max-size", type=float, help="Maximum max-dimension in meters")
+    p_asset.add_argument("--scale-class", help="Scale class filter (hero_landmark|medium_prop|micro_scatter|surface)")
+    p_asset.add_argument("--max-tris", type=int, help="Maximum LOD0 triangle count")
+    p_asset.add_argument("--shading-model", help="Shading model filter (standard_pbr|foliage_sss)")
+    p_asset.add_argument("--offset", type=int, default=0)
+    p_asset.add_argument("--limit", type=int, default=16)
+    p_asset.add_argument("--detail", choices=["summary", "full"], default="summary")
+    p_asset.add_argument("--theme", help="Theme keyword for recommend")
+    p_asset.add_argument("--mood", help="Lighting/color mood for recommend (overcast|golden|arid|neutral)")
+    p_asset.add_argument("--albedo-range", type=json.loads, help="Target linear luminance range [min,max] as JSON")
 
     for group, actions in (
         ("render", ["capabilities", "refresh", "stats", "lights", "node-status", "material-status", "visibility"]),
@@ -837,6 +936,12 @@ def main() -> int:
                     run_particle_playthrough(args.particle_viewer, args.renderer, args.out_dir)
             return 0
 
+        if args.subcommand == "asset":
+            if args.action == "ingest":
+                return _run_asset_ingest_cli(args)
+            if not any((args.pipe, args.session, args.android, args.tcp, args.harmonyos)):
+                raise ValueError("An asset command requires a target such as --session NAME (except ingest)")
+
         if args.subcommand == "scene":
             payload = _scene_payload(args)
             if args.action == "expand":
@@ -956,7 +1061,41 @@ def main() -> int:
                     _print_json(client.rhi_pick_pixel(args.pass_index, args.x, args.y, args.attachment))
                 return 0
             if args.subcommand == "asset":
-                if args.action == "validate":
+                if args.action == "summary":
+                    _print_json(client.asset_summary(biome=args.biome))
+                elif args.action == "search":
+                    _print_json(client.asset_search(
+                        query=args.query,
+                        category=args.category,
+                        subcategory=args.subcategory,
+                        biome=args.biome,
+                        tags=args.tag,
+                        min_size_m=args.min_size,
+                        max_size_m=args.max_size,
+                        scale_class=args.scale_class,
+                        max_lod0_tris=args.max_tris,
+                        shading_model=args.shading_model,
+                        offset=args.offset,
+                        limit=args.limit,
+                        detail=args.detail,
+                    ))
+                elif args.action == "inspect":
+                    ids = args.asset_id or []
+                    _assert(bool(ids), "--id is required")
+                    if len(ids) == 1:
+                        _print_json(client.asset_inspect(ids[0]))
+                    else:
+                        _print_json(client.asset_inspect(ids=ids))
+                elif args.action == "recommend":
+                    _print_json(client.asset_recommend_palette(
+                        biome=args.biome,
+                        theme=args.theme,
+                        mood=args.mood,
+                        target_albedo_range=args.albedo_range,
+                    ))
+                elif args.action == "reload":
+                    _print_json(client.asset_reload_catalog(library=args.library))
+                elif args.action == "validate":
                     _assert(bool(args.path), "--path is required")
                     _print_json(client.asset_validate(args.kind, path=args.path))
                 elif args.action == "patch":

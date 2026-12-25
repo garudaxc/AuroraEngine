@@ -433,6 +433,105 @@ class AuroraAgentClient(ABC):
     def asset_rollback(self, token: str) -> Dict[str, Any]:
         return self.request("asset.rollback", {"token": token})
 
+    def asset_summary(self, *, biome: Optional[str] = None) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if biome:
+            params["biome"] = biome
+        return self.request("asset.summary", params)
+
+    def asset_search(
+        self,
+        *,
+        query: Optional[str] = None,
+        category: Optional[str] = None,
+        subcategory: Optional[str] = None,
+        biome: Optional[str] = None,
+        tags: Optional[Sequence[str]] = None,
+        min_size_m: Optional[float] = None,
+        max_size_m: Optional[float] = None,
+        scale_class: Optional[str] = None,
+        max_lod0_tris: Optional[int] = None,
+        shading_model: Optional[str] = None,
+        offset: int = 0,
+        limit: int = 16,
+        detail: str = "summary",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"offset": offset, "limit": limit}
+        if query:
+            params["query"] = query
+        if category:
+            params["category"] = category
+        if subcategory:
+            params["subcategory"] = subcategory
+        if biome:
+            params["biome"] = biome
+        if tags:
+            params["tags"] = list(tags)
+        if min_size_m is not None:
+            params["min_size_m"] = min_size_m
+        if max_size_m is not None:
+            params["max_size_m"] = max_size_m
+        if scale_class:
+            params["scale_class"] = scale_class
+        if max_lod0_tris is not None:
+            params["max_lod0_tris"] = max_lod0_tris
+        if shading_model:
+            params["shading_model"] = shading_model
+        return self.request("asset.search", params, detail=detail)
+
+    def asset_inspect(
+        self,
+        asset_id: Optional[str] = None,
+        *,
+        ids: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        if bool(asset_id) == bool(ids):
+            raise ValueError("Provide either asset_id or ids.")
+        if asset_id:
+            return self.request("asset.inspect", {"id": asset_id})
+        return self.request("asset.inspect", {"ids": list(ids or [])})
+
+    def asset_recommend_palette(
+        self,
+        *,
+        biome: Optional[str] = None,
+        theme: Optional[str] = None,
+        mood: Optional[str] = None,
+        target_albedo_range: Optional[Sequence[float]] = None,
+        terrain_surfaces: Optional[int] = None,
+        hero_trees: Optional[int] = None,
+        shrubs: Optional[int] = None,
+        large_rocks: Optional[int] = None,
+        medium_rocks: Optional[int] = None,
+        small_debris: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if biome:
+            params["biome"] = biome
+        if theme:
+            params["theme"] = theme
+        if mood:
+            params["mood"] = mood
+        if target_albedo_range is not None:
+            params["target_albedo_range"] = list(target_albedo_range)
+        for key, value in (
+            ("terrain_surfaces", terrain_surfaces),
+            ("hero_trees", hero_trees),
+            ("shrubs", shrubs),
+            ("large_rocks", large_rocks),
+            ("medium_rocks", medium_rocks),
+            ("small_debris", small_debris),
+        ):
+            if value is not None:
+                params[key] = value
+        return self.request("asset.recommend_palette", params)
+
+    def asset_reload_catalog(self, *, library: Optional[str | Path] = None) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if library is not None:
+            params["library"] = str(Path(library).resolve())
+        return self.request("asset.reload_catalog", params)
+
     # ---- Unified 3D Scene Management API ----
 
     def render_capabilities(self) -> Dict[str, Any]:

@@ -3369,6 +3369,55 @@ void TestAuroraMeshAndAssetCatalog()
     AssetCatalog fallbackCatalog;
     GA_CHECK(fallbackCatalog.MountLibrary(tempRoot, err) && fallbackCatalog.AssetCount() == 7u);
 
+    // 4. AgentServer asset.* discovery commands & readonly permission check
+    GA_CHECK(AssetCatalog::SaveCatalog(tempRoot / "catalog.json", entries, err));
+    AssetCatalog::Global().Clear();
+    GA_CHECK(AssetCatalog::Global().MountLibrary(tempRoot, err));
+
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    auto dispatch = [&](const std::string& cmd, const nlohmann::json& params, const std::string& detail = "summary") {
+        const nlohmann::json req = {{"id", "t"}, {"command", cmd}, {"params", params}, {"detail", detail}};
+        return server.DispatchEnvelope(req);
+    };
+
+    const auto sumRes = dispatch("asset.summary", {{"biome", "nordic_forest"}});
+    GA_CHECK(sumRes["ok"] == true && sumRes["result"]["total_assets"] == 6);
+    GA_CHECK(sumRes["result"].contains("compressed_textures"));
+
+    const auto searchPage1 = dispatch("asset.search", {{"biome", "nordic_forest"}, {"limit", 2}, {"offset", 0}});
+    GA_CHECK(searchPage1["ok"] == true && searchPage1["result"]["total"] == 6 &&
+        searchPage1["result"]["count"] == 2 && searchPage1["result"]["next_offset"] == 2 &&
+        searchPage1["truncated"] == true);
+
+    const auto inspectRes = dispatch("asset.inspect", {{"id", "asset://rock_granite_large_01"}});
+    GA_CHECK(inspectRes["ok"] == true && inspectRes["result"]["asset"]["id"] == "rock_granite_large_01");
+
+    const auto inspectBatch = dispatch("asset.inspect", {{"ids", nlohmann::json::array({"tree_spruce_01", "missing_id"})}});
+    GA_CHECK(inspectBatch["ok"] == true && inspectBatch["result"]["assets"].size() == 1 &&
+        inspectBatch["result"]["missing"].size() == 1);
+
+    const auto palRes = dispatch("asset.recommend_palette", {{"biome", "nordic_forest"}, {"mood", "overcast"}});
+    GA_CHECK(palRes["ok"] == true && palRes["result"]["terrain_surfaces"].size() == 2 &&
+        palRes["result"]["hero_trees"].size() == 1);
+
+    // Readonly mode must block asset.reload_catalog
+    server.SetMode(AgentMode::ReadOnly);
+    const auto denied = dispatch("asset.reload_catalog", nlohmann::json::object());
+    GA_CHECK(denied["ok"] == false && denied["error"]["code"] == "permission_denied");
+
+    // Dev mode hot-reloads newly added catalog asset
+    server.SetMode(AgentMode::Dev);
+    entries.push_back(makeEntry("rock_mossy_small_02", "rock", "debris", "nordic_forest", {"moss"}, "micro_scatter",
+        {0.35f, 0.30f, 0.25f}, 360, {0.18f, 0.21f, 0.16f}));
+    entries.back().assetDir = tempRoot / "assets" / entries.back().id;
+    GA_CHECK(AssetCatalog::SaveAssetManifest(entries.back().assetDir / "asset.json", entries.back(), err));
+    GA_CHECK(AssetCatalog::SaveCatalog(tempRoot / "catalog.json", entries, err));
+    const auto reloadRes = dispatch("asset.reload_catalog", nlohmann::json::object());
+    GA_CHECK(reloadRes["ok"] == true && reloadRes["result"]["added"] == 1 &&
+        reloadRes["result"]["total_assets"] == 8);
+
+    AssetCatalog::Global().Clear();
     std::filesystem::remove_all(tempRoot, ec);
 }
 

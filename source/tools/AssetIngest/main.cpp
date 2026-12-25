@@ -34,6 +34,7 @@ void PrintUsage()
         << "  --encoder <builtin|external>          Texture compression backend (default: builtin)\n"
         << "  --external-encoder <path>             External encoder executable path (when --encoder external)\n"
         << "  --threads <N>                         Worker threads for BC compression (0 = auto)\n"
+        << "  --skip-preview                        Skip baking 512x512 preview_sheet.png\n"
         << "  --force                               Rebuild even when source_hash is unchanged\n"
         << "  --json                                Print machine-readable JSON report to stdout\n"
         << "  --help                                Show this help message\n";
@@ -149,6 +150,8 @@ int wmain(int argc, wchar_t** argv)
                 opts.externalEncoderPath = fs::absolute(nextW());
             else if (arg == L"--threads")
                 opts.workerThreads = static_cast<std::uint32_t>(std::stoul(nextUtf8()));
+            else if (arg == L"--skip-preview")
+                opts.skipPreview = true;
             else if (arg == L"--force")
                 opts.forceRebuild = true;
             else if (arg == L"--json")
@@ -178,6 +181,7 @@ int wmain(int argc, wchar_t** argv)
                     {"category", item.category},
                     {"skipped", item.skipped},
                     {"output_dir", item.outputDir.generic_u8string()},
+                    {"preview_sheet_path", item.previewSheetPath.empty() ? std::string{} : item.previewSheetPath.generic_u8string()},
                     {"lod_triangles", item.lodTriangles},
                     {"raw_rgba8_vram_bytes", item.rawRgba8VramBytes},
                     {"compressed_vram_bytes", item.compressedVramBytes},
