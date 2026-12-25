@@ -133,6 +133,7 @@ enum class ModelSource : std::uint8_t
     GltfSkinned = 3,
     External = 4,
     Procedural = 5,
+    CatalogAsset = 6,
 };
 
 enum class PrimitiveKind : std::uint8_t
@@ -190,6 +191,7 @@ public:
     float metallic_ = 0.0f;
     float roughness_ = 0.5f;
     Vector3f emissive_ = Vector3f::ZERO;
+    int forcedLod_ = -1; // -1 = automatic screen-size LOD selection
 
     // Read-only runtime bounds & mesh stats populated by loader/renderer.
     AABB localBounds_;
@@ -197,6 +199,8 @@ public:
     std::uint64_t triangleCount_ = 0;
     std::uint64_t subMeshCount_ = 0;
     std::uint64_t materialCount_ = 0;
+    std::uint32_t lodCount_ = 1;
+    std::uint32_t activeLod_ = 0;
     bool hasSkeleton_ = false;
 
     mutable bool geometryDirty_ = true;

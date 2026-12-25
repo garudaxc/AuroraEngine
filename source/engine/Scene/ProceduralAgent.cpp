@@ -3,6 +3,8 @@
 #include "Scene/ProceduralPreview.h"
 #include "Render/MeshGen/MeshOps.h"
 #include "Render/ProceduralMesh.h"
+#include "Resource/AssetCatalog.h"
+#include "Resource/AuroraMesh.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,9 +35,42 @@ bool ImportSurface(const ModelComponent& model, MeshNodeValue& value, std::strin
         data.vertices = std::move(generated.vertices);
         data.indices = std::move(generated.indices);
     }
+    else if (model.source_ == ModelSource::CatalogAsset)
+    {
+        AssetCatalogEntry catEntry;
+        if (!AssetCatalog::Global().Resolve(model.assetPath_, catEntry, error))
+            return false;
+        AuroraMeshData meshData;
+        if (!ReadAuroraMeshFile(catEntry.ResolveAssetFile(catEntry.meshFile), meshData, error))
+            return false;
+        const auto& lod0 = meshData.lods.front();
+        data.vertices.assign(
+            meshData.vertices.begin() + static_cast<std::ptrdiff_t>(lod0.vertexOffset),
+            meshData.vertices.begin() + static_cast<std::ptrdiff_t>(lod0.vertexOffset + lod0.vertexCount));
+        data.indices.assign(
+            meshData.indices.begin() + static_cast<std::ptrdiff_t>(lod0.indexOffset),
+            meshData.indices.begin() + static_cast<std::ptrdiff_t>(lod0.indexOffset + lod0.indexCount));
+        data.materials.reserve(catEntry.materials.size());
+        for (const auto& mat : catEntry.materials)
+        {
+            GltfStaticMaterial gm;
+            gm.name = mat.slot.empty() ? "default" : mat.slot;
+            data.materials.push_back(std::move(gm));
+        }
+        data.subMeshes.reserve(lod0.subMeshCount);
+        for (std::uint32_t s = 0; s < lod0.subMeshCount; ++s)
+        {
+            const auto& sub = meshData.subMeshes[static_cast<std::size_t>(lod0.firstSubMesh) + s];
+            GltfStaticSubMesh gsm;
+            gsm.firstIndex = sub.firstIndex;
+            gsm.indexCount = sub.indexCount;
+            gsm.materialIndex = static_cast<int>(sub.materialSlot);
+            data.subMeshes.push_back(gsm);
+        }
+    }
     else if (model.source_ != ModelSource::GltfStatic)
     {
-        error = "Source node needs a procedural, primitive or gltf_static Model.";
+        error = "Source node needs a procedural, primitive, gltf_static or catalog_asset Model.";
         return false;
     }
     else if (!LoadGltfStaticScene(std::filesystem::u8path(model.assetPath_), data, error))
@@ -242,8 +277,8 @@ AgentResponse Scatter(Scene& scene, SceneAgentBridge& bridge, const json& p)
     if (target->IsLocked()) return AgentResponse::Fail("node_locked", "Target node is locked.");
     const auto* prototype = target->GetComponent<ModelComponent>();
     if (!prototype || (prototype->source_ != ModelSource::Primitive && prototype->source_ != ModelSource::GltfStatic &&
-        prototype->source_ != ModelSource::Procedural))
-        return Invalid("target_node needs a primitive, gltf_static or procedural Model prototype.");
+        prototype->source_ != ModelSource::Procedural && prototype->source_ != ModelSource::CatalogAsset))
+        return Invalid("target_node needs a primitive, gltf_static, procedural or catalog_asset Model prototype.");
     const auto inverse = target->WorldMatrix().Inverse();
     if (inverse._44 == 0 || !IsUniform(target->WorldMatrix()))
         return Invalid("target_node requires an invertible, uniform world scale without shear.");

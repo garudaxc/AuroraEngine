@@ -32,6 +32,7 @@ public:
     std::shared_ptr<Texture> GetOrLoadKtx2(const std::filesystem::path& path, std::string& error);
     std::shared_ptr<Texture> Put(const std::string& key, std::unique_ptr<Texture> texture);
     std::shared_ptr<Texture> Find(const std::string& key);
+    bool Contains(const Texture* texture) const;
 
     void Clear();
     void PruneUnreferenced();

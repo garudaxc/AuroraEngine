@@ -29,7 +29,8 @@ _TRANSFORM = ("position", "rotation_euler_deg", "rotation_quat", "scale")
 _MODEL = {"primitive": "primitive_kind", "size": "primitive_size", "segments": "primitive_segments",
           "base_color": "base_color", "metallic": "metallic", "roughness": "roughness", "emissive": "emissive",
           "mesh": "procedural_asset", "mesh_params": "procedural_params",
-          "material": "procedural_material", "material_overrides": "procedural_material_overrides"}
+          "material": "procedural_material", "material_overrides": "procedural_material_overrides",
+          "asset": "asset_path", "forced_lod": "forced_lod"}
 _NODE = {"name", "children", "active", "tags", "flags", "components", "transform", "pivot"} | set(_TRANSFORM) | _MODEL.keys()
 _SHORTHANDS = set(_TRANSFORM) | _MODEL.keys() | {"pivot"}
 _ZERO = [0, 0, 0]
@@ -234,16 +235,23 @@ def _normalize(node):
         _object(value, key)
     if node.keys() & _MODEL.keys():
         model = comps.setdefault("Model", {})
-        if "mesh" in node and "primitive" in node:
-            raise ValueError("Cannot specify both 'primitive' and 'mesh' on the same node")
-        for key in ("mesh", "material"):
+        if sum(k in node for k in ("primitive", "mesh", "asset")) > 1:
+            raise ValueError("Cannot specify more than one of 'primitive', 'mesh' and 'asset' on the same node")
+        for key in ("mesh", "material", "asset"):
             if key in node and (not isinstance(node[key], str) or not node[key].strip()):
                 raise ValueError(f"{key} must be a non-empty asset name")
         for key in ("mesh_params", "material_overrides"):
             if key in node and node[key] is not None:
                 _object(node[key], key)
-        if "mesh" in node or "primitive" in node:
-            source = "procedural" if "mesh" in node else "primitive"
+        if "asset" in node:
+            raw_asset = node["asset"].strip()
+            if (not raw_asset.startswith("asset://") and "/" not in raw_asset and "\\" not in raw_asset
+                    and not raw_asset.lower().endswith(".json")):
+                node["asset"] = f"asset://{raw_asset}"
+            else:
+                node["asset"] = raw_asset
+        if "asset" in node or "mesh" in node or "primitive" in node:
+            source = "catalog_asset" if "asset" in node else ("procedural" if "mesh" in node else "primitive")
             if model.setdefault("source", source) != source:
                 raise ValueError(f"Model.source conflicts with {source} shorthand")
         if "primitive" in node:
@@ -257,6 +265,10 @@ def _normalize(node):
                     raise ValueError(f"Repeated model field {mapped}")
                 model[mapped] = node.pop(key)
     model = comps.get("Model", {})
+    if "forced_lod" in model:
+        lod = model["forced_lod"]
+        if type(lod) is not int or not -1 <= lod <= 7:
+            raise ValueError("forced_lod must be an integer in [-1, 7]")
     if "primitive_kind" in model and model["primitive_kind"] not in ("box", "sphere", "plane", "cylinder", "cone"):
         raise ValueError("Unknown primitive_kind")
     if "primitive_segments" in model and not 3 <= _count(model, "primitive_segments") <= 128:
@@ -300,7 +312,7 @@ def normalize_create_node(payload):
     metadata = {key: node.pop(key) for key in ("op", "parent", "ref") if key in node}
     _normalize(node)
     if payload.keys() & _MODEL.keys() and node["components"]["Model"].get("source", "empty") == "empty":
-        raise ValueError("Model shorthands require mesh, primitive or an explicit Model.source")
+        raise ValueError("Model shorthands require asset, mesh, primitive or an explicit Model.source")
     return {**metadata, **_finish_node(node)}
 
 

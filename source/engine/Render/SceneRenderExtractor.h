@@ -48,6 +48,8 @@ struct ExtractedModelDraw
     mutable std::uint32_t submittedDraws = 0;
     mutable std::uint32_t solidDraws = 0;
     mutable std::uint32_t instanceCount = 0;
+    mutable std::uint32_t lodCount = 1;
+    mutable std::uint32_t activeLod = 0;
     std::shared_ptr<const MaterialTextureStatus> textureStatus;
 };
 

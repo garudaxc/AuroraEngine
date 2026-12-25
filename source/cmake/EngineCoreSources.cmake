@@ -46,6 +46,8 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderParser.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderPreprocessor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/AssetCatalog.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/AuroraMesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileSystemCommon.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FbxAnimationLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/GltfMeshLoader.cpp

@@ -29,6 +29,7 @@
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
 #include "Render/TextureGen/TextureGraph.h"
+#include "Resource/AssetCatalog.h"
 #include "Resource/FbxAnimationLoader.h"
 #include "Resource/GltfSceneLoader.h"
 #include "Scene/InputState.h"
@@ -133,6 +134,7 @@ struct Options
     std::optional<bool> rtaoOverride;
     std::optional<SceneShadowMode> shadowOverride;
     std::wstring agentPipe;
+    std::vector<fs::path> assetLibraries;
     bool headless = false;
     bool agentReadOnly = false;
 
@@ -1492,6 +1494,8 @@ int wmain(int argc, wchar_t** argv)
             }
             else if (arg == L"--agent-pipe" || arg == L"--ipc-pipe")
                 options.agentPipe = nextValue();
+            else if (arg == L"--asset-library")
+                options.assetLibraries.push_back(fs::absolute(nextValue()));
             else if (arg == L"--agent-mode")
             {
                 const auto v = nextValue();
@@ -1506,6 +1510,7 @@ int wmain(int argc, wchar_t** argv)
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
                              "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n"
+                             "  [--asset-library DIR] (repeatable)\n"
                              "  [--agent-pipe NAME] [--agent-mode readonly|dev] [--headless]\n";
                 return EXIT_SUCCESS;
             }
@@ -1513,6 +1518,14 @@ int wmain(int argc, wchar_t** argv)
             {
                 throw std::runtime_error("Unknown command line argument. Use --help.");
             }
+        }
+
+        AssetCatalog::Global().MountFromEnvironment();
+        for (const auto& libDir : options.assetLibraries)
+        {
+            std::string mountErr;
+            if (!AssetCatalog::Global().MountLibrary(libDir, mountErr))
+                throw std::runtime_error("Failed to mount --asset-library '" + libDir.u8string() + "': " + mountErr);
         }
 
         AgentServer agentServer;

@@ -4,6 +4,7 @@
 #include "Core/CmdSystem.h"
 #include "Core/CVarConfig.h"
 #include "Core/StartupProfiler.h"
+#include "Resource/AssetCatalog.h"
 #include "tinygltf/json.hpp"
 
 #include <fstream>
@@ -37,6 +38,7 @@ struct ParsedCommand {
     bool exitAfterFirstFrame = false;
     std::vector<std::pair<std::string, std::string>> cvarOverrides;
     std::optional<Aurora::RendererType> rendererOverride;
+    std::vector<std::filesystem::path> assetLibraries;
 };
 
 void PrintUsage(std::ostream& out) {
@@ -53,6 +55,7 @@ void PrintUsage(std::ostream& out) {
         << "      [--renderer dx11|vulkan] (overrides the build's default renderer for this run)\n"
         << "      [--shader-root <directory> | --shader-pack <file>] [--shader <Forward shader ID>]\n"
         << "      [--texture-preset <preset.json>] (repeatable in interactive preview)\n"
+        << "      [--asset-library <dir>] (repeatable)\n"
         << "      [--light-direction <x,y,z>] [--light-color <r,g,b>] [--light-intensity <value>] [--shadows on|off]\n"
         << "      [--sky on|off] [--exposure <-8 to 8 EV>] [--bloom on|off]\n"
         << "\n"
@@ -136,6 +139,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     std::vector<std::pair<std::string, std::string>> cvarOverrides;
     std::optional<PreviewStyle> renderStyle;
     std::optional<Aurora::RendererType> rendererOverride;
+    std::vector<std::filesystem::path> assetLibraries;
     PreviewShaders shaders;
     for (int i = optionsStart; i < argc; ) {
         const std::wstring_view option = argv[i];
@@ -235,6 +239,10 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
             if (!IsPath(value) || (render && !shaders.texturePresets.empty()))
                 return {Operation::Invalid, "expected a texture preset JSON path after --texture-preset"};
             shaders.texturePresets.emplace_back(value);
+        } else if (!inspect && option == L"--asset-library") {
+            if (!IsPath(value))
+                return {Operation::Invalid, "expected a directory path after --asset-library"};
+            assetLibraries.push_back(std::filesystem::absolute(std::filesystem::path(value)));
         } else if (!inspect && option == L"--shadows") {
             if (shaders.shadows.has_value() || (value != L"on" && value != L"off"))
                 return {Operation::Invalid, "expected one --shadows on|off option"};
@@ -281,7 +289,7 @@ ParsedCommand ParseCommandLine(int argc, wchar_t* argv[]) {
     return {inspect ? Operation::Inspect : (render ? Operation::Render : Operation::Preview), nullptr,
         renderStyle, inputPath, outputPath, std::move(shaders), pipeName, headless, agentReadOnly,
         std::move(config), std::move(startupProfile), exitAfterFirstFrame,
-        std::move(cvarOverrides), rendererOverride};
+        std::move(cvarOverrides), rendererOverride, std::move(assetLibraries)};
 }
 
 const char* DescribeConfigIssue(Aurora::CVarConfigIssue issue)
@@ -487,7 +495,19 @@ int wmain(int argc, wchar_t* argv[]) {
             return 5;
         }
         if (command.operation != Operation::Inspect)
+        {
             ConfigurePreview(command);
+            Aurora::AssetCatalog::Global().MountFromEnvironment();
+            for (const auto& libDir : command.assetLibraries)
+            {
+                std::string mountErr;
+                if (!Aurora::AssetCatalog::Global().MountLibrary(libDir, mountErr))
+                {
+                    std::cerr << "error: failed to mount --asset-library '" << libDir.u8string() << "': " << mountErr << '\n';
+                    return 3;
+                }
+            }
+        }
         const auto renderer = command.rendererOverride.value_or(Aurora::IRenderDevice::GetDefaultType());
         Aurora::StartupProfiler::Get().SetMetadata("has_model", !input.empty());
         Aurora::StartupProfiler::Get().SetMetadata("model_path", input.empty() ? std::string{} : input.u8string());

@@ -117,7 +117,7 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect)
         out.sceneBounds.Merge(draw.worldBounds);
 
         if (model->source_ == ModelSource::Primitive || model->source_ == ModelSource::GltfStatic ||
-            model->source_ == ModelSource::Procedural)
+            model->source_ == ModelSource::Procedural || model->source_ == ModelSource::CatalogAsset)
             out.dynamicModels.push_back(draw);
         else if (model->source_ == ModelSource::External || model->source_ == ModelSource::GltfSkinned)
             out.externalModels.push_back(draw);

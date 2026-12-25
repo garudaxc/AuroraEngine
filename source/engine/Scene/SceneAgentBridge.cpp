@@ -2,6 +2,7 @@
 #include "Core/Log.h"
 #include "Render/MeshGen/MeshGraph.h"
 #include "Render/SceneDiagnostics.h"
+#include "Resource/AssetCatalog.h"
 #include "Scene/SceneComponents.h"
 
 #include <algorithm>
@@ -1295,7 +1296,51 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
             return false;
         }
         const std::string pathStr = op["path"].get<std::string>();
-        const std::filesystem::path path = std::filesystem::absolute(std::filesystem::u8path(pathStr));
+        const bool isAssetUri = pathStr.rfind("asset://", 0) == 0;
+        const bool isCatalogId = !isAssetUri && AssetCatalog::Global().FindById(pathStr) != nullptr;
+        std::filesystem::path path;
+        bool isCatalogAsset = isAssetUri || isCatalogId;
+        std::string defaultName;
+        if (isAssetUri)
+        {
+            std::string trimmed = pathStr.substr(8);
+            const auto slash = trimmed.find_last_of('/');
+            defaultName = (slash == std::string::npos) ? trimmed : trimmed.substr(slash + 1);
+            if (defaultName.empty())
+                defaultName = "Asset";
+        }
+        else if (isCatalogId)
+        {
+            defaultName = pathStr;
+        }
+        else
+        {
+            path = std::filesystem::absolute(std::filesystem::u8path(pathStr));
+            std::string filename = path.filename().u8string();
+            std::transform(filename.begin(), filename.end(), filename.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            std::error_code ec;
+            if (filename == "asset.json")
+            {
+                isCatalogAsset = true;
+                defaultName = path.parent_path().filename().u8string();
+                if (defaultName.empty())
+                    defaultName = "Asset";
+            }
+            else if (std::filesystem::is_directory(path, ec) &&
+                std::filesystem::is_regular_file(path / "asset.json", ec))
+            {
+                isCatalogAsset = true;
+                defaultName = path.filename().u8string();
+                if (defaultName.empty())
+                    defaultName = "Asset";
+            }
+            else
+            {
+                defaultName = path.stem().u8string();
+            }
+        }
+
         SceneNode* node = nullptr;
         if (op.contains("node"))
         {
@@ -1312,20 +1357,30 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
                 if (!parent)
                     return false;
             }
-            node = &scene_.CreateNode(op.value("name", path.stem().u8string()), parent);
+            node = &scene_.CreateNode(op.value("name", defaultName), parent);
         }
-        const std::string ext = LowerExt(path);
-        if (ext != ".gltf" && ext != ".glb" && hooks_.onLoadCustomModel)
+        if (isCatalogAsset)
         {
-            if (!hooks_.onLoadCustomModel(*node, path, error))
-                return false;
+            auto& model = node->AddComponent<ModelComponent>();
+            model.source_ = ModelSource::CatalogAsset;
+            model.assetPath_ = isAssetUri ? pathStr : (isCatalogId ? ("asset://" + pathStr) : path.u8string());
+            model.MarkGeometryDirty();
         }
         else
         {
-            auto& model = node->AddComponent<ModelComponent>();
-            model.source_ = ModelSource::GltfStatic;
-            model.assetPath_ = path.u8string();
-            model.MarkGeometryDirty();
+            const std::string ext = LowerExt(path);
+            if (ext != ".gltf" && ext != ".glb" && hooks_.onLoadCustomModel)
+            {
+                if (!hooks_.onLoadCustomModel(*node, path, error))
+                    return false;
+            }
+            else
+            {
+                auto& model = node->AddComponent<ModelComponent>();
+                model.source_ = ModelSource::GltfStatic;
+                model.assetPath_ = path.u8string();
+                model.MarkGeometryDirty();
+            }
         }
         if (const auto it = op.find("ref"); it != op.end() && it->is_string())
             refs[it->get<std::string>()] = node->Id();

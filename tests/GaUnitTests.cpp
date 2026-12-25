@@ -28,11 +28,14 @@
 #include "Render/RtaoPass.h"
 #include "Render/RtShadowPass.h"
 #include "Render/SceneDiagnostics.h"
+#include "Render/SceneDynamicRenderer.h"
 #include "Render/SceneRenderExtractor.h"
 #include "Render/ShadowRender.h"
 #include "Render/SkinSssLut.h"
 #include "Render/StudioEnvironment.h"
+#include "Resource/AssetCatalog.h"
 #include "Resource/AssetValidation.h"
+#include "Resource/AuroraMesh.h"
 #include "Resource/FbxAnimationLoader.h"
 #include "Resource/FileSystem.h"
 #include "Resource/GltfSceneLoader.h"
@@ -3160,6 +3163,215 @@ void TestInstanceComponentProcedural()
     GA_CHECK(extracted2.dynamicModels.size() == 1 && extracted2.dynamicModels[0].instances == nullptr);
 }
 
+void TestAuroraMeshAndAssetCatalog()
+{
+    // 1. Multi-LOD .mesh roundtrip (memory + file) with 2 material slots and separate vertex offsets
+    auto makeVertex = [](float x, float y, float z, float u, float v) {
+        GltfStaticVertex out{};
+        out.position = {x, y, z};
+        out.normal = {0.0f, 0.0f, 1.0f};
+        out.tangent = {1.0f, 0.0f, 0.0f, 1.0f};
+        out.uv0 = {u, v};
+        return out;
+    };
+
+    AuroraMeshData mesh;
+    mesh.materialSlotCount = 2u;
+    // LOD0: 4 verts, 2 tris across 2 submeshes
+    mesh.vertices.push_back(makeVertex(-1.0f, -1.0f, 0.0f, 0.0f, 0.0f));
+    mesh.vertices.push_back(makeVertex( 1.0f, -1.0f, 0.0f, 1.0f, 0.0f));
+    mesh.vertices.push_back(makeVertex( 1.0f,  1.0f, 0.5f, 1.0f, 1.0f));
+    mesh.vertices.push_back(makeVertex(-1.0f,  1.0f, 0.5f, 0.0f, 1.0f));
+    mesh.indices.insert(mesh.indices.end(), {0u, 1u, 2u, 0u, 2u, 3u});
+    // LOD1: 3 verts, 1 tri (vertexOffset=4, indexOffset=6)
+    mesh.vertices.push_back(makeVertex(-1.0f, -1.0f, 0.0f, 0.0f, 0.0f));
+    mesh.vertices.push_back(makeVertex( 1.0f, -1.0f, 0.0f, 1.0f, 0.0f));
+    mesh.vertices.push_back(makeVertex( 0.0f,  1.0f, 0.5f, 0.5f, 1.0f));
+    mesh.indices.insert(mesh.indices.end(), {0u, 1u, 2u});
+    // LOD2: 3 verts, 1 tri (vertexOffset=7, indexOffset=9)
+    mesh.vertices.push_back(makeVertex(-0.8f, -0.8f, 0.0f, 0.0f, 0.0f));
+    mesh.vertices.push_back(makeVertex( 0.8f, -0.8f, 0.0f, 1.0f, 0.0f));
+    mesh.vertices.push_back(makeVertex( 0.0f,  0.8f, 0.4f, 0.5f, 1.0f));
+    mesh.indices.insert(mesh.indices.end(), {0u, 1u, 2u});
+
+    AuroraMeshSubMeshRecord s0{}; s0.firstIndex = 0; s0.indexCount = 3; s0.materialSlot = 0;
+    AuroraMeshSubMeshRecord s1{}; s1.firstIndex = 3; s1.indexCount = 3; s1.materialSlot = 1;
+    AuroraMeshSubMeshRecord s2{}; s2.firstIndex = 0; s2.indexCount = 3; s2.materialSlot = 0;
+    AuroraMeshSubMeshRecord s3{}; s3.firstIndex = 0; s3.indexCount = 3; s3.materialSlot = 0;
+    mesh.subMeshes = {s0, s1, s2, s3};
+    mesh.lods = {
+        AuroraMeshLodRecord{0u, 2u, 0u, 4u, 0u, 6u, 1.0f, 0.0f},
+        AuroraMeshLodRecord{2u, 1u, 4u, 3u, 6u, 3u, 0.25f, 0.02f},
+        AuroraMeshLodRecord{3u, 1u, 7u, 3u, 9u, 3u, 0.10f, 0.05f},
+    };
+    mesh.boundingSphere = ComputeAuroraMeshBoundingSphere(mesh.vertices);
+    GA_CHECK(mesh.boundingSphere.w > 1.0f);
+
+    std::vector<std::uint8_t> bytes;
+    std::string err;
+    GA_CHECK(WriteAuroraMeshMemory(mesh, bytes, err) && err.empty());
+    AuroraMeshData parsed;
+    GA_CHECK(ReadAuroraMeshMemory(bytes.data(), bytes.size(), parsed, err) && err.empty());
+    GA_CHECK(parsed.lods.size() == 3u);
+    GA_CHECK(parsed.subMeshes.size() == 4u);
+    GA_CHECK(parsed.vertices.size() == 10u);
+    GA_CHECK(parsed.indices.size() == 12u);
+    GA_CHECK(parsed.lods[1].vertexOffset == 4u && parsed.lods[2].indexOffset == 9u);
+    GA_CHECK(Near(parsed.lods[2].screenSizeThreshold, 0.10f));
+    GA_CHECK(Near(parsed.boundingSphere.w, mesh.boundingSphere.w));
+
+    // Malformed / truncated / out-of-range / overflow rejection
+    {
+        auto badMagic = bytes;
+        badMagic[0] = 'X';
+        AuroraMeshData dummy;
+        GA_CHECK(!ReadAuroraMeshMemory(badMagic.data(), badMagic.size(), dummy, err));
+
+        auto badVer = bytes;
+        std::uint32_t ver99 = 99u;
+        std::memcpy(badVer.data() + 8, &ver99, sizeof(ver99));
+        GA_CHECK(!ReadAuroraMeshMemory(badVer.data(), badVer.size(), dummy, err));
+
+        GA_CHECK(!ReadAuroraMeshMemory(bytes.data(), bytes.size() - 4, dummy, err));
+
+        auto overflowVerts = bytes;
+        std::uint32_t hugeVerts = 0xFFFFFFFFu;
+        std::memcpy(overflowVerts.data() + 68, &hugeVerts, sizeof(hugeVerts));
+        GA_CHECK(!ReadAuroraMeshMemory(overflowVerts.data(), overflowVerts.size(), dummy, err));
+
+        auto badIdxMesh = mesh;
+        badIdxMesh.indices[8] = 99u; // exceeds LOD1 vertexCount=3
+        GA_CHECK(!ValidateAuroraMeshData(badIdxMesh, err));
+    }
+
+    // 2. LOD threshold selection
+    const std::vector<float> thresholds{1.0f, 0.25f, 0.10f};
+    GA_CHECK(SceneDynamicRenderer::SelectLodForThresholds(0.80f, -1, thresholds) == 0u);
+    GA_CHECK(SceneDynamicRenderer::SelectLodForThresholds(0.25f, -1, thresholds) == 1u);
+    GA_CHECK(SceneDynamicRenderer::SelectLodForThresholds(0.15f, -1, thresholds) == 1u);
+    GA_CHECK(SceneDynamicRenderer::SelectLodForThresholds(0.10f, -1, thresholds) == 2u);
+    GA_CHECK(SceneDynamicRenderer::SelectLodForThresholds(0.01f, -1, thresholds) == 2u);
+    GA_CHECK(SceneDynamicRenderer::SelectLodForThresholds(0.95f, 2, thresholds) == 2u);
+    GA_CHECK(SceneDynamicRenderer::SelectLodForThresholds(0.95f, 9, thresholds) == 2u);
+    GA_CHECK(SceneDynamicRenderer::SelectLodForThresholds(0.01f, -1, {1.0f}) == 0u);
+
+    // 3. AssetCatalog mount / resolve / summary / search / CIE Lab / palette / reload
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        ("aurora-catalog-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempRoot, ec);
+
+    auto makeEntry = [&](const std::string& id, const std::string& cat, const std::string& sub,
+        const std::string& biome, const std::vector<std::string>& tags, const std::string& scaleClass,
+        std::array<float, 3> dims, std::uint32_t tris, std::array<float, 3> albedo, const std::string& shading = "standard_pbr") {
+        AssetCatalogEntry e;
+        e.id = id;
+        e.displayName = id;
+        e.category = cat;
+        e.subcategory = sub;
+        e.biomeTags = {biome};
+        e.tags = tags;
+        e.scaleClass = scaleClass;
+        e.metrics.dimensionsM = dims;
+        e.metrics.footprintRadiusM = dims[0] * 0.5f;
+        e.metrics.averageAlbedoLinear = albedo;
+        e.metrics.averageRoughness = 0.7f;
+        e.meshFile = "model.mesh";
+        e.lods = {{0u, tris, 1.0f}, {1u, tris / 4, 0.25f}};
+        AssetMaterialSlot slot;
+        slot.slot = "default";
+        slot.shadingModel = shading;
+        slot.albedoTex = "textures/albedo.ktx2";
+        e.materials.push_back(slot);
+        return e;
+    };
+
+    std::vector<AssetCatalogEntry> entries{
+        makeEntry("surf_moss_01", "surface_material", "ground", "nordic_forest", {"moss", "wet"}, "surface", {2.0f, 2.0f, 0.05f}, 2, {0.14f, 0.18f, 0.11f}),
+        makeEntry("surf_rock_01", "surface_material", "cliff", "nordic_forest", {"granite", "moss"}, "surface", {2.0f, 2.0f, 0.05f}, 2, {0.22f, 0.23f, 0.21f}),
+        makeEntry("tree_spruce_01", "tree", "conifer", "nordic_forest", {"conifer", "tall"}, "hero_landmark", {4.5f, 4.5f, 12.0f}, 18000, {0.10f, 0.16f, 0.09f}, "foliage_sss"),
+        makeEntry("shrub_fern_01", "shrub", "fern", "nordic_forest", {"fern", "understory"}, "micro_scatter", {0.8f, 0.8f, 0.6f}, 1200, {0.13f, 0.20f, 0.10f}, "foliage_sss"),
+        makeEntry("rock_granite_large_01", "rock", "boulder", "nordic_forest", {"granite", "mossy"}, "hero_landmark", {3.2f, 2.6f, 2.1f}, 8500, {0.20f, 0.21f, 0.19f}),
+        makeEntry("rock_sandstone_desert_01", "rock", "boulder", "arid_canyon", {"sandstone", "dry"}, "medium_prop", {1.5f, 1.2f, 0.9f}, 4200, {0.55f, 0.34f, 0.20f}),
+    };
+
+    for (auto& e : entries)
+    {
+        const auto dir = tempRoot / "assets" / e.id;
+        e.assetDir = dir;
+        GA_CHECK(WriteAuroraMeshFile(dir / "model.mesh", mesh, err));
+        GA_CHECK(AssetCatalog::SaveAssetManifest(dir / "asset.json", e, err));
+    }
+    GA_CHECK(AssetCatalog::SaveCatalog(tempRoot / "catalog.json", entries, err));
+
+    AssetCatalog catalog;
+    GA_CHECK(catalog.MountLibrary(tempRoot, err) && err.empty());
+    GA_CHECK(catalog.AssetCount() == 6u);
+
+    AssetCatalogEntry resolved;
+    GA_CHECK(catalog.Resolve("asset://rock_granite_large_01", resolved, err) && resolved.id == "rock_granite_large_01");
+    GA_CHECK(catalog.Resolve("tree_spruce_01", resolved, err) && resolved.id == "tree_spruce_01");
+    GA_CHECK(catalog.Resolve((tempRoot / "assets" / "shrub_fern_01" / "asset.json").u8string(), resolved, err) &&
+        resolved.id == "shrub_fern_01");
+    GA_CHECK(catalog.Resolve((tempRoot / "assets" / "surf_moss_01").u8string(), resolved, err) &&
+        resolved.id == "surf_moss_01");
+
+    const auto summaryAll = catalog.Summary();
+    GA_CHECK(summaryAll["total_assets"] == 6);
+    const auto summaryNordic = catalog.Summary("nordic_forest");
+    GA_CHECK(summaryNordic["total_assets"] == 5);
+
+    AssetSearchQuery q;
+    q.biome = "nordic_forest";
+    q.category = "rock";
+    q.tags = {"mossy"};
+    q.minSizeM = 2.0f;
+    q.maxLod0Tris = 10000u;
+    const auto sr = catalog.Search(q);
+    GA_CHECK(sr.total == 1u && sr.items.size() == 1u && sr.items[0]->id == "rock_granite_large_01");
+
+    AssetSearchQuery qFoliage;
+    qFoliage.shadingModel = "foliage_sss";
+    qFoliage.limit = 1u;
+    qFoliage.offset = 1u;
+    const auto srFoliage = catalog.Search(qFoliage);
+    GA_CHECK(srFoliage.total == 2u && srFoliage.items.size() == 1u);
+
+    // CIE Lab + DeltaE76 sanity
+    const auto labWhite = AssetCatalog::LinearRgbToLab({1.0f, 1.0f, 1.0f});
+    const auto labBlack = AssetCatalog::LinearRgbToLab({0.0f, 0.0f, 0.0f});
+    GA_CHECK(Near(labWhite[0], 100.0f, 0.2f));
+    GA_CHECK(Near(labBlack[0], 0.0f, 0.01f));
+    GA_CHECK(Near(AssetCatalog::DeltaE76(labWhite, labWhite), 0.0f));
+    GA_CHECK(AssetCatalog::DeltaE76(labWhite, labBlack) > 99.0f);
+
+    AssetPaletteRequest palReq;
+    palReq.biome = "nordic_forest";
+    palReq.mood = "overcast";
+    const auto palette = catalog.RecommendPalette(palReq);
+    GA_CHECK(palette["terrain_surfaces"].size() == 2u);
+    GA_CHECK(palette["hero_trees"].size() == 1u);
+    GA_CHECK(palette["shrubs"].size() == 1u);
+    GA_CHECK(palette["large_rocks"].size() == 1u);
+    GA_CHECK(palette["large_rocks"][0].contains("palette_delta_e"));
+
+    // Reload picks up newly added asset
+    entries.push_back(makeEntry("rock_pebble_01", "rock", "debris", "nordic_forest", {"pebble"}, "micro_scatter",
+        {0.25f, 0.20f, 0.15f}, 240, {0.19f, 0.20f, 0.18f}));
+    entries.back().assetDir = tempRoot / "assets" / entries.back().id;
+    GA_CHECK(AssetCatalog::SaveAssetManifest(entries.back().assetDir / "asset.json", entries.back(), err));
+    GA_CHECK(AssetCatalog::SaveCatalog(tempRoot / "catalog.json", entries, err));
+    AssetCatalogReloadStats reloadStats;
+    GA_CHECK(catalog.Reload(reloadStats, err) && reloadStats.added == 1u && reloadStats.totalAssets == 7u);
+
+    // Fallback scan when catalog.json is absent
+    std::filesystem::remove(tempRoot / "catalog.json", ec);
+    AssetCatalog fallbackCatalog;
+    GA_CHECK(fallbackCatalog.MountLibrary(tempRoot, err) && fallbackCatalog.AssetCount() == 7u);
+
+    std::filesystem::remove_all(tempRoot, ec);
+}
+
 } // namespace
 
 int TestCameraProjection();
@@ -3205,6 +3417,7 @@ int main()
     TestBloomSettingsAndMipChain();
     TestRenderVisualizationAndRtaoSettings();
     TestSurfaceFormatsAndKtx2();
+    TestAuroraMeshAndAssetCatalog();
     TestGltfStaticScene();
     TestSkinSssAndBrdfLut();
     gFailures += RunMeshGenUnitTests();

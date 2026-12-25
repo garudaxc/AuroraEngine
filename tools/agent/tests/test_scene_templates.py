@@ -236,6 +236,36 @@ class TemplateTests(unittest.TestCase):
         expanded[0]["name"] = "Mutated"
         self.assertEqual(native[0]["name"], "Keep")
 
+    def test_catalog_asset_and_forced_lod_shorthands(self):
+        ops = generate("spawn_template", position=[1, 2, 0], root={
+            "name": "Boulder", "asset": "rock_granite_01", "forced_lod": 2,
+        })
+        model = ops[0]["components"]["Model"]
+        self.assertEqual(model["source"], "catalog_asset")
+        self.assertEqual(model["asset_path"], "asset://rock_granite_01")
+        self.assertEqual(model["forced_lod"], 2)
+
+        uri_ops = expand_scene([
+            {"op": "create_node", "name": "RockUri", "asset": "asset://rock_02", "forced_lod": -1},
+            {"op": "create_node", "name": "RockFile", "asset": "assets/rock_03/asset.json"},
+        ])
+        self.assertEqual(uri_ops[0]["components"]["Model"],
+                         {"source": "catalog_asset", "asset_path": "asset://rock_02", "forced_lod": -1})
+        self.assertEqual(uri_ops[1]["components"]["Model"],
+                         {"source": "catalog_asset", "asset_path": "assets/rock_03/asset.json"})
+
+        for bad_root in (
+            {"name": "Conflict1", "asset": "rock_01", "primitive": "box"},
+            {"name": "Conflict2", "asset": "rock_01", "mesh": "ridge"},
+            {"name": "EmptyAsset", "asset": "   "},
+            {"name": "BadLodLow", "asset": "rock_01", "forced_lod": -2},
+            {"name": "BadLodHigh", "asset": "rock_01", "forced_lod": 8},
+            {"name": "BadLodBool", "asset": "rock_01", "forced_lod": True},
+            {"name": "BadLodFloat", "asset": "rock_01", "forced_lod": 1.5},
+        ):
+            with self.subTest(bad_root=bad_root), self.assertRaises(ValueError):
+                generate("spawn_template", root=bad_root)
+
 
 if __name__ == "__main__":
     unittest.main()

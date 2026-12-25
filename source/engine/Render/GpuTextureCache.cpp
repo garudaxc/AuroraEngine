@@ -58,6 +58,18 @@ std::shared_ptr<Texture> GpuTextureCache::Find(const std::string& key)
     return {};
 }
 
+bool GpuTextureCache::Contains(const Texture* texture) const
+{
+    if (!texture)
+        return false;
+    for (const auto& [_, tex] : entries_)
+    {
+        if (tex.get() == texture)
+            return true;
+    }
+    return false;
+}
+
 std::shared_ptr<Texture> GpuTextureCache::Put(const std::string& key, std::unique_ptr<Texture> texture)
 {
     SyncDeviceGeneration();

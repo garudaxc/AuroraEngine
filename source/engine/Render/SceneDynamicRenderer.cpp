@@ -7,12 +7,16 @@
 #include "Render/Renderer.h"
 #include "Render/TextureGen/MaterialTextureStatus.h"
 #include "Render/TextureGen/TextureGraph.h"
+#include "Resource/AssetCatalog.h"
+#include "Resource/AuroraMesh.h"
 #include "Resource/GltfStaticScene.h"
 #include "Scene/CGeometry.h"
 #include "Scene/ProceduralAssetLibrary.h"
+#include "stb/stb_image.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -246,6 +250,23 @@ std::uint8_t SampleChannelNearest(const std::vector<std::uint8_t>& rgba, int w, 
     return rgba[(static_cast<std::size_t>(sy) * w + sx) * 4 + static_cast<std::size_t>(ch)];
 }
 
+Vector4f BoundingSphereFromAabb(const AABB& box)
+{
+    if (box.vMin.x > box.vMax.x || box.vMin.y > box.vMax.y || box.vMin.z > box.vMax.z)
+        return Vector4f(0.0f, 0.0f, 0.0f, 0.5f);
+    const Vector3f center = (box.vMin + box.vMax) * 0.5f;
+    const Vector3f halfExtents = (box.vMax - box.vMin) * 0.5f;
+    return Vector4f(center.x, center.y, center.z, (std::max)(halfExtents.Length(), 1e-4f));
+}
+
+std::string LowerExtension(const std::filesystem::path& path)
+{
+    std::string ext = path.extension().u8string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext;
+}
+
 std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticVertex>& vertices,
     const std::vector<std::uint32_t>& indices, CVertexFactory& factory)
 {
@@ -397,6 +418,7 @@ void SceneDynamicRenderer::Reset()
     meshCache_.clear();
     failedGltfCache_.clear();
     failedProceduralCache_.clear();
+    failedCatalogCache_.clear();
     instanceCache_.clear();
     ownedTextureGen_.reset();
     externalTextureGen_ = nullptr;
@@ -487,6 +509,7 @@ void SceneDynamicRenderer::EnsureDefaults()
         meshCache_.clear();
         failedGltfCache_.clear();
         failedProceduralCache_.clear();
+        failedCatalogCache_.clear();
         instanceCache_.clear();
         textureCache_.Clear();
         ownedTextureGen_.reset();
@@ -1113,6 +1136,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreatePrimitive(
     GpuMeshEntry entry;
     entry.buffer = std::move(buffer);
     entry.bounds = data.bounds;
+    entry.boundingSphere = BoundingSphereFromAabb(data.bounds);
     entry.vertexCount = data.vertices.size();
     entry.triangleCount = data.indices.size() / 3;
     int matIdx = -1;
@@ -1137,7 +1161,8 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreatePrimitive(
         else
             entry.textureStatus = MaterialError("Unknown procedural material: " + model.proceduralMaterial_);
     }
-    entry.subMeshes.push_back(GpuSubMesh{0, static_cast<std::uint32_t>(data.indices.size()), matIdx});
+    entry.subMeshes.push_back(GpuSubMesh{0, 0, static_cast<std::uint32_t>(data.indices.size()), matIdx});
+    entry.lods.push_back(GpuLodLevel{0u, 1u, 1.0f});
     entry.lastUseFrame = frameCounter_;
     auto [it, _] = meshCache_.emplace(key, std::move(entry));
     return &it->second;
@@ -1219,6 +1244,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     GpuMeshEntry entry;
     entry.buffer = std::move(buffer);
     entry.bounds = data.bounds;
+    entry.boundingSphere = BoundingSphereFromAabb(data.bounds);
     entry.vertexCount = data.vertices.size();
     entry.triangleCount = data.indices.size() / 3;
     entry.lastUseFrame = frameCounter_;
@@ -1229,11 +1255,13 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     {
         slotNames.push_back(data.subMeshes[i].materialSlot);
         entry.subMeshes.push_back(GpuSubMesh{
+            0,
             data.subMeshes[i].firstIndex,
             data.subMeshes[i].indexCount,
             static_cast<int>(i),
         });
     }
+    entry.lods.push_back(GpuLodLevel{0u, static_cast<std::uint32_t>(entry.subMeshes.size()), 1.0f});
 
     MeshGen::ProceduralMaterialSet matSet;
     std::string matErr;
@@ -1294,6 +1322,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateGltf(
     GpuMeshEntry entry;
     entry.buffer = std::move(buffer);
     entry.bounds = scene.bounds;
+    entry.boundingSphere = BoundingSphereFromAabb(scene.bounds);
     entry.vertexCount = scene.vertices.size();
     entry.triangleCount = scene.indices.size() / 3;
     entry.lastUseFrame = frameCounter_;
@@ -1387,7 +1416,248 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateGltf(
     }
 
     for (const auto& sm : scene.subMeshes)
-        entry.subMeshes.push_back(GpuSubMesh{sm.firstIndex, sm.indexCount, sm.materialIndex});
+        entry.subMeshes.push_back(GpuSubMesh{0, sm.firstIndex, sm.indexCount, sm.materialIndex});
+    entry.lods.push_back(GpuLodLevel{0u, static_cast<std::uint32_t>(entry.subMeshes.size()), 1.0f});
+
+    auto [it, _] = meshCache_.emplace(key, std::move(entry));
+    return &it->second;
+}
+
+std::uint32_t SceneDynamicRenderer::SelectLodForThresholds(
+    float screenSize, int forcedLod, const std::vector<float>& thresholds)
+{
+    if (thresholds.size() <= 1)
+        return 0u;
+    if (forcedLod >= 0)
+        return static_cast<std::uint32_t>((std::min)(forcedLod, static_cast<int>(thresholds.size() - 1)));
+    if (!std::isfinite(screenSize))
+        return 0u;
+    std::uint32_t selected = 0u;
+    for (std::size_t k = 1; k < thresholds.size(); ++k)
+    {
+        if (screenSize <= thresholds[k])
+            selected = static_cast<std::uint32_t>(k);
+    }
+    return selected;
+}
+
+std::uint32_t SceneDynamicRenderer::SelectModelLod(
+    const ExtractedCamera& camera, const ExtractedModelDraw& draw, const GpuMeshEntry& entry) const
+{
+    if (entry.lods.size() <= 1)
+        return 0u;
+    std::vector<float> thresholds;
+    thresholds.reserve(entry.lods.size());
+    for (const auto& lod : entry.lods)
+        thresholds.push_back(lod.screenSizeThreshold);
+    const int forcedLod = draw.model ? draw.model->forcedLod_ : -1;
+    if (forcedLod >= 0)
+        return SelectLodForThresholds(1.0f, forcedLod, thresholds);
+
+    Vector4f localSphere = entry.boundingSphere;
+    if (!(std::isfinite(localSphere.w) && localSphere.w > 1e-5f))
+        localSphere = BoundingSphereFromAabb(entry.bounds);
+
+    const Matrix4f& m = draw.world;
+    const float sx = Vector3f(m._11, m._12, m._13).Length();
+    const float sy = Vector3f(m._21, m._22, m._23).Length();
+    const float sz = Vector3f(m._31, m._32, m._33).Length();
+    const float maxScale = (std::max)({sx, sy, sz, 1e-4f});
+    const float worldRadius = localSphere.w * maxScale;
+
+    float dist = 0.0f;
+    if (draw.instances &&
+        draw.worldBounds.vMin.x <= draw.worldBounds.vMax.x &&
+        draw.worldBounds.vMin.y <= draw.worldBounds.vMax.y &&
+        draw.worldBounds.vMin.z <= draw.worldBounds.vMax.z)
+    {
+        const Vector3f clamped(
+            std::clamp(camera.eye.x, draw.worldBounds.vMin.x, draw.worldBounds.vMax.x),
+            std::clamp(camera.eye.y, draw.worldBounds.vMin.y, draw.worldBounds.vMax.y),
+            std::clamp(camera.eye.z, draw.worldBounds.vMin.z, draw.worldBounds.vMax.z));
+        dist = (camera.eye - clamped).Length();
+    }
+    else
+    {
+        const Vector3f localCenter(localSphere.x, localSphere.y, localSphere.z);
+        const Vector3f worldCenter = localCenter * draw.world;
+        dist = (worldCenter - camera.eye).Length();
+    }
+
+    float screenSize = 1.0f;
+    if (dist > worldRadius * 1.05f)
+    {
+        const float halfFov = std::clamp(camera.fovRadians * 0.5f, 0.05f, 1.5f);
+        const float denom = dist * std::tan(halfFov);
+        screenSize = denom > 1e-5f ? (worldRadius / denom) : 1.0f;
+    }
+    return SelectLodForThresholds(screenSize, forcedLod, thresholds);
+}
+
+SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateCatalogAsset(
+    const ModelComponent& model, std::string& error)
+{
+    if (model.assetPath_.empty())
+        return nullptr;
+    const std::string key = "catalog:" + model.assetPath_;
+    if (const auto it = meshCache_.find(key); it != meshCache_.end())
+    {
+        it->second.lastUseFrame = frameCounter_;
+        return &it->second;
+    }
+    if (const auto fit = failedCatalogCache_.find(key);
+        fit != failedCatalogCache_.end() && fit->second == model.geometryRevision_)
+        return nullptr;
+
+    AssetCatalogEntry catEntry;
+    if (!AssetCatalog::Global().Resolve(model.assetPath_, catEntry, error))
+    {
+        failedCatalogCache_[key] = model.geometryRevision_;
+        return nullptr;
+    }
+
+    if (catEntry.meshFile.empty())
+    {
+        error = "Catalog asset '" + catEntry.id + "' has no mesh file.";
+        failedCatalogCache_[key] = model.geometryRevision_;
+        return nullptr;
+    }
+
+    AuroraMeshData meshData;
+    const std::filesystem::path meshPath = catEntry.ResolveAssetFile(catEntry.meshFile);
+    if (!ReadAuroraMeshFile(meshPath, meshData, error))
+    {
+        failedCatalogCache_[key] = model.geometryRevision_;
+        return nullptr;
+    }
+
+    // Align glTF-convention UV origin with pbr-pixel-common.hlsli TextureUv(uv) = (uv.x, 1.0 - uv.y).
+    for (auto& v : meshData.vertices)
+        v.uv0[1] = 1.0f - v.uv0[1];
+
+    auto buffer = BuildGpuBuffer(meshData.vertices, meshData.indices, vertexFactory_);
+    if (!buffer)
+    {
+        error = "Failed to build GPU buffer for catalog asset: " + model.assetPath_;
+        failedCatalogCache_[key] = model.geometryRevision_;
+        return nullptr;
+    }
+    failedCatalogCache_.erase(key);
+
+    GpuMeshEntry entry;
+    entry.buffer = std::move(buffer);
+    entry.bounds = meshData.bounds;
+    entry.boundingSphere = (std::isfinite(meshData.boundingSphere.w) && meshData.boundingSphere.w > 1e-5f)
+        ? meshData.boundingSphere
+        : BoundingSphereFromAabb(meshData.bounds);
+    entry.vertexCount = meshData.lods.empty() ? meshData.vertices.size() : meshData.lods[0].vertexCount;
+    entry.triangleCount = meshData.lods.empty()
+        ? (meshData.indices.size() / 3)
+        : (meshData.lods[0].indexCount / 3);
+    entry.lastUseFrame = frameCounter_;
+
+    entry.lods.reserve(meshData.lods.size());
+    entry.subMeshes.reserve(meshData.subMeshes.size());
+    for (const auto& lod : meshData.lods)
+    {
+        GpuLodLevel gpuLod;
+        gpuLod.firstSubMesh = static_cast<std::uint32_t>(entry.subMeshes.size());
+        gpuLod.subMeshCount = lod.subMeshCount;
+        gpuLod.screenSizeThreshold = lod.screenSizeThreshold;
+        for (std::uint32_t s = 0; s < lod.subMeshCount; ++s)
+        {
+            const auto& sub = meshData.subMeshes[static_cast<std::size_t>(lod.firstSubMesh) + s];
+            entry.subMeshes.push_back(GpuSubMesh{
+                static_cast<std::int32_t>(lod.vertexOffset),
+                lod.indexOffset + sub.firstIndex,
+                sub.indexCount,
+                static_cast<int>(sub.materialSlot),
+            });
+        }
+        entry.lods.push_back(gpuLod);
+    }
+
+    auto loadCatalogTexture = [&](const std::filesystem::path& texPath, bool srgb) -> Texture* {
+        if (texPath.empty())
+            return nullptr;
+        const std::string ext = LowerExtension(texPath);
+        if (ext == ".ktx2")
+        {
+            std::string texErr;
+            auto tex = textureCache_.GetOrLoadKtx2(texPath, texErr);
+            if (!tex)
+            {
+                if (GLog)
+                    GLog->Warning("SceneDynamicRenderer: failed to load catalog KTX2 '%s': %s",
+                        texPath.u8string().c_str(), texErr.c_str());
+                return nullptr;
+            }
+            Texture* raw = tex.get();
+            entry.sharedTextures.push_back(std::move(tex));
+            return raw;
+        }
+        const std::string cacheKey = GpuTextureCache::NormalizeKey(texPath, srgb ? "srgb" : "lin");
+        if (auto cached = textureCache_.Find(cacheKey))
+        {
+            Texture* raw = cached.get();
+            entry.sharedTextures.push_back(std::move(cached));
+            return raw;
+        }
+        std::ifstream file(texPath, std::ios::binary | std::ios::ate);
+        if (!file)
+        {
+            if (GLog)
+                GLog->Warning("SceneDynamicRenderer: catalog texture not found '%s'", texPath.u8string().c_str());
+            return nullptr;
+        }
+        const std::streamsize size = file.tellg();
+        if (size <= 0)
+            return nullptr;
+        std::vector<std::uint8_t> encoded(static_cast<std::size_t>(size));
+        file.seekg(0, std::ios::beg);
+        if (!file.read(reinterpret_cast<char*>(encoded.data()), size))
+            return nullptr;
+        int w = 0, h = 0, ch = 0;
+        stbi_uc* pixels = stbi_load_from_memory(encoded.data(), static_cast<int>(encoded.size()), &w, &h, &ch, 4);
+        if (!pixels || w <= 0 || h <= 0)
+        {
+            if (pixels)
+                stbi_image_free(pixels);
+            if (GLog)
+                GLog->Warning("SceneDynamicRenderer: failed to decode catalog texture '%s'", texPath.u8string().c_str());
+            return nullptr;
+        }
+        auto uploaded = UploadRgba8Mips(w, h, pixels, srgb);
+        stbi_image_free(pixels);
+        if (!uploaded)
+            return nullptr;
+        auto shared = textureCache_.Put(cacheKey, std::move(uploaded));
+        if (!shared)
+            return nullptr;
+        Texture* raw = shared.get();
+        entry.sharedTextures.push_back(std::move(shared));
+        return raw;
+    };
+
+    entry.materials.reserve(catEntry.materials.size());
+    for (const auto& mat : catEntry.materials)
+    {
+        GpuMaterial gm;
+        gm.baseColorFactor = Vector4f(
+            mat.baseColorFactor[0], mat.baseColorFactor[1], mat.baseColorFactor[2], mat.baseColorFactor[3]);
+        gm.metallicFactor = mat.metallicFactor;
+        gm.roughnessFactor = mat.roughnessFactor;
+        gm.emissiveFactor = Vector3f(mat.emissiveFactor[0], mat.emissiveFactor[1], mat.emissiveFactor[2]);
+        gm.alphaCutoff = (mat.alphaMode == "mask") ? mat.alphaCutoff : 0.0f;
+        gm.normalScale = mat.normalScale;
+        gm.occlusionStrength = mat.occlusionStrength;
+        gm.doubleSided = mat.doubleSided;
+        gm.base = loadCatalogTexture(catEntry.ResolveAssetFile(mat.albedoTex), true);
+        gm.normal = loadCatalogTexture(catEntry.ResolveAssetFile(mat.normalTex), false);
+        gm.orm = loadCatalogTexture(catEntry.ResolveAssetFile(mat.ormTex), false);
+        gm.emissive = loadCatalogTexture(catEntry.ResolveAssetFile(mat.emissiveTex), true);
+        entry.materials.push_back(gm);
+    }
 
     auto [it, _] = meshCache_.emplace(key, std::move(entry));
     return &it->second;
@@ -1414,12 +1684,16 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
             entry = GetOrCreateGltf(*draw.model, itemErr);
         else if (draw.model->source_ == ModelSource::Procedural)
             entry = GetOrCreateProcedural(*draw.model, extracted.proceduralAssets, itemErr);
+        else if (draw.model->source_ == ModelSource::CatalogAsset)
+            entry = GetOrCreateCatalogAsset(*draw.model, itemErr);
 
         if (!entry)
         {
             if (draw.mutableModel && draw.mutableModel->geometryDirty_)
             {
                 draw.mutableModel->SetStats(AABB(), 0, 0, 0, 0, false);
+                draw.mutableModel->lodCount_ = 1;
+                draw.mutableModel->activeLod_ = 0;
                 draw.mutableModel->geometryDirty_ = false;
                 boundsChanged = true;
             }
@@ -1429,11 +1703,18 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         }
         draw.meshReady = entry->buffer != nullptr;
         draw.textureStatus = entry->textureStatus;
+        const std::uint32_t lodCount = (std::max)(1u, static_cast<std::uint32_t>(entry->lods.size()));
+        draw.lodCount = lodCount;
+        if (draw.mutableModel)
+            draw.mutableModel->lodCount_ = lodCount;
         if (draw.mutableModel && (draw.mutableModel->geometryDirty_ ||
             draw.mutableModel->triangleCount_ != entry->triangleCount))
         {
+            const std::size_t lod0SubMeshes = entry->lods.empty()
+                ? entry->subMeshes.size()
+                : static_cast<std::size_t>(entry->lods[0].subMeshCount);
             draw.mutableModel->SetStats(entry->bounds, entry->vertexCount, entry->triangleCount,
-                entry->subMeshes.size(), (std::max)(std::size_t{1}, entry->materials.size()), false);
+                lod0SubMeshes, (std::max)(std::size_t{1}, entry->materials.size()), false);
             draw.mutableModel->geometryDirty_ = false;
             if (draw.node && !draw.instances)
             {
@@ -1485,6 +1766,8 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
             key = "gltf:" + draw.model->assetPath_;
         else if (draw.model->source_ == ModelSource::Procedural)
             key = BuildProceduralKey(*draw.model, extracted.proceduralAssets);
+        else if (draw.model->source_ == ModelSource::CatalogAsset)
+            key = "catalog:" + draw.model->assetPath_;
         else
             continue;
 
@@ -1505,14 +1788,30 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
             factory = const_cast<CVertexFactory*>(&instancedVertexFactory_);
         }
 
-        for (const auto& sm : it->second.subMeshes)
+        const auto& entry = it->second;
+        std::size_t subBegin = 0;
+        std::size_t subEnd = entry.subMeshes.size();
+        if (!entry.lods.empty())
         {
+            const std::uint32_t lodIdx = extracted.hasCamera
+                ? SelectModelLod(extracted.camera, draw, entry)
+                : (draw.model->forcedLod_ >= 0
+                    ? static_cast<std::uint32_t>((std::min)(draw.model->forcedLod_, static_cast<int>(entry.lods.size() - 1)))
+                    : 0u);
+            const auto& lod = entry.lods[(std::min)(lodIdx, static_cast<std::uint32_t>(entry.lods.size() - 1))];
+            subBegin = lod.firstSubMesh;
+            subEnd = (std::min)(entry.subMeshes.size(), static_cast<std::size_t>(lod.firstSubMesh) + lod.subMeshCount);
+        }
+
+        for (std::size_t subIdx = subBegin; subIdx < subEnd; ++subIdx)
+        {
+            const auto& sm = entry.subMeshes[subIdx];
             draw.shadowCaster = true;
             ShadowCasterDraw caster;
             caster.draw = RenderOperator(
-                it->second.buffer.get(),
+                entry.buffer.get(),
                 RenderOperator::PT_TRIANGLELIST,
-                0,
+                sm.baseVertex,
                 sm.firstIndex,
                 static_cast<int32>(sm.indexCount),
                 factory);
@@ -1524,9 +1823,9 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
             }
             caster.world = draw.world;
             if (!draw.model->overrideMaterial_ && sm.materialIndex >= 0 &&
-                static_cast<std::size_t>(sm.materialIndex) < it->second.materials.size())
+                static_cast<std::size_t>(sm.materialIndex) < entry.materials.size())
             {
-                const auto& gm = it->second.materials[static_cast<std::size_t>(sm.materialIndex)];
+                const auto& gm = entry.materials[static_cast<std::size_t>(sm.materialIndex)];
                 if (gm.alphaCutoff > 0.0f && gm.base)
                 {
                     caster.opacity = gm.base;
@@ -1586,6 +1885,7 @@ bool SceneDynamicRenderer::BindCommonViewState(PbrProgramState& state,
 void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
     const ExtractedModelDraw& draw,
     const GpuMeshEntry& entry,
+    std::uint32_t lodIndex,
     const GPUBuffer* instanceBuffer,
     std::uint32_t instanceCount,
     CVertexFactory& factory)
@@ -1597,8 +1897,18 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
     static constexpr RasterizerDesc kNoCull{true, CullMode::None, FillMode::Solid};
     bool isNoCull = false;
 
-    for (const auto& sm : entry.subMeshes)
+    std::size_t subBegin = 0;
+    std::size_t subEnd = entry.subMeshes.size();
+    if (!entry.lods.empty())
     {
+        const auto& lod = entry.lods[(std::min)(lodIndex, static_cast<std::uint32_t>(entry.lods.size() - 1))];
+        subBegin = lod.firstSubMesh;
+        subEnd = (std::min)(entry.subMeshes.size(), static_cast<std::size_t>(lod.firstSubMesh) + lod.subMeshCount);
+    }
+
+    for (std::size_t subIdx = subBegin; subIdx < subEnd; ++subIdx)
+    {
+        const auto& sm = entry.subMeshes[subIdx];
         const bool useOverride = draw.model->overrideMaterial_ ||
             sm.materialIndex < 0 ||
             static_cast<std::size_t>(sm.materialIndex) >= entry.materials.size();
@@ -1674,7 +1984,7 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
         RenderOperator op(
             entry.buffer.get(),
             RenderOperator::PT_TRIANGLELIST,
-            0,
+            sm.baseVertex,
             sm.firstIndex,
             static_cast<int32>(sm.indexCount),
             &factory);
@@ -1728,6 +2038,8 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
             key = "gltf:" + model.assetPath_;
         else if (model.source_ == ModelSource::Procedural)
             key = BuildProceduralKey(model, extracted.proceduralAssets);
+        else if (model.source_ == ModelSource::CatalogAsset)
+            key = "catalog:" + model.assetPath_;
         else
             return nullptr;
         const auto it = meshCache_.find(key);
@@ -1745,7 +2057,15 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
             const auto* entry = lookupEntry(*draw.model);
             if (!entry)
                 continue;
-            DrawModelEntry(standard_, draw, *entry, nullptr, 0u, vertexFactory_);
+            const std::uint32_t lodIdx = SelectModelLod(extracted.camera, draw, *entry);
+            draw.lodCount = (std::max)(1u, static_cast<std::uint32_t>(entry->lods.size()));
+            draw.activeLod = lodIdx;
+            if (draw.mutableModel)
+            {
+                draw.mutableModel->lodCount_ = draw.lodCount;
+                draw.mutableModel->activeLod_ = lodIdx;
+            }
+            DrawModelEntry(standard_, draw, *entry, lodIdx, nullptr, 0u, vertexFactory_);
         }
     }
 
@@ -1763,7 +2083,15 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
             const auto instIt = instanceCache_.find(draw.nodeId);
             if (instIt == instanceCache_.end() || !instIt->second.buffer || instIt->second.instanceCount == 0u)
                 continue;
-            DrawModelEntry(instanced_, draw, *entry, instIt->second.buffer.get(),
+            const std::uint32_t lodIdx = SelectModelLod(extracted.camera, draw, *entry);
+            draw.lodCount = (std::max)(1u, static_cast<std::uint32_t>(entry->lods.size()));
+            draw.activeLod = lodIdx;
+            if (draw.mutableModel)
+            {
+                draw.mutableModel->lodCount_ = draw.lodCount;
+                draw.mutableModel->activeLod_ = lodIdx;
+            }
+            DrawModelEntry(instanced_, draw, *entry, lodIdx, instIt->second.buffer.get(),
                 instIt->second.instanceCount, instancedVertexFactory_);
         }
     }
@@ -1775,7 +2103,7 @@ GpuTextureCacheStats SceneDynamicRenderer::GetTextureMemoryStats() const
     GpuTextureCacheStats stats = textureCache_.Stats();
     std::unordered_set<const Texture*> seen;
     auto accumulate = [&](const Texture* tex) {
-        if (!tex || !seen.insert(tex).second)
+        if (!tex || textureCache_.Contains(tex) || !seen.insert(tex).second)
             return;
         const std::uint64_t bytes = GpuTextureCache::EstimateTextureBytes(tex);
         ++stats.trackedExternalTextures;

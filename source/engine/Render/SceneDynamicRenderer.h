@@ -41,6 +41,8 @@ public:
     const GpuTextureCache& TextureCache() const { return textureCache_; }
     GpuTextureCacheStats GetTextureMemoryStats() const;
 
+    static std::uint32_t SelectLodForThresholds(float screenSize, int forcedLod, const std::vector<float>& thresholds);
+
     // Bakes TextureGen channels of a ProceduralMaterialSet into CPU RGBA8 images for GLB export.
     bool BakeProceduralMaterialImages(const MeshGen::ProceduralMaterialSet& materials,
         std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
@@ -62,9 +64,17 @@ public:
 private:
     struct GpuSubMesh
     {
+        std::int32_t baseVertex = 0;
         std::uint32_t firstIndex = 0;
         std::uint32_t indexCount = 0;
         int materialIndex = -1;
+    };
+
+    struct GpuLodLevel
+    {
+        std::uint32_t firstSubMesh = 0;
+        std::uint32_t subMeshCount = 0;
+        float screenSizeThreshold = 1.0f;
     };
 
     struct GpuMaterial
@@ -89,9 +99,11 @@ private:
         std::vector<std::unique_ptr<Texture>> ownedTextures;
         std::vector<std::shared_ptr<Texture>> sharedTextures;
         std::vector<GpuSubMesh> subMeshes;
+        std::vector<GpuLodLevel> lods;
         std::vector<GpuMaterial> materials;
         std::shared_ptr<const MaterialTextureStatus> textureStatus;
         AABB bounds;
+        Vector4f boundingSphere{0.0f, 0.0f, 0.0f, 0.5f};
         std::uint64_t vertexCount = 0;
         std::uint64_t triangleCount = 0;
         std::uint64_t lastUseFrame = 0;
@@ -153,9 +165,12 @@ private:
     void DrawModelEntry(PbrProgramState& state,
         const ExtractedModelDraw& draw,
         const GpuMeshEntry& entry,
+        std::uint32_t lodIndex,
         const GPUBuffer* instanceBuffer,
         std::uint32_t instanceCount,
         CVertexFactory& factory);
+    std::uint32_t SelectModelLod(const ExtractedCamera& camera, const ExtractedModelDraw& draw,
+        const GpuMeshEntry& entry) const;
     std::string BuildPrimitiveKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
     std::string BuildProceduralKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
     TextureGenerator* ResolveTextureGenerator();
@@ -166,6 +181,7 @@ private:
     GpuMeshEntry* GetOrCreatePrimitive(const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error);
     GpuMeshEntry* GetOrCreateGltf(const ModelComponent& model, std::string& error);
     GpuMeshEntry* GetOrCreateProcedural(const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error);
+    GpuMeshEntry* GetOrCreateCatalogAsset(const ModelComponent& model, std::string& error);
     GpuInstanceEntry* UpdateInstanceBuffer(NodeId nodeId, const InstanceComponent& instances);
     void EvictUnusedMeshes();
     void EnsureDefaults();
@@ -191,6 +207,7 @@ private:
     std::unordered_map<std::string, GpuMeshEntry> meshCache_;
     std::unordered_map<std::string, std::uint64_t> failedGltfCache_;
     std::unordered_map<std::string, std::uint64_t> failedProceduralCache_;
+    std::unordered_map<std::string, std::uint64_t> failedCatalogCache_;
     std::unordered_map<NodeId, GpuInstanceEntry> instanceCache_;
     std::uint64_t frameCounter_ = 0;
 };

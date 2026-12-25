@@ -73,6 +73,7 @@ const EnumDesc& GetModelSourceEnum()
         {"gltf_skinned", static_cast<std::int64_t>(ModelSource::GltfSkinned)},
         {"external", static_cast<std::int64_t>(ModelSource::External)},
         {"procedural", static_cast<std::int64_t>(ModelSource::Procedural)},
+        {"catalog_asset", static_cast<std::int64_t>(ModelSource::CatalogAsset)},
     }};
     return desc;
 }
@@ -671,11 +672,14 @@ const TypeDesc& ModelComponent::StaticTypeDesc()
         .Field("metallic", &ModelComponent::metallic_).Range(0.0, 1.0).Default(0.0f)
         .Field("roughness", &ModelComponent::roughness_).Range(0.04, 1.0).Default(0.5f)
         .Field("emissive", &ModelComponent::emissive_).AsColor().Min(0.0).Default(Vector3f::ZERO)
+        .Field("forced_lod", &ModelComponent::forcedLod_).Range(-1.0, 7.0).Default(-1)
         .Field("local_bounds", &ModelComponent::localBounds_).ReadOnly()
         .Field("vertex_count", &ModelComponent::vertexCount_).ReadOnly()
         .Field("triangle_count", &ModelComponent::triangleCount_).ReadOnly()
         .Field("submesh_count", &ModelComponent::subMeshCount_).ReadOnly()
         .Field("material_count", &ModelComponent::materialCount_).ReadOnly()
+        .Field("lod_count", &ModelComponent::lodCount_).ReadOnly()
+        .Field("active_lod", &ModelComponent::activeLod_).ReadOnly()
         .Field("has_skeleton", &ModelComponent::hasSkeleton_).ReadOnly()
         .Action("load_asset", "Load a 3D asset file onto this model component.",
             nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"path"})},
@@ -695,7 +699,9 @@ const TypeDesc& ModelComponent::StaticTypeDesc()
                 }
                 else
                 {
-                    m.source_ = ModelSource::GltfStatic;
+                    const bool isCatalog = path.rfind("asset://", 0) == 0 ||
+                        (path.size() >= 10 && path.substr(path.size() - 10) == "asset.json");
+                    m.source_ = isCatalog ? ModelSource::CatalogAsset : ModelSource::GltfStatic;
                     m.assetPath_ = path;
                     m.MarkGeometryDirty();
                     ok = true;

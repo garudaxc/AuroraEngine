@@ -24,6 +24,8 @@ struct NodeRecord
     bool ready = false, casts = false, receives = false, overrideMaterial = false;
     const char* pathType = "none";
     std::uint32_t draws = 0, solidDraws = 0, instanceCount = 0;
+    std::uint32_t lodCount = 1, activeLod = 0;
+    int forcedLod = -1;
     Vector4f base{0, 0, 0, 0};
     Vector3f emissive = Vector3f::ZERO;
     float metallic = 0, roughness = 0;
@@ -302,6 +304,9 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
             item.emissive = model->emissive_;
             item.metallic = model->metallic_;
             item.roughness = model->roughness_;
+            item.lodCount = model->lodCount_;
+            item.activeLod = model->activeLod_;
+            item.forcedLod = model->forcedLod_;
             item.own = (item.enabled && item.visible) ? node.WorldBounds(false) : AABB();
             const bool isExternalSource = model->source_ == ModelSource::External ||
                 model->source_ == ModelSource::GltfSkinned;
@@ -324,7 +329,8 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
             }
             else if (model->source_ == ModelSource::Primitive ||
                      model->source_ == ModelSource::GltfStatic ||
-                     model->source_ == ModelSource::Procedural)
+                     model->source_ == ModelSource::Procedural ||
+                     model->source_ == ModelSource::CatalogAsset)
             {
                 const auto* inst = node.GetComponent<InstanceComponent>();
                 const bool instanced = inst && inst->IsEnabled();
@@ -332,6 +338,8 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
                     item.pathType = instanced ? "primitive_instanced" : "primitive";
                 else if (model->source_ == ModelSource::Procedural)
                     item.pathType = instanced ? "procedural_instanced" : "procedural";
+                else if (model->source_ == ModelSource::CatalogAsset)
+                    item.pathType = instanced ? "catalog_asset_instanced" : "catalog_asset";
                 else
                     item.pathType = instanced ? "gltf_static_instanced" : "gltf_static";
             }
@@ -358,6 +366,8 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
         item.draws = d.submittedDraws;
         item.solidDraws = d.solidDraws;
         item.instanceCount = d.instances ? d.instanceCount : (d.submittedDraws ? 1u : 0u);
+        item.lodCount = d.lodCount;
+        item.activeLod = d.activeLod;
         item.casts = d.shadowCaster && info.shadowMap;
         item.receives = d.submittedDraws && info.dynamicReceivesShadow && info.shadowMap &&
             d.model && d.model->receiveShadow_;
@@ -407,6 +417,7 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
             {"pixel_visibility", "unknown"}, {"solid_material_texture", "cbuffer_hdr"},
             {"hdr_emissive_supported", true},
             {"procedural_mesh", true},
+            {"catalog_assets", true},
             {"procedural_textures", GRenderDevice && GRenderDevice->SupportsCompute()},
             {"infinite_ground_light_slots", info.infiniteGroundLightSlots}}, detail);
     }
@@ -550,6 +561,9 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
         row["resource_ready"] = n.ready;
         row["draw_calls"] = n.draws;
         row["instance_count"] = n.instanceCount;
+        row["lod_count"] = n.lodCount;
+        row["active_lod"] = n.activeLod;
+        row["forced_lod"] = n.forcedLod;
         row["casts_shadow"] = n.casts;
         row["receives_shadow"] = n.receives;
         row["submission_reason"] = n.draws ? "submitted" : !n.model ? "no_model" :
