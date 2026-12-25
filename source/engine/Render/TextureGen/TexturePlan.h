@@ -22,7 +22,8 @@ enum class Op : uint32_t
     GradientMap,
     Invert,
     Blend,
-    Channel
+    Channel,
+    NormalFromHeight
 };
 struct Params
 {

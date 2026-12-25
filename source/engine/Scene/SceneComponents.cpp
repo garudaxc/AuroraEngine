@@ -72,6 +72,7 @@ const EnumDesc& GetModelSourceEnum()
         {"gltf_static", static_cast<std::int64_t>(ModelSource::GltfStatic)},
         {"gltf_skinned", static_cast<std::int64_t>(ModelSource::GltfSkinned)},
         {"external", static_cast<std::int64_t>(ModelSource::External)},
+        {"procedural", static_cast<std::int64_t>(ModelSource::Procedural)},
     }};
     return desc;
 }
@@ -631,6 +632,34 @@ const TypeDesc& ModelComponent::StaticTypeDesc()
         .Field("asset_path", &ModelComponent::assetPath_).AsPath().Summary()
             .OnChanged([](ModelComponent& m) { m.MarkGeometryDirty(); })
         .Field("external_key", &ModelComponent::externalKey_)
+        .Field("procedural_asset", &ModelComponent::proceduralAsset_).Summary()
+            .OnChanged([](ModelComponent& m) { m.MarkGeometryDirty(); })
+        .JsonProperty("procedural_params",
+            [](const ModelComponent& m, AgentDetailLevel) -> nlohmann::json { return m.proceduralParams_; },
+            [](ModelComponent& m, const nlohmann::json& v, std::string& err) -> bool {
+                if (!v.is_object() && !v.is_null()) { err = "procedural_params must be a JSON object."; return false; }
+                m.proceduralParams_ = v.is_null() ? nlohmann::json::object() : v;
+                m.MarkGeometryDirty();
+                return true;
+            },
+            [](const nlohmann::json& v, std::string& err) -> bool {
+                if (!v.is_object() && !v.is_null()) { err = "procedural_params must be a JSON object."; return false; }
+                return true;
+            })
+        .Field("procedural_material", &ModelComponent::proceduralMaterial_)
+            .OnChanged([](ModelComponent& m) { m.MarkGeometryDirty(); })
+        .JsonProperty("procedural_material_overrides",
+            [](const ModelComponent& m, AgentDetailLevel) -> nlohmann::json { return m.proceduralMaterialOverrides_; },
+            [](ModelComponent& m, const nlohmann::json& v, std::string& err) -> bool {
+                if (!v.is_object() && !v.is_null()) { err = "procedural_material_overrides must be a JSON object."; return false; }
+                m.proceduralMaterialOverrides_ = v.is_null() ? nlohmann::json::object() : v;
+                m.MarkGeometryDirty();
+                return true;
+            },
+            [](const nlohmann::json& v, std::string& err) -> bool {
+                if (!v.is_object() && !v.is_null()) { err = "procedural_material_overrides must be a JSON object."; return false; }
+                return true;
+            })
         .Field("cast_shadow", &ModelComponent::castShadow_).Default(true)
         .Field("receive_shadow", &ModelComponent::receiveShadow_).Default(true)
         .EnumField("surface_mode", &ModelComponent::surfaceMode_, &GetModelSurfaceModeEnum())

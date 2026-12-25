@@ -67,8 +67,9 @@ struct ExtractedRenderScene
     EnvironmentComponent* mutableEnvironment = nullptr;
     const PostProcessComponent* postProcess = nullptr;
     const ParticleSystemComponent* particles = nullptr;
+    const ProceduralAssetLibrary* proceduralAssets = nullptr;
 
-    std::vector<ExtractedModelDraw> dynamicModels;  // Primitive & GltfStatic
+    std::vector<ExtractedModelDraw> dynamicModels;  // Primitive, GltfStatic & Procedural
     std::vector<ExtractedModelDraw> externalModels; // External & GltfSkinned
     AABB sceneBounds;
 };

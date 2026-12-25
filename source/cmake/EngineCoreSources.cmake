@@ -33,6 +33,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InstanceComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneNode.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAssetLibrary.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
@@ -67,6 +68,16 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/LightRig.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProceduralMesh.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/TextureGraph.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/SdfNoise.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Sdf2D.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Heightfield2D.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Sdf3D.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/DualContouring.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshOps.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/ProceduralMaterial.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/GlbExporter.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshGraph.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProfilerOverlay.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/RenderVisualization.cpp

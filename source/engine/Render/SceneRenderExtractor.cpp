@@ -86,6 +86,7 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect)
 
     out.postProcess = scenePtr->template FindFirstComponent<PostProcessComponent>(true);
     out.particles = scenePtr->template FindFirstComponent<ParticleSystemComponent>(true);
+    out.proceduralAssets = &scenePtr->ProceduralAssets();
 
     // Collect models
     auto collectNode = [&out](auto& node) {
@@ -115,7 +116,8 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect)
         draw.worldBounds = node.WorldBounds(false);
         out.sceneBounds.Merge(draw.worldBounds);
 
-        if (model->source_ == ModelSource::Primitive || model->source_ == ModelSource::GltfStatic)
+        if (model->source_ == ModelSource::Primitive || model->source_ == ModelSource::GltfStatic ||
+            model->source_ == ModelSource::Procedural)
             out.dynamicModels.push_back(draw);
         else if (model->source_ == ModelSource::External || model->source_ == ModelSource::GltfSkinned)
             out.externalModels.push_back(draw);

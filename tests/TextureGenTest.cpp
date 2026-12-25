@@ -86,6 +86,18 @@ void CheckGraph(const fs::path& dir)
     Reject([] { TextureGraph::FromJson(R"({"nodes":{"a":{"op":"Voronoi","edges":1}},"output":"a"})"); });
     Reject([] { TextureGraph::FromJson(R"({"nodes":{"a":{"op":"Gradient","vertical":"no"}},"output":"a"})"); });
     Reject([] { TextureGenerator gen({}); });
+
+    // NormalFromHeight validation & roundtrip
+    {
+        TextureGraph nrm;
+        auto h = nrm.Tile(5, 10, 0.045f);
+        nrm.Output(nrm.NormalFromHeight(h, 3.0f, false, false));
+        Require(nrm.Validate(true) == 2, "normal from height tileable");
+        Require(TextureGraph::FromJson(nrm.ToJson()).Validate(true) == 2, "normal from height roundtrip");
+    }
+    Reject([] { TextureGraph::FromJson(R"({"nodes":{"h":{"op":"Noise"},"n":{"op":"NormalFromHeight","source":"h","strength":-1}},"output":"n"})"); });
+    Reject([] { TextureGraph::FromJson(R"({"nodes":{"h":{"op":"Noise"},"n":{"op":"NormalFromHeight","source":"h","strength":65}},"output":"n"})"); });
+    Reject([] { TextureGraph::FromJson(R"({"nodes":{"h":{"op":"Noise"},"n":{"op":"NormalFromHeight","source":"h","mode":"bad"}},"output":"n"})"); });
 }
 
 std::vector<uint8> Pixels(Texture& t)
@@ -94,6 +106,55 @@ std::vector<uint8> Pixels(Texture& t)
     std::vector<uint8> data(size_t(d.nWidth) * d.nHeight * Surface::GetStride(d.nFormat));
     Require(GRenderDevice->ReadTexture2D(t, data.data(), data.size()), "readback failed");
     return data;
+}
+
+void CheckNormalFromHeight(TextureGenerator& gen)
+{
+    TextureGenParams p;
+    p.width = p.height = 64;
+    p.tileable = false;
+
+    // Increasing horizontal ramp (+ds > 0, dt == 0): normal must tilt toward -X (nx < 0, |ny| ~ 0, nz > 0).
+    {
+        TextureGraph g;
+        g.Output(g.NormalFromHeight(g.Gradient(1.0f, false), 4.0f, false, false));
+        p.format = TextureOutput::RGBA16F;
+        auto out = gen.Generate(g, p);
+        auto data = Pixels(*out);
+        const size_t idx = (32u * p.width + 32u) * 8u;
+        uint16 h[4]{};
+        std::memcpy(h, data.data() + idx, sizeof(h));
+        const float nx = XMConvertHalfToFloat(h[0]);
+        const float ny = XMConvertHalfToFloat(h[1]);
+        const float nz = XMConvertHalfToFloat(h[2]);
+        const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        Require(std::abs(len - 1.0f) < 0.02f, "normal signed length");
+        Require(nx < -0.05f && std::abs(ny) < 0.02f && nz > 0.5f, "normal signed horizontal ramp direction");
+    }
+    // Increasing vertical ramp (ds == 0, +dt > 0): flip_y=false gives ny > 0; flip_y=true gives ny < 0.
+    for (bool flipY : {false, true})
+    {
+        TextureGraph g;
+        g.Output(g.NormalFromHeight(g.Gradient(1.0f, true), 4.0f, true, flipY));
+        p.format = TextureOutput::RGBA8;
+        auto out = gen.Generate(g, p);
+        auto data = Pixels(*out);
+        const size_t idx = (32u * p.width + 32u) * 4u;
+        const float nx = data[idx + 0] / 255.0f * 2.0f - 1.0f;
+        const float ny = data[idx + 1] / 255.0f * 2.0f - 1.0f;
+        const float nz = data[idx + 2] / 255.0f * 2.0f - 1.0f;
+        const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        Require(std::abs(len - 1.0f) < 0.03f, "normal unorm length");
+        Require(std::abs(nx) < 0.03f && nz > 0.5f, "normal unorm vertical ramp axis");
+        Require(flipY ? (ny < -0.05f) : (ny > 0.05f), "normal unorm flip_y sign");
+    }
+    // R16F must reject NormalFromHeight (non-scalar output).
+    {
+        TextureGraph g;
+        g.Output(g.NormalFromHeight(g.Gradient(1.0f, false), 2.0f));
+        p.format = TextureOutput::R16F;
+        Reject([&] { gen.Generate(g, p); });
+    }
 }
 
 void CheckMaterial(Texture& input, const fs::path& graphicsPack)
@@ -418,6 +479,7 @@ int wmain(int argc, wchar_t** argv)
                     });
                 TextureGenerator gen(pack);
                 CheckFormats(gen, graphics);
+                CheckNormalFromHeight(gen);
                 CheckCache(gen);
                 Examples(gen, argv[2], argv[5]);
                 TextureGraph graph;

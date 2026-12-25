@@ -70,6 +70,8 @@
 #include <thread>
 #include <vector>
 
+int RunMeshGenUnitTests();
+
 namespace
 {
 
@@ -3077,6 +3079,7 @@ int main()
     TestSurfaceFormatsAndKtx2();
     TestGltfStaticScene();
     TestSkinSssAndBrdfLut();
+    gFailures += RunMeshGenUnitTests();
 #if defined(GA_HAS_FBXVIEWER_CORE)
     TestTextureChannelScript();
     TestFbxTextureRouting();

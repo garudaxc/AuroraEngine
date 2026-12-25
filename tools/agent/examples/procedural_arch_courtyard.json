@@ -1,0 +1,206 @@
+{
+  "materials": {
+    "brick_wall": {
+      "roughness": 0.9,
+      "metallic": 0.0,
+      "shared_graph": {
+        "recipe": "bricks",
+        "resolution": 512,
+        "seed": 42,
+        "tileable": true,
+        "normal_strength": 3.2,
+        "outputs": {
+          "base_color": "walls",
+          "height": "dirt",
+          "roughness": "clay"
+        }
+      }
+    },
+    "dark_wood": {
+      "roughness": 0.78,
+      "metallic": 0.0,
+      "textures": {
+        "resolution": 512,
+        "seed": 17,
+        "tileable": true,
+        "base_color": {"recipe": "wood"}
+      }
+    },
+    "moss_stone": {
+      "roughness": 0.92,
+      "metallic": 0.0,
+      "textures": {
+        "resolution": 512,
+        "seed": 73,
+        "tileable": true,
+        "base_color": {"recipe": "rock"}
+      }
+    },
+    "lantern_stone": {
+      "roughness": 0.85,
+      "metallic": 0.0,
+      "textures": {
+        "resolution": 256,
+        "seed": 29,
+        "tileable": true,
+        "base_color": {"recipe": "marble"}
+      }
+    },
+    "warm_paper": {
+      "base_color": [1.0, 0.86, 0.62, 1.0],
+      "roughness": 0.6,
+      "metallic": 0.0,
+      "emissive": [2.2, 1.25, 0.45]
+    }
+  },
+  "meshes": {
+    "arch_gate": {
+      "mesh_graph": {
+        "schema_version": 1,
+        "parameters": {"width": 3.2, "height": 2.9, "thickness": 0.58, "arch_r": 0.82},
+        "nodes": {
+          "wall":       {"op": "box_2d", "size": [{"$param": "width"}, {"$param": "height"}], "round": 0.04},
+          "arch_top":   {"op": "circle_2d", "radius": {"$param": "arch_r"}},
+          "arch_top_t": {"op": "transform_2d", "source": "arch_top", "translate": [0.0, -0.15]},
+          "arch_leg":   {"op": "box_2d", "size": [1.64, 1.45]},
+          "arch_leg_t": {"op": "transform_2d", "source": "arch_leg", "translate": [0.0, -0.88]},
+          "arch_hole":  {"op": "union_2d", "a": "arch_top_t", "b": "arch_leg_t"},
+          "gate_prof":  {"op": "subtract_2d", "a": "wall", "b": "arch_hole"},
+          "gate_3d":    {"op": "extrude_2d", "profile": "gate_prof", "height": {"$param": "thickness"}, "bevel": 0.04},
+          "gate_up":    {"op": "transform", "source": "gate_3d", "rotate_euler_deg": [90, 0, 0]},
+          "gate_mat":   {"op": "material", "source": "gate_up", "slot": "brick_wall"},
+          "cap_lower":  {"op": "box", "size": [3.55, 0.82, 0.16], "round": 0.03},
+          "cap_lower_t":{"op": "transform", "source": "cap_lower", "translate": [0.0, 0.0, 1.46]},
+          "cap_upper":  {"op": "box", "size": [3.95, 1.05, 0.18], "round": 0.05},
+          "cap_upper_t":{"op": "transform", "source": "cap_upper", "translate": [0.0, 0.0, 1.63]},
+          "roof":       {"op": "smooth_union", "a": "cap_lower_t", "b": "cap_upper_t", "k": 0.04},
+          "roof_mat":   {"op": "material", "source": "roof", "slot": "dark_wood"},
+          "all_sdf":    {"op": "smooth_union", "a": "gate_mat", "b": "roof_mat", "k": 0.02},
+          "raw":        {"op": "sdf_to_mesh", "source": "all_sdf", "resolution": 44, "sharpness": 0.92, "crease_angle_deg": 42},
+          "mapped":     {"op": "uv_map", "source": "raw", "mode": "triplanar_box", "world_scale": 1.6},
+          "final":      {"op": "mesh_transform", "source": "mapped", "pivot": "bottom"}
+        },
+        "output": "final"
+      },
+      "materials": {
+        "brick_wall": "brick_wall",
+        "dark_wood": "dark_wood"
+      }
+    },
+    "stone_lantern": {
+      "mesh_graph": {
+        "schema_version": 1,
+        "nodes": {
+          "base_c":   {"op": "cylinder", "radius": 0.34, "height": 0.16, "round": 0.02},
+          "base_t":   {"op": "transform", "source": "base_c", "translate": [0, 0, 0.08]},
+          "post_p":   {"op": "polygon_2d", "points": [[0.0, 0.14], [0.2, 0.14], [0.11, 0.42], [0.12, 0.85], [0.22, 0.95], [0.0, 0.95]]},
+          "post_3d":  {"op": "lathe_2d", "profile": "post_p", "offset": 0.0},
+          "roof_c":   {"op": "capped_cone", "radius_bottom": 0.48, "radius_top": 0.06, "height": 0.28},
+          "roof_t":   {"op": "transform", "source": "roof_c", "translate": [0, 0, 1.38]},
+          "stone_s":  {"op": "smooth_union", "inputs": ["base_t", "post_3d", "roof_t"], "k": 0.02},
+          "stone_m":  {"op": "material", "source": "stone_s", "slot": "lantern_stone"},
+          "bulb_b":   {"op": "box", "size": [0.28, 0.28, 0.32], "round": 0.03},
+          "bulb_t":   {"op": "transform", "source": "bulb_b", "translate": [0, 0, 1.11]},
+          "bulb_m":   {"op": "material", "source": "bulb_t", "slot": "warm_paper"},
+          "combined": {"op": "union", "a": "stone_m", "b": "bulb_m"},
+          "mesh_raw": {"op": "sdf_to_mesh", "source": "combined", "resolution": 36, "sharpness": 0.9, "crease_angle_deg": 45},
+          "mapped":   {"op": "uv_map", "source": "mesh_raw", "mode": "triplanar_box", "world_scale": 1.0},
+          "final":    {"op": "mesh_transform", "source": "mapped", "pivot": "bottom"}
+        },
+        "output": "final"
+      },
+      "materials": {
+        "lantern_stone": "lantern_stone",
+        "warm_paper": "warm_paper"
+      }
+    },
+    "curved_rail": {
+      "mesh_graph": {
+        "schema_version": 1,
+        "nodes": {
+          "prof":   {"op": "box_2d", "size": [0.16, 0.1], "round": 0.02},
+          "rail":   {"op": "sweep_2d", "profile": "prof",
+                     "points": [[-2.6, 0.0, 0.0], [-1.3, 0.55, 0.28], [0.0, 0.72, 0.38], [1.3, 0.55, 0.28], [2.6, 0.0, 0.0]],
+                     "subdivisions": 8, "cap_ends": true},
+          "mat":    {"op": "material", "source": "rail", "slot": "dark_wood"},
+          "mesh_r": {"op": "sdf_to_mesh", "source": "mat", "resolution": 36, "sharpness": 0.85},
+          "mapped": {"op": "uv_map", "source": "mesh_r", "mode": "triplanar_box", "world_scale": 1.2},
+          "final":  {"op": "mesh_transform", "source": "mapped", "pivot": "bottom"}
+        },
+        "output": "final"
+      },
+      "materials": {
+        "dark_wood": "dark_wood"
+      }
+    },
+    "garden_rock": {
+      "mesh_graph": {
+        "schema_version": 1,
+        "nodes": {
+          "a":       {"op": "ellipsoid", "radii": [0.85, 0.65, 0.55]},
+          "b":       {"op": "ellipsoid", "radii": [0.55, 0.45, 0.75]},
+          "b_t":     {"op": "transform", "source": "b", "translate": [0.42, -0.15, 0.38]},
+          "merged":  {"op": "smooth_union", "a": "a", "b": "b_t", "k": 0.28},
+          "carved":  {"op": "displace", "source": "merged", "noise_type": "ridged", "frequency": 1.8, "amplitude": 0.14, "octaves": 4, "seed": 77, "step_scale": 0.65},
+          "mat":     {"op": "material", "source": "carved", "slot": "moss_stone"},
+          "mesh_r":  {"op": "sdf_to_mesh", "source": "mat", "resolution": 34, "sharpness": 0.5, "crease_angle_deg": 65},
+          "mapped":  {"op": "uv_map", "source": "mesh_r", "mode": "triplanar_box", "world_scale": 1.4},
+          "final":   {"op": "mesh_transform", "source": "mapped", "pivot": "bottom"}
+        },
+        "output": "final"
+      },
+      "materials": {
+        "moss_stone": "moss_stone"
+      }
+    },
+    "courtyard_terrain": {
+      "mesh_graph": {
+        "schema_version": 1,
+        "nodes": {
+          "fbm":     {"op": "fbm_height", "frequency": 0.28, "octaves": 4, "gain": 0.5, "seed": 19},
+          "center":  {"op": "radial_height", "center": [0.0, 0.0], "radius": 3.5, "peak": -0.22, "falloff": 1.5},
+          "combo":   {"op": "blend_height", "a": "fbm", "b": "center", "mode": "add", "weight": 0.6},
+          "terrace": {"op": "remap_height", "source": "combo", "in_min": 0.0, "in_max": 1.0, "out_min": 0.0, "out_max": 0.35},
+          "mesh_r":  {"op": "heightfield_to_mesh", "height": "terrace", "size_xy": [14.0, 14.0], "resolution_xy": [48, 48],
+                      "base_z": -0.05, "scale_z": 1.0, "solid_bottom": true, "bottom_z": -0.35,
+                      "slot": "moss_stone", "uv_world_scale": 2.2}
+        },
+        "output": "mesh_r"
+      },
+      "materials": {
+        "moss_stone": "moss_stone"
+      }
+    }
+  },
+  "ops": [
+    {"op": "create_node", "name": "ProceduralCourtyard", "ref": "court"},
+    {"op": "spawn_procedural", "name": "Terrain", "parent": "$court", "asset": "courtyard_terrain", "position": [0, 0, 0]},
+    {"op": "spawn_procedural", "name": "ArchGate", "parent": "$court", "asset": "arch_gate", "position": [0, 2.2, 0.08]},
+    {"op": "spawn_procedural", "name": "LanternLeft", "parent": "$court", "asset": "stone_lantern", "position": [-2.15, 0.6, 0.08]},
+    {"op": "spawn_procedural", "name": "LanternRight", "parent": "$court", "asset": "stone_lantern", "position": [2.15, 0.6, 0.08]},
+    {"op": "spawn_procedural", "name": "CurvedRail", "parent": "$court", "asset": "curved_rail", "position": [0, -1.65, 0.12]},
+    {"op": "spawn_procedural", "name": "HeroRock", "parent": "$court", "asset": "garden_rock", "position": [-3.4, 2.8, 0.02], "rotation_euler_deg": [0, 0, 28]},
+    {
+      "op": "create_node",
+      "name": "PebbleCluster",
+      "parent": "$court",
+      "transform": {"position": [0, 0, 0.05]},
+      "components": {
+        "Model": {"source": "procedural", "procedural_asset": "garden_rock"},
+        "Instance": {
+          "mode": "scatter_disk",
+          "seed": 2026,
+          "count": 14,
+          "inner_radius": 3.2,
+          "outer_radius": 5.8,
+          "min_distance": 0.6,
+          "uniform_scale": true,
+          "scale_min": [0.22, 0.22, 0.22],
+          "scale_max": [0.46, 0.46, 0.46],
+          "rotation_max_deg": [0, 0, 360],
+          "pivot_align": "bottom"
+        }
+      }
+    }
+  ]
+}

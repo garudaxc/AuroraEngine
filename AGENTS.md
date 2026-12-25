@@ -72,6 +72,7 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - 构建矩阵、产物目录与 CTest 分类：[build-and-test.md](docs/agent/skills/build-and-test.md)
 - 启动 Headless、状态自省、输入注入与检查点：[runtime-inspect-and-play.md](docs/agent/skills/runtime-inspect-and-play.md)
 - 组合物件模板、阵列与子树导出：[scene-templates.md](docs/agent/skills/scene-templates.md)
+- 程序化建模与 TextureGen 联动：[procedural-modeling.md](docs/agent/skills/procedural-modeling.md)
 - 灯光、材质、提交统计与坐标投影：[scene-diagnostics.md](docs/agent/skills/scene-diagnostics.md)
 - `FBXViewer` 与 `CharacterSample` 自动试玩剧本：[fbxviewer-and-character-playthrough.md](docs/agent/skills/fbxviewer-and-character-playthrough.md)
 - RHI 帧诊断、RT 读回与资产校验回滚：[rhi-render-debugging.md](docs/agent/skills/rhi-render-debugging.md)

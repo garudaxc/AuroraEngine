@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Scene/ProceduralAssetLibrary.h"
 #include "Scene/SceneNode.h"
 #include "Scene/SceneTypes.h"
 
@@ -126,6 +127,9 @@ public:
 
     AABB ComputeSceneBounds(bool activeOnly = true) const;
 
+    ProceduralAssetLibrary& ProceduralAssets() { return proceduralAssets_; }
+    const ProceduralAssetLibrary& ProceduralAssets() const { return proceduralAssets_; }
+
     // Revision & change hooks
     std::uint64_t Revision() const { return revision_; }
     std::uint64_t BumpRevision(std::string_view reason = {});
@@ -150,6 +154,7 @@ private:
 
     std::unique_ptr<SceneNode> root_;
     std::unordered_map<NodeId, std::unique_ptr<SceneNode>> nodes_;
+    ProceduralAssetLibrary proceduralAssets_;
     NodeId nextNodeId_ = 2;
     std::uint64_t revision_ = 1;
     bool suppressNotify_ = false;

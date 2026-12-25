@@ -132,6 +132,7 @@ enum class ModelSource : std::uint8_t
     GltfStatic = 2,
     GltfSkinned = 3,
     External = 4,
+    Procedural = 5,
 };
 
 enum class PrimitiveKind : std::uint8_t
@@ -174,6 +175,10 @@ public:
     unsigned primitiveSegments_ = 24;
     std::string assetPath_;
     std::string externalKey_;
+    std::string proceduralAsset_;
+    nlohmann::json proceduralParams_ = nlohmann::json::object();
+    std::string proceduralMaterial_;
+    nlohmann::json proceduralMaterialOverrides_ = nlohmann::json::object();
 
     bool castShadow_ = true;
     bool receiveShadow_ = true;

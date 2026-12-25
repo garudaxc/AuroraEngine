@@ -13,6 +13,10 @@
 #include <limits>
 #include <utility>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 namespace FbxViewer
 {
 namespace
@@ -281,6 +285,25 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
             return false;
     }
     {
+        const bool vk = GActiveRendererType == RendererType::Vulkan;
+        const char* texPackName = vk ? "texturegen.vulkan.shaderpack" : "texturegen.shaderpack";
+        std::error_code ec;
+        std::filesystem::path exeDir;
+#if defined(_WIN32)
+        wchar_t buf[MAX_PATH * 4]{};
+        const DWORD len = ::GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
+        if (len > 0 && len < sizeof(buf) / sizeof(buf[0]))
+            exeDir = std::filesystem::path(buf).parent_path();
+#endif
+        if (!exeDir.empty())
+        {
+            const auto p1 = exeDir / texPackName;
+            const auto p2 = exeDir.parent_path() / texPackName;
+            if (std::filesystem::exists(p1, ec))
+                dynamicRenderer_.SetTexturePackPath(p1);
+            else if (std::filesystem::exists(p2, ec))
+                dynamicRenderer_.SetTexturePackPath(p2);
+        }
         std::string dynErr;
         dynamicRenderer_.Initialize(*assets_, dynErr);
     }

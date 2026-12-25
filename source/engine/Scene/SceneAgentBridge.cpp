@@ -1,11 +1,15 @@
 #include "Scene/SceneAgentBridge.h"
+#include "Core/Log.h"
+#include "Render/MeshGen/MeshGraph.h"
 #include "Render/SceneDiagnostics.h"
 #include "Scene/SceneComponents.h"
 
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <unordered_map>
 
 namespace Aurora
@@ -984,6 +988,160 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         outOpResult = json{{"op", kind}, {"id", node.Id()}, {"path", node.Path()}};
         return true;
     }
+    if (kind == "define_material")
+    {
+        std::string name;
+        if (!op.contains("name") || !op["name"].is_string())
+        {
+            error = "define_material requires string 'name'.";
+            return false;
+        }
+        name = op["name"].get<std::string>();
+        const json matDef = op.contains("material") ? op["material"] : json::object();
+        MeshGen::ProceduralMaterialDesc parsed;
+        if (!MeshGen::ParseProceduralMaterial(name, matDef, parsed, error))
+            return false;
+        if (!scene_.ProceduralAssets().DefineMaterial(name, matDef, error))
+            return false;
+        scene_.VisitPreOrder([&](SceneNode& n) {
+            if (auto* m = n.GetComponent<ModelComponent>())
+                if (m->source_ == ModelSource::Procedural || m->proceduralMaterial_ == name)
+                    m->MarkGeometryDirty();
+        });
+        outOpResult = json{{"op", kind}, {"name", name}, {"kind", "material"}};
+        return true;
+    }
+    if (kind == "define_mesh")
+    {
+        if (!op.contains("name") || !op["name"].is_string())
+        {
+            error = "define_mesh requires string 'name'.";
+            return false;
+        }
+        const std::string name = op["name"].get<std::string>();
+        json graphDoc;
+        json matsDoc = op.contains("materials") ? op["materials"] : json::object();
+        if (op.contains("file") && op["file"].is_string())
+        {
+            std::ifstream in(std::filesystem::u8path(op["file"].get<std::string>()), std::ios::binary);
+            if (!in)
+            {
+                error = "define_mesh: cannot open file '" + op["file"].get<std::string>() + "'.";
+                return false;
+            }
+            std::ostringstream ss; ss << in.rdbuf();
+            const json loaded = json::parse(ss.str());
+            graphDoc = loaded.contains("mesh_graph") ? loaded["mesh_graph"] : loaded;
+            if (matsDoc.empty() && loaded.contains("materials") && loaded["materials"].is_object())
+                matsDoc = loaded["materials"];
+        }
+        else if (op.contains("mesh_graph") && op["mesh_graph"].is_object())
+        {
+            graphDoc = op["mesh_graph"];
+        }
+        else
+        {
+            error = "define_mesh requires 'mesh_graph' object or 'file' path.";
+            return false;
+        }
+        MeshGen::MeshGraph graph;
+        if (!MeshGen::MeshGraph::FromJson(graphDoc, graph, error))
+            return false;
+        if (!matsDoc.is_null() && !matsDoc.is_object())
+        {
+            error = "define_mesh 'materials' must be an object.";
+            return false;
+        }
+        json resolvedMats = json::object();
+        if (matsDoc.is_object())
+        {
+            for (auto it = matsDoc.begin(); it != matsDoc.end(); ++it)
+            {
+                if (it.value().is_string())
+                {
+                    if (const auto* namedMat = scene_.ProceduralAssets().FindMaterial(it.value().get<std::string>()))
+                        resolvedMats[it.key()] = namedMat->definition;
+                    else
+                    {
+                        error = "define_mesh references unknown material '" + it.value().get<std::string>() + "'.";
+                        return false;
+                    }
+                }
+                else
+                {
+                    resolvedMats[it.key()] = it.value();
+                }
+            }
+        }
+        if (!MeshGen::ValidateProceduralMaterials(resolvedMats, error))
+            return false;
+        if (!scene_.ProceduralAssets().DefineMesh(name, graphDoc, matsDoc, error))
+            return false;
+        scene_.VisitPreOrder([&](SceneNode& n) {
+            if (auto* m = n.GetComponent<ModelComponent>())
+                if (m->source_ == ModelSource::Procedural && m->proceduralAsset_ == name)
+                    m->MarkGeometryDirty();
+        });
+        outOpResult = json{{"op", kind}, {"name", name}, {"kind", "mesh"}};
+        return true;
+    }
+    if (kind == "spawn_procedural")
+    {
+        if (!op.contains("asset") || !op["asset"].is_string())
+        {
+            error = "spawn_procedural requires string 'asset'.";
+            return false;
+        }
+        SceneNode* parent = &scene_.Root();
+        if (op.contains("parent") && !op["parent"].is_null())
+        {
+            parent = ResolveNodeOrRef(op["parent"], refs, error);
+            if (!parent)
+                return false;
+        }
+        const std::string asset = op["asset"].get<std::string>();
+        const std::string name = op.value("name", asset);
+        SceneNode& node = scene_.CreateNode(name, parent);
+        auto& model = node.AddComponent<ModelComponent>();
+        model.source_ = ModelSource::Procedural;
+        model.proceduralAsset_ = asset;
+        model.overrideMaterial_ = false;
+        if (op.contains("params") && op["params"].is_object())
+            model.proceduralParams_ = op["params"];
+        if (op.contains("material") && op["material"].is_string())
+            model.proceduralMaterial_ = op["material"].get<std::string>();
+        if (op.contains("material_overrides") && op["material_overrides"].is_object())
+            model.proceduralMaterialOverrides_ = op["material_overrides"];
+        model.MarkGeometryDirty();
+
+        Transform local = node.LocalTransform();
+        if (op.contains("position"))
+        {
+            Vector3f p;
+            if (!ReflectionDetail::ParseVec3(op["position"], p, std::nullopt, std::nullopt, error))
+                return false;
+            local.SetTranslation(p);
+        }
+        if (op.contains("rotation_euler_deg"))
+        {
+            Vector3f e;
+            if (!ReflectionDetail::ParseVec3(op["rotation_euler_deg"], e, std::nullopt, std::nullopt, error))
+                return false;
+            local.SetEulerDegrees(e);
+        }
+        if (op.contains("scale"))
+        {
+            Vector3f s;
+            if (!ReflectionDetail::ParseVec3(op["scale"], s, 1e-4, 1e5, error))
+                return false;
+            local.SetScale(s);
+        }
+        node.SetLocalTransform(local);
+        if (const auto it = op.find("ref"); it != op.end() && it->is_string())
+            refs[it->get<std::string>()] = node.Id();
+        outOpResult = json{{"op", kind}, {"id", node.Id()}, {"path", node.Path()}, {"asset", asset}};
+        return true;
+    }
     if (kind == "delete_node")
     {
         if (!op.contains("node"))
@@ -1938,6 +2096,443 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"node_count", scene_.NodeCount()},
                 {"revision", scene_.Revision()},
             });
+        });
+
+    auto resolveMatsForValidation = [this](const json& matsDoc, json& outResolved, std::string& err) -> bool {
+        outResolved = json::object();
+        if (matsDoc.is_null() || (matsDoc.is_object() && matsDoc.empty()))
+            return true;
+        if (!matsDoc.is_object())
+        {
+            err = "'materials' must be a JSON object.";
+            return false;
+        }
+        for (auto it = matsDoc.begin(); it != matsDoc.end(); ++it)
+        {
+            if (it.value().is_string())
+            {
+                if (const auto* named = scene_.ProceduralAssets().FindMaterial(it.value().get<std::string>()))
+                    outResolved[it.key()] = named->definition;
+                else
+                {
+                    err = "Unknown material reference: '" + it.value().get<std::string>() + "'.";
+                    return false;
+                }
+            }
+            else
+            {
+                outResolved[it.key()] = it.value();
+            }
+        }
+        return true;
+    };
+
+    registerCmd(
+        AgentCommandSpec{"mesh.schema", "mesh", "Describe supported procedural MeshGen operators, ports, UV modes, and budgets.",
+            json{{"type", "object"}, {"properties", json::object()}},
+            AgentPermission::ReadOnly, false},
+        [](const json&, const AgentRequestContext& ctx) -> AgentResponse {
+            return AgentResponse::Ok(MeshGen::MeshGraph::DescribeSchema(ctx.detail), ctx.detail);
+        });
+
+    registerCmd(
+        AgentCommandSpec{"mesh.validate", "mesh", "Validate a procedural MeshGraph (and optional materials) on CPU and optionally evaluate stats.",
+            json{{"type", "object"}, {"properties", json{
+                {"mesh_graph", json{{"type", "object"}}},
+                {"file", json{{"type", "string"}}},
+                {"asset", json{{"type", "string"}}},
+                {"params", json{{"type", "object"}}},
+                {"materials", json{{"type", "object"}}},
+                {"evaluate", json{{"type", "boolean"}}},
+            }}},
+            AgentPermission::ReadOnly, false},
+        [this, resolveMatsForValidation](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            std::string err;
+            json graphDoc;
+            json matsDoc = params.value("materials", json::object());
+            if (params.contains("asset") && params["asset"].is_string())
+            {
+                const auto* named = scene_.ProceduralAssets().FindMesh(params["asset"].get<std::string>());
+                if (!named)
+                    return AgentResponse::Fail("asset_not_found", "Procedural mesh asset not found: " + params["asset"].get<std::string>());
+                graphDoc = named->meshGraph;
+                if (matsDoc.empty())
+                    matsDoc = named->materials;
+            }
+            else if (params.contains("file") && params["file"].is_string())
+            {
+                std::ifstream in(std::filesystem::u8path(params["file"].get<std::string>()), std::ios::binary);
+                if (!in)
+                    return AgentResponse::Fail("io_error", "Cannot open MeshGraph file: " + params["file"].get<std::string>());
+                std::ostringstream ss; ss << in.rdbuf();
+                try
+                {
+                    const json loaded = json::parse(ss.str());
+                    graphDoc = loaded.contains("mesh_graph") ? loaded["mesh_graph"] : loaded;
+                    if (matsDoc.empty() && loaded.contains("materials") && loaded["materials"].is_object())
+                        matsDoc = loaded["materials"];
+                }
+                catch (const std::exception& e)
+                {
+                    return AgentResponse::Fail("parse_error", e.what());
+                }
+            }
+            else if (params.contains("mesh_graph") && params["mesh_graph"].is_object())
+            {
+                graphDoc = params["mesh_graph"];
+            }
+            else
+            {
+                return AgentResponse::Fail("invalid_params", "Expected 'mesh_graph', 'file', or 'asset'.");
+            }
+
+            MeshGen::MeshGraph graph;
+            const json paramOverrides = params.value("params", json::object());
+            if (!MeshGen::MeshGraph::FromJson(graphDoc, graph, err) || !graph.Validate(err, paramOverrides))
+                return AgentResponse::Fail("validation_failed", err);
+
+            std::size_t texDispatches = 0;
+            json resolvedMats;
+            if (!resolveMatsForValidation(matsDoc, resolvedMats, err) ||
+                !MeshGen::ValidateProceduralMaterials(resolvedMats, err, &texDispatches))
+            {
+                return AgentResponse::Fail("validation_failed", err);
+            }
+
+            json res{{"valid", true}, {"texture_dispatches", texDispatches}};
+            if (params.value("evaluate", true))
+            {
+                MeshGen::ProceduralModelData data;
+                if (!graph.Evaluate(data, err, paramOverrides))
+                    return AgentResponse::Fail("evaluation_failed", err);
+                json subJson = json::array();
+                json slotsJson = json::array();
+                for (const auto& sm : data.subMeshes)
+                {
+                    slotsJson.push_back(sm.materialSlot);
+                    subJson.push_back(json{
+                        {"material_slot", sm.materialSlot},
+                        {"first_index", sm.firstIndex},
+                        {"index_count", sm.indexCount},
+                    });
+                }
+                res["vertex_count"] = data.vertices.size();
+                res["triangle_count"] = data.indices.size() / 3;
+                res["degenerate_removed"] = data.degenerateRemoved;
+                res["eval_ms"] = data.evalTimeMs;
+                res["bounds"] = json{
+                    {"min", {data.bounds.vMin.x, data.bounds.vMin.y, data.bounds.vMin.z}},
+                    {"max", {data.bounds.vMax.x, data.bounds.vMax.y, data.bounds.vMax.z}},
+                };
+                res["material_slots"] = std::move(slotsJson);
+                res["submeshes"] = std::move(subJson);
+            }
+            return AgentResponse::Ok(std::move(res), ctx.detail);
+        });
+
+    registerCmd(
+        AgentCommandSpec{"mesh.define", "mesh", "Define or update a named procedural mesh or material asset in the scene library.",
+            json{{"type", "object"}, {"required", json::array({"name"})}, {"properties", json{
+                {"name", json{{"type", "string"}}},
+                {"kind", json{{"type", "string"}, {"enum", json::array({"mesh", "material"})}}},
+                {"mesh_graph", json{{"type", "object"}}},
+                {"file", json{{"type", "string"}}},
+                {"materials", json{{"type", "object"}}},
+                {"material", json{{"type", "object"}}},
+            }}},
+            AgentPermission::RuntimeMutate, false},
+        [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (!params.contains("name") || !params["name"].is_string())
+                return AgentResponse::Fail("invalid_params", "Expected string 'name'.");
+            const std::string kind = params.value("kind", std::string("mesh"));
+            json before = scene_.Serialize(AgentDetailLevel::Full);
+            std::unordered_map<std::string, NodeId> refs;
+            json op{{"op", kind == "material" ? "define_material" : "define_mesh"}, {"name", params["name"]}};
+            for (const char* k : {"mesh_graph", "file", "materials", "material"})
+                if (params.contains(k)) op[k] = params[k];
+            json outRes;
+            std::string err;
+            if (!ExecuteBatchOp(op, refs, outRes, err))
+            {
+                std::string rbErr;
+                rollback(before, rbErr);
+                return AgentResponse::Fail("define_failed", err);
+            }
+            PushUndoSnapshot(std::move(before));
+            scene_.BumpRevision("mesh.define");
+            NotifyMutated("mesh.define");
+            return AgentResponse::Ok(std::move(outRes));
+        });
+
+    registerCmd(
+        AgentCommandSpec{"mesh.list", "mesh", "List named procedural meshes and materials stored in the scene.",
+            json{{"type", "object"}, {"properties", json::object()}},
+            AgentPermission::ReadOnly, false},
+        [this](const json&, const AgentRequestContext& ctx) -> AgentResponse {
+            std::unordered_map<std::string, std::size_t> meshRefs;
+            std::unordered_map<std::string, std::size_t> matRefs;
+            scene_.VisitPreOrder([&](const SceneNode& n) {
+                if (const auto* m = n.GetComponent<ModelComponent>())
+                {
+                    if (!m->proceduralAsset_.empty()) ++meshRefs[m->proceduralAsset_];
+                    if (!m->proceduralMaterial_.empty()) ++matRefs[m->proceduralMaterial_];
+                }
+            });
+            json meshes = json::array();
+            for (const auto* a : scene_.ProceduralAssets().ListMeshes())
+            {
+                meshes.push_back(json{
+                    {"name", a->name},
+                    {"revision", a->revision},
+                    {"ref_count", meshRefs[a->name]},
+                    {"material_count", a->materials.size()},
+                });
+            }
+            json mats = json::array();
+            for (const auto* a : scene_.ProceduralAssets().ListMaterials())
+            {
+                mats.push_back(json{
+                    {"name", a->name},
+                    {"revision", a->revision},
+                    {"ref_count", matRefs[a->name]},
+                });
+            }
+            return AgentResponse::Ok(json{{"meshes", std::move(meshes)}, {"materials", std::move(mats)}}, ctx.detail);
+        });
+
+    registerCmd(
+        AgentCommandSpec{"mesh.inspect", "mesh", "Inspect a named procedural mesh or material definition.",
+            json{{"type", "object"}, {"required", json::array({"name"})}, {"properties", json{
+                {"name", json{{"type", "string"}}},
+                {"kind", json{{"type", "string"}, {"enum", json::array({"mesh", "material"})}}},
+            }}},
+            AgentPermission::ReadOnly, false},
+        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (!params.contains("name") || !params["name"].is_string())
+                return AgentResponse::Fail("invalid_params", "Expected string 'name'.");
+            const std::string name = params["name"].get<std::string>();
+            const std::string kind = params.value("kind", std::string("mesh"));
+            if (kind == "material")
+            {
+                const auto* m = scene_.ProceduralAssets().FindMaterial(name);
+                if (!m)
+                    return AgentResponse::Fail("asset_not_found", "Procedural material not found: " + name);
+                return AgentResponse::Ok(json{
+                    {"name", m->name}, {"kind", "material"}, {"revision", m->revision}, {"definition", m->definition},
+                }, AgentDetailLevel::Full);
+            }
+            const auto* a = scene_.ProceduralAssets().FindMesh(name);
+            if (!a)
+                return AgentResponse::Fail("asset_not_found", "Procedural mesh not found: " + name);
+            json refPaths = json::array();
+            scene_.VisitPreOrder([&](const SceneNode& n) {
+                if (const auto* m = n.GetComponent<ModelComponent>())
+                    if (m->proceduralAsset_ == name) refPaths.push_back(n.Path());
+            });
+            return AgentResponse::Ok(json{
+                {"name", a->name}, {"kind", "mesh"}, {"revision", a->revision},
+                {"mesh_graph", a->meshGraph}, {"materials", a->materials}, {"referencing_nodes", std::move(refPaths)},
+            }, AgentDetailLevel::Full);
+        });
+
+    registerCmd(
+        AgentCommandSpec{"mesh.delete", "mesh", "Delete a named procedural mesh or material from the scene library.",
+            json{{"type", "object"}, {"required", json::array({"name"})}, {"properties", json{
+                {"name", json{{"type", "string"}}},
+                {"kind", json{{"type", "string"}, {"enum", json::array({"mesh", "material"})}}},
+                {"force", json{{"type", "boolean"}}},
+            }}},
+            AgentPermission::RuntimeMutate, false},
+        [this](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (!params.contains("name") || !params["name"].is_string())
+                return AgentResponse::Fail("invalid_params", "Expected string 'name'.");
+            const std::string name = params["name"].get<std::string>();
+            const std::string kind = params.value("kind", std::string("mesh"));
+            const bool force = params.value("force", false);
+            if (!force)
+            {
+                std::size_t refCount = 0;
+                scene_.VisitPreOrder([&](const SceneNode& n) {
+                    if (const auto* m = n.GetComponent<ModelComponent>())
+                    {
+                        if (kind == "material" ? (m->proceduralMaterial_ == name) : (m->proceduralAsset_ == name))
+                            ++refCount;
+                    }
+                });
+                if (refCount > 0)
+                    return AgentResponse::Fail("asset_in_use", "Asset '" + name + "' is still referenced by nodes; pass force=true.");
+            }
+            json before = scene_.Serialize(AgentDetailLevel::Full);
+            const bool removed = kind == "material"
+                ? scene_.ProceduralAssets().RemoveMaterial(name)
+                : scene_.ProceduralAssets().RemoveMesh(name);
+            if (!removed)
+                return AgentResponse::Fail("asset_not_found", "Asset not found: " + name);
+            PushUndoSnapshot(std::move(before));
+            scene_.BumpRevision("mesh.delete");
+            NotifyMutated("mesh.delete");
+            return AgentResponse::Ok(json{{"deleted", name}, {"kind", kind}});
+        });
+
+    registerCmd(
+        AgentCommandSpec{"mesh.export", "mesh", "Bake and export a procedural mesh asset or node to a standard .glb file.",
+            json{{"type", "object"}, {"required", json::array({"path"})}, {"properties", json{
+                {"path", json{{"type", "string"}}},
+                {"asset", json{{"type", "string"}}},
+                {"node", json{}},
+                {"params", json{{"type", "object"}}},
+                {"bake_textures", json{{"type", "boolean"}}},
+            }}},
+            AgentPermission::AssetPersist, false},
+        [this, resolveMatsForValidation](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (!params.contains("path") || !params["path"].is_string())
+                return AgentResponse::Fail("invalid_params", "Expected string 'path'.");
+            std::string err;
+            std::string assetName;
+            json paramOverrides = params.value("params", json::object());
+            json nodeOverrides = json::object();
+            std::string nodeMat;
+            if (params.contains("node"))
+            {
+                const SceneNode* n = scene_.ResolveNode(params["node"], err);
+                if (!n) return AgentResponse::Fail("node_not_found", err);
+                const auto* mc = n->GetComponent<ModelComponent>();
+                if (!mc || mc->source_ != ModelSource::Procedural || mc->proceduralAsset_.empty())
+                    return AgentResponse::Fail("invalid_node", "Node does not have a procedural ModelComponent.");
+                assetName = mc->proceduralAsset_;
+                if (paramOverrides.empty()) paramOverrides = mc->proceduralParams_;
+                nodeMat = mc->proceduralMaterial_;
+                nodeOverrides = mc->proceduralMaterialOverrides_;
+            }
+            else if (params.contains("asset") && params["asset"].is_string())
+            {
+                assetName = params["asset"].get<std::string>();
+            }
+            else
+            {
+                return AgentResponse::Fail("invalid_params", "Expected 'asset' or 'node'.");
+            }
+
+            json graphDoc;
+            json assetMats = json::object();
+            if (const auto* named = scene_.ProceduralAssets().FindMesh(assetName))
+            {
+                graphDoc = named->meshGraph;
+                assetMats = named->materials;
+            }
+            else
+            {
+                std::ifstream in(std::filesystem::u8path(assetName), std::ios::binary);
+                if (!in)
+                    return AgentResponse::Fail("asset_not_found", "Procedural asset not found: " + assetName);
+                std::ostringstream ss; ss << in.rdbuf();
+                const json loaded = json::parse(ss.str());
+                graphDoc = loaded.contains("mesh_graph") ? loaded["mesh_graph"] : loaded;
+                if (loaded.contains("materials") && loaded["materials"].is_object())
+                    assetMats = loaded["materials"];
+            }
+
+            MeshGen::MeshGraph graph;
+            MeshGen::ProceduralModelData model;
+            if (!MeshGen::MeshGraph::FromJson(graphDoc, graph, err) ||
+                !graph.Evaluate(model, err, paramOverrides))
+            {
+                return AgentResponse::Fail("export_failed", err);
+            }
+
+            json resolvedMats;
+            if (!resolveMatsForValidation(assetMats, resolvedMats, err))
+                return AgentResponse::Fail("export_failed", err);
+            if (!nodeMat.empty())
+            {
+                if (const auto* nm = scene_.ProceduralAssets().FindMaterial(nodeMat))
+                    resolvedMats["default"] = nm->definition;
+            }
+            if (nodeOverrides.is_object())
+            {
+                json resOv;
+                if (!resolveMatsForValidation(nodeOverrides, resOv, err))
+                    return AgentResponse::Fail("export_failed", err);
+                for (auto it = resOv.begin(); it != resOv.end(); ++it)
+                    resolvedMats[it.key()] = it.value();
+            }
+
+            MeshGen::ProceduralMaterialSet matSet;
+            if (!MeshGen::ParseProceduralMaterialSet(resolvedMats, matSet, err))
+                return AgentResponse::Fail("export_failed", err);
+
+            const bool bakeTex = params.value("bake_textures", false);
+            bool texturesBaked = false;
+            std::unordered_map<std::string, MeshGen::BakedMaterialImages> bakedImages;
+            if (bakeTex && hooks_.onBakeProceduralTextures)
+            {
+                std::string bakeErr;
+                if (hooks_.onBakeProceduralTextures(matSet, bakedImages, bakeErr))
+                    texturesBaked = !bakedImages.empty();
+                else if (GLog)
+                    GLog->Warning("mesh.export: texture baking skipped (%s)", bakeErr.c_str());
+            }
+
+            const std::string outPath = params["path"].get<std::string>();
+            if (!MeshGen::ExportProceduralGlb(std::filesystem::u8path(outPath), model, &matSet,
+                    texturesBaked ? &bakedImages : nullptr, err))
+            {
+                return AgentResponse::Fail("export_failed", err);
+            }
+            return AgentResponse::Ok(json{
+                {"saved", outPath},
+                {"asset", assetName},
+                {"vertex_count", model.vertices.size()},
+                {"triangle_count", model.indices.size() / 3},
+                {"submesh_count", model.subMeshes.size()},
+                {"textures_baked", texturesBaked},
+            });
+        });
+
+    registerCmd(
+        AgentCommandSpec{"texture.list_recipes", "texture", "List built-in TextureGen JSON recipes.",
+            json{{"type", "object"}, {"properties", json::object()}},
+            AgentPermission::ReadOnly, false},
+        [](const json&, const AgentRequestContext& ctx) -> AgentResponse {
+            const auto recipes = MeshGen::ListBuiltinTextureRecipes();
+            json list = json::array();
+            for (const auto& r : recipes)
+            {
+                if (ctx.detail == AgentDetailLevel::Summary)
+                    list.push_back(json{{"name", r.name}, {"node_count", r.nodeCount}});
+                else
+                    list.push_back(json{{"name", r.name}, {"path", r.path.u8string()},
+                        {"output", r.outputNode}, {"node_count", r.nodeCount}});
+            }
+            return AgentResponse::Ok(json{{"recipes", std::move(list)}, {"count", recipes.size()}}, ctx.detail);
+        });
+
+    registerCmd(
+        AgentCommandSpec{"texture.validate", "texture", "Validate a TextureGraph recipe/JSON or ProceduralMaterial definition offline.",
+            json{{"type", "object"}, {"properties", json{
+                {"graph", json{{"type", "object"}}},
+                {"recipe", json{{"type", "string"}}},
+                {"materials", json{{"type", "object"}}},
+                {"tileable", json{{"type", "boolean"}}},
+            }}},
+            AgentPermission::ReadOnly, false},
+        [resolveMatsForValidation](const json& params, const AgentRequestContext&) -> AgentResponse {
+            std::string err;
+            std::size_t dispatches = 0;
+            if (params.contains("materials"))
+            {
+                json resolved;
+                if (!resolveMatsForValidation(params["materials"], resolved, err) ||
+                    !MeshGen::ValidateProceduralMaterials(resolved, err, &dispatches))
+                {
+                    return AgentResponse::Fail("validation_failed", err);
+                }
+                return AgentResponse::Ok(json{{"valid", true}, {"dispatches", dispatches}});
+            }
+            const bool tileable = params.value("tileable", true);
+            if (!MeshGen::ValidateTextureGraphRequest(params, tileable, dispatches, err))
+                return AgentResponse::Fail("validation_failed", err);
+            return AgentResponse::Ok(json{{"valid", true}, {"dispatches", dispatches}, {"tileable", tileable}});
         });
 
     inspectNode_ = ScopedInspectNode(InspectHub::Get(), "scene",

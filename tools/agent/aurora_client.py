@@ -598,6 +598,102 @@ class AuroraAgentClient(ABC):
     def scene_delete_node(self, node: int | str, *, force: bool = False) -> Dict[str, Any]:
         return self.request("scene.delete_node", {"node": node, "force": force})
 
+    def mesh_schema(self, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("mesh.schema", {}, detail=detail)
+
+    def mesh_validate(
+        self,
+        *,
+        mesh_graph: Optional[Dict[str, Any]] = None,
+        file: Optional[str | Path] = None,
+        asset: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        materials: Optional[Dict[str, Any]] = None,
+        evaluate: bool = True,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"evaluate": evaluate}
+        if mesh_graph is not None:
+            body["mesh_graph"] = mesh_graph
+        if file is not None:
+            body["file"] = str(file)
+        if asset is not None:
+            body["asset"] = asset
+        if params is not None:
+            body["params"] = params
+        if materials is not None:
+            body["materials"] = materials
+        return self.request("mesh.validate", body)
+
+    def mesh_define(
+        self,
+        name: str,
+        *,
+        mesh_graph: Optional[Dict[str, Any]] = None,
+        file: Optional[str | Path] = None,
+        materials: Optional[Dict[str, Any]] = None,
+        material: Optional[Dict[str, Any]] = None,
+        kind: str = "mesh",
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"name": name, "kind": kind}
+        if kind == "material":
+            if material is not None:
+                body["material"] = material
+        else:
+            if mesh_graph is not None:
+                body["mesh_graph"] = mesh_graph
+            if file is not None:
+                body["file"] = str(file)
+            if materials is not None:
+                body["materials"] = materials
+        return self.request("mesh.define", body)
+
+    def mesh_list(self, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("mesh.list", {}, detail=detail)
+
+    def mesh_inspect(self, name: str, *, kind: str = "mesh") -> Dict[str, Any]:
+        return self.request("mesh.inspect", {"name": name, "kind": kind}, detail="full")
+
+    def mesh_delete(self, name: str, *, kind: str = "mesh", force: bool = False) -> Dict[str, Any]:
+        return self.request("mesh.delete", {"name": name, "kind": kind, "force": force})
+
+    def mesh_export(
+        self,
+        path: str | Path,
+        *,
+        asset: Optional[str] = None,
+        node: Optional[int | str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        bake_textures: bool = False,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"path": str(path), "bake_textures": bake_textures}
+        if asset is not None:
+            body["asset"] = asset
+        if node is not None:
+            body["node"] = node
+        if params is not None:
+            body["params"] = params
+        return self.request("mesh.export", body)
+
+    def texture_list_recipes(self, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("texture.list_recipes", {}, detail=detail)
+
+    def texture_validate(
+        self,
+        *,
+        graph: Optional[Dict[str, Any]] = None,
+        recipe: Optional[str] = None,
+        materials: Optional[Dict[str, Any]] = None,
+        tileable: bool = True,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"tileable": tileable}
+        if graph is not None:
+            body["graph"] = graph
+        if recipe is not None:
+            body["recipe"] = recipe
+        if materials is not None:
+            body["materials"] = materials
+        return self.request("texture.validate", body)
+
     def scene_duplicate_node(
         self,
         node: int | str,

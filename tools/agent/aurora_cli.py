@@ -65,6 +65,8 @@ def _help_tree() -> Dict[str, Any]:
             "diff-png": "Compare two PNG images (MAE/PSNR/changed_ratio).",
             "rhi": "Capture RHI frame model, inspect draws/dispatches, dump pass targets, or pick pixels.",
             "asset": "Validate, dry-run/apply patch, or rollback JSON assets.",
+            "mesh": "Procedural modeling schema, validation, asset library CRUD, and GLB export.",
+            "texture": "Builtin TextureGen recipe discovery and offline graph/material validation.",
             "scene": "Query, duplicate, export-template, expand offline, or batch --file FILE [--capture PNG --check-errors].",
             "render": "Query capabilities, lights, node-status, material-status, visibility or stats for the last rendered scene.",
             "camera": "Project, screen-ray, unproject, screen-bounds or frustum using the rendered viewport.",
@@ -555,6 +557,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_scene.add_argument("--force", action="store_true")
     p_scene.add_argument("--dry-run", action="store_true")
 
+    p_mesh = sub.add_parser("mesh", help="Procedural MeshGen modeling and GLB export")
+    _add_target_args(p_mesh, required=True)
+    p_mesh.add_argument("action", choices=["schema", "validate", "define", "list", "inspect", "delete", "export"])
+    p_mesh.add_argument("--name")
+    p_mesh.add_argument("--asset")
+    p_mesh.add_argument("--node")
+    p_mesh.add_argument("--kind", choices=["mesh", "material"], default="mesh")
+    p_mesh.add_argument("--path")
+    p_mesh.add_argument("--file")
+    p_mesh.add_argument("--json", dest="payload")
+    p_mesh.add_argument("--bake-textures", action="store_true")
+    p_mesh.add_argument("--no-evaluate", action="store_true")
+    p_mesh.add_argument("--force", action="store_true")
+    p_mesh.add_argument("--detail", choices=["summary", "full"], default="summary")
+
+    p_tex = sub.add_parser("texture", help="Procedural TextureGen recipes and validation")
+    _add_target_args(p_tex, required=True)
+    p_tex.add_argument("action", choices=["list-recipes", "validate"])
+    p_tex.add_argument("--recipe")
+    p_tex.add_argument("--file")
+    p_tex.add_argument("--json", dest="payload")
+    p_tex.add_argument("--non-tileable", action="store_true")
+    p_tex.add_argument("--detail", choices=["summary", "full"], default="summary")
+
     p_ver = sub.add_parser("verify", help="Run automated verification suite")
     p_ver.add_argument(
         "--suite",
@@ -761,6 +787,62 @@ def main() -> int:
                 else:
                     _assert(bool(args.token), "--token is required")
                     _print_json(client.asset_rollback(args.token))
+                return 0
+            if args.subcommand == "mesh":
+                node_tok = _parse_node_token(args.node) if args.node is not None else None
+                if args.action == "schema":
+                    _print_json(client.mesh_schema(args.detail))
+                elif args.action == "list":
+                    _print_json(client.mesh_list(args.detail))
+                elif args.action == "inspect":
+                    _assert(bool(args.name), "--name is required")
+                    _print_json(client.mesh_inspect(args.name, kind=args.kind))
+                elif args.action == "delete":
+                    _assert(bool(args.name), "--name is required")
+                    _print_json(client.mesh_delete(args.name, kind=args.kind, force=args.force))
+                elif args.action == "validate":
+                    _print_json(client.mesh_validate(
+                        mesh_graph=payload.get("mesh_graph", payload if payload and "nodes" in payload else None),
+                        file=args.file,
+                        asset=args.asset,
+                        params=payload.get("params") if payload else None,
+                        materials=payload.get("materials") if payload else None,
+                        evaluate=not args.no_evaluate,
+                    ))
+                elif args.action == "define":
+                    _assert(bool(args.name), "--name is required")
+                    if args.kind == "material":
+                        mat_doc = payload.get("material", payload) if payload else {}
+                        _print_json(client.mesh_define(args.name, kind="material", material=mat_doc))
+                    else:
+                        graph_doc = payload.get("mesh_graph", payload if payload and "nodes" in payload else None)
+                        mats_doc = payload.get("materials") if payload else None
+                        _print_json(client.mesh_define(args.name, kind="mesh", mesh_graph=graph_doc,
+                                                       file=args.file, materials=mats_doc))
+                else:
+                    _assert(bool(args.path), "--path is required")
+                    _print_json(client.mesh_export(
+                        args.path,
+                        asset=args.asset,
+                        node=node_tok,
+                        params=payload.get("params") if payload else None,
+                        bake_textures=args.bake_textures,
+                    ))
+                return 0
+            if args.subcommand == "texture":
+                if args.action == "list-recipes":
+                    _print_json(client.texture_list_recipes(args.detail))
+                else:
+                    mats_doc = payload.get("materials") if payload and "materials" in payload else None
+                    graph_doc = None if mats_doc is not None else (
+                        payload.get("graph", payload if payload and "nodes" in payload else None)
+                    )
+                    _print_json(client.texture_validate(
+                        graph=graph_doc,
+                        recipe=args.recipe,
+                        materials=mats_doc,
+                        tileable=not args.non_tileable,
+                    ))
                 return 0
             if args.subcommand == "scene":
                 component = args.component[0] if args.component else None

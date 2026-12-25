@@ -159,6 +159,27 @@ float4 Evaluate(float2 uv)
         return lerp(base,layer,alpha);
     }
     case 15: return Gray(A.SampleLevel(Filter,uv,0)[Mode]);
+    case 16:
+    {
+        float2 texel = 1.0 / float2(Size);
+        float tl = A.SampleLevel(Filter, uv + float2(-texel.x, -texel.y), 0).r;
+        float t  = A.SampleLevel(Filter, uv + float2( 0.0,     -texel.y), 0).r;
+        float tr = A.SampleLevel(Filter, uv + float2( texel.x, -texel.y), 0).r;
+        float l  = A.SampleLevel(Filter, uv + float2(-texel.x,  0.0),     0).r;
+        float r  = A.SampleLevel(Filter, uv + float2( texel.x,  0.0),     0).r;
+        float bl = A.SampleLevel(Filter, uv + float2(-texel.x,  texel.y), 0).r;
+        float b  = A.SampleLevel(Filter, uv + float2( 0.0,      texel.y), 0).r;
+        float br = A.SampleLevel(Filter, uv + float2( texel.x,  texel.y), 0).r;
+        float ds = (tr + 2.0 * r + br) - (tl + 2.0 * l + bl);
+        float dt = (bl + 2.0 * b + br) - (tl + 2.0 * t + tr);
+        // Aurora forward-pbr 使用 TextureUv(uv) = (u, 1-v)，纹理 +t 对应模型 -v。
+        // 因此切线空间法线 (-dh/du, -dh/dv, 1) = (-ds, +dt, 1)；flip_y 用于导出 glTF 约定。
+        float ny = (P.y > 0.5 ? -dt : dt) * P.x;
+        float3 n = normalize(float3(-ds * P.x, ny, 1.0));
+        if (Mode != 0)
+            n = n * 0.5 + 0.5;
+        return float4(n, 1.0);
+    }
     default: return A.SampleLevel(Filter,uv,0);
     }
 }

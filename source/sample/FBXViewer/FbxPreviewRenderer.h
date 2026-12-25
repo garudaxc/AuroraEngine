@@ -121,6 +121,7 @@ public:
         const PreviewRenderRequest& request, std::string& errorOut);
 
     bool HasHdrScene() const { return static_cast<bool>(hdrScene_); }
+    Aurora::SceneDynamicRenderer& DynamicRenderer() { return dynamicRenderer_; }
     bool SupportsWireframe() const { return supportsWireframe_; }
     bool SupportsNormalMaps() const { return currentMaterial_ && currentMaterial_->SupportsNormalMaps(); }
     bool HasPbrMaps() const { return currentMaterial_ && (currentMaterial_->SupportsRoutedTextures() || currentMaterial_->pbrMaps); }

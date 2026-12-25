@@ -289,12 +289,16 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
                     item.pathType = "external_unbound";
                 }
             }
-            else if (model->source_ == ModelSource::Primitive || model->source_ == ModelSource::GltfStatic)
+            else if (model->source_ == ModelSource::Primitive ||
+                     model->source_ == ModelSource::GltfStatic ||
+                     model->source_ == ModelSource::Procedural)
             {
                 const auto* inst = node.GetComponent<InstanceComponent>();
                 const bool instanced = inst && inst->IsEnabled();
                 if (model->source_ == ModelSource::Primitive)
                     item.pathType = instanced ? "primitive_instanced" : "primitive";
+                else if (model->source_ == ModelSource::Procedural)
+                    item.pathType = instanced ? "procedural_instanced" : "procedural";
                 else
                     item.pathType = instanced ? "gltf_static_instanced" : "gltf_static";
             }
@@ -353,6 +357,8 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
             {"dynamic_geometry_in_tlas", false}, {"mesh_instancing", true},
             {"pixel_visibility", "unknown"}, {"solid_material_texture", "cbuffer_hdr"},
             {"hdr_emissive_supported", true},
+            {"procedural_mesh", true},
+            {"procedural_textures", GRenderDevice && GRenderDevice->SupportsCompute()},
             {"infinite_ground_light_slots", info.infiniteGroundLightSlots}}, detail);
     }
     if (cmd.rfind("camera.", 0) == 0 && cmd != "camera.screen_bounds")

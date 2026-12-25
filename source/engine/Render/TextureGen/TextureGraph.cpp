@@ -134,6 +134,14 @@ TextureGraph::Node TextureGraph::Multiply(Node a, Node b, float strength)
 {
     return Blend(a, b, {}, strength, TextureBlend::Multiply);
 }
+TextureGraph::Node TextureGraph::NormalFromHeight(Node source, float strength, bool unorm, bool flipY)
+{
+    return Append({"NormalFromHeight",
+                   {{"source", Ref(source)},
+                    {"strength", strength},
+                    {"mode", unorm ? "tangent_unorm" : "tangent_signed"},
+                    {"flip_y", flipY}}});
+}
 
 TextureGraph TextureGraph::FromJson(const std::string& text)
 {
@@ -316,7 +324,7 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
         p[1] = number("width", 0.05, 0.0001, 1);
     }
     else if (op == "Warp" || op == "Transform" || op == "Levels" || op == "Invert" || op == "GradientMap" ||
-             op == "Channel")
+             op == "Channel" || op == "NormalFromHeight")
     {
         step.scalar = ref("source");
         if (op == "Warp")
@@ -350,6 +358,14 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
             u.op = Op::Channel;
             u.mode = static_cast<unsigned>(number("channel", 0, 0, 3, true));
             step.scalar = true;
+        }
+        if (op == "NormalFromHeight")
+        {
+            u.op = Op::NormalFromHeight;
+            p[0] = number("strength", 2.0, 0.0, 64.0);
+            u.mode = choice("mode", {"tangent_signed", "tangent_unorm"});
+            p[1] = flag("flip_y") ? 1.0f : 0.0f;
+            step.scalar = false;
         }
         if (op == "GradientMap")
         {

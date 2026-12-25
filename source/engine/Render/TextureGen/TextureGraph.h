@@ -65,6 +65,7 @@ public:
     Node Blend(Node base, Node layer, Node mask = {}, float strength = 1, TextureBlend mode = TextureBlend::Mix);
     Node Add(Node base, Node layer, float strength = 1);
     Node Multiply(Node base, Node layer, float strength = 1);
+    Node NormalFromHeight(Node source, float strength = 2.0f, bool unorm = false, bool flipY = false);
     void Output(Node node);
 
     // Throws with node context on invalid input. No device is needed for validation.

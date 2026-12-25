@@ -376,6 +376,11 @@ public:
         hooks.onSceneMutated = [this](std::string_view) {
             SetRenderVisualizationCVar(PostProcessComp().visualizationMode_);
         };
+        hooks.onBakeProceduralTextures = [this](const MeshGen::ProceduralMaterialSet& mats,
+            std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
+            std::string& error) {
+            return dynamicRenderer_.BakeProceduralMaterialImages(mats, outImages, error);
+        };
         agentBridge_ = std::make_unique<SceneAgentBridge>(scene_, std::move(hooks));
         agentBridge_->Attach(server);
         if (SceneNode* n = scene_.FindByPath("/Character"))
@@ -833,9 +838,11 @@ private:
         if (texPack.empty())
             return;
 
+        dynamicRenderer_.SetTexturePackPath(texPack);
         try
         {
             textureGen_ = std::make_unique<TextureGenerator>(texPack);
+            dynamicRenderer_.SetTextureGenerator(textureGen_.get());
             TextureGraph g;
             auto fbm = g.FBM(5, 0.5f, 4);
             auto warped = g.Warp(g.Voronoi(6, 0.85f), fbm, 0.14f);

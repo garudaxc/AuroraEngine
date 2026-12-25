@@ -288,12 +288,30 @@ if(WIN32 AND (USE_DX11 OR USE_VULKAN))
 endif()
 
 include(cmake/TextureGen.cmake)
+if(TARGET FBXViewerPublish AND TARGET TextureGenPublish)
+    add_custom_target(FBXViewerTextureGenAssets DEPENDS TextureGenPublish)
+    if(USE_DX11)
+        add_custom_command(TARGET FBXViewerTextureGenAssets POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${texture_dir}/texturegen.shaderpack" "${viewerArtifactDir}"
+            VERBATIM)
+    endif()
+    if(USE_VULKAN)
+        add_custom_command(TARGET FBXViewerTextureGenAssets POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${texture_dir}/texturegen.vulkan.shaderpack" "${viewerArtifactDir}"
+            VERBATIM)
+    endif()
+    add_dependencies(FBXViewer FBXViewerTextureGenAssets)
+    add_dependencies(FBXViewerPublish FBXViewerTextureGenAssets)
+endif()
 include(cmake/ParticleViewer.cmake)
 include(cmake/CharacterSample.cmake)
 include(cmake/DigitalHuman.cmake)
 
 add_executable(GaUnitTests
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/CameraProjectionTests.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/MeshGenTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sample/CharacterSample/CharacterController.cpp)
 target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)

@@ -101,6 +101,11 @@ void PreviewController::AttachAgent(AgentServer& server)
         BindModelCallbacks();
         agentMutatedScene_ = true;
     };
+    hooks.onBakeProceduralTextures = [this](const Aurora::MeshGen::ProceduralMaterialSet& mats,
+        std::unordered_map<std::string, Aurora::MeshGen::BakedMaterialImages>& outImages,
+        std::string& error) {
+        return renderer_.DynamicRenderer().BakeProceduralMaterialImages(mats, outImages, error);
+    };
     agentBridge_ = std::make_unique<SceneAgentBridge>(engineScene_, std::move(hooks));
     agentBridge_->Attach(server);
 }

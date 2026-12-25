@@ -2,6 +2,8 @@
 
 #include "Render/AtmosphereFog.h"
 #include "Render/DirectionalShadow.h"
+#include "Render/MeshGen/GlbExporter.h"
+#include "Render/MeshGen/ProceduralMaterial.h"
 #include "Render/RenderVisualization.h"
 #include "Render/SceneRenderExtractor.h"
 #include "Render/ShadowRender.h"
@@ -11,6 +13,7 @@
 #include "Shader/ShaderProgram.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -19,12 +22,24 @@
 namespace Aurora
 {
 
+class TextureGenerator;
+
 class SceneDynamicRenderer
 {
 public:
     bool Initialize(IShaderAssetLibrary& assets, std::string& error);
     void Reset();
     bool IsInitialized() const { return initialized_; }
+
+    // Links a shared TextureGenerator or shaderpack path for procedural PBR material generation.
+    void SetTextureGenerator(TextureGenerator* external);
+    void SetTexturePackPath(const std::filesystem::path& packPath);
+    bool HasTextureGenerator() const;
+
+    // Bakes TextureGen channels of a ProceduralMaterialSet into CPU RGBA8 images for GLB export.
+    bool BakeProceduralMaterialImages(const MeshGen::ProceduralMaterialSet& materials,
+        std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
+        std::string& error);
 
     // Ensures GPU meshes/textures exist for all dynamic models in the extracted scene
     // and updates read-only bounds/triangle stats on mutable ModelComponents.
@@ -67,6 +82,7 @@ private:
     {
         std::unique_ptr<CGPUGeometryBuffer> buffer;
         std::vector<std::unique_ptr<Texture>> ownedTextures;
+        std::vector<std::shared_ptr<Texture>> sharedTextures;
         std::vector<GpuSubMesh> subMeshes;
         std::vector<GpuMaterial> materials;
         AABB bounds;
@@ -135,9 +151,16 @@ private:
         const GPUBuffer* instanceBuffer,
         std::uint32_t instanceCount,
         CVertexFactory& factory);
-    std::string BuildPrimitiveKey(const ModelComponent& model) const;
-    GpuMeshEntry* GetOrCreatePrimitive(const ModelComponent& model, std::string& error);
+    std::string BuildPrimitiveKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
+    std::string BuildProceduralKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
+    TextureGenerator* ResolveTextureGenerator();
+    bool BuildProceduralGpuMaterials(GpuMeshEntry& entry,
+        const std::vector<std::string>& slotNames,
+        const MeshGen::ProceduralMaterialSet& matSet,
+        std::string& error);
+    GpuMeshEntry* GetOrCreatePrimitive(const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error);
     GpuMeshEntry* GetOrCreateGltf(const ModelComponent& model, std::string& error);
+    GpuMeshEntry* GetOrCreateProcedural(const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error);
     GpuInstanceEntry* UpdateInstanceBuffer(NodeId nodeId, const InstanceComponent& instances);
     void EvictUnusedMeshes();
     void EnsureDefaults();
@@ -151,11 +174,17 @@ private:
     PbrProgramState standard_;
     PbrProgramState instanced_;
 
+    TextureGenerator* externalTextureGen_ = nullptr;
+    std::unique_ptr<TextureGenerator> ownedTextureGen_;
+    std::filesystem::path texturePackPath_;
+    bool textureGenWarned_ = false;
+
     std::unique_ptr<Texture> whiteTex_;
     std::unique_ptr<Texture> blackTex_;
     std::unique_ptr<Texture> flatNormalTex_;
     std::unordered_map<std::string, GpuMeshEntry> meshCache_;
     std::unordered_map<std::string, std::uint64_t> failedGltfCache_;
+    std::unordered_map<std::string, std::uint64_t> failedProceduralCache_;
     std::unordered_map<NodeId, GpuInstanceEntry> instanceCache_;
     std::uint64_t frameCounter_ = 0;
 };

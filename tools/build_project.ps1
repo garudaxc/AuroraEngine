@@ -145,7 +145,7 @@ function Publish-BuildModules {
                 'engine.lib', 'ga_core_common.lib', 'ga_thirdparty.lib', 'ga_opengl.lib'
                 if ($RenderBackend -eq 'Vulkan') { 'ga_vulkan.lib' } else { 'ga_dx11.lib' }
             }
-            'FBXViewer' { 'FBXViewer.exe'; $packs }
+            'FBXViewer' { 'FBXViewer.exe'; $packs; $texturePacks }
             'ParticleViewer' {
                 $artifactDirectory = Join-Path $BuildDirectory 'particleviewer-publish'
                 'ParticleViewer.exe', 'particle-clouds.json'

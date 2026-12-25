@@ -1,7 +1,6 @@
 # TextureGen has no runtime dependency on the Viewer or shader compilers.
 if(WIN32 AND (USE_DX11 OR USE_VULKAN))
     target_sources(engine PRIVATE
-        engine/Render/TextureGen/TextureGraph.cpp
         engine/Render/TextureGen/TextureGenerator.cpp)
     set(texture_root "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/texturegen")
     file(GLOB texture_manifests CONFIGURE_DEPENDS "${texture_root}/*.shader")

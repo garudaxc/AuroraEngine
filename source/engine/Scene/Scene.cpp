@@ -429,6 +429,7 @@ void Scene::Clear(bool keepLocked)
             root_->flags_ = SceneNodeFlags::Locked;
             root_->MarkTransformDirty();
         }
+        proceduralAssets_.Clear();
         nextNodeId_ = 2;
         BumpRevision("scene.clear");
         return;
@@ -688,7 +689,7 @@ void Scene::NotifyRestored()
 
 json Scene::Serialize(AgentDetailLevel detail, int maxDepth) const
 {
-    return json{
+    json out{
         {"schema_version", 1},
         {"coordinate_system", "right_handed_z_up"},
         {"unit", "meter"},
@@ -696,6 +697,9 @@ json Scene::Serialize(AgentDetailLevel detail, int maxDepth) const
         {"next_node_id", nextNodeId_},
         {"root", root_->SerializeNode(detail, true, maxDepth)},
     };
+    if (!proceduralAssets_.Empty())
+        out["procedural_assets"] = proceduralAssets_.Serialize();
+    return out;
 }
 
 bool Scene::DeserializeNodeBody(SceneNode& node, const json& entry, std::string& error)
@@ -874,6 +878,15 @@ bool Scene::Deserialize(const json& doc, std::string& error)
         {
             if (!DeserializeChildren(*root_, *it, loadErr))
                 return false;
+        }
+        if (const auto it = sourceDoc.find("procedural_assets"); it != sourceDoc.end())
+        {
+            if (!proceduralAssets_.Deserialize(*it, loadErr))
+                return false;
+        }
+        else
+        {
+            proceduralAssets_.Clear();
         }
         if (const auto it = sourceDoc.find("next_node_id"); it != sourceDoc.end())
         {

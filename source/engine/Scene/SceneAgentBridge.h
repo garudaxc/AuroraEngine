@@ -3,6 +3,8 @@
 #include "Core/AgentServer.h"
 #include "Core/CheckpointRegistry.h"
 #include "Core/InspectHub.h"
+#include "Render/MeshGen/GlbExporter.h"
+#include "Render/MeshGen/ProceduralMaterial.h"
 #include "Scene/Scene.h"
 
 #include <deque>
@@ -11,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace Aurora
@@ -20,6 +23,9 @@ class SceneDiagnostics;
 struct SceneAgentHooks
 {
     std::function<bool(SceneNode& node, const std::filesystem::path& path, std::string& error)> onLoadCustomModel;
+    std::function<bool(const MeshGen::ProceduralMaterialSet& materials,
+        std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
+        std::string& error)> onBakeProceduralTextures;
     std::function<void(std::string_view reason)> onSceneMutated;
     std::function<void(Scene& scene)> onSceneRestored;
 };

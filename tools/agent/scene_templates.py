@@ -27,7 +27,9 @@ _COMMON = {"op", "template", "name", "ref", "parent", "scale", "rotation_euler_d
            "parameters", "overrides", "group_name", "group_tags"}
 _TRANSFORM = ("position", "rotation_euler_deg", "rotation_quat", "scale")
 _MODEL = {"primitive": "primitive_kind", "size": "primitive_size", "segments": "primitive_segments",
-          "base_color": "base_color", "metallic": "metallic", "roughness": "roughness", "emissive": "emissive"}
+          "base_color": "base_color", "metallic": "metallic", "roughness": "roughness", "emissive": "emissive",
+          "mesh": "procedural_asset", "mesh_params": "procedural_params",
+          "material": "procedural_material", "material_overrides": "procedural_material_overrides"}
 _NODE = {"name", "children", "active", "tags", "flags", "components", "transform", "pivot"} | set(_TRANSFORM) | _MODEL.keys()
 _ZERO = [0, 0, 0]
 _BUDGET = 4 * 1024 * 1024
@@ -231,8 +233,18 @@ def _normalize(node):
         _object(value, key)
     if node.keys() & _MODEL.keys():
         model = comps.setdefault("Model", {})
-        if "primitive" in node:
-            model.update(source="primitive", override_material=True)
+        if "mesh" in node:
+            if "primitive" in node:
+                raise ValueError("Cannot specify both 'primitive' and 'mesh' on the same node")
+            model.setdefault("source", "procedural")
+        elif "primitive" in node:
+            has_proc_mat = "material" in node or "procedural_material" in model
+            has_scalar_override = bool(node.keys() & {"base_color", "metallic", "roughness", "emissive"})
+            model["source"] = "primitive"
+            if has_scalar_override or not has_proc_mat:
+                model["override_material"] = True
+            else:
+                model["override_material"] = False
         for key in _MODEL:
             if key in node:
                 mapped = _MODEL[key]
@@ -359,7 +371,7 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
         document, base_dir = _read(path), path.parent
     if isinstance(document, list):
         document = {"ops": document}
-    _object(document, "scene document", {"templates", "ops"})
+    _object(document, "scene document", {"templates", "materials", "meshes", "ops"})
     ops = document.get("ops")
     if not isinstance(ops, list) or not ops:
         raise ValueError("Expected a non-empty ops array")
@@ -389,6 +401,30 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
         if size > _BUDGET:
             raise ValueError("Expanded batch exceeds 4 MiB. Reduce the number or size of operations")
         results.append(item)
+
+    # Prepend declarative procedural material & mesh asset definitions so all ops can reference them.
+    for mat_name, mat_def in _object(document.get("materials", {}), "materials").items():
+        _name(mat_name, "material name")
+        if isinstance(mat_def, str):
+            mat_def = _read(Path(base_dir or ".") / mat_def)
+        _object(mat_def, f"material {mat_name}")
+        emit({"op": "define_material", "name": mat_name, "material": mat_def})
+
+    for mesh_name, mesh_def in _object(document.get("meshes", {}), "meshes").items():
+        _name(mesh_name, "mesh name")
+        if isinstance(mesh_def, str):
+            mesh_def = _read(Path(base_dir or ".") / mesh_def)
+        _object(mesh_def, f"mesh {mesh_name}")
+        if "mesh_graph" in mesh_def:
+            mesh_graph = _object(mesh_def["mesh_graph"], f"mesh {mesh_name}.mesh_graph")
+            mesh_mats = _object(mesh_def.get("materials", {}), f"mesh {mesh_name}.materials")
+        else:
+            mesh_graph = mesh_def
+            mesh_mats = {}
+        item = {"op": "define_mesh", "name": mesh_name, "mesh_graph": mesh_graph}
+        if mesh_mats:
+            item["materials"] = mesh_mats
+        emit(item)
 
     def emit_tree(node, parent, ref=None, depth=0):
         _check_depth(depth, "template hierarchy")
