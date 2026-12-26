@@ -131,11 +131,15 @@ public:
     void Wait(const std::shared_ptr<AsyncTextureArrayTask>& task);
 
     void ClearCache();
+    // Drain accepted work, including any slices and bands it still needs. Later submissions are cancelled.
     void Shutdown();
     AsyncCompressorStats Stats() const;
     std::uint32_t WorkerCount() const { return workerCount_; }
 
 private:
+    enum class WorkKind { Request, Slice, Band };
+    enum class RunMode { Worker, Help, Dependencies, BandsOnly };
+
     struct WorkItem
     {
         std::function<void()> fn;
@@ -144,8 +148,17 @@ private:
 
     void EnsureStarted();
     void WorkerLoop();
-    bool TryRunOnePendingJob(bool includeTasks);
-    void EnqueueWork(std::function<void()> fn, bool isBand);
+    bool RunOneJob(RunMode mode);
+    template <typename Task>
+    void WaitFor(const std::shared_ptr<Task>& task, RunMode mode);
+    bool EnqueueWork(std::function<void()> fn, WorkKind kind);
+    std::shared_ptr<AsyncTextureTask> SubmitTextureImpl(
+        std::shared_ptr<ITextureSource> source,
+        const TextureTargetSpec& target,
+        std::uint64_t generation,
+        std::shared_ptr<std::atomic<bool>> cancelFlag,
+        TextureMipPayload preProducedPayload,
+        WorkKind kind);
     bool CompressPayloadParallel(const TextureMipPayload& src,
         Surface::Format targetFormat,
         TextureMipPayload& outCompressed,
@@ -156,14 +169,17 @@ private:
     void StoreCache(const std::string& key, const TextureMipPayload& payload);
 
     std::uint32_t requestedWorkers_ = 0;
-    std::uint32_t workerCount_ = 0;
+    std::atomic<std::uint32_t> workerCount_{0};
     std::size_t maxCacheEntries_ = 64;
 
     mutable std::mutex queueMutex_;
     std::condition_variable queueCv_;
     std::deque<WorkItem> bandQueue_;
+    std::deque<WorkItem> sliceQueue_;
     std::deque<WorkItem> taskQueue_;
     std::vector<std::thread> workers_;
+    std::once_flag shutdownOnce_;
+    std::size_t activeTasks_ = 0;
     bool started_ = false;
     bool stopping_ = false;
 

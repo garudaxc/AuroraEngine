@@ -135,6 +135,9 @@ public:
     std::uint32_t InstanceCount() const;
     std::uint32_t RejectedCount() const;
     std::uint64_t GenerationRevision() const;
+    // Runtime cache identity. Unlike GenerationRevision(), this cannot repeat
+    // when undo, redo or loading replaces a component under the same node ID.
+    std::uint64_t GenerationToken() const;
     AABB LocalBounds() const;
 
     void SetExplicitInstances(std::vector<InstanceRecord> records);
@@ -150,6 +153,7 @@ private:
     mutable bool dirty_ = true;
     mutable AABB lastProtoBounds_;
     mutable std::uint64_t generationRevision_ = 0;
+    mutable std::uint64_t generationToken_ = 0;
     mutable std::uint32_t rejectedCount_ = 0;
     mutable AABB localBounds_;
     mutable std::vector<InstanceRecord> generatedInstances_;

@@ -359,22 +359,21 @@ bool PhysicsWorld::UpsertTerrainHeightField(NodeId nodeId,
     const float dy = field->CellSizeY();
 
     // Reverse Z rows so Jolt z = -maxY + iz * dy == -(minY + (N - 1 - iz) * dy) == -auroraY exactly.
-    std::vector<float> joltSamples(static_cast<size_t>(N) * N);
+    JPH::HeightFieldShapeSettings hfSettings;
+    hfSettings.mSampleCount = N;
+    hfSettings.mOffset = JPH::Vec3(minXY.x, 0.0f, -maxXY.y);
+    hfSettings.mScale = JPH::Vec3(dx, 1.0f, dy);
+    hfSettings.mHeightSamples.resize(static_cast<size_t>(N) * N);
     for (uint32 iz = 0; iz < N; ++iz)
     {
         const uint32 srcRow = (N - 1u) - iz;
         const float* src = field->heightMeters.data() + static_cast<size_t>(srcRow) * N;
-        float* dst = joltSamples.data() + static_cast<size_t>(iz) * N;
+        float* dst = hfSettings.mHeightSamples.data() + static_cast<size_t>(iz) * N;
         std::memcpy(dst, src, static_cast<size_t>(N) * sizeof(float));
     }
 
-    JPH::HeightFieldShapeSettings hfSettings(
-        joltSamples.data(),
-        JPH::Vec3(minXY.x, 0.0f, -maxXY.y),
-        JPH::Vec3(dx, 1.0f, dy),
-        N);
     hfSettings.mBlockSize = (N >= 1024u) ? 4u : 2u;
-    hfSettings.mBitsPerSample = 8u; // Jolt legal max [1..8] relative to local block min/max (< 0.2mm precision)
+    hfSettings.mBitsPerSample = 8u;
 
     const auto shapeRes = hfSettings.Create();
     if (!shapeRes.IsValid())
@@ -382,6 +381,16 @@ bool PhysicsWorld::UpsertTerrainHeightField(NodeId nodeId,
         if (outError)
             *outError = std::string("Jolt HeightFieldShape creation failed: ") + shapeRes.GetError().c_str();
         return false;
+    }
+
+    // Jolt's 8-bit block compression alone can lose centimetres on steep terrain.
+    // Share the original R16-decoded vertices with the shape, including any
+    // outstanding contacts that outlive removal of this particular body.
+    auto* heightShape = static_cast<JPH::HeightFieldShape*>(shapeRes.Get().GetPtr());
+    if (heightShape->GetSampleCount() == N)
+    {
+        const float* firstRow = field->heightMeters.data() + static_cast<size_t>(N - 1u) * N;
+        heightShape->BindExactHeights(std::shared_ptr<const float>(field, firstRow), -static_cast<intptr_t>(N));
     }
 
     auto& tracked = trackedNodes_[nodeId];
@@ -524,6 +533,7 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
     std::unordered_set<NodeId> aliveNodes;
     bool anyTerrainActive = false;
     bool anyBodyMutated = false;
+    bool syncSucceeded = true;
 
     const auto* envComp = scene.FindFirstComponent<EnvironmentComponent>(true);
     const bool wantDefaultGroundIfNoTerrain = config_.enableDefaultGroundPlane &&
@@ -548,6 +558,9 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
                     field = terrainProvider(node.Id());
 
                 const Vector3f worldPos = node.WorldPosition();
+                if (field && (field->worldOriginXY.x != worldPos.x || field->worldOriginXY.y != worldPos.y ||
+                              field->worldOriginZ != worldPos.z))
+                    field.reset();
                 std::uint64_t sig = 0x1001ULL;
                 sig = HashCombine64(sig, terrain->terrainRevision_);
                 sig = HashCombine64(sig, HashFloatBits(worldPos.x));
@@ -558,24 +571,25 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
                 const auto it = trackedNodes_.find(node.Id());
                 if (it == trackedNodes_.end() || !it->second.isTerrain || it->second.signature != sig)
                 {
+                    std::string hfErr;
                     if (!field || !field->IsValid())
                     {
-                        // CPU fallback generation when running headless without TerrainRenderer
+                        // A query may arrive before the renderer has published this revision.
+                        // Resolve the same external source rather than inventing a flat base.
                         TerrainRecipe recipe;
-                        std::string err;
-                        if (ParseTerrainRecipe(*terrain, worldPos, recipe, err))
-                        {
-                            auto generated = std::make_shared<TerrainCpuField>();
-                            if (GenerateTerrainHeightField(recipe, nullptr, *generated, nullptr, err))
-                                field = generated;
-                        }
+                        auto generated = std::make_shared<TerrainCpuField>();
+                        if (ParseTerrainRecipe(*terrain, worldPos, recipe, hfErr) &&
+                            GenerateTerrainHeightFieldFromSource(recipe, *generated, nullptr, hfErr))
+                            field = std::move(generated);
                     }
-                    if (field && field->IsValid())
+                    if (field && field->IsValid() && UpsertTerrainHeightField(node.Id(), field, sig, &hfErr))
+                        anyBodyMutated = true;
+                    else
                     {
-                        std::string hfErr;
-                        if (UpsertTerrainHeightField(node.Id(), field, sig, &hfErr))
-                            anyBodyMutated = true;
-                        else if (outError && outError->empty())
+                        // Remove the old revision in the normal stale-body sweep below.
+                        aliveNodes.erase(node.Id());
+                        syncSucceeded = false;
+                        if (outError && outError->empty())
                             *outError = hfErr;
                     }
                 }
@@ -613,8 +627,8 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
 
         const auto* inst = node.GetComponent<InstanceComponent>();
         const bool useInstances = inst && inst->IsEnabled() && (!collider || collider->includeInstances_);
-        if (useInstances && model)
-            const_cast<InstanceComponent*>(inst)->EnsureGenerated(model->LocalBounds());
+        if (useInstances && inst->InstanceCount() == 0)
+            return;
 
         const Matrix4f worldMat = node.WorldMatrix();
         std::uint64_t sig = 0x2002ULL;
@@ -642,23 +656,7 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
             }
         }
         if (useInstances)
-        {
-            sig = HashCombine64(sig, inst->InstanceCount());
-            sig = HashCombine64(sig, inst->seed_);
-            sig = HashCombine64(sig, static_cast<std::uint64_t>(inst->mode_));
-            // Incorporate first/last instance transforms to detect explicit instance edits
-            if (!inst->Instances().empty())
-            {
-                const auto& a = inst->Instances().front();
-                const auto& b = inst->Instances().back();
-                sig = HashCombine64(sig, HashFloatBits(a.position.x));
-                sig = HashCombine64(sig, HashFloatBits(a.position.y));
-                sig = HashCombine64(sig, HashFloatBits(a.position.z));
-                sig = HashCombine64(sig, HashFloatBits(b.position.x));
-                sig = HashCombine64(sig, HashFloatBits(b.position.y));
-                sig = HashCombine64(sig, HashFloatBits(b.position.z));
-            }
-        }
+            sig = HashCombine64(sig, inst->GenerationToken());
 
         aliveNodes.insert(node.Id());
         const auto existingIt = trackedNodes_.find(node.Id());
@@ -687,7 +685,7 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
         const Transform nodeWorldTf = Transform::FromMatrix(worldMat);
         const bool isSensor = collider && collider->isTrigger_;
 
-        if (useInstances && !inst->Instances().empty())
+        if (useInstances)
         {
             const auto& instances = inst->Instances();
             tracked.instanceCount = static_cast<std::uint32_t>(instances.size());
@@ -785,7 +783,7 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
     const double elapsedMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - startTime).count();
     RecomputeStats(elapsedMs);
-    return true;
+    return syncSucceeded;
 }
 
 void PhysicsWorld::Step(float fixedDeltaTime)

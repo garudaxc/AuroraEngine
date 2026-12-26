@@ -41,7 +41,7 @@ struct TextureSourceSpec
     std::string path;
     std::string assetId;
     TextureChannelRole channel = TextureChannelRole::Albedo;
-    std::string proceduralRecipe;
+    std::string proceduralRecipe; // Leave empty for an uncached generator.
     nlohmann::json proceduralParams = nlohmann::json::object();
     std::array<float, 4> constantValue{1.0f, 1.0f, 1.0f, 1.0f};
     bool flipNormalY = false;
@@ -81,6 +81,7 @@ class ITextureSource
 public:
     virtual ~ITextureSource() = default;
     virtual TextureSourceKind Kind() const = 0;
+    // Empty keys bypass the compression cache and always run ProducePayload.
     virtual std::string CacheKey() const = 0;
     // Returns true only when initial pixel generation requires main-thread GPU access (e.g. GPU TextureGen readback).
     virtual bool RequiresMainThreadProduce() const { return false; }

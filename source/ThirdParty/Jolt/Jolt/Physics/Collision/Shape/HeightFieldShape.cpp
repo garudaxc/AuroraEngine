@@ -762,6 +762,8 @@ Ref<HeightFieldShape> HeightFieldShape::Clone() const
 	clone->mSampleMask = mSampleMask;
 	clone->mMinSample = mMinSample;
 	clone->mMaxSample = mMaxSample;
+	clone->mExactHeights = mExactHeights;
+	clone->mExactHeightStride = mExactHeightStride;
 
 	clone->AllocateBuffers();
 	memcpy(clone->mRangeBlocks, mRangeBlocks, mRangeBlocksSize * sizeof(RangeBlock) + mHeightSamplesSize + mActiveEdgesSize); // Copy the entire buffer in 1 go
@@ -835,6 +837,16 @@ inline uint8 HeightFieldShape::GetHeightSample(uint inX, uint inY) const
 
 inline Vec3 HeightFieldShape::GetPosition(uint inX, uint inY, float inBlockOffset, float inBlockScale, bool &outNoCollision) const
 {
+	// Aurora: retain the normal heightfield acceleration structure, but use the
+	// original vertices for ray casts, projections, contacts and sweeps alike.
+	if (mExactHeights)
+	{
+		outNoCollision = false;
+		Vec3 position = mOffset + mScale * Vec3(float(inX), 0.0f, float(inY));
+		position.SetY(mExactHeights.get()[intptr_t(inY) * mExactHeightStride + intptr_t(inX)]);
+		return position;
+	}
+
 	// Get quantized value
 	uint8 height_sample = GetHeightSample(inX, inY);
 	outNoCollision = height_sample == mSampleMask;
@@ -938,6 +950,13 @@ void HeightFieldShape::GetHeights(uint inX, uint inY, uint inSizeX, uint inSizeY
 	JPH_ASSERT(inX < mSampleCount && inY < mSampleCount);
 	JPH_ASSERT(inX + inSizeX <= mSampleCount && inY + inSizeY <= mSampleCount);
 
+	if (mExactHeights)
+	{
+		for (uint y = 0; y < inSizeY; ++y, outHeights += inHeightsStride)
+			memcpy(outHeights, mExactHeights.get() + intptr_t(inY + y) * mExactHeightStride + inX, inSizeX * sizeof(float));
+		return;
+	}
+
 	// Test if there are any samples
 	if (mHeightSamplesSize == 0)
 	{
@@ -995,6 +1014,7 @@ void HeightFieldShape::SetHeights(uint inX, uint inY, uint inSizeX, uint inSizeY
 	if (inSizeX == 0 || inSizeY == 0)
 		return;
 
+	mExactHeights.reset();
 	JPH_ASSERT(mHeightSamplesSize > 0);
 	JPH_ASSERT(inX % mBlockSize == 0 && inY % mBlockSize == 0);
 	JPH_ASSERT(inX < mSampleCount && inY < mSampleCount);
@@ -1583,6 +1603,12 @@ AABox HeightFieldShape::GetLocalBounds() const
 		// Bounding box based on min and max sample height
 		Vec3 bmin = mOffset + mScale * Vec3(0.0f, float(mMinSample), 0.0f);
 		Vec3 bmax = mOffset + mScale * Vec3(float(mSampleCount - 1), float(mMaxSample), float(mSampleCount - 1));
+		// Aurora: allow for rounding and the half-sample bias in the quantized bounds.
+		if (mExactHeights)
+		{
+			bmin.SetY(bmin.GetY() - mScale.GetY());
+			bmax.SetY(bmax.GetY() + mScale.GetY());
+		}
 		return AABox(bmin, bmax);
 	}
 }
@@ -2031,6 +2057,11 @@ public:
 				UVec4 block = UVec4::sLoadInt4Aligned(reinterpret_cast<const uint32 *>(&mShape->mRangeBlocks[offset]));
 				Vec4 bounds_miny = oy + sy * block.Expand4Uint16Lo().ToFloat();
 				Vec4 bounds_maxy = oy + sy * block.Expand4Uint16Hi().ToFloat();
+				if (mShape->mExactHeights)
+				{
+					bounds_miny -= sy;
+					bounds_maxy += sy;
+				}
 
 				// Calculate size of one cell at this grid level
 				UVec4 internal_cell_size = UVec4::sReplicate(block_size << (max_level - level - 1)); // subtract 1 from level because we have an internal grid of 2x2

@@ -749,6 +749,9 @@ std::string TextureSourceSpec::BuildCacheKey() const
         oss << assetId << "|ch=" << TextureChannelRoleName(channel);
         break;
     case TextureSourceKind::Procedural:
+        // Anonymous callbacks can also produce CPU-side state which a cached mip payload cannot restore.
+        if (proceduralRecipe.empty())
+            return {};
         oss << proceduralRecipe << "|h=" << Hex64(Fnv1a64(proceduralParams.dump()));
         break;
     }

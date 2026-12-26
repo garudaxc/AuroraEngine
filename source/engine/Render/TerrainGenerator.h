@@ -23,7 +23,7 @@ struct TerrainSampleResult
 };
 
 // Shared CPU height/splat representation synchronized between GPU CDLOD rendering and physics.
-// heightMeters is reconstructed directly from heightUnorm16 so GPU sampling and CPU/Jolt physics match to 0.000mm.
+// heightMeters contains the decoded R16 vertices. CPU queries use the same diagonal as Jolt.
 struct TerrainCpuField
 {
     uint32 resolution = 0;
@@ -63,6 +63,13 @@ struct TerrainCpuField
 
 // Expands built-in preset ops when recipe.heightOps is empty and preset != "custom".
 std::vector<TerrainHeightOp> ResolveEffectiveHeightOps(const TerrainRecipe& recipe);
+
+// Shared source loading for the renderer, Agent and physics fallback. An explicit source
+// must load successfully before the non-destructive height/paint operations are applied.
+bool GenerateTerrainHeightFieldFromSource(const TerrainRecipe& recipe, TerrainCpuField& outField,
+    std::atomic<bool>* cancelFlag, std::string& error);
+bool GenerateTerrainSplatFromSource(const TerrainRecipe& recipe, TerrainCpuField& field,
+    std::atomic<bool>* cancelFlag, std::string& error);
 
 // Deterministic CPU heightfield generation (supports optional external R16_UNORM base payload).
 bool GenerateTerrainHeightField(const TerrainRecipe& recipe,

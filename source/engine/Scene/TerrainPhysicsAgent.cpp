@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -318,70 +319,21 @@ std::vector<SceneNode*> CollectTerrainNodes(Scene& scene, const json& params, st
     return nodes;
 }
 
-std::shared_ptr<const TerrainCpuField> BuildCpuTerrainField(const SceneNode& node,
-    TerrainComponent& terrain,
-    std::string& error)
+std::shared_ptr<const TerrainCpuField> BuildCpuTerrainField(const Vector3f& origin,
+    TerrainComponent& terrain, std::string& error)
 {
     TerrainRecipe recipe;
-    if (!ParseTerrainRecipe(terrain, node.WorldPosition(), recipe, error))
+    if (!ParseTerrainRecipe(terrain, origin, recipe, error))
         return nullptr;
-
-    std::atomic<bool> cancel{false};
-    TextureMipPayload baseHeightPayload;
-    const TextureMipPayload* baseHeightPtr = nullptr;
-    if (recipe.heightSource.kind != TextureSourceKind::Procedural &&
-        recipe.heightSource.kind != TextureSourceKind::Constant)
-    {
-        if (auto src = CreateTextureSourceFromSpec(recipe.heightSource))
-        {
-            TextureTargetSpec target;
-            target.width = recipe.heightmapResolution;
-            target.height = recipe.heightmapResolution;
-            target.targetFormat = Surface::FMT_R16_UNORM;
-            target.generateMips = false;
-            std::string loadErr;
-            if (src->ProducePayload(baseHeightPayload, target, cancel, loadErr) && baseHeightPayload.IsValid())
-                baseHeightPtr = &baseHeightPayload;
-        }
-    }
 
     auto field = std::make_shared<TerrainCpuField>();
-    if (!GenerateTerrainHeightField(recipe, baseHeightPtr, *field, &cancel, error))
+    if (!GenerateTerrainHeightFieldFromSource(recipe, *field, nullptr, error) ||
+        !GenerateTerrainSplatFromSource(recipe, *field, nullptr, error))
         return nullptr;
 
-    TextureMipPayload baseSplatPayload;
-    const TextureMipPayload* baseSplatPtr = nullptr;
-    if (recipe.splatSource.kind != TextureSourceKind::Procedural &&
-        recipe.splatSource.kind != TextureSourceKind::Constant)
-    {
-        if (auto src = CreateTextureSourceFromSpec(recipe.splatSource))
-        {
-            TextureTargetSpec target;
-            target.width = recipe.splatmapResolution;
-            target.height = recipe.splatmapResolution;
-            target.targetFormat = Surface::FMT_R8G8B8A8;
-            target.generateMips = false;
-            target.isSplatWeights = true;
-            std::string loadErr;
-            if (src->ProducePayload(baseSplatPayload, target, cancel, loadErr) && baseSplatPayload.IsValid())
-                baseSplatPtr = &baseSplatPayload;
-        }
-    }
-
-    std::vector<uint8_t> splatRgba8;
-    std::string splatErr;
-    if (GenerateTerrainSplatRgba8(recipe, *field, baseSplatPtr, splatRgba8, &cancel, splatErr))
-    {
-        field->splatResolution = recipe.splatmapResolution;
-        field->splatRgba8 = std::move(splatRgba8);
-    }
-
-    terrain.UpdateRuntimeBounds(field->actualMinZ, field->actualMaxZ);
-    if (terrain.buildState_ == "empty")
-    {
-        terrain.buildState_ = "cpu_ready";
-        terrain.buildProgress_ = 1.0f;
-    }
+    terrain.UpdateRuntimeBounds(field->actualMinZ, field->actualMaxZ, origin.z);
+    terrain.buildState_ = "cpu_ready";
+    terrain.buildProgress_ = 1.0f;
     return field;
 }
 
@@ -440,15 +392,17 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
 
     auto getOrBuildTerrainField = [this](SceneNode& node, TerrainComponent& terrain, bool preferHostFlush,
         std::string& error) -> std::shared_ptr<const TerrainCpuField> {
-        if (preferHostFlush && terrain.terrainDirty_ && hooks_.onFlushTerrain)
+        if (hooks_.onGetTerrainField)
         {
-            std::string flushErr;
-            hooks_.onFlushTerrain(true, flushErr);
-        }
-        if (hooks_.onGetTerrainField && !terrain.terrainDirty_)
-        {
-            if (auto hostField = hooks_.onGetTerrainField(node.Id()); hostField && hostField->IsValid())
-                return hostField;
+            auto field = hooks_.onGetTerrainField(node.Id());
+            if (!field && preferHostFlush && hooks_.onFlushTerrain)
+            {
+                if (!hooks_.onFlushTerrain(true, error))
+                    return nullptr;
+                field = hooks_.onGetTerrainField(node.Id());
+            }
+            if (field && field->IsValid())
+                return field;
         }
         const std::uint64_t sig = ComputeTerrainSignature(node, terrain);
         auto& cache = terrainPhysicsState_->cpuFieldCache;
@@ -457,7 +411,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
         {
             return it->second.field;
         }
-        auto built = BuildCpuTerrainField(node, terrain, error);
+        auto built = BuildCpuTerrainField(node.WorldPosition(), terrain, error);
         if (built)
             cache[node.Id()] = {sig, built};
         return built;
@@ -476,12 +430,13 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
         };
     };
 
-    auto ensurePhysicsWorld = [this, makeTerrainFieldProvider](std::string& error) -> PhysicsWorld* {
+    auto ensurePhysicsWorld = [this, makeTerrainFieldProvider](std::string& error,
+        bool usePreparedField = false) -> PhysicsWorld* {
         if (hooks_.onGetPhysicsWorld)
         {
             if (PhysicsWorld* hostWorld = hooks_.onGetPhysicsWorld(); hostWorld && hostWorld->IsInitialized())
             {
-                if (hooks_.onSyncPhysics)
+                if (hooks_.onSyncPhysics && !usePreparedField)
                 {
                     if (!hooks_.onSyncPhysics(error))
                         return nullptr;
@@ -508,6 +463,78 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
         if (!terrainPhysicsState_->fallbackPhysicsWorld->SyncFromScene(scene_, makeTerrainFieldProvider(), &error))
             return nullptr;
         return terrainPhysicsState_->fallbackPhysicsWorld.get();
+    };
+
+    // Build a detached candidate. Invalid input and missing resources must leave
+    // both the scene and the undo/redo stacks intact.
+    auto applyTerrainEdit = [this, ensurePhysicsWorld](const json& params, SceneNode*& node,
+        TerrainComponent& candidate, bool sync, const char* reason) -> AgentResponse {
+        std::string error;
+        const Vector3f origin = node ? node->WorldPosition() : scene_.Root().WorldPosition();
+        TerrainRecipe recipe;
+        if (!ParseTerrainRecipe(candidate, origin, recipe, error))
+            return AgentResponse::Fail("invalid_params", error);
+        candidate.MarkTerrainDirty();
+
+        SceneAgentHooks::CommitTerrainEdit commit;
+        std::shared_ptr<const TerrainCpuField> field;
+        if (sync)
+        {
+            if (hooks_.onPrepareTerrainEdit)
+            {
+                if (!hooks_.onPrepareTerrainEdit(candidate, origin, field, commit, error))
+                    return AgentResponse::Fail("terrain_build_failed", error);
+            }
+            else
+                field = BuildCpuTerrainField(origin, candidate, error);
+            if (!field || !field->IsValid())
+                return AgentResponse::Fail("terrain_build_failed", error);
+        }
+
+        json before = CaptureUndoState();
+        const bool creating = !node;
+        auto* previous = node ? node->GetComponent<TerrainComponent>() : nullptr;
+        std::optional<TerrainComponent> backup;
+        if (sync && previous)
+            backup.emplace(*previous);
+        if (!previous)
+        {
+            node = FindTerrainNode(scene_, params, true, error);
+            if (!node)
+                return AgentResponse::Fail("node_not_found", error);
+        }
+        auto& terrain = *node->GetComponent<TerrainComponent>();
+        terrain = std::move(candidate);
+        const NodeId id = node->Id();
+        auto& cache = terrainPhysicsState_->cpuFieldCache;
+        cache.erase(id);
+        if (sync)
+        {
+            // Physics needs the candidate, not the still-published renderer entry.
+            cache[id] = {ComputeTerrainSignature(*node, terrain), std::move(field)};
+            if (!ensurePhysicsWorld(error, true))
+            {
+                cache.erase(id);
+                std::string rollbackError;
+                if (creating)
+                    scene_.DeleteNode(id, true, rollbackError);
+                else if (backup)
+                    terrain = std::move(*backup);
+                else
+                    node->RemoveComponent<TerrainComponent>();
+                if (!rollbackError.empty() || !ensurePhysicsWorld(rollbackError))
+                    return AgentResponse::Fail("rollback_failed", error, rollbackError);
+                return AgentResponse::Fail("terrain_build_failed", error);
+            }
+            if (commit)
+            {
+                commit(id, terrain);
+                cache.erase(id);
+            }
+        }
+        scene_.BumpRevision(reason);
+        CommitExternalEdit(std::move(before), reason);
+        return AgentResponse::Ok(json::object());
     };
 
     // ========================================================================
@@ -713,7 +740,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             {"wireframe", json{{"type", "boolean"}}},
         }}},
         AgentPermission::RuntimeMutate, false,
-        [this, getOrBuildTerrainField, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
+        [this, applyTerrainEdit](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (params.contains("sync") && !params["sync"].is_boolean())
                 return AgentResponse::Fail("invalid_params", "sync must be a boolean.");
             if (params.contains("create_if_missing") && !params["create_if_missing"].is_boolean())
@@ -752,58 +779,28 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 return AgentResponse::Fail("invalid_params", "No terrain recipe fields provided.");
 
             std::string err;
-            SceneNode* existing = nullptr;
-            if (!createIfMissing)
+            SceneNode* node = nullptr;
+            if (createIfMissing && params.contains("node") && !params["node"].is_null())
             {
-                existing = FindTerrainNode(scene_, params, false, err);
-                if (!existing)
-                    return AgentResponse::Fail("node_not_found", err);
-            }
-            else if (params.contains("node") && !params["node"].is_null())
-            {
-                existing = scene_.ResolveNode(params["node"], err);
+                node = scene_.ResolveNode(params["node"], err);
                 err.clear();
             }
-
-            // Validate patch on a temporary clone before mutating scene
-            TerrainComponent validator = (existing && existing->GetComponent<TerrainComponent>())
-                ? *existing->GetComponent<TerrainComponent>()
-                : TerrainComponent{};
-            if (!validator.ApplyPatch(patch, false, err))
-                return AgentResponse::Fail("invalid_params", err);
-            TerrainRecipe parsedCheck;
-            const Vector3f checkPos = existing ? existing->WorldPosition() : Vector3f::ZERO;
-            if (!ParseTerrainRecipe(validator, checkPos, parsedCheck, err))
-                return AgentResponse::Fail("invalid_params", err);
+            else
+            {
+                node = FindTerrainNode(scene_, params, false, err);
+                if (!node)
+                    return AgentResponse::Fail("node_not_found", err);
+            }
 
             const auto startTime = std::chrono::steady_clock::now();
-            json before = CaptureUndoState();
-
-            SceneNode* node = FindTerrainNode(scene_, params, createIfMissing, err);
-            if (!node)
-                return AgentResponse::Fail("node_not_found", err);
-            auto* tc = node->GetComponent<TerrainComponent>();
-            if (!tc->ApplyPatch(patch, false, err))
-                return AgentResponse::Fail("terrain_edit_failed", err);
-            tc->MarkTerrainDirty();
-
-            CommitExternalEdit(std::move(before), "terrain.set_recipe");
-
-            std::shared_ptr<const TerrainCpuField> field;
-            if (sync)
-            {
-                if (hooks_.onFlushTerrain)
-                {
-                    std::string flushErr;
-                    if (!hooks_.onFlushTerrain(true, flushErr))
-                        return AgentResponse::Fail("terrain_build_failed", flushErr);
-                }
-                field = getOrBuildTerrainField(*node, *tc, false, err);
-                if (!field)
-                    return AgentResponse::Fail("terrain_build_failed", err);
-                std::string physErr;
-                ensurePhysicsWorld(physErr);
-            }
+            auto* current = node ? node->GetComponent<TerrainComponent>() : nullptr;
+            TerrainComponent candidate = current ? *current : TerrainComponent{};
+            if (!candidate.ApplyPatch(patch, false, err))
+                return AgentResponse::Fail("invalid_params", err);
+            auto result = applyTerrainEdit(params, node, candidate, sync, "terrain.set_recipe");
+            if (!result.ok)
+                return result;
+            const auto* tc = node->GetComponent<TerrainComponent>();
 
             const double elapsedMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - startTime).count();
@@ -850,7 +847,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             {"sync", json{{"type", "boolean"}}},
         }}},
         AgentPermission::RuntimeMutate, false,
-        [this, getOrBuildTerrainField, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
+        [this, applyTerrainEdit](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("op") || !params["op"].is_string())
                 return AgentResponse::Fail("invalid_params", "Expected string 'op'.");
             if (params.contains("sync") && !params["sync"].is_boolean())
@@ -869,7 +866,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             SceneNode* node = FindTerrainNode(scene_, params, false, err);
             if (!node)
                 return AgentResponse::Fail("node_not_found", err);
-            auto* tc = node->GetComponent<TerrainComponent>();
+            TerrainComponent candidate = *node->GetComponent<TerrainComponent>();
 
             json opDoc{{"op", opKind}};
             auto readCenter = [&]() -> bool {
@@ -944,54 +941,39 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
 
             const bool sync = params.value("sync", true);
             const auto startTime = std::chrono::steady_clock::now();
-            json before = CaptureUndoState();
 
             if (isSplatOp)
             {
-                if (!tc->splatOps_.is_array())
-                    tc->splatOps_ = json::array();
-                tc->splatOps_.push_back(opDoc);
+                if (!candidate.splatOps_.is_array())
+                    candidate.splatOps_ = json::array();
+                candidate.splatOps_.push_back(opDoc);
             }
             else
             {
-                if (!tc->heightOps_.is_array())
-                    tc->heightOps_ = json::array();
+                if (!candidate.heightOps_.is_array())
+                    candidate.heightOps_ = json::array();
 
                 // Materialize preset base ops before appending the first sculpt op so existing
                 // preset terrain (e.g. nordic_hills) is preserved and modified non-destructively.
-                if (tc->heightOps_.empty())
+                if (candidate.heightOps_.empty())
                 {
                     TerrainRecipe curRecipe;
                     std::string parseErr;
-                    if (ParseTerrainRecipe(*tc, node->WorldPosition(), curRecipe, parseErr) &&
+                    if (ParseTerrainRecipe(candidate, node->WorldPosition(), curRecipe, parseErr) &&
                         curRecipe.heightSource.kind == TextureSourceKind::Procedural &&
                         curRecipe.preset != "custom" && curRecipe.preset != "flat")
                     {
                         const auto presetOps = ResolveEffectiveHeightOps(curRecipe);
                         for (const auto& baseOp : presetOps)
-                            tc->heightOps_.push_back(SerializeHeightOp(baseOp));
+                            candidate.heightOps_.push_back(SerializeHeightOp(baseOp));
                     }
                 }
-                tc->heightOps_.push_back(opDoc);
+                candidate.heightOps_.push_back(opDoc);
             }
-            tc->MarkTerrainDirty();
-
-            CommitExternalEdit(std::move(before), "terrain.sculpt");
-
-            if (sync)
-            {
-                if (hooks_.onFlushTerrain)
-                {
-                    std::string flushErr;
-                    if (!hooks_.onFlushTerrain(true, flushErr))
-                        return AgentResponse::Fail("terrain_build_failed", flushErr);
-                }
-                auto field = getOrBuildTerrainField(*node, *tc, false, err);
-                if (!field)
-                    return AgentResponse::Fail("terrain_build_failed", err);
-                std::string physErr;
-                ensurePhysicsWorld(physErr);
-            }
+            auto result = applyTerrainEdit(params, node, candidate, sync, "terrain.sculpt");
+            if (!result.ok)
+                return result;
+            const auto* tc = node->GetComponent<TerrainComponent>();
 
             const double elapsedMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - startTime).count();
@@ -1063,8 +1045,8 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 });
             }
 
-            std::string physErr;
-            ensurePhysicsWorld(physErr);
+            if (!ensurePhysicsWorld(err))
+                return AgentResponse::Fail("terrain_flush_failed", err);
 
             const double elapsedMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - startTime).count();
@@ -1142,6 +1124,11 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 defaultIgnore = ign->Id();
             }
 
+            double defaultDistance = 1000.0;
+            if (params.contains("max_distance") &&
+                !ReflectionDetail::ParseDouble(params["max_distance"], defaultDistance, 1e-4, 1e6, err))
+                return AgentResponse::Fail("invalid_params", err);
+
             if (params.contains("rays"))
             {
                 if (!params["rays"].is_array() || params["rays"].empty() ||
@@ -1162,7 +1149,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                     if (!item.contains("direction") ||
                         !ReflectionDetail::ParseVec3(item["direction"], dir, std::nullopt, std::nullopt, err))
                         return AgentResponse::Fail("invalid_params", "Ray direction invalid: " + err);
-                    double maxDist = 1000.0;
+                    double maxDist = defaultDistance;
                     if (item.contains("max_distance") &&
                         !ReflectionDetail::ParseDouble(item["max_distance"], maxDist, 1e-4, 1e6, err))
                         return AgentResponse::Fail("invalid_params", err);
@@ -1198,13 +1185,8 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             if (!params.contains("direction") ||
                 !ReflectionDetail::ParseVec3(params["direction"], dir, std::nullopt, std::nullopt, err))
                 return AgentResponse::Fail("invalid_params", "Expected numeric [x,y,z] 'direction': " + err);
-            double maxDist = 1000.0;
-            if (params.contains("max_distance") &&
-                !ReflectionDetail::ParseDouble(params["max_distance"], maxDist, 1e-4, 1e6, err))
-                return AgentResponse::Fail("invalid_params", err);
-
             PhysicsHit hit;
-            world->Raycast(origin, dir, static_cast<float>(maxDist), defaultMask, hit, defaultIgnore);
+            world->Raycast(origin, dir, static_cast<float>(defaultDistance), defaultMask, hit, defaultIgnore);
             return AgentResponse::Ok(SerializeHit(scene_, hit));
         });
 
@@ -1505,7 +1487,22 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             Quaternionf finalLocalRot = localTx.GetRotation();
             if (alignToNormal)
             {
-                QuaternionMultiply(finalLocalRot, alignRot, localTx.GetRotation());
+                // DropToGround returns the rotation from +Z to the averaged support
+                // normal. Apply only the remaining tilt, preserving the current heading.
+                const auto worldRot = node->WorldRotation();
+                const auto up = worldRot.Transform(Vector3f::UNIT_Z);
+                const auto target = alignRot.Transform(Vector3f::UNIT_Z);
+                Quaternionf delta;
+                if ((up + target).LengthSQ() < 1e-10f)
+                    delta = Quaternionf(worldRot.Transform(Vector3f::UNIT_X), Mathf::PI);
+                else
+                    QuaternionVectorToVector(delta, up, target);
+                Quaternionf alignedWorld;
+                QuaternionMultiply(alignedWorld, delta, worldRot);
+                if (const auto* parent = node->Parent())
+                    QuaternionMultiply(finalLocalRot, parent->WorldRotation().Inverse(), alignedWorld);
+                else
+                    finalLocalRot = alignedWorld;
                 finalLocalRot.Normalize();
             }
 

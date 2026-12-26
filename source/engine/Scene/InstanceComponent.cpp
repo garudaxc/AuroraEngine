@@ -6,6 +6,7 @@
 #include "Scene/Transform.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
@@ -418,6 +419,8 @@ void InstanceComponent::RebuildInternal(const AABB& prototypeLocalBounds) const
     lastProtoBounds_ = prototypeLocalBounds;
     dirty_ = false;
     ++generationRevision_;
+    static std::atomic<std::uint64_t> nextToken{1};
+    generationToken_ = nextToken.fetch_add(1, std::memory_order_relaxed);
 
     const bool hasProtoBounds = IsValidAabb(prototypeLocalBounds);
 
@@ -896,6 +899,12 @@ std::uint64_t InstanceComponent::GenerationRevision() const
 {
     EnsureGenerated();
     return generationRevision_;
+}
+
+std::uint64_t InstanceComponent::GenerationToken() const
+{
+    EnsureGenerated();
+    return generationToken_;
 }
 
 AABB InstanceComponent::LocalBounds() const

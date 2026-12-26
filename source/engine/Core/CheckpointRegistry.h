@@ -15,8 +15,11 @@ namespace Aurora
 
 struct CheckpointProvider
 {
+    // Components depending on restored scene objects run after the primary providers.
+    enum class Phase { Primary, Dependent };
     std::function<nlohmann::json()> save;
     std::function<bool(const nlohmann::json&, std::string& error)> restore;
+    Phase restorePhase = Phase::Primary;
 };
 
 class CheckpointRegistry

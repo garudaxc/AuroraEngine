@@ -6,6 +6,7 @@
 
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <Jolt/Physics/Collision/PhysicsMaterial.h>
+#include <memory>
 #ifdef JPH_DEBUG_RENDERER
 	#include <Jolt/Renderer/DebugRenderer.h>
 #endif // JPH_DEBUG_RENDERER
@@ -186,6 +187,16 @@ public:
 	/// where inX and inY are integers in the range inX e [0, mSampleCount - 1] and inY e [0, mSampleCount - 1].
 	Vec3							GetPosition(uint inX, uint inY) const;
 
+	/// Aurora: attach the original, dense local-space Y coordinates before publishing
+	/// the shape. The rows (stride in floats) must correspond to the same samples used
+	/// for construction. The shared owner keeps them alive for outstanding queries.
+	/// This runtime view is not serialized. SetHeights reverts to the compressed grid.
+	void							BindExactHeights(std::shared_ptr<const float> inFirstRow, intptr_t inStride)
+	{
+		mExactHeights = std::move(inFirstRow);
+		mExactHeightStride = inStride;
+	}
+
 	/// Check if height field at sampled location (inX, inY) has collision (has a hole or not)
 	bool							IsNoCollision(uint inX, uint inY) const;
 
@@ -363,6 +374,8 @@ private:
 	uint16							mMaxSample = HeightFieldShapeConstants::cNoCollisionValue16;
 	RangeBlock *					mRangeBlocks = nullptr;						///< Hierarchical grid of range data describing the height variations within 1 block. The grid for level <level> starts at offset sGridOffsets[<level>]
 	uint8 *							mHeightSamples = nullptr;					///< mBitsPerSample-bit height samples. Value [0, mMaxHeightValue] maps to highest detail grid in mRangeBlocks [mMin, mMax]. mNoCollisionValue is reserved to indicate no collision.
+	std::shared_ptr<const float>	mExactHeights;								///< Optional Aurora source for triangle vertices
+	intptr_t						mExactHeightStride = 0;
 	uint8 *							mActiveEdges = nullptr;						///< (mSampleCount - 1)^2 * 3-bit active edge flags.
 
 	/// Materials

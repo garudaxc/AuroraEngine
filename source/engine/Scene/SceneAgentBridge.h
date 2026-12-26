@@ -20,6 +20,7 @@ namespace Aurora
 {
 class PhysicsWorld;
 class SceneDiagnostics;
+class TerrainComponent;
 struct TerrainCpuField;
 
 struct SceneAgentHooks
@@ -39,6 +40,10 @@ struct SceneAgentHooks
     std::function<PhysicsWorld*()> onGetPhysicsWorld;
     std::function<bool(std::string& error)> onSyncPhysics;
     std::function<nlohmann::json()> onQueryCharacterPhysics;
+    // Build a detached candidate first. Only publish after all synchronous work succeeds.
+    using CommitTerrainEdit = std::function<void(NodeId, TerrainComponent&)>;
+    std::function<bool(TerrainComponent&, const Vector3f&, std::shared_ptr<const TerrainCpuField>&,
+        CommitTerrainEdit& commit, std::string& error)> onPrepareTerrainEdit;
 };
 
 class SceneAgentBridge

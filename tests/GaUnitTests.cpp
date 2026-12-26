@@ -2720,6 +2720,13 @@ void TestCheckpointRegistry()
         [&hp]() { return json{{"hp", hp}}; },
         [&hp](const json& data, std::string&) { hp = data.value("hp", hp); return true; },
     });
+    // Dependency order must win even when the dependent key sorts first.
+    int restoredHp = 0;
+    ScopedCheckpointProvider dependent(registry, "character", CheckpointProvider{
+        []() { return json::object(); },
+        [&](const json&, std::string&) { restoredHp = hp; return true; },
+        CheckpointProvider::Phase::Dependent,
+    });
 
     AgentServer server;
     server.SetMode(AgentMode::Dev);
@@ -2743,6 +2750,7 @@ void TestCheckpointRegistry()
         {"params", json{{"id", "cp1"}}},
     });
     GA_CHECK(restored["ok"] == true && hp == 100 && server.Revision() > revBefore);
+    GA_CHECK(restoredHp == 100);
 
     const auto missing = server.DispatchEnvelope(json{
         {"command", "sim.checkpoint_restore"},
@@ -3833,8 +3841,20 @@ void TestTextureSourceAndAsyncCompressor()
         GA_CHECK(tex.RetainedCpuPayload() != nullptr && tex.RetainedCpuPayload()->format == Surface::FMT_BC7_UNORM);
     }
 
-    pool1.Shutdown();
-    pool4.Shutdown();
+    // Do not Wait first: accepted arrays and their bands must drain during shutdown.
+    for (auto* pool : {&pool1, &pool4})
+    {
+        TextureTargetSpec target;
+        target.width = target.height = 128;
+        target.generateMips = false;
+        target.targetFormat = Surface::FMT_BC7_UNORM;
+        const auto src = std::make_shared<ConstantTextureSource>();
+        const auto queued = pool->SubmitTextureArray({src, src}, target, 1, nullptr);
+        pool->Shutdown();
+        GA_CHECK(queued->status.load() == AsyncTaskStatus::Ready);
+        GA_CHECK(pool->SubmitTexture(src, target, 2, nullptr)->status.load() == AsyncTaskStatus::Cancelled);
+        GA_CHECK(pool->SubmitTextureArray({src}, target, 3, nullptr)->status.load() == AsyncTaskStatus::Cancelled);
+    }
     std::filesystem::remove_all(tempRoot, ec);
 }
 
@@ -4086,6 +4106,29 @@ void TestTerrainGeneratorAndQuadtree()
         GA_CHECK(!shadowPatches.empty());
         for (const auto& sp : shadowPatches)
             GA_CHECK(sp.originAndSize[3] >= 1.0f - 1e-4f);
+
+        // A rectangular terrain must cover its footprint exactly once in both passes.
+        qtField.worldSizeXY = Vector2f(128.0f, 64.0f);
+        qt.Build(qtField, 16u);
+        const Vector3f eye(0.0f, 0.0f, 160.0f);
+        MatrixLookAtRH(lightView, eye, Vector3f::ZERO, Vector3f::UNIT_Y);
+        MatrixOrthoRH(lightProj, 160.0f, 160.0f, 1.0f, 500.0f);
+        std::vector<GpuTerrainPatchInstance> visible;
+        qt.SelectPatches(lightView * lightProj, eye, 2.0f, 0.65f, 0u, visible);
+        qt.SelectShadowPatches(lightView * lightProj, 1u, shadowPatches);
+        for (const auto* selection : {&visible, &shadowPatches})
+        {
+            float area = 0.0f;
+            for (const auto& patch : *selection)
+            {
+                const float dx = patch.originAndSize[2], dy = patch.morphParams[2];
+                GA_CHECK(dx == 2.0f * dy);
+                GA_CHECK(patch.originAndSize[0] + dx <= 64.0f);
+                GA_CHECK(patch.originAndSize[1] + dy <= 32.0f);
+                area += dx * dy;
+            }
+            GA_CHECK(area == 128.0f * 64.0f);
+        }
     }
 }
 
@@ -4210,10 +4253,25 @@ void TestJoltPhysicsAndCollision()
                 maxGridErrorMm = errMm;
                 worstWx = wx; worstWy = wy; worstExp = expectedZ; worstGot = hit.point.z;
             }
-            GA_CHECK(errMm < 5.0f);
+            GA_CHECK(errMm < 1.0f);
         }
     }
-    GA_CHECK(maxGridErrorMm < 5.0f);
+    GA_CHECK(maxGridErrorMm < 1.0f);
+    // Include both halves of non-planar cells, not just grid vertices.
+    for (uint32 y = 2; y + 1 < cpuField->resolution; y += 13)
+    {
+        for (uint32 x = 2; x + 1 < cpuField->resolution; x += 11)
+        {
+            for (float fraction : {0.25f, 0.75f})
+            {
+                const float wx = minXY.x + (static_cast<float>(x) + fraction) * dx;
+                const float wy = minXY.y + (static_cast<float>(y) + fraction) * dy;
+                PhysicsHit hit;
+                GA_CHECK(world.Raycast({wx, wy, 250.0f}, {0, 0, -1}, 500, kPhysicsMaskTerrain, hit));
+                GA_CHECK(std::fabs(hit.point.z - cpuField->SampleHeight(wx, wy)) < 0.001f);
+            }
+        }
+    }
     // Flat spawn area around origin must remain sub-millimeter (< 1 mm)
     {
         PhysicsHit flatHit;
@@ -4660,6 +4718,12 @@ void TestCharacterVirtualAndCameraCollision()
         const auto resOccluded = ApplyCameraCollisionToComponent(world, cam, kDt, false);
         GA_CHECK(resOccluded.occluded);
         GA_CHECK(cam.resolvedOrbitDistance_ < 3.5f); // pulled in front of rock at y = 8.0 +/- 1.0
+        const float savedDistance = cam.resolvedOrbitDistance_;
+        cam.orbitTarget_.z += 50.0f;
+        ApplyCameraCollisionToComponent(world, cam, 0.0f, false);
+        GA_CHECK(cam.resolvedOrbitDistance_ == savedDistance);
+        ApplyCameraCollisionToComponent(world, cam, kDt, false);
+        GA_CHECK(cam.resolvedOrbitDistance_ > savedDistance);
 
         // Grazing pitch trying to push camera underground must stay >= terrainZ + terrainClearance
         cam.orbitTarget_ = cam.orbitGoalTarget_ = Vector3f(0.0f, 0.0f, field->SampleHeight(0.0f, 0.0f) + 0.5f);

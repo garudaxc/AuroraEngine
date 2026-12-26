@@ -178,7 +178,7 @@ public:
 
     AABB LocalBounds() const;
     void MarkTerrainDirty();
-    void UpdateRuntimeBounds(float actualMinZ, float actualMaxZ);
+    void UpdateRuntimeBounds(float actualMinZ, float actualMaxZ, float worldOriginZ = 0.0f);
 
     static nlohmann::json MakeDefaultHeightSource();
     static nlohmann::json MakeDefaultSplatSource();

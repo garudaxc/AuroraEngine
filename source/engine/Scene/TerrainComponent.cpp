@@ -226,18 +226,20 @@ void TerrainComponent::MarkTerrainDirty()
 {
     terrainDirty_ = true;
     terrainRevision_ = AllocateTerrainRevision();
+    buildState_ = "empty";
+    buildProgress_ = 0.0f;
     localBounds_.Reset();
     MarkSceneDirty("terrain.changed");
 }
 
-void TerrainComponent::UpdateRuntimeBounds(float actualMinZ, float actualMaxZ)
+void TerrainComponent::UpdateRuntimeBounds(float actualMinZ, float actualMaxZ, float worldOriginZ)
 {
     actualMinHeight_ = actualMinZ;
     actualMaxHeight_ = actualMaxZ;
     const float hx = (std::max)(1.0f, worldSizeXY_.x * 0.5f);
     const float hy = (std::max)(1.0f, worldSizeXY_.y * 0.5f);
-    const float loZ = (std::min)(actualMinZ, actualMaxZ);
-    const float hiZ = (std::max)(actualMinZ, actualMaxZ);
+    const float loZ = (std::min)(actualMinZ, actualMaxZ) - worldOriginZ;
+    const float hiZ = (std::max)(actualMinZ, actualMaxZ) - worldOriginZ;
     localBounds_ = AABB(Vector3f(-hx, -hy, loZ), Vector3f(hx, hy, hiZ));
 }
 
@@ -440,15 +442,19 @@ bool ParseTerrainRecipe(const TerrainComponent& comp, const Vector3f& nodeWorldP
         ParseLayerChannelOrFallback(texturesObj, "albedo", TextureChannelRole::Albedo,
             {dst.fallbackAlbedo[0], dst.fallbackAlbedo[1], dst.fallbackAlbedo[2], 1.0f},
             surfaceAsset, dst.proceduralRecipe, dst.albedoSource, chErr);
+        if (!chErr.empty()) { error = dst.name + ".albedo: " + chErr; return false; }
         ParseLayerChannelOrFallback(texturesObj, "normal", TextureChannelRole::Normal,
             {0.5f, 0.5f, 1.0f, 1.0f},
             surfaceAsset, dst.proceduralRecipe, dst.normalSource, chErr);
+        if (!chErr.empty()) { error = dst.name + ".normal: " + chErr; return false; }
         ParseLayerChannelOrFallback(texturesObj, "orm", TextureChannelRole::Orm,
             {1.0f, dst.fallbackRoughness, 0.0f, 1.0f},
             surfaceAsset, dst.proceduralRecipe, dst.ormSource, chErr);
+        if (!chErr.empty()) { error = dst.name + ".orm: " + chErr; return false; }
         ParseLayerChannelOrFallback(texturesObj, "height", TextureChannelRole::Height,
             {0.5f, 0.5f, 0.5f, 1.0f},
             surfaceAsset, dst.proceduralRecipe, dst.heightSource, chErr);
+        if (!chErr.empty()) { error = dst.name + ".height: " + chErr; return false; }
 
         if (src.contains("splat_rule") && src["splat_rule"].is_object())
         {
@@ -486,9 +492,8 @@ bool ParseTerrainRecipe(const TerrainComponent& comp, const Vector3f& nodeWorldP
         outRecipe.macro.roughnessStrength = std::clamp(m.value("roughness_strength", 0.12f), 0.0f, 0.5f);
         if (m.contains("source") && !m["source"].is_null())
         {
-            std::string mErr;
-            if (!ParseTextureSourceSpec(m["source"], outRecipe.macro.source, mErr))
-                outRecipe.macro.source.kind = TextureSourceKind::Procedural;
+            if (!ParseTextureSourceSpec(m["source"], outRecipe.macro.source, error))
+                return false;
         }
         else
         {

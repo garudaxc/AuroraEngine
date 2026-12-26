@@ -1133,6 +1133,7 @@ def main() -> int:
                     if "rays" in base_payload:
                         _print_json(client.physics_raycast(
                             rays=base_payload["rays"],
+                            max_distance=args.max_dist if args.max_dist is not None else base_payload.get("max_distance"),
                             layers=layers,
                             ignore_node=ignore_tok,
                         ))

@@ -73,21 +73,28 @@ bool CheckpointRegistry::Restore(const std::string& id, json& outSummary, std::s
     json restoredDomains = json::array();
     json skippedDomains = json::array();
 
-    for (const auto& [domain, data] : stored.domainData)
+    using Phase = CheckpointProvider::Phase;
+    for (const Phase phase : {Phase::Primary, Phase::Dependent})
     {
-        const auto provIt = providers_.find(domain);
-        if (provIt == providers_.end())
+        for (const auto& [domain, data] : stored.domainData)
         {
-            skippedDomains.push_back(domain);
-            continue;
+            const auto provIt = providers_.find(domain);
+            if (provIt == providers_.end())
+            {
+                if (phase == Phase::Primary)
+                    skippedDomains.push_back(domain);
+                continue;
+            }
+            if (provIt->second.restorePhase != phase)
+                continue;
+            std::string restoreError;
+            if (!provIt->second.restore(data, restoreError))
+            {
+                error = "Failed to restore checkpoint domain '" + domain + "': " + restoreError;
+                return false;
+            }
+            restoredDomains.push_back(domain);
         }
-        std::string restoreError;
-        if (!provIt->second.restore(data, restoreError))
-        {
-            error = "Failed to restore checkpoint domain '" + domain + "': " + restoreError;
-            return false;
-        }
-        restoredDomains.push_back(domain);
     }
 
     outSummary = json{

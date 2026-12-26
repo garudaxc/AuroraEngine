@@ -42,14 +42,14 @@ CameraCollisionResult SolveCameraCollision(const PhysicsWorld& world,
         out.occluded = safeDist < targetDist - 1e-3f;
     }
 
-    if (snapImmediate || dt <= 0.0f || inOutCurrentDistance <= 1e-4f || safeDist <= inOutCurrentDistance)
+    if (snapImmediate || inOutCurrentDistance <= 1e-4f || safeDist <= inOutCurrentDistance)
     {
         // Fast pull-in: never clip into terrain or walls even for a single frame.
         inOutCurrentDistance = safeDist;
     }
-    else
+    else if (dt > 0.0f)
     {
-        // Smooth recovery when obstruction clears.
+        // A checkpoint restore has zero elapsed time. Preserve any recovery in progress.
         const float rate = (std::max)(0.0f, config.recoverRate);
         const float alpha = (rate > 0.0f) ? (1.0f - std::exp(-rate * dt)) : 1.0f;
         inOutCurrentDistance += (safeDist - inOutCurrentDistance) * alpha;

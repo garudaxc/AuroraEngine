@@ -3,6 +3,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Render/Renderer.h"
+#include "Scene/SceneNode.h"
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,20 @@ namespace
 
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
+bool UseDirectSplatUpload(const TerrainRecipe& recipe)
+{
+    const auto& source = recipe.splatSource;
+    return source.kind == TextureSourceKind::File && recipe.splatOps.empty() &&
+        source.path.size() >= 5 && source.path.compare(source.path.size() - 5, 5, ".ktx2") == 0;
+}
+
+template<typename Field>
+bool MatchesWorldOrigin(const Field& field, const Vector3f& position)
+{
+    return field.worldOriginXY.x == position.x && field.worldOriginXY.y == position.y &&
+        field.worldOriginZ == position.z;
+}
+
 std::shared_ptr<ITextureSource> BuildLayerChannelSource(const TerrainLayerConfig& layer,
     const TextureSourceSpec& spec,
     TextureChannelRole channel,
@@ -26,7 +41,17 @@ std::shared_ptr<ITextureSource> BuildLayerChannelSource(const TerrainLayerConfig
         const TerrainLayerConfig layerCopy = layer;
         const std::uint64_t channelSeed = baseSeed ^ (static_cast<std::uint64_t>(channel) * 0x9e3779b97f4a7c15ull) ^
             std::hash<std::string>{}(layer.name + ":" + layer.proceduralRecipe);
-        return CreateTextureSourceFromSpec(spec,
+        // The generated pixels also depend on captured layer data outside the declarative source.
+        TextureSourceSpec keyed = spec;
+        keyed.proceduralParams = nlohmann::json{
+            {"params", spec.proceduralParams}, {"name", layer.name}, {"recipe", layer.proceduralRecipe},
+            {"seed", channelSeed}, {"channel", TextureChannelRoleName(channel)},
+        };
+        if (channel == TextureChannelRole::Albedo)
+            keyed.proceduralParams["albedo"] = layer.fallbackAlbedo;
+        if (channel == TextureChannelRole::Orm)
+            keyed.proceduralParams["roughness"] = layer.fallbackRoughness;
+        return CreateTextureSourceFromSpec(keyed,
             [layerCopy, channel, channelSeed](const TextureSourceSpec&, const TextureTargetSpec& target,
                 TextureMipPayload& out, std::atomic<bool>& cancelled, std::string& error) -> bool {
                 const uint32 res = ClampTerrainPowerOfTwo(target.width > 0 ? target.width : 512u, 32u, 2048u);
@@ -246,7 +271,8 @@ void TerrainQuadtree::SelectRecursive(int nodeIdx,
         GpuTerrainPatchInstance inst{};
         inst.originAndSize[0] = target.minX;
         inst.originAndSize[1] = target.minY;
-        inst.originAndSize[2] = (std::max)(target.sizeX, target.sizeY);
+        inst.originAndSize[2] = target.sizeX;
+        inst.morphParams[2] = target.sizeY;
         inst.originAndSize[3] = static_cast<float>(target.lodLevel);
         const float rangeEnd = lodRanges[target.lodLevel] * 0.98f;
         const float rangeStart = lodRanges[target.lodLevel] * morphStartRatio;
@@ -338,7 +364,8 @@ void TerrainQuadtree::SelectShadowRecursive(int nodeIdx,
         GpuTerrainPatchInstance inst{};
         inst.originAndSize[0] = n.minX;
         inst.originAndSize[1] = n.minY;
-        inst.originAndSize[2] = (std::max)(n.sizeX, n.sizeY);
+        inst.originAndSize[2] = n.sizeX;
+        inst.morphParams[2] = n.sizeY;
         inst.originAndSize[3] = static_cast<float>(n.lodLevel);
         inst.morphParams[0] = 1e9f;
         inst.morphParams[1] = 2e9f;
@@ -746,31 +773,19 @@ void TerrainRenderer::KickHeightBuild(TerrainGpuEntry& entry)
     entry.pendingCpuField = pendingField;
     const TerrainRecipe recipeCopy = entry.recipe;
 
-    TextureSourceSpec heightSpec = recipeCopy.heightSource;
+    // The callback produces the CPU field as well as the mip payload. A cached mip alone
+    // would leave the quadtree and physics empty after eviction, so use an anonymous source.
+    TextureSourceSpec heightSpec;
     heightSpec.kind = TextureSourceKind::Procedural;
-    heightSpec.proceduralRecipe = "terrain_height_" + std::to_string(entry.requestedRevision);
-    heightSpec.proceduralParams = nlohmann::json{
-        {"rev", entry.requestedRevision},
-        {"seed", recipeCopy.seed},
-        {"preset", recipeCopy.preset},
-    };
-
     auto heightSource = CreateTextureSourceFromSpec(heightSpec,
-        [recipeCopy, pendingField](const TextureSourceSpec&, const TextureTargetSpec& target,
+        [recipeCopy, pendingField](const TextureSourceSpec&, const TextureTargetSpec&,
             TextureMipPayload& out, std::atomic<bool>& cancelled, std::string& error) -> bool {
-            TextureMipPayload externalBase;
-            const TextureMipPayload* extPtr = nullptr;
-            if (recipeCopy.heightSource.kind == TextureSourceKind::File && !recipeCopy.heightSource.path.empty())
-            {
-                auto fileSrc = CreateTextureSourceFromSpec(recipeCopy.heightSource);
-                TextureTargetSpec baseSpec = target;
-                baseSpec.targetFormat = Surface::FMT_R16_UNORM;
-                baseSpec.generateMips = false;
-                if (!fileSrc->ProducePayload(externalBase, baseSpec, cancelled, error))
-                    return false;
-                extPtr = &externalBase;
-            }
-            if (!GenerateTerrainHeightField(recipeCopy, extPtr, *pendingField, &cancelled, error))
+            if (!GenerateTerrainHeightFieldFromSource(recipeCopy, *pendingField, &cancelled, error))
+                return false;
+
+            // Finish all writes on the private worker copy before the main thread publishes it.
+            if (!UseDirectSplatUpload(recipeCopy) &&
+                !GenerateTerrainSplatFromSource(recipeCopy, *pendingField, &cancelled, error))
                 return false;
 
             out.width = pendingField->resolution;
@@ -797,17 +812,8 @@ void TerrainRenderer::KickSplatAndLayerBuilds(TerrainGpuEntry& entry)
         return;
 
     const TerrainRecipe recipeCopy = entry.recipe;
-    const std::shared_ptr<TerrainCpuField> fieldCopy = entry.cpuField;
-    const uint64_t rev = entry.requestedRevision;
-
     // 1. SplatMap (external or procedural -> BC7_UNORM on background worker)
     {
-        TextureSourceSpec splatSpec = recipeCopy.splatSource;
-        const bool directKtx2 = (splatSpec.kind == TextureSourceKind::File &&
-            recipeCopy.splatOps.empty() &&
-            splatSpec.path.size() >= 5 &&
-            splatSpec.path.substr(splatSpec.path.size() - 5) == ".ktx2");
-
         TextureTargetSpec sTarget;
         sTarget.width = recipeCopy.splatmapResolution;
         sTarget.height = recipeCopy.splatmapResolution;
@@ -815,45 +821,28 @@ void TerrainRenderer::KickSplatAndLayerBuilds(TerrainGpuEntry& entry)
         sTarget.generateMips = true;
         sTarget.isSplatWeights = true;
 
-        if (directKtx2)
+        if (UseDirectSplatUpload(recipeCopy))
         {
-            entry.splatTex.Request(CreateTextureSourceFromSpec(splatSpec), sTarget);
+            entry.splatTex.Request(CreateTextureSourceFromSpec(recipeCopy.splatSource), sTarget);
         }
         else
         {
             TextureSourceSpec procSplat;
             procSplat.kind = TextureSourceKind::Procedural;
-            procSplat.proceduralRecipe = "terrain_splat_" + std::to_string(rev);
-            procSplat.proceduralParams = nlohmann::json{{"rev", rev}};
             auto src = CreateTextureSourceFromSpec(procSplat,
-                [recipeCopy, fieldCopy](const TextureSourceSpec&, const TextureTargetSpec& target,
+                [field = entry.cpuField](const TextureSourceSpec&, const TextureTargetSpec&,
                     TextureMipPayload& out, std::atomic<bool>& cancelled, std::string& error) -> bool {
-                    TextureMipPayload extBase;
-                    const TextureMipPayload* extPtr = nullptr;
-                    if (recipeCopy.splatSource.kind == TextureSourceKind::File && !recipeCopy.splatSource.path.empty())
+                    if (cancelled.load(std::memory_order_relaxed))
                     {
-                        auto fSrc = CreateTextureSourceFromSpec(recipeCopy.splatSource);
-                        TextureTargetSpec bSpec = target;
-                        bSpec.targetFormat = Surface::FMT_R8G8B8A8;
-                        bSpec.generateMips = false;
-                        if (!fSrc->ProducePayload(extBase, bSpec, cancelled, error))
-                            return false;
-                        extPtr = &extBase;
-                    }
-                    std::vector<uint8_t> splatRgba;
-                    if (!GenerateTerrainSplatRgba8(recipeCopy, *fieldCopy, extPtr, splatRgba, &cancelled, error))
+                        error = "Cancelled.";
                         return false;
-                    // Cache CPU splat copy for terrain.sample queries
-                    fieldCopy->splatResolution = recipeCopy.splatmapResolution;
-                    fieldCopy->splatRgba8 = splatRgba;
-
-                    out.width = recipeCopy.splatmapResolution;
-                    out.height = recipeCopy.splatmapResolution;
+                    }
+                    out.width = out.height = field->splatResolution;
                     out.format = Surface::FMT_R8G8B8A8;
-                    BuildRgba8MipChain(std::move(splatRgba), out.width, out.height, false, false, true, out.mips);
+                    BuildRgba8MipChain(field->splatRgba8, out.width, out.height, false, false, true, out.mips);
                     out.mipLevels = static_cast<uint32>(out.mips.size());
                     return out.IsValid();
-                }, false);
+                });
             entry.splatTex.Request(std::move(src), sTarget);
         }
     }
@@ -945,12 +934,41 @@ void TerrainRenderer::KickSplatAndLayerBuilds(TerrainGpuEntry& entry)
     entry.layersRequested = true;
 }
 
-void TerrainRenderer::UpdateEntryComponentStats(const ExtractedTerrainDraw& draw, TerrainGpuEntry& entry) const
+void TerrainRenderer::PublishHeight(TerrainGpuEntry& entry)
 {
-    if (!draw.mutableTerrain)
+    if (!entry.pendingCpuField)
         return;
+    entry.cpuField = std::move(entry.pendingCpuField);
+    entry.quadtree.Build(*entry.cpuField, entry.recipe.patchGridSize);
+    entry.heightUploadedRevision = entry.requestedRevision;
+    KickSplatAndLayerBuilds(entry);
+}
 
-    auto& comp = *draw.mutableTerrain;
+bool TerrainRenderer::WaitForBuild(TerrainGpuEntry& entry, std::string& error)
+{
+    if (!entry.heightTex.WaitReady(error))
+        return false;
+    PublishHeight(entry);
+
+    // Drain every submitted child even when a sibling fails. Preserve the first useful error.
+    auto wait = [&error](auto& texture, const char* label) {
+        std::string detail;
+        if (!texture.WaitReady(detail) && error.empty())
+            error = std::string(label) + ": " + detail;
+    };
+    wait(entry.splatTex, "Terrain splat");
+    wait(entry.macroTex, "Terrain macro");
+    wait(entry.albedoArray, "Terrain albedo");
+    wait(entry.normalArray, "Terrain normal");
+    wait(entry.ormArray, "Terrain ORM");
+    wait(entry.heightArray, "Terrain height layers");
+    return error.empty();
+}
+
+void TerrainRenderer::UpdateEntryComponentStats(TerrainComponent& comp, const TerrainGpuEntry& entry) const
+{
+    if (entry.cpuField && entry.heightUploadedRevision == entry.requestedRevision)
+        comp.UpdateRuntimeBounds(entry.cpuField->actualMinZ, entry.cpuField->actualMaxZ, entry.cpuField->worldOriginZ);
     int readyCount = 0;
     const int totalStages = 7;
     if (entry.heightTex.State() == ManagedTextureState::Ready) ++readyCount;
@@ -964,6 +982,7 @@ void TerrainRenderer::UpdateEntryComponentStats(const ExtractedTerrainDraw& draw
     const bool anyFailed =
         entry.heightTex.State() == ManagedTextureState::Failed ||
         entry.splatTex.State() == ManagedTextureState::Failed ||
+        entry.macroTex.State() == ManagedTextureState::Failed ||
         entry.albedoArray.State() == ManagedTextureState::Failed ||
         entry.normalArray.State() == ManagedTextureState::Failed ||
         entry.ormArray.State() == ManagedTextureState::Failed ||
@@ -1001,7 +1020,7 @@ void TerrainRenderer::EvictUnusedEntries()
 {
     for (auto it = entries_.begin(); it != entries_.end(); )
     {
-        if (frameCounter_ > it->second.lastUseFrame + 120u)
+        if (frameCounter_ > it->second->lastUseFrame + 120u)
             it = entries_.erase(it);
         else
             ++it;
@@ -1023,11 +1042,15 @@ bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, s
     {
         if (!draw.terrain)
             continue;
-        auto& entry = entries_[draw.nodeId];
+        auto& slot = entries_[draw.nodeId];
+        if (!slot)
+            slot = std::make_shared<TerrainGpuEntry>();
+        auto& entry = *slot;
         entry.lastUseFrame = frameCounter_;
 
         const Vector3f nodeWorldPos = draw.node ? draw.node->WorldPosition() : Vector3f::ZERO;
-        if (entry.requestedRevision != draw.terrain->terrainRevision_ || draw.terrain->terrainDirty_)
+        if (entry.requestedRevision != draw.terrain->terrainRevision_ || draw.terrain->terrainDirty_ ||
+            !MatchesWorldOrigin(entry.recipe, nodeWorldPos))
         {
             TerrainRecipe parsed;
             if (!ParseTerrainRecipe(*draw.terrain, nodeWorldPos, parsed, error))
@@ -1038,38 +1061,14 @@ bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, s
             KickHeightBuild(entry);
         }
 
-        auto onHeightReady = [&]() {
-            if (entry.pendingCpuField && entry.pendingCpuField->IsValid())
-            {
-                entry.cpuField = entry.pendingCpuField;
-                entry.pendingCpuField.reset();
-                entry.quadtree.Build(*entry.cpuField, entry.recipe.patchGridSize);
-                entry.heightUploadedRevision = entry.requestedRevision;
-                if (draw.mutableTerrain)
-                    draw.mutableTerrain->UpdateRuntimeBounds(entry.cpuField->actualMinZ, entry.cpuField->actualMaxZ);
-            }
-            if (!entry.layersRequested)
-                KickSplatAndLayerBuilds(entry);
-        };
-
         if (syncBuild)
         {
-            std::string waitErr;
-            if (!entry.heightTex.WaitReady(waitErr))
+            if (!WaitForBuild(entry, error))
             {
-                error = waitErr;
-                UpdateEntryComponentStats(draw, entry);
+                if (draw.mutableTerrain)
+                    UpdateEntryComponentStats(*draw.mutableTerrain, entry);
                 return false;
             }
-            onHeightReady();
-            // Wait for splat, macro, and all 4 material arrays on deterministic sync path
-            std::string dummyErr;
-            entry.splatTex.WaitReady(dummyErr);
-            entry.macroTex.WaitReady(dummyErr);
-            entry.albedoArray.WaitReady(dummyErr);
-            entry.normalArray.WaitReady(dummyErr);
-            entry.ormArray.WaitReady(dummyErr);
-            entry.heightArray.WaitReady(dummyErr);
         }
         else
         {
@@ -1078,7 +1077,7 @@ bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, s
             if (entry.heightTex.PollUpload())
                 --uploadsLeft;
             if (entry.heightTex.State() == ManagedTextureState::Ready)
-                onHeightReady();
+                PublishHeight(entry);
 
             if (entry.layersRequested)
             {
@@ -1092,7 +1091,8 @@ bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, s
         }
 
         draw.ready = entry.quadtree.IsBuilt() && entry.heightTex.ActiveTexture() != nullptr;
-        UpdateEntryComponentStats(draw, entry);
+        if (draw.mutableTerrain)
+            UpdateEntryComponentStats(*draw.mutableTerrain, entry);
 
         if (entry.cpuField && entry.cpuField->IsValid())
         {
@@ -1121,37 +1121,63 @@ bool TerrainRenderer::FlushAll(std::string& error)
     error.clear();
     for (auto& [_, entry] : entries_)
     {
-        if (entry.heightTex.State() == ManagedTextureState::Pending)
-        {
-            if (!entry.heightTex.WaitReady(error))
-                return false;
-            if (entry.pendingCpuField && entry.pendingCpuField->IsValid())
-            {
-                entry.cpuField = entry.pendingCpuField;
-                entry.pendingCpuField.reset();
-                entry.quadtree.Build(*entry.cpuField, entry.recipe.patchGridSize);
-                entry.heightUploadedRevision = entry.requestedRevision;
-            }
-            if (!entry.layersRequested)
-                KickSplatAndLayerBuilds(entry);
-        }
-        std::string subErr;
-        entry.splatTex.WaitReady(subErr);
-        entry.macroTex.WaitReady(subErr);
-        entry.albedoArray.WaitReady(subErr);
-        entry.normalArray.WaitReady(subErr);
-        entry.ormArray.WaitReady(subErr);
-        entry.heightArray.WaitReady(subErr);
+        // Entries for hidden or deleted nodes may remain cached for a few frames.
+        if (entry->lastUseFrame == frameCounter_ && !WaitForBuild(*entry, error))
+            return false;
     }
+    return true;
+}
+
+bool TerrainRenderer::PrepareEdit(TerrainComponent& candidate, const Vector3f& worldPos,
+    std::shared_ptr<const TerrainCpuField>& field,
+    std::function<void(NodeId, TerrainComponent&)>& commit, std::string& error)
+{
+    commit = {};
+    field.reset();
+    if (!initialized_)
+    {
+        error = "Terrain renderer is not initialized.";
+        return false;
+    }
+    auto staged = std::make_shared<TerrainGpuEntry>();
+    if (!ParseTerrainRecipe(candidate, worldPos, staged->recipe, error))
+        return false;
+    staged->requestedRevision = candidate.terrainRevision_;
+    KickHeightBuild(*staged);
+    if (!WaitForBuild(*staged, error))
+        return false;
+    UpdateEntryComponentStats(candidate, *staged);
+    field = staged->cpuField;
+    // The request owns the staged resources until commit. Any early return
+    // (including failed node creation or physics rollback) releases them.
+    commit = [this, staged = std::move(staged)](NodeId id, TerrainComponent& component) {
+        staged->lastUseFrame = frameCounter_;
+        component.terrainDirty_ = false;
+        entries_[id] = staged;
+    };
     return true;
 }
 
 std::shared_ptr<const TerrainCpuField> TerrainRenderer::GetCpuField(NodeId nodeId) const
 {
     const auto it = entries_.find(nodeId);
-    if (it != entries_.end())
-        return it->second.cpuField;
+    if (it != entries_.end() && !it->second->pendingCpuField)
+        return it->second->cpuField;
     return {};
+}
+
+std::shared_ptr<const TerrainCpuField> TerrainRenderer::GetCpuField(const SceneNode& node) const
+{
+    const auto* terrain = node.GetComponent<TerrainComponent>();
+    if (!terrain || terrain->terrainDirty_)
+        return {};
+    const auto it = entries_.find(node.Id());
+    if (it == entries_.end() || it->second->heightUploadedRevision != terrain->terrainRevision_)
+        return {};
+    const auto& field = it->second->cpuField;
+    if (!field || !MatchesWorldOrigin(*field, node.WorldPosition()))
+        return {};
+    return field;
 }
 
 // ============================================================================
@@ -1203,9 +1229,9 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
     for (const auto& draw : extracted.terrains)
     {
         const auto it = entries_.find(draw.nodeId);
-        if (it == entries_.end() || !it->second.quadtree.IsBuilt() || !it->second.cpuField)
+        if (it == entries_.end() || !it->second->quadtree.IsBuilt() || !it->second->cpuField)
             continue;
-        auto& entry = it->second;
+        auto& entry = *it->second;
         PatchMesh* patch = GetOrCreatePatchMesh(entry.recipe.patchGridSize);
         if (!patch || !patch->geometry)
             continue;
@@ -1312,9 +1338,9 @@ bool TerrainRenderer::DrawShadow(const ExtractedRenderScene& extracted,
         if (!draw.terrain || !draw.terrain->castShadow_)
             continue;
         const auto it = entries_.find(draw.nodeId);
-        if (it == entries_.end() || !it->second.quadtree.IsBuilt() || !it->second.cpuField)
+        if (it == entries_.end() || !it->second->quadtree.IsBuilt() || !it->second->cpuField)
             continue;
-        auto& entry = it->second;
+        auto& entry = *it->second;
         PatchMesh* patch = GetOrCreatePatchMesh(entry.recipe.patchGridSize);
         if (!patch || !patch->geometry)
             continue;
@@ -1366,9 +1392,9 @@ bool TerrainRenderer::DrawGBuffer(const ExtractedRenderScene& extracted, std::st
     for (const auto& draw : extracted.terrains)
     {
         const auto it = entries_.find(draw.nodeId);
-        if (it == entries_.end() || !it->second.quadtree.IsBuilt() || !it->second.cpuField)
+        if (it == entries_.end() || !it->second->quadtree.IsBuilt() || !it->second->cpuField)
             continue;
-        auto& entry = it->second;
+        auto& entry = *it->second;
         PatchMesh* patch = GetOrCreatePatchMesh(entry.recipe.patchGridSize);
         if (!patch || !patch->geometry)
             continue;

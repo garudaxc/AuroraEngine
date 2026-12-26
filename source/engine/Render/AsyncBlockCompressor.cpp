@@ -118,8 +118,11 @@ void EncodeMipBand(const uint8_t* srcRgba, uint32 width, uint32 height,
 
 std::string MakeCompressionCacheKey(const ITextureSource& source, const TextureTargetSpec& target)
 {
+    const auto key = source.CacheKey();
+    if (key.empty())
+        return {};
     std::ostringstream oss;
-    oss << source.CacheKey()
+    oss << key
         << "|w=" << target.width
         << "|h=" << target.height
         << "|fmt=" << static_cast<int>(target.targetFormat)
@@ -304,95 +307,83 @@ void AsyncBlockCompressor::EnsureStarted()
 
 void AsyncBlockCompressor::Shutdown()
 {
-    std::vector<std::thread> toJoin;
-    {
-        std::lock_guard<std::mutex> lock(queueMutex_);
-        if (stopping_)
-            return;
-        stopping_ = true;
-        bandQueue_.clear();
-        taskQueue_.clear();
-        toJoin.swap(workers_);
-    }
-    queueCv_.notify_all();
-    for (auto& t : toJoin)
-    {
-        if (t.joinable())
+    std::call_once(shutdownOnce_, [this]() {
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            // A band owns a barrier decrement, and a slice may already have a waiter.
+            // Close admission only. Existing requests must be able to enqueue their dependencies.
+            stopping_ = true;
+        }
+        queueCv_.notify_all();
+        for (auto& t : workers_)
             t.join();
-    }
-    ClearCache();
+        workers_.clear();
+        ClearCache();
+    });
 }
 
-void AsyncBlockCompressor::EnqueueWork(std::function<void()> fn, bool isBand)
+bool AsyncBlockCompressor::EnqueueWork(std::function<void()> fn, WorkKind kind)
 {
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
-        if (stopping_)
-            return;
-        if (isBand)
+        if (stopping_ && kind == WorkKind::Request)
+            return false;
+        if (kind == WorkKind::Band)
             bandQueue_.push_back({std::move(fn), true});
+        else if (kind == WorkKind::Slice)
+            sliceQueue_.push_back({std::move(fn), false});
         else
             taskQueue_.push_back({std::move(fn), false});
     }
     queueCv_.notify_one();
+    return true;
 }
 
-bool AsyncBlockCompressor::TryRunOnePendingJob(bool includeTasks)
+bool AsyncBlockCompressor::RunOneJob(RunMode mode)
 {
     WorkItem item;
     {
-        std::lock_guard<std::mutex> lock(queueMutex_);
+        std::unique_lock<std::mutex> lock(queueMutex_);
+        if (mode == RunMode::Worker)
+        {
+            queueCv_.wait(lock, [this]() {
+                return !bandQueue_.empty() || !sliceQueue_.empty() || !taskQueue_.empty() ||
+                    (stopping_ && activeTasks_ == 0);
+            });
+        }
         if (!bandQueue_.empty())
         {
             item = std::move(bandQueue_.front());
             bandQueue_.pop_front();
         }
-        else if (includeTasks && !taskQueue_.empty())
-        {
-            item = std::move(taskQueue_.front());
-            taskQueue_.pop_front();
-        }
         else
         {
-            return false;
+            // An array waiting for its slices must not recursively start unrelated arrays.
+            if (mode == RunMode::BandsOnly || (mode == RunMode::Dependencies && sliceQueue_.empty()))
+                return false;
+            auto& queue = sliceQueue_.empty() ? taskQueue_ : sliceQueue_;
+            if (queue.empty())
+                return false;
+            item = std::move(queue.front());
+            queue.pop_front();
+            // Wait() also executes tasks. Shutdown must cover these helpers as well as workers.
+            ++activeTasks_;
         }
     }
-    if (item.fn)
-        item.fn();
+    item.fn();
+    if (!item.isBand)
+    {
+        // Each parent waits for its band barrier before returning.
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        if (--activeTasks_ == 0 && stopping_)
+            queueCv_.notify_all();
+    }
     return true;
 }
 
 void AsyncBlockCompressor::WorkerLoop()
 {
-    for (;;)
-    {
-        WorkItem item;
-        {
-            std::unique_lock<std::mutex> lock(queueMutex_);
-            queueCv_.wait(lock, [this]() {
-                return stopping_ || !bandQueue_.empty() || !taskQueue_.empty();
-            });
-            if (stopping_ && bandQueue_.empty() && taskQueue_.empty())
-                return;
-            // Prioritize band sub-jobs so in-flight textures finish promptly without starvation.
-            if (!bandQueue_.empty())
-            {
-                item = std::move(bandQueue_.front());
-                bandQueue_.pop_front();
-            }
-            else if (!taskQueue_.empty())
-            {
-                item = std::move(taskQueue_.front());
-                taskQueue_.pop_front();
-            }
-            else
-            {
-                continue;
-            }
-        }
-        if (item.fn)
-            item.fn();
-    }
+    while (RunOneJob(RunMode::Worker)) {}
 }
 
 bool AsyncBlockCompressor::CompressPayloadSync(const TextureMipPayload& src,
@@ -553,7 +544,7 @@ bool AsyncBlockCompressor::CompressPayloadParallel(const TextureMipPayload& src,
                     std::lock_guard<std::mutex> lock(barrier->mutex);
                     barrier->cv.notify_all();
                 }
-            }, true);
+            }, WorkKind::Band);
         }
     }
 
@@ -573,7 +564,7 @@ bool AsyncBlockCompressor::CompressPayloadParallel(const TextureMipPayload& src,
     // Cooperatively drain band jobs while waiting so the pool can never deadlock regardless of thread count.
     while (barrier->remaining.load(std::memory_order_acquire) > 0)
     {
-        if (!TryRunOnePendingJob(false))
+        if (!RunOneJob(RunMode::BandsOnly))
         {
             std::unique_lock<std::mutex> lock(barrier->mutex);
             barrier->cv.wait_for(lock, std::chrono::milliseconds(1), [&]() {
@@ -639,13 +630,25 @@ std::shared_ptr<AsyncTextureTask> AsyncBlockCompressor::SubmitTexture(
     TextureMipPayload preProducedPayload)
 {
     EnsureStarted();
+    return SubmitTextureImpl(std::move(source), target, generation, std::move(cancelFlag),
+        std::move(preProducedPayload), WorkKind::Request);
+}
+
+std::shared_ptr<AsyncTextureTask> AsyncBlockCompressor::SubmitTextureImpl(
+    std::shared_ptr<ITextureSource> source,
+    const TextureTargetSpec& target,
+    std::uint64_t generation,
+    std::shared_ptr<std::atomic<bool>> cancelFlag,
+    TextureMipPayload preProducedPayload,
+    WorkKind kind)
+{
     auto task = std::make_shared<AsyncTextureTask>();
     task->generation = generation;
     task->cancelFlag = cancelFlag ? std::move(cancelFlag) : std::make_shared<std::atomic<bool>>(false);
     submittedTasks_.fetch_add(1, std::memory_order_relaxed);
 
     auto prePtr = std::make_shared<TextureMipPayload>(std::move(preProducedPayload));
-    EnqueueWork([this, task, source = std::move(source), target, prePtr]() {
+    const bool queued = EnqueueWork([this, task, source = std::move(source), target, prePtr]() {
         const auto startTime = std::chrono::steady_clock::now();
         auto finish = [&](AsyncTaskStatus finalStatus) {
             const auto endTime = std::chrono::steady_clock::now();
@@ -716,7 +719,13 @@ std::shared_ptr<AsyncTextureTask> AsyncBlockCompressor::SubmitTexture(
         if (!cacheKey.empty())
             StoreCache(cacheKey, task->payload);
         finish(AsyncTaskStatus::Ready);
-    }, false);
+    }, kind);
+    if (!queued)
+    {
+        task->error = "Compressor shut down.";
+        task->status.store(AsyncTaskStatus::Cancelled, std::memory_order_release);
+        cancelledTasks_.fetch_add(1, std::memory_order_relaxed);
+    }
 
     return task;
 }
@@ -743,7 +752,7 @@ std::shared_ptr<AsyncTextureArrayTask> AsyncBlockCompressor::SubmitTextureArray(
     }
 
     auto preVecPtr = std::make_shared<std::vector<TextureMipPayload>>(std::move(preProducedSlices));
-    EnqueueWork([this, arrayTask, slices = std::move(slices), target, preVecPtr]() {
+    const bool queued = EnqueueWork([this, arrayTask, slices = std::move(slices), target, preVecPtr]() {
         const auto startTime = std::chrono::steady_clock::now();
         auto finish = [&](AsyncTaskStatus finalStatus) {
             const auto endTime = std::chrono::steady_clock::now();
@@ -779,14 +788,14 @@ std::shared_ptr<AsyncTextureArrayTask> AsyncBlockCompressor::SubmitTextureArray(
             TextureMipPayload pre;
             if (i < preVecPtr->size() && (*preVecPtr)[i].IsValid())
                 pre = std::move((*preVecPtr)[i]);
-            sliceTasks.push_back(SubmitTexture(slices[i], uniformTarget, arrayTask->generation,
-                arrayTask->cancelFlag, std::move(pre)));
+            sliceTasks.push_back(SubmitTextureImpl(slices[i], uniformTarget, arrayTask->generation,
+                arrayTask->cancelFlag, std::move(pre), WorkKind::Slice));
         }
 
         arrayTask->slices.resize(slices.size());
         for (size_t i = 0; i < sliceTasks.size(); ++i)
         {
-            Wait(sliceTasks[i]);
+            WaitFor(sliceTasks[i], RunMode::Dependencies);
             const AsyncTaskStatus st = sliceTasks[i]->status.load(std::memory_order_acquire);
             if (st != AsyncTaskStatus::Ready)
             {
@@ -832,18 +841,25 @@ std::shared_ptr<AsyncTextureArrayTask> AsyncBlockCompressor::SubmitTextureArray(
         arrayTask->uncompressedEquivalentBytes = ComputeUncompressedEquivalentBytes(
             arrayTask->width, arrayTask->height, arrayTask->mipLevels, arrayTask->format, arrayTask->layerCount);
         finish(AsyncTaskStatus::Ready);
-    }, false);
+    }, WorkKind::Request);
+    if (!queued)
+    {
+        arrayTask->error = "Compressor shut down.";
+        arrayTask->status.store(AsyncTaskStatus::Cancelled, std::memory_order_release);
+        cancelledTasks_.fetch_add(1, std::memory_order_relaxed);
+    }
 
     return arrayTask;
 }
 
-void AsyncBlockCompressor::Wait(const std::shared_ptr<AsyncTextureTask>& task)
+template <typename Task>
+void AsyncBlockCompressor::WaitFor(const std::shared_ptr<Task>& task, RunMode mode)
 {
     if (!task)
         return;
     while (!task->IsFinished())
     {
-        if (!TryRunOnePendingJob(true))
+        if (!RunOneJob(mode))
         {
             std::unique_lock<std::mutex> lock(task->waitMutex);
             task->waitCv.wait_for(lock, std::chrono::milliseconds(1), [&]() { return task->IsFinished(); });
@@ -851,18 +867,14 @@ void AsyncBlockCompressor::Wait(const std::shared_ptr<AsyncTextureTask>& task)
     }
 }
 
+void AsyncBlockCompressor::Wait(const std::shared_ptr<AsyncTextureTask>& task)
+{
+    WaitFor(task, RunMode::Help);
+}
+
 void AsyncBlockCompressor::Wait(const std::shared_ptr<AsyncTextureArrayTask>& task)
 {
-    if (!task)
-        return;
-    while (!task->IsFinished())
-    {
-        if (!TryRunOnePendingJob(true))
-        {
-            std::unique_lock<std::mutex> lock(task->waitMutex);
-            task->waitCv.wait_for(lock, std::chrono::milliseconds(1), [&]() { return task->IsFinished(); });
-        }
-    }
+    WaitFor(task, RunMode::Help);
 }
 
 AsyncCompressorStats AsyncBlockCompressor::Stats() const

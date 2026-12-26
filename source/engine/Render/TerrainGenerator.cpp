@@ -197,6 +197,30 @@ void NormalizeSplat4(float w0, float w1, float w2, float w3, uint8_t out[4])
         out[i] = static_cast<uint8_t>(std::clamp(q[i], 0, 255));
 }
 
+uint32 FindTerrainCell(float p, float origin, float step, uint32 last, float& fraction)
+{
+    // Jolt stores float vertices. On a steep cell, taking just the fractional
+    // part of the grid index amplifies world-coordinate rounding into height error.
+    const float grid = step > 0.0f ? std::clamp((p - origin) / step, 0.0f, static_cast<float>(last)) : 0.0f;
+    uint32 cell = (std::min)(static_cast<uint32>(grid), last - 1u);
+    float a = origin + step * static_cast<float>(cell);
+    float b = origin + step * static_cast<float>(cell + 1u);
+    if (p < a && cell > 0)
+    {
+        b = a;
+        --cell;
+        a = origin + step * static_cast<float>(cell);
+    }
+    else if (p > b && cell + 1u < last)
+    {
+        a = b;
+        ++cell;
+        b = origin + step * static_cast<float>(cell + 1u);
+    }
+    fraction = b > a ? std::clamp((p - a) / (b - a), 0.0f, 1.0f) : 0.0f;
+    return cell;
+}
+
 } // namespace
 
 // ============================================================================
@@ -215,25 +239,17 @@ float TerrainCpuField::SampleHeight(float worldX, float worldY) const
     if (!IsValid())
         return worldOriginZ;
 
-    const Vector2f lo = WorldMinXY();
-    const float u = std::clamp((worldX - lo.x) / (std::max)(1e-4f, worldSizeXY.x), 0.0f, 1.0f);
-    const float v = std::clamp((worldY - lo.y) / (std::max)(1e-4f, worldSizeXY.y), 0.0f, 1.0f);
-    const float gx = u * static_cast<float>(resolution - 1u);
-    const float gy = v * static_cast<float>(resolution - 1u);
-    const uint32 x0 = (std::min)(static_cast<uint32>(gx), resolution - 1u);
-    const uint32 y0 = (std::min)(static_cast<uint32>(gy), resolution - 1u);
-    const uint32 x1 = (std::min)(x0 + 1u, resolution - 1u);
-    const uint32 y1 = (std::min)(y0 + 1u, resolution - 1u);
-    const float fx = gx - static_cast<float>(x0);
-    const float fy = gy - static_cast<float>(y0);
-
-    const float h00 = heightMeters[static_cast<size_t>(y0) * resolution + x0];
-    const float h10 = heightMeters[static_cast<size_t>(y0) * resolution + x1];
-    const float h01 = heightMeters[static_cast<size_t>(y1) * resolution + x0];
-    const float h11 = heightMeters[static_cast<size_t>(y1) * resolution + x1];
-    const float hx0 = h00 + (h10 - h00) * fx;
-    const float hx1 = h01 + (h11 - h01) * fx;
-    return hx0 + (hx1 - hx0) * fy;
+    // Jolt's grid starts at (minX, maxY) because Aurora Y maps to -Z. Its two
+    // triangles share the (0,0)-(1,1) diagonal in that reversed grid.
+    const uint32 last = resolution - 1u;
+    float fx, fy;
+    const uint32 x0 = FindTerrainCell(worldX, WorldMinXY().x, CellSizeX(), last, fx);
+    const uint32 y0 = FindTerrainCell(-worldY, -WorldMaxXY().y, CellSizeY(), last, fy);
+    const float* top = heightMeters.data() + static_cast<size_t>(last - y0) * resolution + x0;
+    const float* bottom = top - resolution;
+    if (fy >= fx)
+        return top[0] + fy * (bottom[0] - top[0]) + fx * (bottom[1] - bottom[0]);
+    return top[0] + fx * (top[1] - top[0]) + fy * (bottom[1] - top[1]);
 }
 
 Vector3f TerrainCpuField::SampleNormal(float worldX, float worldY) const
@@ -471,6 +487,61 @@ std::vector<TerrainHeightOp> ResolveEffectiveHeightOps(const TerrainRecipe& reci
     flat.targetHeight = 0.0f;
     ops.push_back(flat);
     return ops;
+}
+
+namespace
+{
+bool LoadTerrainBase(const TextureSourceSpec& source, uint32 resolution, bool splat,
+    TextureMipPayload& payload, std::atomic<bool>* cancelFlag, std::string& error)
+{
+    if (source.kind == TextureSourceKind::Procedural)
+        return true;
+
+    auto input = CreateTextureSourceFromSpec(source);
+    TextureTargetSpec target;
+    target.width = target.height = ClampTerrainPowerOfTwo(resolution);
+    target.targetFormat = splat ? Surface::FMT_R8G8B8A8 : Surface::FMT_R16_UNORM;
+    target.generateMips = false;
+    target.isSplatWeights = splat;
+    std::atomic<bool> neverCancel{false};
+    if (!input || !input->ProducePayload(payload, target, cancelFlag ? *cancelFlag : neverCancel, error) ||
+        !payload.IsValid())
+    {
+        if (error.empty())
+            error = splat ? "Invalid terrain splat source." : "Invalid terrain height source.";
+        return false;
+    }
+    if (payload.format != Surface::FMT_R8G8B8A8 && payload.format != Surface::FMT_R8G8B8A8_SRGB &&
+        (splat || payload.format != Surface::FMT_R16_UNORM))
+    {
+        error = splat ? "Expected RGBA8 terrain weights." : "Expected R16 or RGBA8 terrain heights.";
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+bool GenerateTerrainHeightFieldFromSource(const TerrainRecipe& recipe, TerrainCpuField& outField,
+    std::atomic<bool>* cancelFlag, std::string& error)
+{
+    TextureMipPayload base;
+    if (!LoadTerrainBase(recipe.heightSource, recipe.heightmapResolution, false, base, cancelFlag, error))
+        return false;
+    return GenerateTerrainHeightField(recipe, base.IsValid() ? &base : nullptr, outField, cancelFlag, error);
+}
+
+bool GenerateTerrainSplatFromSource(const TerrainRecipe& recipe, TerrainCpuField& field,
+    std::atomic<bool>* cancelFlag, std::string& error)
+{
+    TextureMipPayload base;
+    if (!LoadTerrainBase(recipe.splatSource, recipe.splatmapResolution, true, base, cancelFlag, error))
+        return false;
+    std::vector<uint8_t> weights;
+    if (!GenerateTerrainSplatRgba8(recipe, field, base.IsValid() ? &base : nullptr, weights, cancelFlag, error))
+        return false;
+    field.splatResolution = ClampTerrainPowerOfTwo(recipe.splatmapResolution);
+    field.splatRgba8 = std::move(weights);
+    return true;
 }
 
 bool GenerateTerrainHeightField(const TerrainRecipe& recipe,
@@ -723,7 +794,7 @@ bool GenerateTerrainHeightField(const TerrainRecipe& recipe,
         }
     }
 
-    // 2. Quantize to R16_UNORM and reconstruct exact world-space heightMeters so GPU & physics match to 0.000mm
+    // 2. Decode the same R16_UNORM vertices used for both rendering and collision.
     outField.heightUnorm16.resize(count);
     outField.heightMeters.resize(count);
     float actualMin = (std::numeric_limits<float>::max)();

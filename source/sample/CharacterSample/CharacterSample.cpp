@@ -426,7 +426,12 @@ public:
             return dynamicRenderer_.BakeProceduralMaterialImages(mats, outImages, error);
         };
         hooks.onGetTerrainField = [this](NodeId nodeId) -> std::shared_ptr<const TerrainCpuField> {
-            return terrainRenderer_.IsInitialized() ? terrainRenderer_.GetCpuField(nodeId) : nullptr;
+            return CurrentTerrainField(nodeId);
+        };
+        hooks.onPrepareTerrainEdit = [this](TerrainComponent& candidate, const Vector3f& origin,
+            std::shared_ptr<const TerrainCpuField>& field, SceneAgentHooks::CommitTerrainEdit& commit,
+            std::string& error) {
+            return terrainRenderer_.PrepareEdit(candidate, origin, field, commit, error);
         };
         hooks.onFlushTerrain = [this](bool syncAll, std::string& error) -> bool {
             if (!terrainRenderer_.IsInitialized())
@@ -438,26 +443,15 @@ public:
                 ? static_cast<float>(width) / static_cast<float>(height)
                 : (16.0f / 9.0f);
             ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
-            if (!extracted.terrains.empty())
-            {
-                if (!terrainRenderer_.Prepare(extracted, syncAll, error))
-                    return false;
-                if (syncAll && !terrainRenderer_.FlushAll(error))
-                    return false;
-            }
-            SyncPhysicsFromScene();
-            return true;
+            if (!terrainRenderer_.Prepare(extracted, syncAll, error))
+                return false;
+            return !syncAll || terrainRenderer_.FlushAll(error);
         };
         hooks.onGetPhysicsWorld = [this]() -> PhysicsWorld* {
             return physicsWorld_.IsInitialized() ? &physicsWorld_ : nullptr;
         };
         hooks.onSyncPhysics = [this](std::string& error) -> bool {
-            if (!physicsWorld_.IsInitialized())
-                return true;
-            auto provider = [this](NodeId id) -> std::shared_ptr<const TerrainCpuField> {
-                return terrainRenderer_.IsInitialized() ? terrainRenderer_.GetCpuField(id) : nullptr;
-            };
-            return physicsWorld_.SyncFromScene(scene_, provider, &error);
+            return SyncPhysicsFromScene(error);
         };
         hooks.onQueryCharacterPhysics = [this]() -> nlohmann::json {
             const auto cs = controller_.CaptureState();
@@ -496,10 +490,11 @@ public:
                         {"resolved_orbit_distance", CameraComp().resolvedOrbitDistance_},
                     };
                 },
-                [this](const nlohmann::json& data, std::string&) -> bool {
+                [this](const nlohmann::json& data, std::string& error) -> bool {
                     if (!data.is_object())
                         return true;
-                    SyncPhysicsFromScene();
+                    if (!SyncPhysicsFromScene(error))
+                        return false;
                     CharacterControllerState cs = controller_.CaptureState();
                     if (data.contains("position") && data["position"].is_array() && data["position"].size() >= 3)
                         cs.position = Vector3f(data["position"][0].get<float>(), data["position"][1].get<float>(), data["position"][2].get<float>());
@@ -521,10 +516,11 @@ public:
                     controller_.RestoreState(cs);
                     auto& cam = CameraComp();
                     cam.resolvedOrbitDistance_ = data.value("resolved_orbit_distance", cam.orbitDistance_);
-                    ApplyCameraCollisionToComponent(physicsWorld_, cam, 0.0f, true);
+                    ApplyCameraCollisionToComponent(physicsWorld_, cam, 0.0f, false);
                     PushCharacterToScene();
                     return true;
                 },
+                CheckpointProvider::Phase::Dependent,
             });
         if (SceneNode* n = scene_.FindByPath("/Character"))
             inspector_.SelectNode(n->Id());
@@ -653,16 +649,26 @@ private:
         return scene_.FindFirstComponent<CharacterControllerComponent>(false);
     }
 
-    void SyncPhysicsFromScene()
+    std::shared_ptr<const TerrainCpuField> CurrentTerrainField(NodeId id) const
+    {
+        const auto* node = scene_.FindById(id);
+        return node && terrainRenderer_.IsInitialized() ? terrainRenderer_.GetCpuField(*node) : nullptr;
+    }
+
+    bool SyncPhysicsFromScene(std::string& error)
     {
         if (!physicsWorld_.IsInitialized())
-            return;
-        auto provider = [this](NodeId id) -> std::shared_ptr<const TerrainCpuField> {
-            return terrainRenderer_.IsInitialized() ? terrainRenderer_.GetCpuField(id) : nullptr;
-        };
+            return true;
+        return physicsWorld_.SyncFromScene(scene_, [this](NodeId id) { return CurrentTerrainField(id); }, &error);
+    }
+
+    bool SyncPhysicsFromScene()
+    {
         std::string physErr;
-        if (!physicsWorld_.SyncFromScene(scene_, provider, &physErr) && !physErr.empty() && GLog)
+        const bool synced = SyncPhysicsFromScene(physErr);
+        if (!synced && !physErr.empty() && GLog)
             GLog->Warning("CharacterSample PhysicsWorld sync warning: %s", physErr.c_str());
+        return synced;
     }
 
     void ResetCharacterState()
@@ -1099,7 +1105,10 @@ private:
     void StepCharacterAndCamera(float dt, const CharacterMoveInput& move)
     {
         GA_PROFILE_SCOPE_CAT("StepCharacterAndCamera", ProfileCategory::Update);
-        SyncPhysicsFromScene();
+        // A failed deferred height source may leave the previous surface visible.
+        // Do not integrate gravity or movement without its collision world.
+        if (!SyncPhysicsFromScene())
+            return;
         controller_.Update(move, dt);
         locomotion_.Update(controller_, dt);
         PushCharacterToScene();
@@ -1157,13 +1166,14 @@ private:
             std::string dynErr;
             dynamicRenderer_.Prepare(extracted, dynErr);
         }
-        if (terrainRenderer_.IsInitialized() && !extracted.terrains.empty())
+        if (terrainRenderer_.IsInitialized())
         {
             std::string terrErr;
             const bool syncTerrain = options_.Offscreen() || options_.headless;
             if (!terrainRenderer_.Prepare(extracted, syncTerrain, terrErr) && GLog)
                 GLog->Warning("CharacterSample TerrainRenderer prepare failed: %s", terrErr.c_str());
-            SyncPhysicsFromScene();
+            if (!extracted.terrains.empty())
+                SyncPhysicsFromScene();
         }
 
         auto& pp = PostProcessComp();

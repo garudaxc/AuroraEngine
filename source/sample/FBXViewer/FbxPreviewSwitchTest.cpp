@@ -1809,6 +1809,72 @@ bool CheckTerrainCdlodRendering(const std::filesystem::path& shaderRoot)
         return false;
     }
 
+    // A non-square field exercises the two patch extents. Poll the windowed build path
+    // and inspect the very first published snapshot, before waiting for material uploads.
+    terr.preset_ = "flat";
+    terr.worldSizeXY_ = Vector2f(32.0f, 64.0f);
+    terr.heightmapResolution_ = terr.splatmapResolution_ = 64u;
+    terr.MarkTerrainDirty();
+    cam.rigMode_ = CameraRigMode::Free;
+    cam.projection_ = CameraProjection::Orthographic;
+    cam.orthoWidth_ = cam.orthoHeight_ = 80.0f;
+    camNode.SetWorldPosition(Vector3f(0.0f, 0.0f, 32.0f));
+    camNode.LookAt(Vector3f::ZERO, Vector3f::UNIT_Y);
+    extracted = ExtractRenderScene(scene, aspect);
+    std::shared_ptr<const TerrainCpuField> published;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do
+    {
+        if (!terrainRenderer.Prepare(extracted, false, error) || terr.buildState_ == "failed")
+        {
+            std::cerr << "error: Asynchronous terrain build failed: " << error << '\n';
+            return false;
+        }
+        published = terrainRenderer.GetCpuField(terrNode);
+        if (published)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+    if (!published || !published->IsValid() || published->resolution != 64u ||
+        published->splatResolution != 64u || published->splatRgba8.size() != 64u * 64u * 4u)
+    {
+        std::cerr << "error: Terrain CPU field was not published with complete height and weight data\n";
+        return false;
+    }
+    if (!terrainRenderer.FlushAll(error) || terrainRenderer.GetCpuField(terrNode) != published)
+    {
+        std::cerr << "error: Terrain flush failed or replaced the published CPU snapshot: " << error << '\n';
+        return false;
+    }
+    FramePixels rectangle;
+    if (!renderMode(RenderVisualizationMode::TerrainLod, rectangle))
+        return false;
+    // The projected 32 x 64 m rectangle in an 80 x 80 m orthographic view covers 32%.
+    size_t covered = 0;
+    for (size_t i = 0; i < rectangle.rgba.size(); i += 4)
+    {
+        if (rectangle.rgba[i] > 64 || rectangle.rgba[i + 1] > 64 || rectangle.rgba[i + 2] > 64)
+            ++covered;
+    }
+    const size_t pixels = size_t(rectangle.width) * rectangle.height;
+    if (covered * 100u < pixels * 30u || covered * 100u > pixels * 34u)
+    {
+        std::cerr << "error: Wrong rectangular CDLOD coverage: " << covered << "/" << pixels << '\n';
+        return false;
+    }
+
+    // Reusing the same recipe revision after eviction must rebuild the CPU field too.
+    ExtractedRenderScene empty;
+    for (int i = 0; i < 121; ++i)
+        if (!terrainRenderer.Prepare(empty, false, error))
+            return false;
+    if (terrainRenderer.GetCpuField(terrNode) || !terrainRenderer.Prepare(extracted, true, error) ||
+        !terrainRenderer.GetCpuField(terrNode))
+    {
+        std::cerr << "error: Terrain cache eviction or reactivation failed: " << error << '\n';
+        return false;
+    }
+
     terrainRenderer.Reset();
     shadowPass.Reset();
     hdrScene.Reset();

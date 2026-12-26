@@ -566,7 +566,7 @@ SceneDynamicRenderer::GpuInstanceEntry* SceneDynamicRenderer::UpdateInstanceBuff
 
     const auto& gpuData = instances.GpuData();
     const std::uint32_t count = static_cast<std::uint32_t>(gpuData.size());
-    const std::uint64_t rev = instances.GenerationRevision();
+    const std::uint64_t rev = instances.GenerationToken();
     if (count == 0u)
     {
         entry.buffer.reset();

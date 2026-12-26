@@ -15,6 +15,7 @@
 #include "Shader/ShaderProgram.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -25,8 +26,8 @@ namespace Aurora
 
 struct alignas(16) GpuTerrainPatchInstance
 {
-    float originAndSize[4]{0.0f, 0.0f, 16.0f, 0.0f}; // xy = patchMinXY, z = patchSize, w = lodLevel
-    float morphParams[4]{0.0f, 1.0f, 0.0f, 0.0f};    // x = morphStart, y = morphEnd, zw = pad
+    float originAndSize[4]{0.0f, 0.0f, 16.0f, 0.0f}; // xy = patchMinXY, z = sizeX, w = lodLevel
+    float morphParams[4]{0.0f, 1.0f, 16.0f, 0.0f};   // x = morphStart, y = morphEnd, z = sizeY
 };
 static_assert(sizeof(GpuTerrainPatchInstance) == 32, "GpuTerrainPatchInstance must remain 32 bytes.");
 
@@ -123,6 +124,11 @@ public:
 
     bool FlushAll(std::string& error);
 
+    // Build a synchronous edit without touching the live entry. Commit only after the scene edit succeeds.
+    bool PrepareEdit(TerrainComponent& candidate, const Vector3f& worldPos,
+        std::shared_ptr<const TerrainCpuField>& field,
+        std::function<void(NodeId, TerrainComponent&)>& commit, std::string& error);
+
     bool DrawOpaque(const ExtractedRenderScene& extracted,
         const StudioEnvironment& environment,
         const DirectionalShadowFrame* shadowFrame,
@@ -140,6 +146,8 @@ public:
 
     // Returns the latest synchronized CPU heightfield for physics or Agent queries.
     std::shared_ptr<const TerrainCpuField> GetCpuField(NodeId nodeId) const;
+    // Reject a stale field after scene restore or a world-space transform change.
+    std::shared_ptr<const TerrainCpuField> GetCpuField(const SceneNode& node) const;
     TerrainRenderStats GetLastFrameStats() const { return lastStats_; }
 
 private:
@@ -149,7 +157,7 @@ private:
         std::uint64_t heightUploadedRevision = 0;
         std::uint64_t lastUseFrame = 0;
         TerrainRecipe recipe;
-        std::shared_ptr<TerrainCpuField> cpuField;
+        std::shared_ptr<const TerrainCpuField> cpuField;
         std::shared_ptr<TerrainCpuField> pendingCpuField;
         TerrainQuadtree quadtree;
 
@@ -265,7 +273,9 @@ private:
         const std::vector<GpuTerrainPatchInstance>& patches);
     void KickHeightBuild(TerrainGpuEntry& entry);
     void KickSplatAndLayerBuilds(TerrainGpuEntry& entry);
-    void UpdateEntryComponentStats(const ExtractedTerrainDraw& draw, TerrainGpuEntry& entry) const;
+    void PublishHeight(TerrainGpuEntry& entry);
+    bool WaitForBuild(TerrainGpuEntry& entry, std::string& error);
+    void UpdateEntryComponentStats(TerrainComponent& comp, const TerrainGpuEntry& entry) const;
     void EvictUnusedEntries();
 
     bool initialized_ = false;
@@ -289,7 +299,7 @@ private:
     std::unique_ptr<Texture> fallbackHeightArray_;
 
     std::unordered_map<uint32, PatchMesh> patchMeshes_;
-    std::unordered_map<NodeId, TerrainGpuEntry> entries_;
+    std::unordered_map<NodeId, std::shared_ptr<TerrainGpuEntry>> entries_;
     TerrainRenderStats lastStats_;
 };
 

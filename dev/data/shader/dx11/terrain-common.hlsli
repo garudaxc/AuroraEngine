@@ -15,8 +15,8 @@ cbuffer DrawParams : register(b1)
 struct TerrainVertexInput
 {
     float2 gridUv : TEXCOORD0;
-    float4 instOriginSize : TEXCOORD1; // xy = patchMinXY, z = patchSize, w = lodLevel
-    float4 instMorph : TEXCOORD2;      // x = morphStart, y = morphEnd, z = unused, w = unused
+    float4 instOriginSize : TEXCOORD1; // xy = patchMinXY, z = sizeX, w = lodLevel
+    float4 instMorph : TEXCOORD2;      // x = morphStart, y = morphEnd, z = sizeY, w = unused
 };
 
 struct TerrainVertexOutput
@@ -46,7 +46,8 @@ void EvaluateMorphedTerrainVertex(TerrainVertexInput input, out float3 outWorldP
 {
     float gridSize = max(TerrainHeightParams.z, 2.0);
     float2 gridCoord = input.gridUv * gridSize;
-    float2 baseWorldXY = input.instOriginSize.xy + input.gridUv * input.instOriginSize.z;
+    float2 patchSize = float2(input.instOriginSize.z, input.instMorph.z);
+    float2 baseWorldXY = input.instOriginSize.xy + input.gridUv * patchSize;
     float baseZ = SampleTerrainWorldZ(baseWorldXY);
 
     float morphFactor = 0.0;
@@ -59,7 +60,7 @@ void EvaluateMorphedTerrainVertex(TerrainVertexInput input, out float3 outWorldP
     // Even grid coordinates stay fixed; odd coordinates smoothly slide onto parent coarse vertices.
     float2 fracPart = frac(gridCoord * 0.5) * 2.0;
     float2 morphedGrid = gridCoord - fracPart * morphFactor;
-    float2 finalWorldXY = input.instOriginSize.xy + (morphedGrid / gridSize) * input.instOriginSize.z;
+    float2 finalWorldXY = input.instOriginSize.xy + (morphedGrid / gridSize) * patchSize;
     // Clamp strictly inside terrain footprint to avoid extrapolating past borders.
     finalWorldXY = clamp(finalWorldXY, TerrainMinXY_SizeXY.xy, TerrainMinXY_SizeXY.xy + TerrainMinXY_SizeXY.zw);
 
