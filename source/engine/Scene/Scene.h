@@ -2,6 +2,7 @@
 
 #include "Scene/ProceduralAssetLibrary.h"
 #include "Scene/SceneNode.h"
+#include "Scene/SceneSpatialIndex.h"
 #include "Scene/SceneTypes.h"
 
 #include <cstdint>
@@ -127,6 +128,17 @@ public:
 
     AABB ComputeSceneBounds(bool activeOnly = true) const;
 
+    SceneSpatialIndex& SpatialIndex() { return spatialIndex_; }
+    const SceneSpatialIndex& SpatialIndex() const { return spatialIndex_; }
+    void MarkSpatialDirty(NodeId id) const { spatialIndex_.MarkNodeDirty(id); }
+    void MarkSpatialRemoved(NodeId id) const { spatialIndex_.MarkNodeRemoved(id); }
+
+    // Fast O(K) component-node registry for globally scarce components
+    // ("Camera", "Light", "Environment", "PostProcess", "Terrain", "ParticleSystem").
+    const std::vector<NodeId>* ComponentNodes(std::string_view typeName) const;
+    void RegisterComponentNode(std::string_view typeName, NodeId id);
+    void UnregisterComponentNode(std::string_view typeName, NodeId id);
+
     ProceduralAssetLibrary& ProceduralAssets() { return proceduralAssets_; }
     const ProceduralAssetLibrary& ProceduralAssets() const { return proceduralAssets_; }
 
@@ -151,9 +163,19 @@ private:
     SceneNode* DuplicateSubtree(const SceneNode& source, SceneNode& destParent, const std::string* nameOverride);
     bool DeserializeChildren(SceneNode& parent, const nlohmann::json& childrenJson, std::string& error);
     void NotifyRestored();
+    std::vector<NodeId>* FindComponentRegistryList(std::string_view typeName);
+    const std::vector<NodeId>* FindComponentRegistryList(std::string_view typeName) const;
+    void ClearComponentRegistries();
 
     std::unique_ptr<SceneNode> root_;
     std::unordered_map<NodeId, std::unique_ptr<SceneNode>> nodes_;
+    mutable SceneSpatialIndex spatialIndex_;
+    std::vector<NodeId> cameraNodes_;
+    std::vector<NodeId> lightNodes_;
+    std::vector<NodeId> environmentNodes_;
+    std::vector<NodeId> postProcessNodes_;
+    std::vector<NodeId> terrainNodes_;
+    std::vector<NodeId> particleNodes_;
     ProceduralAssetLibrary proceduralAssets_;
     NodeId nextNodeId_ = 2;
     std::uint64_t revision_ = 1;

@@ -76,7 +76,15 @@ class ProceduralRuntimeTests(unittest.TestCase):
         self.assertTrue(tree["submitted"])
         self.assertEqual(tree["instance_count"], count)
         stats = c.render_stats(detail="full")["result"]
-        self.assertTrue(any(p["instances"] >= count for p in stats["passes"]), stats)
+        gpu_driven = stats.get("gpu_driven") or {}
+        gpu_submitted = (
+            gpu_driven.get("enabled")
+            and gpu_driven.get("total_instances", 0) >= count
+            and gpu_driven.get("visible_instances", 0) > 0
+            and gpu_driven.get("indirect_draws", 0) > 0
+        )
+        cpu_submitted = any(p["instances"] >= count for p in stats["passes"])
+        self.assertTrue(gpu_submitted or cpu_submitted, stats)
         mat = c.render_material_status(node="/Slope", detail="full")["result"]["nodes"][0]
         self.assertEqual(mat["texture_summary"]["failed"], 0, mat)
         self.assertEqual(mat["texture_summary"]["bound"], 3, mat)

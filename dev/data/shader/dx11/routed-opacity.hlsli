@@ -9,7 +9,7 @@ cbuffer MaterialParams : register(b2)
     float DisableShadowReceive;
     float NormalScale;
     float OcclusionStrength;
-    float MaterialParamsPad;
+    float DrawLodLevel;
 };
 
 Texture2D BaseTexture : register(t0);

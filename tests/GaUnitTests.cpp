@@ -26,6 +26,7 @@
 #include "Render/BloomPass.h"
 #include "Render/FrameReadback.h"
 #include "Render/AsyncBlockCompressor.h"
+#include "Render/GpuDrivenScene.h"
 #include "Render/GpuTextureCache.h"
 #include "Render/ManagedTexture.h"
 #include "Resource/TextureSource.h"
@@ -57,9 +58,11 @@
 #include "Scene/InputInjector.h"
 #include "Scene/InputState.h"
 #include "Scene/InstanceComponent.h"
+#include "Scene/LODGroupComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneAgentBridge.h"
 #include "Scene/SceneComponents.h"
+#include "Scene/SceneSpatialIndex.h"
 #include "Scene/ColliderComponent.h"
 #include "Scene/TerrainComponent.h"
 #include "Scene/TangentSpace.h"
@@ -75,6 +78,7 @@
 #include <DirectXPackedVector.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <chrono>
@@ -5004,6 +5008,549 @@ void TestTerrainAndPhysicsAgentCommands()
     std::filesystem::remove_all(tempLib, ec);
 }
 
+void TestSpatialIndexAndLodGroup()
+{
+    using nlohmann::json;
+
+    // 1. Dynamic BVH stress & exact equivalence vs brute-force (10,000 nodes)
+    SceneSpatialIndex index;
+    DeterministicRng rng(0x20260418ull, 1u);
+    constexpr int kCount = 10000;
+    struct Entry
+    {
+        NodeId id = InvalidNodeId;
+        AABB bounds;
+        std::uint32_t mask = SPATIAL_MODEL;
+        bool alive = true;
+    };
+    std::vector<Entry> entries;
+    entries.reserve(kCount);
+
+    AABB bruteGlobal;
+    for (int i = 0; i < kCount; ++i)
+    {
+        const Vector3f c(
+            rng.RangeFloat(-500.0f, 500.0f),
+            rng.RangeFloat(-500.0f, 500.0f),
+            rng.RangeFloat(-200.0f, 200.0f));
+        const Vector3f half(
+            rng.RangeFloat(0.5f, 4.0f),
+            rng.RangeFloat(0.5f, 4.0f),
+            rng.RangeFloat(0.5f, 4.0f));
+        Entry e;
+        e.id = static_cast<NodeId>(i + 1);
+        e.bounds = AABB(c - half, c + half);
+        e.mask = (i % 5 == 0) ? SPATIAL_INSTANCED : SPATIAL_MODEL;
+        entries.push_back(e);
+        bruteGlobal.Merge(e.bounds);
+        GA_CHECK(index.UpsertLeaf(e.id, e.bounds, e.mask));
+    }
+
+    auto stats = index.Stats();
+    GA_CHECK(stats.indexedNodes == static_cast<std::uint32_t>(kCount));
+    GA_CHECK(stats.treeHeight > 0 && stats.treeHeight <= 42);
+    const AABB gb = index.GlobalBounds();
+    GA_CHECK(NearVec3(gb.vMin, bruteGlobal.vMin, 1e-3f));
+    GA_CHECK(NearVec3(gb.vMax, bruteGlobal.vMax, 1e-3f));
+
+    // Tiny moves (inside 15% fat AABB) should NOT trigger tree reinsertion
+    int tinyReinserts = 0;
+    for (int i = 0; i < 500; ++i)
+    {
+        auto& e = entries[i];
+        const Vector3f delta(0.01f, -0.01f, 0.005f);
+        e.bounds.vMin += delta;
+        e.bounds.vMax += delta;
+        if (index.UpsertLeaf(e.id, e.bounds, e.mask))
+            ++tinyReinserts;
+    }
+    GA_CHECK(tinyReinserts == 0);
+
+    // Large moves MUST trigger reinsertion
+    int largeReinserts = 0;
+    for (int i = 500; i < 1000; ++i)
+    {
+        auto& e = entries[i];
+        const Vector3f delta(220.0f, -180.0f, 45.0f);
+        e.bounds.vMin += delta;
+        e.bounds.vMax += delta;
+        if (index.UpsertLeaf(e.id, e.bounds, e.mask))
+            ++largeReinserts;
+    }
+    GA_CHECK(largeReinserts == 500);
+
+    // Delete 1,000 nodes
+    for (int i = 1000; i < 2000; ++i)
+    {
+        entries[i].alive = false;
+        GA_CHECK(index.RemoveLeaf(entries[i].id));
+    }
+    GA_CHECK(index.Stats().indexedNodes == static_cast<std::uint32_t>(kCount - 1000));
+
+    // AABB query vs brute-force
+    const AABB qBox(Vector3f(-120.0f, -80.0f, -60.0f), Vector3f(140.0f, 95.0f, 70.0f));
+    std::vector<NodeId> bvhAabb, bruteAabb;
+    index.QueryAabb(qBox, SPATIAL_ALL, [&](NodeId id, const AABB&) { bvhAabb.push_back(id); });
+    for (const auto& e : entries)
+    {
+        if (!e.alive)
+            continue;
+        if (e.bounds.vMin.x <= qBox.vMax.x && e.bounds.vMax.x >= qBox.vMin.x &&
+            e.bounds.vMin.y <= qBox.vMax.y && e.bounds.vMax.y >= qBox.vMin.y &&
+            e.bounds.vMin.z <= qBox.vMax.z && e.bounds.vMax.z >= qBox.vMin.z)
+            bruteAabb.push_back(e.id);
+    }
+    std::sort(bvhAabb.begin(), bvhAabb.end());
+    std::sort(bruteAabb.begin(), bruteAabb.end());
+    GA_CHECK(!bruteAabb.empty() && bvhAabb == bruteAabb);
+
+    // Sphere query (filtered to SPATIAL_INSTANCED) vs brute-force
+    const Vector3f spCenter(50.0f, -40.0f, 10.0f);
+    const float spRadius = 110.0f;
+    std::vector<NodeId> bvhSphere, bruteSphere;
+    index.QuerySphere(spCenter, spRadius, SPATIAL_INSTANCED, [&](NodeId id, const AABB&) { bvhSphere.push_back(id); });
+    for (const auto& e : entries)
+    {
+        if (!e.alive || (e.mask & SPATIAL_INSTANCED) == 0)
+            continue;
+        const Vector3f clamped(
+            std::max(e.bounds.vMin.x, std::min(spCenter.x, e.bounds.vMax.x)),
+            std::max(e.bounds.vMin.y, std::min(spCenter.y, e.bounds.vMax.y)),
+            std::max(e.bounds.vMin.z, std::min(spCenter.z, e.bounds.vMax.z)));
+        const Vector3f d = clamped - spCenter;
+        if (d.x * d.x + d.y * d.y + d.z * d.z <= spRadius * spRadius)
+            bruteSphere.push_back(e.id);
+    }
+    std::sort(bvhSphere.begin(), bvhSphere.end());
+    std::sort(bruteSphere.begin(), bruteSphere.end());
+    GA_CHECK(!bruteSphere.empty() && bvhSphere == bruteSphere);
+
+    // Ray query vs brute-force
+    const Vector3f rayOrigin(-600.0f, -400.0f, 0.0f);
+    Vector3f rayDir(1.0f, 0.65f, 0.08f);
+    rayDir.Normalize();
+    const float rayMaxDist = 1500.0f;
+    std::vector<NodeId> bvhRay, bruteRay;
+    index.QueryRay(rayOrigin, rayDir, rayMaxDist, SPATIAL_ALL, [&](NodeId id, float) { bvhRay.push_back(id); });
+    for (const auto& e : entries)
+    {
+        if (!e.alive)
+            continue;
+        float tMin = 0.0f;
+        float tMax = rayMaxDist;
+        bool hit = true;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const float o = (axis == 0) ? rayOrigin.x : (axis == 1 ? rayOrigin.y : rayOrigin.z);
+            const float d = (axis == 0) ? rayDir.x : (axis == 1 ? rayDir.y : rayDir.z);
+            const float bMin = (axis == 0) ? e.bounds.vMin.x : (axis == 1 ? e.bounds.vMin.y : e.bounds.vMin.z);
+            const float bMax = (axis == 0) ? e.bounds.vMax.x : (axis == 1 ? e.bounds.vMax.y : e.bounds.vMax.z);
+            if (std::fabs(d) < 1e-8f)
+            {
+                if (o < bMin || o > bMax)
+                {
+                    hit = false;
+                    break;
+                }
+            }
+            else
+            {
+                float t0 = (bMin - o) / d;
+                float t1 = (bMax - o) / d;
+                if (t0 > t1)
+                    std::swap(t0, t1);
+                tMin = std::max(tMin, t0);
+                tMax = std::min(tMax, t1);
+                if (tMin > tMax)
+                {
+                    hit = false;
+                    break;
+                }
+            }
+        }
+        if (hit && tMax >= 0.0f && tMin <= rayMaxDist)
+            bruteRay.push_back(e.id);
+    }
+    std::sort(bvhRay.begin(), bvhRay.end());
+    std::sort(bruteRay.begin(), bruteRay.end());
+    GA_CHECK(!bruteRay.empty() && bvhRay == bruteRay);
+
+    // Frustum query vs brute-force using real Aurora camera ViewProj
+    const Matrix4f view = Matrix4f::LookAtRH(Vector3f(0.0f, -320.0f, 80.0f), Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
+    const Matrix4f proj = Matrix4f::PerspectiveFovRH(Mathf::PI / 3.0f, 16.0f / 9.0f, 0.5f, 800.0f);
+    Matrix4f vp;
+    MatrixMultiply(vp, view, proj);
+    const SpatialFrustumPlanes frustum = SpatialFrustumPlanes::FromViewProj(vp);
+
+    std::vector<NodeId> bvhFrustum, bruteFrustum;
+    index.QueryFrustum(frustum, SPATIAL_ALL, [&](NodeId id, const AABB&) { bvhFrustum.push_back(id); });
+    for (const auto& e : entries)
+    {
+        if (!e.alive)
+            continue;
+        bool inside = true;
+        for (int p = 0; p < 6; ++p)
+        {
+            const Vector4f& pl = frustum.planes[p];
+            const Vector3f pos(
+                pl.x >= 0.0f ? e.bounds.vMax.x : e.bounds.vMin.x,
+                pl.y >= 0.0f ? e.bounds.vMax.y : e.bounds.vMin.y,
+                pl.z >= 0.0f ? e.bounds.vMax.z : e.bounds.vMin.z);
+            if (pl.x * pos.x + pl.y * pos.y + pl.z * pos.z + pl.w < 0.0f)
+            {
+                inside = false;
+                break;
+            }
+        }
+        if (inside)
+            bruteFrustum.push_back(e.id);
+    }
+    std::sort(bvhFrustum.begin(), bvhFrustum.end());
+    std::sort(bruteFrustum.begin(), bruteFrustum.end());
+    GA_CHECK(!bruteFrustum.empty() && bruteFrustum.size() < static_cast<size_t>(kCount - 1000));
+    GA_CHECK(bvhFrustum == bruteFrustum);
+
+    // 2. Overlap query on 2,000 nodes vs O(N^2) brute-force
+    SceneSpatialIndex overlapIndex;
+    std::vector<std::pair<NodeId, AABB>> overlapBoxes;
+    overlapBoxes.reserve(2000);
+    for (int i = 0; i < 2000; ++i)
+    {
+        const Vector3f c(
+            rng.RangeFloat(-60.0f, 60.0f),
+            rng.RangeFloat(-60.0f, 60.0f),
+            rng.RangeFloat(-20.0f, 20.0f));
+        const Vector3f half(
+            rng.RangeFloat(0.6f, 2.0f),
+            rng.RangeFloat(0.6f, 2.0f),
+            rng.RangeFloat(0.6f, 2.0f));
+        const NodeId id = static_cast<NodeId>(i + 1);
+        const AABB box(c - half, c + half);
+        overlapBoxes.emplace_back(id, box);
+        overlapIndex.UpsertLeaf(id, box, SPATIAL_MODEL);
+    }
+
+    const float minPen = 0.05f;
+    std::vector<std::pair<NodeId, NodeId>> bvhPairs, brutePairs;
+    overlapIndex.QueryAllOverlaps(minPen, [&](NodeId a, NodeId b, const AABB&, float pen) {
+        GA_CHECK(pen >= minPen);
+        bvhPairs.emplace_back(std::min(a, b), std::max(a, b));
+    });
+    for (size_t i = 0; i < overlapBoxes.size(); ++i)
+    {
+        for (size_t j = i + 1; j < overlapBoxes.size(); ++j)
+        {
+            const AABB& a = overlapBoxes[i].second;
+            const AABB& b = overlapBoxes[j].second;
+            const float ox = std::min(a.vMax.x, b.vMax.x) - std::max(a.vMin.x, b.vMin.x);
+            const float oy = std::min(a.vMax.y, b.vMax.y) - std::max(a.vMin.y, b.vMin.y);
+            const float oz = std::min(a.vMax.z, b.vMax.z) - std::max(a.vMin.z, b.vMin.z);
+            const float pen = std::min({ox, oy, oz});
+            if (pen >= minPen)
+                brutePairs.emplace_back(overlapBoxes[i].first, overlapBoxes[j].first);
+        }
+    }
+    std::sort(bvhPairs.begin(), bvhPairs.end());
+    std::sort(brutePairs.begin(), brutePairs.end());
+    GA_CHECK(!brutePairs.empty() && bvhPairs == brutePairs);
+
+    // 3. LODGroupComponent reflection, serialization, patch, clone, and threshold resolution
+    LODGroupComponent lodComp;
+    lodComp.lodBias_ = 1.25f;
+    lodComp.cullDistanceM_ = 350.0f;
+    lodComp.minScreenSize_ = 0.01f;
+    lodComp.forcedLod_ = 2;
+    lodComp.thresholdOverrides_ = Vector4f(0.0f, 0.28f, 0.0f, 0.03f);
+    lodComp.occluderRole_ = OccluderRole::ForceOccluder;
+    lodComp.fadeMode_ = LodFadeMode::CrossFadeDither;
+    lodComp.entries_.push_back(LodGroupEntry{0, "rock_lod0.mesh", 0.5f});
+    lodComp.entries_.push_back(LodGroupEntry{1, "rock_lod1.mesh", 0.2f});
+
+    const json lodFull = lodComp.Serialize(AgentDetailLevel::Full);
+    GA_CHECK(lodFull["entries"].size() == 2);
+    GA_CHECK(lodFull["occluder_role"] == "ForceOccluder");
+    GA_CHECK(lodFull["fade_mode"] == "CrossFadeDither");
+
+    LODGroupComponent lodCopy;
+    std::string err;
+    GA_CHECK(lodCopy.Deserialize(lodFull, err));
+    GA_CHECK(Near(lodCopy.lodBias_, 1.25f) && Near(lodCopy.cullDistanceM_, 350.0f));
+    GA_CHECK(lodCopy.forcedLod_ == 2 && lodCopy.occluderRole_ == OccluderRole::ForceOccluder);
+    GA_CHECK(lodCopy.entries_.size() == 2 && lodCopy.entries_[1].assetPath == "rock_lod1.mesh");
+
+    GA_CHECK(lodCopy.ApplyPatch(json{{"lod_bias", 0.75f}, {"forced_lod", -1}}, true, err));
+    GA_CHECK(lodCopy.forcedLod_ == 2); // dryRun must not mutate
+    GA_CHECK(lodCopy.ApplyPatch(json{{"lod_bias", 0.75f}, {"forced_lod", -1}}, false, err));
+    GA_CHECK(Near(lodCopy.lodBias_, 0.75f) && lodCopy.forcedLod_ == -1);
+
+    float resolved[4]{};
+    lodComp.ResolveThresholds({1.0f, 0.35f, 0.12f, 0.04f}, resolved);
+    GA_CHECK(Near(resolved[0], 0.5f) && Near(resolved[1], 0.2f) && Near(resolved[2], 0.12f) && Near(resolved[3], 0.03f));
+    lodComp.entries_.clear();
+    lodComp.ResolveThresholds({1.0f, 0.35f, 0.12f, 0.04f}, resolved);
+    GA_CHECK(Near(resolved[0], 1.0f) && Near(resolved[1], 0.28f) && Near(resolved[2], 0.12f) && Near(resolved[3], 0.03f));
+
+    // 4. Scene integration + ExtractRenderScene frustum culling + ExtractShadowOnlyModels + scene.query_spatial
+    Scene scene;
+    SceneNode& camNode = scene.CreateNode("MainCamera");
+    camNode.SetLocalPosition(Vector3f(0.0f, -15.0f, 2.0f));
+    camNode.LookAt(Vector3f(0.0f, 0.0f, 0.0f), Vector3f::UNIT_Z);
+    auto& cam = camNode.AddComponent<CameraComponent>();
+    cam.isPrimary_ = true;
+    cam.rigMode_ = CameraRigMode::Free;
+    cam.fovDeg_ = 60.0f;
+    cam.nearPlane_ = 0.1f;
+    cam.farPlane_ = 200.0f;
+
+    SceneNode& visNode = scene.CreateNode("VisibleBox");
+    visNode.SetLocalPosition(Vector3f(0.0f, 0.0f, 0.0f));
+    auto& visModel = visNode.AddComponent<ModelComponent>();
+    visModel.source_ = ModelSource::Primitive;
+    visModel.primitiveKind_ = PrimitiveKind::Box;
+    auto& visLod = visNode.AddComponent<LODGroupComponent>();
+    visLod.lodBias_ = 1.5f;
+
+    SceneNode& behindNode = scene.CreateNode("BehindShadowCaster");
+    behindNode.SetLocalPosition(Vector3f(0.0f, -25.0f, 0.0f));
+    auto& behindModel = behindNode.AddComponent<ModelComponent>();
+    behindModel.source_ = ModelSource::Primitive;
+    behindModel.primitiveKind_ = PrimitiveKind::Box;
+
+    SceneNode& overlapNode = scene.CreateNode("OverlapBox");
+    overlapNode.SetLocalPosition(Vector3f(0.3f, 0.0f, 0.0f));
+    auto& overlapModel = overlapNode.AddComponent<ModelComponent>();
+    overlapModel.source_ = ModelSource::Primitive;
+    overlapModel.primitiveKind_ = PrimitiveKind::Box;
+
+    // Before geometry is built (pending bounds), extractor conservatively includes all 3 so nothing is dropped.
+    const ExtractedRenderScene pendingExtracted = ExtractRenderScene(scene, 16.0f / 9.0f);
+    GA_CHECK(pendingExtracted.spatialStats.pendingBoundsNodes == 3);
+    GA_CHECK(pendingExtracted.dynamicModels.size() == 3);
+
+    // Populate local bounds (as SceneDynamicRenderer does upon building geometry) -> BVH indexes all 3!
+    const AABB unitBox(Vector3f(-0.5f, -0.5f, -0.5f), Vector3f(0.5f, 0.5f, 0.5f));
+    visModel.SetStats(unitBox, 24, 12);
+    behindModel.SetStats(unitBox, 24, 12);
+    overlapModel.SetStats(unitBox, 24, 12);
+
+    const ExtractedRenderScene extracted = ExtractRenderScene(scene, 16.0f / 9.0f);
+    GA_CHECK(extracted.hasCamera);
+    GA_CHECK(extracted.dynamicModels.size() == 2); // VisibleBox + OverlapBox; BehindShadowCaster culled!
+    GA_CHECK(extracted.spatialStats.indexedNodes == 3);
+    GA_CHECK(extracted.spatialStats.pendingBoundsNodes == 0);
+    bool foundVisWithLod = false;
+    for (const auto& m : extracted.dynamicModels)
+    {
+        GA_CHECK(m.nodeId != behindNode.Id());
+        if (m.nodeId == visNode.Id() && m.lodGroup != nullptr && Near(m.lodGroup->lodBias_, 1.5f))
+            foundVisWithLod = true;
+    }
+    GA_CHECK(foundVisWithLod);
+
+    // Shadow-only extraction catches BehindShadowCaster without duplicating visible nodes
+    const AABB shadowRegion(Vector3f(-40.0f, -40.0f, -20.0f), Vector3f(40.0f, 40.0f, 20.0f));
+    const auto shadowOnly = ExtractShadowOnlyModels(scene, shadowRegion, extracted);
+    GA_CHECK(shadowOnly.size() == 1 && shadowOnly[0].nodeId == behindNode.Id());
+
+    // Moving BehindShadowCaster in front of camera lazily updates BVH
+    behindNode.SetLocalPosition(Vector3f(2.5f, 0.0f, 0.0f));
+    const ExtractedRenderScene extractedAfterMove = ExtractRenderScene(scene, 16.0f / 9.0f);
+    GA_CHECK(extractedAfterMove.dynamicModels.size() == 3);
+
+    // AgentServer scene.query_spatial & scene.overlaps
+    AgentServer server;
+    server.SetMode(AgentMode::ReadOnly);
+    SceneAgentBridge bridge(scene);
+    bridge.Attach(server);
+
+    auto call = [&](const std::string& cmd, const json& params = json::object()) {
+        return server.DispatchEnvelope(json{{"command", cmd}, {"params", params}});
+    };
+
+    const json qAabbResp = call("scene.query_spatial", json{
+        {"shape", "aabb"},
+        {"min", {-1.0, -1.0, -1.0}},
+        {"max", {1.0, 1.0, 1.0}},
+    });
+    GA_CHECK(qAabbResp.value("ok", false));
+    GA_CHECK(qAabbResp["result"]["count"] == 2);
+
+    const json qRayResp = call("scene.query_spatial", json{
+        {"shape", "ray"},
+        {"origin", {-5.0, 0.0, 0.0}},
+        {"direction", {1.0, 0.0, 0.0}},
+        {"max_distance", 20.0},
+    });
+    GA_CHECK(qRayResp.value("ok", false));
+    GA_CHECK(qRayResp["result"]["count"] == 3);
+
+    const json qFrustumCount = call("scene.query_spatial", json{
+        {"shape", "frustum"},
+        {"count_only", true},
+    });
+    GA_CHECK(qFrustumCount.value("ok", false));
+    GA_CHECK(qFrustumCount["result"]["count"] == 3);
+
+    const json overlapsResp = call("scene.overlaps", json{{"min_penetration", 0.05}});
+    GA_CHECK(overlapsResp.value("ok", false));
+    GA_CHECK(overlapsResp["result"]["total"] == 1);
+
+    // Review regression: Point light with huge range must NOT pollute scene.overlaps or ComputeSceneBounds(true).
+    auto& hugeLightNode = scene.CreateNode("HugePointLight");
+    hugeLightNode.SetLocalPosition(Vector3f(0.0f, 0.0f, 0.0f));
+    auto& hugeLight = hugeLightNode.AddComponent<LightComponent>();
+    hugeLight.lightType_ = LightType::Point;
+    hugeLight.range_ = 500.0f;
+    scene.MarkSpatialDirty(hugeLightNode.Id());
+    const AABB geoBounds = scene.ComputeSceneBounds(true);
+    GA_CHECK(geoBounds.vMax.x < 100.0f && geoBounds.vMin.x > -100.0f);
+    const json overlapsAfterLight = call("scene.overlaps", json{{"min_penetration", 0.05}});
+    GA_CHECK(overlapsAfterLight.value("ok", false));
+    GA_CHECK(overlapsAfterLight["result"]["total"] == 1);
+
+    // Review regression: scene.create_node with LODGroup.entries must succeed cleanly.
+    server.SetMode(AgentMode::Dev);
+    const json createLodResp = call("scene.create_node", json{
+        {"name", "LodEntryNode"},
+        {"components", {
+            {"LODGroup", {
+                {"lod_bias", 1.25},
+                {"entries", json::array({
+                    json{{"level", 0}, {"screen_size", 1.0}},
+                    json{{"level", 1}, {"screen_size", 0.30}},
+                    json{{"level", 2}, {"screen_size", 0.45}}, // Non-monotonic input must be clamped monotonically
+                })},
+            }},
+        }},
+    });
+    GA_CHECK(createLodResp.value("ok", false));
+    const SceneNode* lodEntryNode = scene.FindByPath("/LodEntryNode");
+    GA_CHECK(lodEntryNode != nullptr);
+    const auto* lodEntryComp = lodEntryNode ? lodEntryNode->GetComponent<LODGroupComponent>() : nullptr;
+    GA_CHECK(lodEntryComp != nullptr && lodEntryComp->entries_.size() == 3u);
+    if (lodEntryComp)
+    {
+        float th[4]{};
+        lodEntryComp->ResolveThresholds({}, th);
+        GA_CHECK(Near(th[0], 1.0f, 1e-4f));
+        GA_CHECK(Near(th[1], 0.30f, 1e-4f));
+        GA_CHECK(th[2] <= th[1] + 1e-5f);
+        GA_CHECK(th[3] <= th[2] + 1e-5f);
+    }
+
+    // Review regression: QueryRay rejects NaN origin & query_spatial rejects zero direction / non-numeric max_distance.
+    int nanHits = 0;
+    const float qNan = std::numeric_limits<float>::quiet_NaN();
+    scene.SpatialIndex().QueryRay(Vector3f(qNan, 0.0f, 0.0f), Vector3f(1.0f, 0.0f, 0.0f), 100.0f, SPATIAL_ALL,
+        [&](NodeId, float) { ++nanHits; });
+    GA_CHECK(nanHits == 0);
+    const json zeroDirResp = call("scene.query_spatial", json{
+        {"shape", "ray"},
+        {"origin", {0.0, 0.0, 0.0}},
+        {"direction", {0.0, 0.0, 0.0}},
+    });
+    GA_CHECK(!zeroDirResp.value("ok", true));
+
+    bridge.Detach();
+}
+
+void TestGpuDrivenMortonAndClustering()
+{
+    // 1. RenderVisualizationMode::LodHeatmap parsing & display mode
+    RenderVisualizationMode parsed{};
+    GA_CHECK(ParseRenderVisualizationMode("lod-heatmap", parsed) && parsed == RenderVisualizationMode::LodHeatmap);
+    GA_CHECK(ParseRenderVisualizationMode("lod_heatmap", parsed) && parsed == RenderVisualizationMode::LodHeatmap);
+    GA_CHECK(std::string(RenderVisualizationModeName(RenderVisualizationMode::LodHeatmap)) == "lod-heatmap");
+    GA_CHECK(GetHdrDisplayMode(RenderVisualizationMode::LodHeatmap) == HdrDisplayMode::SrgbEncodeOnly);
+
+    // 2. Morton 30-bit code edge & monotonicity checks
+    GA_CHECK(GpuDrivenScene::ComputeMortonCode30(0.0f, 0.0f, 0.0f) == 0u);
+    GA_CHECK(GpuDrivenScene::ComputeMortonCode30(1.0f, 1.0f, 1.0f) == 0x3FFFFFFFu);
+    GA_CHECK(GpuDrivenScene::ComputeMortonCode30(0.1f, 0.1f, 0.1f) < GpuDrivenScene::ComputeMortonCode30(0.9f, 0.9f, 0.9f));
+
+    // 3. TransformInstanceToWorld exact matrix & conservative bounding sphere check
+    InstanceRecord rec;
+    rec.position = Vector3f(10.0f, -5.0f, 2.0f);
+    rec.scale = Vector3f(2.0f, 3.0f, 1.5f);
+    const GpuInstanceData localGpu = PackGpuInstanceData(rec);
+    const Matrix4f nodeWorld = Matrix4f::Translate(Vector3f(100.0f, 200.0f, -50.0f));
+    const GpuSceneInstance worldInst = GpuDrivenScene::TransformInstanceToWorld(
+        localGpu, nodeWorld, Vector4f(0.0f, 0.0f, 1.0f, 2.0f));
+    // localCenter (0,0,1) * S(2,3,1.5) + (10,-5,2) + (100,200,-50) = (110, 195, -46.5)
+    GA_CHECK(Near(worldInst.worldSphere[0], 110.0f, 1e-3f));
+    GA_CHECK(Near(worldInst.worldSphere[1], 195.0f, 1e-3f));
+    GA_CHECK(Near(worldInst.worldSphere[2], -46.5f, 1e-3f));
+    // maxScale = 3.0 -> worldRadius = 2.0 * 3.0 = 6.0
+    GA_CHECK(Near(worldInst.worldSphere[3], 6.0f, 1e-3f));
+
+    // 4. 20,000 random instances: Morton clustering tight containment + dramatic spatial coherence gain
+    DeterministicRng rng(0x20260419ull, 7u);
+    constexpr std::size_t kInstCount = 20000u;
+    std::vector<GpuSceneInstance> instances(kInstCount);
+    for (std::size_t i = 0; i < kInstCount; ++i)
+    {
+        instances[i].worldSphere[0] = rng.RangeFloat(-400.0f, 400.0f);
+        instances[i].worldSphere[1] = rng.RangeFloat(-400.0f, 400.0f);
+        instances[i].worldSphere[2] = rng.RangeFloat(-50.0f, 50.0f);
+        instances[i].worldSphere[3] = rng.RangeFloat(0.5f, 2.5f);
+    }
+
+    // Measure average naive (unsorted) 64-instance cluster radius as baseline
+    double naiveRadiusSum = 0.0;
+    std::size_t naiveClusters = 0u;
+    for (std::size_t base = 0; base < kInstCount; base += GpuDrivenScene::kClusterSize)
+    {
+        const std::size_t n = (std::min<std::size_t>)(GpuDrivenScene::kClusterSize, kInstCount - base);
+        Vector3f cMin(instances[base].worldSphere[0], instances[base].worldSphere[1], instances[base].worldSphere[2]);
+        Vector3f cMax = cMin;
+        for (std::size_t i = 1; i < n; ++i)
+        {
+            const float* s = instances[base + i].worldSphere;
+            cMin.x = (std::min)(cMin.x, s[0]); cMin.y = (std::min)(cMin.y, s[1]); cMin.z = (std::min)(cMin.z, s[2]);
+            cMax.x = (std::max)(cMax.x, s[0]); cMax.y = (std::max)(cMax.y, s[1]); cMax.z = (std::max)(cMax.z, s[2]);
+        }
+        const Vector3f center = (cMin + cMax) * 0.5f;
+        float r = 0.0f;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const float* s = instances[base + i].worldSphere;
+            r = (std::max)(r, Vector3f(s[0] - center.x, s[1] - center.y, s[2] - center.z).Length() + s[3]);
+        }
+        naiveRadiusSum += r;
+        ++naiveClusters;
+    }
+
+    std::vector<GpuInstanceCluster> clusters;
+    GpuDrivenScene::SortAndClusterInstances(instances, 100u, 3u, GpuDrivenScene::kClusterFlagCastShadow, clusters);
+    const std::size_t expectedClusters = (kInstCount + GpuDrivenScene::kClusterSize - 1u) / GpuDrivenScene::kClusterSize;
+    GA_CHECK(clusters.size() == expectedClusters);
+
+    double mortonRadiusSum = 0.0;
+    std::size_t coveredInstances = 0u;
+    for (const auto& c : clusters)
+    {
+        GA_CHECK(c.batchIndex == 3u && c.flags == GpuDrivenScene::kClusterFlagCastShadow);
+        GA_CHECK(c.instanceCount >= 1u && c.instanceCount <= GpuDrivenScene::kClusterSize);
+        mortonRadiusSum += c.boundSphere[3];
+        coveredInstances += c.instanceCount;
+
+        // Every member sphere must be strictly contained inside the cluster bounding sphere.
+        const Vector3f cc(c.boundSphere[0], c.boundSphere[1], c.boundSphere[2]);
+        for (std::uint32_t k = 0; k < c.instanceCount; ++k)
+        {
+            const auto& inst = instances[(c.firstInstance - 100u) + k];
+            const Vector3f ic(inst.worldSphere[0], inst.worldSphere[1], inst.worldSphere[2]);
+            const float dist = (ic - cc).Length() + inst.worldSphere[3];
+            GA_CHECK(dist <= c.boundSphere[3] + 1e-3f);
+        }
+    }
+    GA_CHECK(coveredInstances == kInstCount);
+    const double avgNaive = naiveRadiusSum / static_cast<double>(naiveClusters);
+    const double avgMorton = mortonRadiusSum / static_cast<double>(clusters.size());
+    // Morton spatial sorting must shrink cluster radius by well over 4x on a 800x800m field.
+    GA_CHECK(avgMorton < avgNaive * 0.25);
+}
+
 } // namespace
 
 int TestCameraProjection();
@@ -5055,6 +5602,8 @@ int main()
     TestJoltPhysicsAndCollision();
     TestCharacterVirtualAndCameraCollision();
     TestTerrainAndPhysicsAgentCommands();
+    TestSpatialIndexAndLodGroup();
+    TestGpuDrivenMortonAndClustering();
     TestGltfStaticScene();
     TestSkinSssAndBrdfLut();
     gFailures += RunMeshGenUnitTests();

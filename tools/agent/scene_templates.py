@@ -32,8 +32,8 @@ _MODEL = {"primitive": "primitive_kind", "size": "primitive_size", "segments": "
           "material": "procedural_material", "material_overrides": "procedural_material_overrides",
           "asset": "asset_path", "forced_lod": "forced_lod"}
 _NODE = {"name", "children", "active", "tags", "flags", "components", "transform", "pivot",
-          "terrain", "collider"} | set(_TRANSFORM) | _MODEL.keys()
-_SHORTHANDS = set(_TRANSFORM) | _MODEL.keys() | {"pivot", "terrain", "collider"}
+          "terrain", "collider", "lod_group"} | set(_TRANSFORM) | _MODEL.keys()
+_SHORTHANDS = set(_TRANSFORM) | _MODEL.keys() | {"pivot", "terrain", "collider", "lod_group"}
 _ZERO = [0, 0, 0]
 _BUDGET = 4 * 1024 * 1024
 _ENVELOPE_RESERVE = 128
@@ -304,6 +304,15 @@ def _normalize(node):
             if k in collider_comp:
                 raise ValueError(f"Repeated Collider field {k}")
             collider_comp[k] = v
+    if "lod_group" in node:
+        raw_lod = node.pop("lod_group")
+        if not isinstance(raw_lod, dict):
+            raise ValueError("lod_group shorthand must be an object")
+        lod_comp = comps.setdefault("LODGroup", {})
+        for k, v in raw_lod.items():
+            if k in lod_comp:
+                raise ValueError(f"Repeated LODGroup field {k}")
+            lod_comp[k] = v
     if "pivot" in node:
         pivot = node.pop("pivot")
         if pivot not in ("center", "bottom", "top"):
@@ -586,7 +595,7 @@ def export_template(root: dict, name: str | None = None, schemas: dict | None = 
             fields = writable(props, (schemas or {}).get(kind, {}))
             if kind == "Model":
                 for field in ("local_bounds", "vertex_count", "triangle_count", "submesh_count",
-                              "material_count", "has_skeleton"):
+                              "material_count", "has_skeleton", "lod_count", "active_lod"):
                     fields.pop(field, None)
             elif kind == "Light":
                 # Derived from world orientation. Reapplying it would overwrite the local rotation.

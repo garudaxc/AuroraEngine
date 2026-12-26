@@ -37,6 +37,7 @@ struct RenderStats
     std::uint32_t drawIndexedCalls = 0;
     std::uint32_t drawNonIndexedCalls = 0;
     std::uint32_t drawInstancedCalls = 0;
+    std::uint32_t drawIndirectCalls = 0;
     std::uint32_t computeDispatches = 0;
     std::uint32_t renderPasses = 0;
     std::uint64_t triangles = 0;
@@ -153,6 +154,7 @@ public:
 
     void RecordDrawCall(std::int8_t primType, std::uint32_t indexCount, std::uint32_t instanceCount,
         bool indexed, bool instanced);
+    void RecordIndirectDrawCall();
     void RecordComputeDispatch(std::uint32_t count = 1);
     void RecordRenderPass(std::uint32_t count = 1);
     void RecordShaderBind(std::uint32_t count = 1);

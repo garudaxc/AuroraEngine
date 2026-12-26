@@ -1,0 +1,90 @@
+{
+  "ops": [
+    {
+      "op": "create_node",
+      "name": "NordicRidgeTerrain",
+      "terrain": {
+        "preset": "nordic_hills",
+        "seed": 202604,
+        "world_size_xy": [256.0, 256.0],
+        "min_height": -10.0,
+        "max_height": 65.0,
+        "heightmap_resolution": 256,
+        "splatmap_resolution": 256,
+        "layer_texture_resolution": 256
+      }
+    },
+    {
+      "op": "create_node",
+      "name": "RidgeOccluderWall",
+      "primitive": "box",
+      "size": [70.0, 4.0, 26.0],
+      "position": [0.0, 26.0, 12.0],
+      "base_color": [0.32, 0.34, 0.36, 1.0],
+      "roughness": 0.9,
+      "lod_group": {
+        "occluder_role": "ForceOccluder",
+        "cull_distance_m": 600.0
+      }
+    },
+    {
+      "op": "create_node",
+      "name": "ForegroundBoulders",
+      "primitive": "sphere",
+      "size": [1.0, 1.0, 0.8],
+      "segments": 12,
+      "position": [0.0, 12.0, 2.0],
+      "base_color": [0.46, 0.44, 0.41, 1.0],
+      "roughness": 0.88,
+      "lod_group": {
+        "lod_bias": 1.15,
+        "cull_distance_m": 450.0,
+        "min_screen_size": 0.004,
+        "occluder_role": "Auto"
+      },
+      "components": {
+        "Instance": {
+          "mode": "scatter_box",
+          "seed": 7001,
+          "count": 2000,
+          "box_extents": [16.0, 6.0, 2.0],
+          "scale_min": [0.35, 0.35, 0.35],
+          "scale_max": [0.95, 0.95, 0.95],
+          "uniform_scale": true,
+          "color_mode": "tint_range",
+          "color_tint_a": [0.75, 0.72, 0.68, 1.0],
+          "color_tint_b": [1.0, 0.96, 0.90, 1.0]
+        }
+      }
+    },
+    {
+      "op": "create_node",
+      "name": "HiddenValleyBoulders",
+      "primitive": "box",
+      "size": [0.9, 0.9, 0.9],
+      "position": [0.0, 72.0, 4.0],
+      "base_color": [0.38, 0.41, 0.36, 1.0],
+      "roughness": 0.92,
+      "lod_group": {
+        "lod_bias": 1.0,
+        "cull_distance_m": 500.0,
+        "min_screen_size": 0.003,
+        "occluder_role": "NeverOccluder"
+      },
+      "components": {
+        "Instance": {
+          "mode": "scatter_box",
+          "seed": 7002,
+          "count": 100000,
+          "box_extents": [26.0, 32.0, 5.0],
+          "scale_min": [0.3, 0.3, 0.3],
+          "scale_max": [1.0, 1.0, 1.0],
+          "uniform_scale": true,
+          "color_mode": "tint_range",
+          "color_tint_a": [0.65, 0.68, 0.64, 1.0],
+          "color_tint_b": [0.95, 0.92, 0.88, 1.0]
+        }
+      }
+    }
+  ]
+}

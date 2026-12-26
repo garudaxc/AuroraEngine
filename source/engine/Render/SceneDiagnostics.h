@@ -1,8 +1,10 @@
 #pragma once
 
 #include "Core/AgentServer.h"
+#include "Render/GpuDrivenScene.h"
 #include "Render/RhiDebug.h"
 #include "Render/SceneRenderExtractor.h"
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -43,6 +45,11 @@ struct SceneFrameInfo
     std::uint64_t terrainUncompressedEquivalentBytes = 0;
     std::string terrainBuildState = "none";
     float terrainBuildProgress = 0.0f;
+    GpuDrivenFrameStats gpuDriven;
+    SpatialIndexStats spatialIndex;
+    // Optional callback to export scene_depth (mipLevel < 0) or hiz_mipK (mipLevel >= 0) as RGBA8.
+    std::function<bool(int mipLevel, std::vector<std::uint8_t>& outRgba, uint32& outW, uint32& outH,
+        float& outMinD, float& outMaxD, std::string& error)> exportHiZ;
     std::vector<ExternalNodeRenderState> externalNodes;
 };
 

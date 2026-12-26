@@ -196,21 +196,11 @@ AgentResponse QueryOverlaps(const Scene& scene, const json& params, const AgentR
     const bool ignoreHierarchy = params.value("ignore_hierarchy", true);
     const bool countOnly = params.value("count_only", false);
 
-    struct Entry
-    {
-        const SceneNode* node = nullptr;
-        AABB bounds;
-    };
-    std::vector<Entry> allModels;
-    scene.VisitPreOrder([&](const SceneNode& node) {
-        if (node.Id() == scene.Root().Id() || !node.IsActiveInHierarchy())
-            return;
-        const AABB wb = node.WorldBounds(false);
-        if (IsValidAabb(wb))
-            allModels.push_back({&node, wb});
-    });
+    // Flush the incremental dynamic BVH and use O(N log N + K) broadphase overlap detection.
+    const_cast<SceneSpatialIndex&>(scene.SpatialIndex()).FlushDirty(scene);
+    const std::size_t checkedCount = scene.SpatialIndex().Stats().indexedNodes;
 
-    std::vector<const SceneNode*> primary;
+    std::unordered_set<NodeId> primaryIds;
     bool hasExplicitPrimary = false;
     if (params.contains("node") || params.contains("nodes"))
     {
@@ -225,7 +215,7 @@ AgentResponse QueryOverlaps(const Scene& scene, const json& params, const AgentR
             const SceneNode* n = scene.ResolveNode(tok, error);
             if (!n)
                 return AgentResponse::Fail("node_not_found", error);
-            primary.push_back(n);
+            primaryIds.insert(n->Id());
         }
     }
 
@@ -233,13 +223,12 @@ AgentResponse QueryOverlaps(const Scene& scene, const json& params, const AgentR
     const bool hasAgainst = params.contains("against");
     if (hasAgainst && !ParseQueryFilter(params["against"], againstFilter, error))
         return AgentResponse::Fail("invalid_params", error);
-    std::vector<const SceneNode*> againstNodes;
+    std::unordered_set<NodeId> againstIds;
     if (hasAgainst)
-        againstNodes = scene.QueryNodes(againstFilter);
-
-    auto inList = [](const std::vector<const SceneNode*>& list, const SceneNode* n) {
-        return std::find(list.begin(), list.end(), n) != list.end();
-    };
+    {
+        for (const SceneNode* n : scene.QueryNodes(againstFilter))
+            if (n) againstIds.insert(n->Id());
+    }
 
     struct OverlapPair
     {
@@ -250,41 +239,34 @@ AgentResponse QueryOverlaps(const Scene& scene, const json& params, const AgentR
         AABB box;
     };
     std::vector<OverlapPair> pairs;
-    for (std::size_t i = 0; i < allModels.size(); ++i)
-    {
-        for (std::size_t j = i + 1; j < allModels.size(); ++j)
-        {
-            const auto& ea = allModels[i];
-            const auto& eb = allModels[j];
-            if (ignoreHierarchy && (ea.node->IsAncestorOf(*eb.node) || eb.node->IsAncestorOf(*ea.node)))
-                continue;
-            const bool aPrimary = !hasExplicitPrimary || inList(primary, ea.node);
-            const bool bPrimary = !hasExplicitPrimary || inList(primary, eb.node);
-            const bool aAgainst = !hasAgainst || inList(againstNodes, ea.node);
-            const bool bAgainst = !hasAgainst || inList(againstNodes, eb.node);
+    const NodeId rootId = scene.Root().Id();
+    scene.SpatialIndex().QueryAllOverlaps(static_cast<float>(minPenetration),
+        SPATIAL_MODEL | SPATIAL_INSTANCED | SPATIAL_TERRAIN,
+        [&](NodeId idA, NodeId idB, const AABB& overlapBox, float pen) {
+            if (idA == rootId || idB == rootId)
+                return;
+            const SceneNode* na = scene.FindById(idA);
+            const SceneNode* nb = scene.FindById(idB);
+            if (!na || !nb)
+                return;
+            if (ignoreHierarchy && (na->IsAncestorOf(*nb) || nb->IsAncestorOf(*na)))
+                return;
+            const bool aPrimary = !hasExplicitPrimary || primaryIds.count(idA) > 0;
+            const bool bPrimary = !hasExplicitPrimary || primaryIds.count(idB) > 0;
+            const bool aAgainst = !hasAgainst || againstIds.count(idA) > 0;
+            const bool bAgainst = !hasAgainst || againstIds.count(idB) > 0;
             if (!((aPrimary && bAgainst) || (bPrimary && aAgainst)))
-                continue;
-            const Vector3f lo(
-                (std::max)(ea.bounds.vMin.x, eb.bounds.vMin.x),
-                (std::max)(ea.bounds.vMin.y, eb.bounds.vMin.y),
-                (std::max)(ea.bounds.vMin.z, eb.bounds.vMin.z));
-            const Vector3f hi(
-                (std::min)(ea.bounds.vMax.x, eb.bounds.vMax.x),
-                (std::min)(ea.bounds.vMax.y, eb.bounds.vMax.y),
-                (std::min)(ea.bounds.vMax.z, eb.bounds.vMax.z));
-            const Vector3f size = hi - lo;
-            const float pen = (std::min)({size.x, size.y, size.z});
-            if (pen >= static_cast<float>(minPenetration))
-                pairs.push_back({ea.node, eb.node, pen, size, AABB(lo, hi)});
-        }
-    }
+                return;
+            const Vector3f size = overlapBox.vMax - overlapBox.vMin;
+            pairs.push_back({na, nb, pen, size, overlapBox});
+        });
     std::sort(pairs.begin(), pairs.end(), [](const OverlapPair& x, const OverlapPair& y) {
         return x.penetration > y.penetration;
     });
 
     const std::size_t total = pairs.size();
     if (countOnly)
-        return AgentResponse::Ok(json{{"count", total}, {"total", total}, {"checked_nodes", allModels.size()}},
+        return AgentResponse::Ok(json{{"count", total}, {"total", total}, {"checked_nodes", checkedCount}},
             ctx.detail, true, {"overlaps"});
 
     const auto offset = params.value("offset", std::size_t{0});
@@ -314,12 +296,216 @@ AgentResponse QueryOverlaps(const Scene& scene, const json& params, const AgentR
         {"count", rows.size()},
         {"total", total},
         {"offset", offset},
-        {"checked_nodes", allModels.size()},
+        {"checked_nodes", checkedCount},
         {"overlaps", std::move(rows)},
     };
     std::vector<std::string> omitted;
     if (first > 0 || end < total)
         omitted.push_back("overlaps.outside_page");
+    if (end < total)
+        result["next_offset"] = end;
+    return AgentResponse::Ok(std::move(result), ctx.detail, !omitted.empty(), std::move(omitted));
+}
+
+AgentResponse QuerySpatial(const Scene& scene, const json& params, const AgentRequestContext& ctx)
+{
+    if (!params.contains("shape") || !params["shape"].is_string())
+        return AgentResponse::Fail("invalid_params", "Expected 'shape' ('aabb' | 'sphere' | 'frustum' | 'ray').");
+    const std::string shape = params["shape"].get<std::string>();
+    if (params.contains("count_only") && !params["count_only"].is_boolean())
+        return AgentResponse::Fail("invalid_params", "count_only must be a boolean.");
+    for (const auto* key : {"offset", "limit"})
+    {
+        if (!params.contains(key))
+            continue;
+        const auto& value = params[key];
+        if (!value.is_number_integer() || value < 0 ||
+            value.get<std::uint64_t>() > (std::numeric_limits<std::size_t>::max)())
+            return AgentResponse::Fail("invalid_params", std::string(key) + " must be a nonnegative integer.");
+    }
+
+    std::uint32_t mask = SPATIAL_ALL;
+    if (params.contains("categories"))
+    {
+        if (!params["categories"].is_array() || params["categories"].empty())
+            return AgentResponse::Fail("invalid_params", "categories must be a non-empty array of strings.");
+        mask = SPATIAL_NONE;
+        for (const auto& item : params["categories"])
+        {
+            if (!item.is_string())
+                return AgentResponse::Fail("invalid_params", "categories entries must be strings.");
+            const std::string& cat = item.get_ref<const std::string&>();
+            if (cat == "model") mask |= SPATIAL_MODEL;
+            else if (cat == "instanced") mask |= SPATIAL_INSTANCED;
+            else if (cat == "terrain") mask |= SPATIAL_TERRAIN;
+            else if (cat == "light") mask |= SPATIAL_LIGHT;
+            else if (cat == "all") mask |= SPATIAL_ALL;
+            else return AgentResponse::Fail("invalid_params", "Unknown spatial category: " + cat);
+        }
+    }
+
+    auto parseVec3 = [](const json& v, Vector3f& out, const char* name, std::string& err) -> bool {
+        if (!v.is_array() || v.size() != 3 || !v[0].is_number() || !v[1].is_number() || !v[2].is_number())
+        {
+            err = std::string(name) + " must be a [x, y, z] number array.";
+            return false;
+        }
+        out = Vector3f(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
+        return std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
+    };
+
+    const_cast<SceneSpatialIndex&>(scene.SpatialIndex()).FlushDirty(scene);
+    struct HitItem
+    {
+        NodeId id = InvalidNodeId;
+        AABB bounds;
+        float sortKey = 0.0f;
+        bool hasRayT = false;
+    };
+    std::vector<HitItem> hits;
+    std::string err;
+
+    if (shape == "aabb")
+    {
+        Vector3f bMin, bMax;
+        if (!params.contains("min") || !params.contains("max") ||
+            !parseVec3(params["min"], bMin, "min", err) ||
+            !parseVec3(params["max"], bMax, "max", err))
+            return AgentResponse::Fail("invalid_params", err.empty() ? "aabb requires 'min' and 'max'." : err);
+        const AABB box(
+            Vector3f((std::min)(bMin.x, bMax.x), (std::min)(bMin.y, bMax.y), (std::min)(bMin.z, bMax.z)),
+            Vector3f((std::max)(bMin.x, bMax.x), (std::max)(bMin.y, bMax.y), (std::max)(bMin.z, bMax.z)));
+        scene.SpatialIndex().QueryAabb(box, mask, [&](NodeId id, const AABB& b) {
+            hits.push_back({id, b, static_cast<float>(id), false});
+        });
+    }
+    else if (shape == "sphere")
+    {
+        Vector3f center;
+        if (!params.contains("center") || !parseVec3(params["center"], center, "center", err) ||
+            !params.contains("radius") || !params["radius"].is_number())
+            return AgentResponse::Fail("invalid_params", err.empty() ? "sphere requires 'center' and 'radius'." : err);
+        const float radius = params["radius"].get<float>();
+        if (!std::isfinite(radius) || radius < 0.0f)
+            return AgentResponse::Fail("invalid_params", "radius must be finite and >= 0.");
+        scene.SpatialIndex().QuerySphere(center, radius, mask, [&](NodeId id, const AABB& b) {
+            const Vector3f mid = (b.vMin + b.vMax) * 0.5f;
+            hits.push_back({id, b, (mid - center).Length(), false});
+        });
+    }
+    else if (shape == "ray")
+    {
+        Vector3f origin, dir;
+        if (!params.contains("origin") || !params.contains("direction") ||
+            !parseVec3(params["origin"], origin, "origin", err) ||
+            !parseVec3(params["direction"], dir, "direction", err))
+            return AgentResponse::Fail("invalid_params", err.empty() ? "ray requires 'origin' and 'direction'." : err);
+        if (dir.LengthSQ() <= 1e-12f)
+            return AgentResponse::Fail("invalid_params", "direction must be non-zero.");
+        float maxDist = 1000.0f;
+        if (params.contains("max_distance"))
+        {
+            if (!params["max_distance"].is_number())
+                return AgentResponse::Fail("invalid_params", "max_distance must be a positive number.");
+            maxDist = params["max_distance"].get<float>();
+        }
+        if (!std::isfinite(maxDist) || maxDist <= 0.0f)
+            return AgentResponse::Fail("invalid_params", "max_distance must be finite and > 0.");
+        scene.SpatialIndex().QueryRay(origin, dir, maxDist, mask, [&](NodeId id, float tEnter) {
+            AABB b;
+            scene.SpatialIndex().TryGetBounds(id, b);
+            hits.push_back({id, b, tEnter, true});
+        });
+    }
+    else if (shape == "frustum")
+    {
+        const CameraComponent* cam = scene.FindPrimaryCamera();
+        if (!cam)
+            return AgentResponse::Fail("camera_not_found", "No primary camera available for frustum query.");
+        float aspect = 16.0f / 9.0f;
+        if (params.contains("aspect"))
+        {
+            if (!params["aspect"].is_number())
+                return AgentResponse::Fail("invalid_params", "aspect must be a positive number.");
+            aspect = params["aspect"].get<float>();
+            if (!std::isfinite(aspect) || aspect <= 0.0f)
+                return AgentResponse::Fail("invalid_params", "aspect must be finite and > 0.");
+        }
+        const SpatialFrustumPlanes frustum = SpatialFrustumPlanes::FromViewProj(
+            cam->GetViewProjectionMatrix((std::max)(0.1f, aspect)));
+        scene.SpatialIndex().QueryFrustum(frustum, mask, [&](NodeId id, const AABB& b) {
+            hits.push_back({id, b, static_cast<float>(id), false});
+        });
+    }
+    else
+    {
+        return AgentResponse::Fail("invalid_params", "Unsupported shape '" + shape + "'. Expected aabb, sphere, frustum or ray.");
+    }
+
+    std::sort(hits.begin(), hits.end(), [](const HitItem& a, const HitItem& b) {
+        if (a.sortKey != b.sortKey)
+            return a.sortKey < b.sortKey;
+        return a.id < b.id;
+    });
+
+    const std::size_t total = hits.size();
+    const bool countOnly = params.value("count_only", false);
+    const auto stats = scene.SpatialIndex().Stats();
+    if (countOnly)
+    {
+        return AgentResponse::Ok(json{
+            {"shape", shape},
+            {"count", total},
+            {"total", total},
+            {"indexed_nodes", stats.indexedNodes},
+            {"pending_bounds_nodes", stats.pendingBoundsNodes},
+            {"tree_height", stats.treeHeight},
+        }, ctx.detail, true, {"nodes"});
+    }
+
+    const std::size_t defaultLimit = ctx.detail == AgentDetailLevel::Full ? 256u : 64u;
+    const std::size_t rawLimit = params.value("limit", defaultLimit);
+    const std::size_t limit = rawLimit == 0u ? defaultLimit : (std::min<std::size_t>)(rawLimit, 256u);
+    const std::size_t offset = params.value("offset", std::size_t{0});
+    const std::size_t first = (std::min)(offset, total);
+    const std::size_t end = first + (std::min)(limit, total - first);
+
+    json rows = json::array();
+    for (std::size_t i = first; i < end; ++i)
+    {
+        const auto& h = hits[i];
+        const SceneNode* node = scene.FindById(h.id);
+        if (!node)
+            continue;
+        json row{
+            {"id", h.id},
+            {"name", node->Name()},
+            {"path", node->Path()},
+        };
+        if (h.hasRayT)
+            row["t_enter"] = h.sortKey;
+        if (ctx.detail == AgentDetailLevel::Full && SceneSpatialIndex::IsValidBounds(h.bounds))
+        {
+            row["world_bounds"] = {
+                {"min", {h.bounds.vMin.x, h.bounds.vMin.y, h.bounds.vMin.z}},
+                {"max", {h.bounds.vMax.x, h.bounds.vMax.y, h.bounds.vMax.z}},
+            };
+        }
+        rows.push_back(std::move(row));
+    }
+
+    json result{
+        {"shape", shape},
+        {"count", rows.size()},
+        {"total", total},
+        {"offset", offset},
+        {"indexed_nodes", stats.indexedNodes},
+        {"tree_height", stats.treeHeight},
+        {"nodes", std::move(rows)},
+    };
+    std::vector<std::string> omitted;
+    if (first > 0 || end < total)
+        omitted.push_back("nodes.outside_page");
     if (end < total)
         result["next_offset"] = end;
     return AgentResponse::Ok(std::move(result), ctx.detail, !omitted.empty(), std::move(omitted));
@@ -734,13 +920,10 @@ bool SceneAgentBridge::ApplyComponentsPatch(SceneNode& node, const json& compsJs
                 error = "Unknown component type '" + it.key() + "'.";
                 return false;
             }
-            PatchOptions opt;
-            opt.dryRun = true;
-            opt.rejectUnknownFields = true;
-            opt.allowReadOnly = false;
-            // Validate against a temporary component instance.
+            // Validate against a temporary component instance via virtual ApplyPatch
+            // so custom JSON properties (e.g. LODGroup.entries) are accepted consistently.
             auto temp = SceneComponentRegistry::Get().Create(it.key());
-            if (!temp || !ApplyPatchJson(temp.get(), *desc, it.value(), opt, error))
+            if (!temp || !temp->ApplyPatch(it.value(), true, error))
                 return false;
         }
         else
@@ -1630,6 +1813,28 @@ void SceneAgentBridge::Attach(AgentServer& server)
             AgentPermission::ReadOnly, true},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             return QueryOverlaps(scene_, params, ctx);
+        });
+
+    registerCmd(
+        AgentCommandSpec{"scene.query_spatial", "scene", "Query scene nodes via the incremental dynamic BVH (aabb, sphere, frustum or ray).",
+            json{{"type", "object"}, {"required", json::array({"shape"})}, {"properties", json{
+                {"shape", json{{"type", "string"}, {"enum", json::array({"aabb", "sphere", "frustum", "ray"})}}},
+                {"min", json{{"type", "array"}}},
+                {"max", json{{"type", "array"}}},
+                {"center", json{{"type", "array"}}},
+                {"radius", json{{"type", "number"}}},
+                {"origin", json{{"type", "array"}}},
+                {"direction", json{{"type", "array"}}},
+                {"max_distance", json{{"type", "number"}}},
+                {"aspect", json{{"type", "number"}}},
+                {"categories", json{{"type", "array"}}},
+                {"limit", json{{"type", "integer"}}},
+                {"offset", json{{"type", "integer"}}},
+                {"count_only", json{{"type", "boolean"}}},
+            }}},
+            AgentPermission::ReadOnly, true},
+        [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            return QuerySpatial(scene_, params, ctx);
         });
 
     registerCmd(

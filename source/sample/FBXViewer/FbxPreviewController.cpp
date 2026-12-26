@@ -476,6 +476,8 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
         info.shadowMap = result.shadowMap;
         info.dynamicReceivesShadow = false;
         info.infiniteGroundLightSlots = 0;
+        info.gpuDriven = renderer_.DynamicRenderer().GpuDriven().GetLastFrameStats();
+        info.spatialIndex = extracted.spatialStats;
         if (const Aurora::SceneNode* modelNode = engineScene_.FindByPath("/Model"))
         {
             ExternalNodeRenderState ext;

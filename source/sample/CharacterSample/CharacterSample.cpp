@@ -18,6 +18,7 @@
 #include "Render/FrameReadback.h"
 #include "Render/Gui.h"
 #include "Render/HdrScene.h"
+#include "Render/HiZPass.h"
 #include "Render/InfiniteGround.h"
 #include "Render/PostProcess.h"
 #include "Render/ProfilerOverlay.h"
@@ -251,6 +252,10 @@ public:
             if (!terrainRenderer_.Initialize(*assets_, terrErr) && GLog)
                 GLog->Warning("CharacterSample TerrainRenderer unavailable: %s", terrErr.c_str());
 
+            std::string hizErr;
+            if (!hiZPass_.Initialize(*assets_, hizErr) && GLog)
+                GLog->Info("CharacterSample HiZPass unavailable: %s", hizErr.c_str());
+
             postProcess_.Create(*assets_, error);
 
             if (!LoadCharacterAndAnimations(exeDir, error))
@@ -307,6 +312,7 @@ public:
         controller_.DetachPhysics();
         physicsWorld_.Shutdown();
         terrainRenderer_.Reset();
+        hiZPass_.Reset();
         dynamicRenderer_.Reset();
         sceneTlas_.reset();
         charBlas_.reset();
@@ -1177,7 +1183,9 @@ private:
         }
 
         auto& pp = PostProcessComp();
-        const RenderVisualizationMode vizMode = pp.visualizationMode_;
+        const RenderVisualizationMode cvarViz = GetRenderVisualizationCVar();
+        const RenderVisualizationMode vizMode =
+            (pp.visualizationMode_ != RenderVisualizationMode::Lit) ? pp.visualizationMode_ : cvarViz;
         const AnalyticLight sun = extracted.hasPrimaryLight ? extracted.primaryLight : SunComp().ToAnalyticLight();
         const FogSettings fog = extracted.environment ? extracted.environment->fog_ : FogSettings{};
         const InfiniteGroundSettings groundSettings = extracted.environment ? extracted.environment->ground_ : InfiniteGroundSettings{};
@@ -1269,6 +1277,47 @@ private:
             }
         }
 
+        // Stage 1 & 2: Same-frame Occluder Depth Pre-pass + Conservative Hi-Z Pyramid (top-level, outside any RenderPass)
+        bool depthPrepassActive = false;
+        const bool hasGpuDriven = dynamicRenderer_.IsInitialized() && dynamicRenderer_.HasGpuDrivenBatches();
+        const bool gpuFrozen = hasGpuDriven && dynamicRenderer_.GpuDriven().IsFrozenMainActive();
+        const bool wantDepthPrepass = hiZPass_.IsInitialized() && !gpuFrozen &&
+            (!extracted.terrains.empty() || hasGpuDriven);
+        if (wantDepthPrepass)
+        {
+            if (hasGpuDriven && dynamicRenderer_.GpuDriven().HasOccluderBatches())
+            {
+                std::string occCullErr;
+                dynamicRenderer_.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::OccluderPrepass,
+                    viewProj, eye, extracted.camera.fovRadians, extracted.camera.nearPlane,
+                    nullptr, 0u, 0u, 0u, false, occCullErr);
+            }
+            std::string hizErr;
+            if (hiZPass_.BeginDepthPrepass(width, height, hizErr))
+            {
+                if (terrainRenderer_.IsInitialized() && !extracted.terrains.empty())
+                {
+                    std::string terrDepthErr;
+                    terrainRenderer_.DrawDepth(extracted, terrDepthErr);
+                }
+                if (dynamicRenderer_.IsInitialized())
+                {
+                    std::string occErr;
+                    dynamicRenderer_.DrawDepthOccluders(extracted, occErr);
+                }
+                hiZPass_.EndDepthPrepass();
+                if (hiZPass_.BuildPyramid(hizErr))
+                    depthPrepassActive = true;
+                else if (GLog)
+                    GLog->Warning("CharacterSample HiZPass::BuildPyramid failed: %s", hizErr.c_str());
+            }
+            else if (GLog)
+            {
+                GLog->Warning("CharacterSample HiZPass::BeginDepthPrepass failed: %s", hizErr.c_str());
+            }
+        }
+
+        // Stage 3: Directional Shadow Pass (spatial off-frustum static casters + pre-render GPU shadow culling)
         DirectionalShadowFrame shadowFrame;
         const bool useShadowMap = (pp.shadowMode_ == SceneShadowMode::ShadowMap) ||
             (pp.shadowMode_ == SceneShadowMode::RayTraced && !rtShadowActiveLastFrame_);
@@ -1283,32 +1332,73 @@ private:
                 shadowCenter + Vector3f(-extracted.shadowBoundsRadius, -extracted.shadowBoundsRadius, -zBelow),
                 shadowCenter + Vector3f(extracted.shadowBoundsRadius, extracted.shadowBoundsRadius, zAbove));
             shadowBounds.Merge(extracted.sceneBounds);
+
             std::vector<ShadowCasterDraw> casters = model_.BuildShadowCasters(charWorld);
             if (dynamicRenderer_.IsInitialized())
             {
-                const auto dynCasters = dynamicRenderer_.CollectShadowCasters(extracted);
+                const auto shadowOnlyModels = ExtractShadowOnlyModels(scene_, shadowBounds, extracted);
+                const auto dynCasters = dynamicRenderer_.CollectShadowCasters(extracted, &shadowOnlyModels);
                 casters.insert(casters.end(), dynCasters.begin(), dynCasters.end());
             }
             const bool hasTerrainShadow = terrainRenderer_.IsInitialized() && hasTerrains;
-            std::function<bool(const Matrix4f&)> extraShadowCasters;
-            if (hasTerrainShadow)
+            const bool hasGpuShadow = hasGpuDriven && dynamicRenderer_.GpuDriven().HasShadowBatches();
+            std::function<bool(const Matrix4f&)> preShadowCompute;
+            if (hasGpuShadow)
             {
-                extraShadowCasters = [&](const Matrix4f& lightWorldToClip) {
-                    std::string terrShadowErr;
-                    return terrainRenderer_.DrawShadow(extracted, lightWorldToClip, terrShadowErr);
+                preShadowCompute = [&](const Matrix4f& lightWorldToClip) {
+                    std::string shadowCullErr;
+                    return dynamicRenderer_.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::ShadowPass,
+                        lightWorldToClip, eye, extracted.camera.fovRadians, extracted.camera.nearPlane,
+                        nullptr, 0u, 0u, 0u, false, shadowCullErr);
                 };
             }
-            if (!casters.empty() || hasTerrainShadow)
+            std::function<bool(const Matrix4f&)> extraShadowCasters;
+            if (hasTerrainShadow || hasGpuShadow)
+            {
+                extraShadowCasters = [&](const Matrix4f& lightWorldToClip) {
+                    bool ok = true;
+                    if (hasTerrainShadow)
+                    {
+                        std::string terrShadowErr;
+                        ok &= terrainRenderer_.DrawShadow(extracted, lightWorldToClip, terrShadowErr);
+                    }
+                    if (hasGpuShadow)
+                    {
+                        std::string gpuShadowErr;
+                        ok &= dynamicRenderer_.DrawGpuShadowCasters(lightWorldToClip, gpuShadowErr);
+                    }
+                    return ok;
+                };
+            }
+            if (!casters.empty() || hasTerrainShadow || hasGpuShadow)
             {
                 std::string shadowErr;
                 shadowFrame = shadowPass_.Render(shadowCasterShader_, shadowBounds, sun.directionToLight,
                     casters.data(), casters.size(), shadowErr, extracted.shadowTexelSnapping,
-                    instancedShadowCasterShader_, extraShadowCasters);
+                    instancedShadowCasterShader_, extraShadowCasters, preShadowCompute);
                 if (shadowFrame)
                 {
                     shadowFrame.normalBias = extracted.shadowNormalBias;
                     shadowFrame.depthBias = extracted.shadowDepthBias;
                 }
+            }
+        }
+
+        // Stage 4: Main View GPU Driven Frustum + Distance + LOD + Conservative Hi-Z Culling (top-level)
+        if (hasGpuDriven)
+        {
+            std::string mainCullErr;
+            if (!dynamicRenderer_.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::MainView,
+                    viewProj, eye, extracted.camera.fovRadians, extracted.camera.nearPlane,
+                    depthPrepassActive ? hiZPass_.PyramidTexture() : nullptr,
+                    depthPrepassActive ? hiZPass_.HiZWidth() : 0u,
+                    depthPrepassActive ? hiZPass_.HiZHeight() : 0u,
+                    depthPrepassActive ? hiZPass_.MipCount() : 0u,
+                    depthPrepassActive, mainCullErr,
+                    depthPrepassActive ? hiZPass_.DepthWidth() : 0u,
+                    depthPrepassActive ? hiZPass_.DepthHeight() : 0u) && GLog)
+            {
+                GLog->Warning("CharacterSample main GPU culling failed: %s", mainCullErr.c_str());
             }
         }
 
@@ -1341,13 +1431,16 @@ private:
                 {
                     std::string terrErr;
                     if (!terrainRenderer_.DrawOpaque(extracted, environment_, &shadowFrame, &fog,
-                            &rtaoFrame, &rtShadowFrame, vizMode, terrErr))
+                            &rtaoFrame, &rtShadowFrame, vizMode, terrErr, depthPrepassActive))
                     {
                         drawOk = false;
                         error = terrErr;
                         return;
                     }
                 }
+
+                if (depthPrepassActive)
+                    device.SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::LessEqual});
 
                 if (pViewProj_) charView_.Set(pViewProj_, viewProj);
                 if (pLightDir_) charView_.Set(pLightDir_, sun.directionToLight);
@@ -1365,18 +1458,23 @@ private:
                 if (!model_.Draw(*pbrProgram_, charView_, charMaterial_, charObject_, pbrHandles_,
                         pWorld_, pNormal_, charWorld))
                 {
+                    if (depthPrepassActive)
+                        device.SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::Less});
                     drawOk = false;
                     error = "Character PBR draw failed.";
                     return;
                 }
                 characterDraws += counters.draws - beforeCharacter;
 
-                if (dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty())
+                if (dynamicRenderer_.IsInitialized() && (!extracted.dynamicModels.empty() || hasGpuDriven))
                 {
                     std::string dynErr;
                     dynamicRenderer_.DrawOpaque(extracted, environment_, &shadowFrame, &fog, vizMode, dynErr);
                 }
-            }, sceneErr);
+
+                if (depthPrepassActive)
+                    device.SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::Less});
+            }, sceneErr, depthPrepassActive ? hiZPass_.DepthTarget() : nullptr);
             if (!hdrOk)
             {
                 drawOk = false;
@@ -1391,6 +1489,11 @@ private:
         {
             drawScene();
         }
+        if (hasGpuDriven && drawOk)
+        {
+            const bool exactReadback = options_.Offscreen() || options_.headless;
+            dynamicRenderer_.UpdateGpuStatsReadback(exactReadback);
+        }
         if (agentBridge_ && drawOk)
         {
             SceneFrameInfo info;
@@ -1403,6 +1506,15 @@ private:
             info.rtao = rtaoActiveLastFrame_;
             info.dynamicReceivesShadow = true;
             info.infiniteGroundLightSlots = 1;
+            info.gpuDriven = dynamicRenderer_.GpuDriven().GetLastFrameStats();
+            info.spatialIndex = extracted.spatialStats;
+            if (hiZPass_.IsReady())
+            {
+                info.exportHiZ = [this](int mipLevel, std::vector<std::uint8_t>& outRgba, uint32& outW, uint32& outH,
+                    float& outMinD, float& outMaxD, std::string& outErr) {
+                    return hiZPass_.ExportDepthOrMipRgba8(mipLevel, outRgba, outW, outH, outMinD, outMaxD, outErr);
+                };
+            }
             {
                 const auto texStats = dynamicRenderer_.GetTextureMemoryStats();
                 info.textureCount = texStats.cachedTextures + texStats.trackedExternalTextures;
@@ -1627,6 +1739,7 @@ private:
     RenderVisualizationReceiver charViz_;
     SceneDynamicRenderer dynamicRenderer_;
     TerrainRenderer terrainRenderer_;
+    HiZPass hiZPass_;
 
     RtaoPass rtaoPass_;
     RtShadowPass rtShadowPass_;

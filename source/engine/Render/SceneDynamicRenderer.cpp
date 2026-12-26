@@ -336,11 +336,39 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
     disableShadowReceive = program->Find(ShaderScope::Material, "DisableShadowReceive");
     normalScale = program->Find(ShaderScope::Material, "NormalScale");
     occlusionStrength = program->Find(ShaderScope::Material, "OcclusionStrength");
+    drawLodLevel = program->Find(ShaderScope::Material, "DrawLodLevel");
     baseSampler = program->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
     return true;
 }
 
 void SceneDynamicRenderer::PbrProgramState::Reset()
+{
+    program.reset();
+}
+
+bool SceneDynamicRenderer::DepthProgramState::Bind(const std::shared_ptr<const ShaderAsset>& asset,
+    CVertexFactory& factory, std::string& error)
+{
+    Reset();
+    if (!asset)
+        return false;
+    auto prog = std::make_unique<ShaderProgram>();
+    if (!prog->Create(asset, error) || !prog->Prepare(factory))
+    {
+        if (error.empty())
+            error = "Failed to prepare depth shader program.";
+        return false;
+    }
+    view = prog->MakeParameters(ShaderScope::View);
+    material = prog->MakeParameters(ShaderScope::Material);
+    object = prog->MakeParameters(ShaderScope::Draw);
+    viewProj = prog->Find(ShaderScope::View, "ShadowWorldToClip");
+    world = prog->Find(ShaderScope::Draw, "World");
+    program = std::move(prog);
+    return static_cast<bool>(viewProj) && static_cast<bool>(world);
+}
+
+void SceneDynamicRenderer::DepthProgramState::Reset()
 {
     program.reset();
 }
@@ -380,6 +408,28 @@ bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
         instanced_.Reset();
     }
 
+    if (depthShaderAsset_)
+    {
+        std::string depErr;
+        if (!depthStandard_.Bind(depthShaderAsset_, vertexFactory_, depErr) && GLog)
+            GLog->Warning("SceneDynamicRenderer: depth shader bind failed: %s", depErr.c_str());
+    }
+    else
+    {
+        depthStandard_.Reset();
+    }
+
+    if (depthInstancedShaderAsset_)
+    {
+        std::string depInstErr;
+        if (!depthInstanced_.Bind(depthInstancedShaderAsset_, instancedVertexFactory_, depInstErr) && GLog)
+            GLog->Warning("SceneDynamicRenderer: instanced depth shader bind failed: %s", depInstErr.c_str());
+    }
+    else
+    {
+        depthInstanced_.Reset();
+    }
+
     deviceGeneration_ = GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0;
     return true;
 }
@@ -403,18 +453,31 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
     if (!instancedShaderAsset_ && GLog)
         GLog->Warning("SceneDynamicRenderer: optional 'forward-pbr-instanced' shader unavailable: %s", instErr.c_str());
 
+    std::string depthErr;
+    depthShaderAsset_ = assets.Load(DirectionalShadowPass::CasterShaderId, depthErr);
+    std::string depthInstErr;
+    depthInstancedShaderAsset_ = assets.Load(DirectionalShadowPass::InstancedCasterShaderId, depthInstErr);
+
     if (!BindProgramHandles(error))
     {
         shaderAsset_.reset();
         instancedShaderAsset_.reset();
+        depthShaderAsset_.reset();
+        depthInstancedShaderAsset_.reset();
         return false;
     }
+
+    std::string gpuErr;
+    if (!gpuDriven_.Initialize(assets, gpuErr) && GLog)
+        GLog->Info("SceneDynamicRenderer: GPU-driven culling unavailable (using CPU fallback): %s", gpuErr.c_str());
+
     initialized_ = true;
     return true;
 }
 
 void SceneDynamicRenderer::Reset()
 {
+    gpuDriven_.Reset();
     meshCache_.clear();
     failedGltfCache_.clear();
     failedProceduralCache_.clear();
@@ -429,8 +492,12 @@ void SceneDynamicRenderer::Reset()
     textureCache_.Clear();
     standard_.Reset();
     instanced_.Reset();
+    depthStandard_.Reset();
+    depthInstanced_.Reset();
     shaderAsset_.reset();
     instancedShaderAsset_.reset();
+    depthShaderAsset_.reset();
+    depthInstancedShaderAsset_.reset();
     initialized_ = false;
     deviceGeneration_ = 0;
 }
@@ -1450,7 +1517,14 @@ std::uint32_t SceneDynamicRenderer::SelectModelLod(
     thresholds.reserve(entry.lods.size());
     for (const auto& lod : entry.lods)
         thresholds.push_back(lod.screenSizeThreshold);
-    const int forcedLod = draw.model ? draw.model->forcedLod_ : -1;
+    if (draw.lodGroup)
+    {
+        float resolved[4]{};
+        draw.lodGroup->ResolveThresholds(thresholds, resolved);
+        for (std::size_t i = 0; i < thresholds.size() && i < 4u; ++i)
+            thresholds[i] = resolved[i];
+    }
+    const int forcedLod = ResolveEffectiveForcedLod(draw.lodGroup, draw.model ? draw.model->forcedLod_ : -1);
     if (forcedLod >= 0)
         return SelectLodForThresholds(1.0f, forcedLod, thresholds);
 
@@ -1491,6 +1565,8 @@ std::uint32_t SceneDynamicRenderer::SelectModelLod(
         const float denom = dist * std::tan(halfFov);
         screenSize = denom > 1e-5f ? (worldRadius / denom) : 1.0f;
     }
+    if (draw.lodGroup && draw.lodGroup->lodBias_ > 0.0f)
+        screenSize *= draw.lodGroup->lodBias_;
     return SelectLodForThresholds(screenSize, forcedLod, thresholds);
 }
 
@@ -1665,17 +1741,16 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateCatalogAsse
 
 bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string& error)
 {
-    if (!initialized_ || !GRenderDevice || extracted.dynamicModels.empty())
+    if (!initialized_ || !GRenderDevice)
         return true;
 
     EnsureDefaults();
     ++frameCounter_;
     bool boundsChanged = false;
 
-    for (auto& draw : extracted.dynamicModels)
-    {
+    auto prepareOne = [&](ExtractedModelDraw& draw, bool affectsVisibleBounds) {
         if (!draw.model)
-            continue;
+            return;
         GpuMeshEntry* entry = nullptr;
         std::string itemErr;
         if (draw.model->source_ == ModelSource::Primitive)
@@ -1695,11 +1770,14 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
                 draw.mutableModel->lodCount_ = 1;
                 draw.mutableModel->activeLod_ = 0;
                 draw.mutableModel->geometryDirty_ = false;
-                boundsChanged = true;
+                if (draw.node && draw.node->OwnerScene())
+                    draw.node->OwnerScene()->MarkSpatialDirty(draw.nodeId);
+                if (affectsVisibleBounds)
+                    boundsChanged = true;
             }
             if (!itemErr.empty() && error.empty())
                 error = itemErr;
-            continue;
+            return;
         }
         draw.meshReady = entry->buffer != nullptr;
         draw.textureStatus = entry->textureStatus;
@@ -1707,6 +1785,7 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         draw.lodCount = lodCount;
         if (draw.mutableModel)
             draw.mutableModel->lodCount_ = lodCount;
+        bool nodeBoundsUpdated = false;
         if (draw.mutableModel && (draw.mutableModel->geometryDirty_ ||
             draw.mutableModel->triangleCount_ != entry->triangleCount))
         {
@@ -1716,24 +1795,35 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
             draw.mutableModel->SetStats(entry->bounds, entry->vertexCount, entry->triangleCount,
                 lod0SubMeshes, (std::max)(std::size_t{1}, entry->materials.size()), false);
             draw.mutableModel->geometryDirty_ = false;
+            nodeBoundsUpdated = true;
             if (draw.node && !draw.instances)
             {
                 draw.worldBounds = draw.node->WorldBounds(false);
-                boundsChanged = true;
+                if (affectsVisibleBounds)
+                    boundsChanged = true;
             }
         }
         if (draw.instances)
         {
             const bool regenerated = draw.instances->EnsureGenerated(entry->bounds);
-            auto* instEntry = UpdateInstanceBuffer(draw.nodeId, *draw.instances);
-            draw.instanceCount = instEntry ? instEntry->instanceCount : 0u;
-            if (draw.node && (regenerated || boundsChanged))
+            draw.instanceCount = draw.instances->InstanceCount();
+            if (draw.node && (regenerated || nodeBoundsUpdated))
             {
                 draw.worldBounds = draw.node->WorldBounds(false);
-                boundsChanged = true;
+                nodeBoundsUpdated = true;
+                if (affectsVisibleBounds)
+                    boundsChanged = true;
             }
         }
-    }
+        if (nodeBoundsUpdated && draw.node && draw.node->OwnerScene())
+            draw.node->OwnerScene()->MarkSpatialDirty(draw.nodeId);
+    };
+
+    for (auto& draw : extracted.dynamicModels)
+        prepareOne(draw, true);
+    for (auto& draw : extracted.offFrustumInstancedModels)
+        prepareOne(draw, false);
+
     // New, restored and resized meshes only acquire their bounds during Prepare.
     // Rebuild the union (including shrinkage) before this frame's shadow fit.
     if (boundsChanged)
@@ -1741,39 +1831,319 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         extracted.sceneBounds.Reset();
         for (const auto& draw : extracted.dynamicModels)
             extracted.sceneBounds.Merge(draw.worldBounds);
+        for (const auto& draw : extracted.offFrustumInstancedModels)
+            extracted.sceneBounds.Merge(draw.worldBounds);
         for (const auto& draw : extracted.externalModels)
             extracted.sceneBounds.Merge(draw.worldBounds);
     }
+
+    std::string gpuSyncErr;
+    if (!SyncGpuDriven(extracted, gpuSyncErr) && GLog)
+        GLog->Warning("SceneDynamicRenderer::SyncGpuDriven warning: %s", gpuSyncErr.c_str());
+
+    // Populate CPU fallback instance buffers for any instanced node not managed by GpuDrivenScene
+    // (e.g., r.GpuDriven.Enabled=false or instances exceeding the global GPU budget).
+    const bool gpuActive = gpuDriven_.IsAvailable() && gpuDriven_.HasBatches();
+    auto ensureFallbackInst = [&](ExtractedModelDraw& draw) {
+        if (!draw.instances || !draw.meshReady)
+            return;
+        if (gpuActive && gpuDriven_.IsNodeManaged(draw.nodeId))
+            return;
+        auto* instEntry = UpdateInstanceBuffer(draw.nodeId, *draw.instances);
+        draw.instanceCount = instEntry ? instEntry->instanceCount : 0u;
+    };
+    for (auto& draw : extracted.dynamicModels)
+        ensureFallbackInst(draw);
+    for (auto& draw : extracted.offFrustumInstancedModels)
+        ensureFallbackInst(draw);
+
     EvictUnusedMeshes();
     return true;
 }
 
+std::string SceneDynamicRenderer::ResolveMeshKey(const ModelComponent& model,
+    const ProceduralAssetLibrary* assets) const
+{
+    if (model.source_ == ModelSource::Primitive)
+        return BuildPrimitiveKey(model, assets);
+    if (model.source_ == ModelSource::GltfStatic)
+        return "gltf:" + model.assetPath_;
+    if (model.source_ == ModelSource::Procedural)
+        return BuildProceduralKey(model, assets);
+    if (model.source_ == ModelSource::CatalogAsset)
+        return "catalog:" + model.assetPath_;
+    return {};
+}
+
+bool SceneDynamicRenderer::SyncGpuDriven(const ExtractedRenderScene& extracted, std::string& error)
+{
+    error.clear();
+    if (!gpuDriven_.IsAvailable() || !instanced_.program)
+        return gpuDriven_.SyncInputs({}, error);
+
+    std::vector<GpuDrivenNodeInput> inputs;
+    inputs.reserve(extracted.dynamicModels.size() + extracted.offFrustumInstancedModels.size());
+    auto appendInput = [&](const ExtractedModelDraw& draw) {
+        if (!draw.model || !draw.meshReady)
+            return;
+        const std::string key = ResolveMeshKey(*draw.model, extracted.proceduralAssets);
+        if (key.empty())
+            return;
+        const auto it = meshCache_.find(key);
+        if (it == meshCache_.end() || !it->second.buffer || it->second.subMeshes.empty())
+            return;
+        const GpuMeshEntry& entry = it->second;
+
+        GpuDrivenNodeInput in{};
+        in.nodeId = draw.nodeId;
+        in.world = draw.world;
+        in.instances = draw.instances;
+        in.lodGroup = draw.lodGroup;
+        in.model = draw.model;
+        in.castShadow = draw.model->castShadow_;
+        in.geometryRevision = draw.model->geometryRevision_;
+
+        in.mesh.meshKey = key;
+        in.mesh.geometry = entry.buffer.get();
+        in.mesh.localBoundingSphere = entry.boundingSphere;
+        in.mesh.opaqueMeshPtr = &entry;
+        in.mesh.subMeshes.reserve(entry.subMeshes.size());
+        for (const auto& sm : entry.subMeshes)
+            in.mesh.subMeshes.push_back(GpuDrivenSubMeshDesc{sm.baseVertex, sm.firstIndex, sm.indexCount, sm.materialIndex});
+        in.mesh.lods.reserve(entry.lods.size());
+        for (const auto& l : entry.lods)
+            in.mesh.lods.push_back(GpuDrivenLodDesc{l.firstSubMesh, l.subMeshCount, l.screenSizeThreshold});
+        if (!draw.model->overrideMaterial_)
+        {
+            for (const auto& gm : entry.materials)
+            {
+                if (gm.alphaCutoff > 0.0f)
+                {
+                    in.mesh.hasAlphaMask = true;
+                    break;
+                }
+            }
+        }
+
+        in.materialOverride.overrideMaterial = draw.model->overrideMaterial_;
+        in.materialOverride.baseColor = draw.model->baseColor_;
+        in.materialOverride.metallic = draw.model->metallic_;
+        in.materialOverride.roughness = draw.model->roughness_;
+        in.materialOverride.emissive = draw.model->emissive_;
+        in.materialOverride.receiveShadow = draw.model->receiveShadow_;
+        inputs.push_back(std::move(in));
+    };
+
+    for (const auto& draw : extracted.dynamicModels)
+        appendInput(draw);
+    for (const auto& draw : extracted.offFrustumInstancedModels)
+        appendInput(draw);
+    std::sort(inputs.begin(), inputs.end(), [](const GpuDrivenNodeInput& a, const GpuDrivenNodeInput& b) {
+        return a.nodeId < b.nodeId;
+    });
+
+    return gpuDriven_.SyncInputs(inputs, error);
+}
+
+bool SceneDynamicRenderer::ExecuteGpuCulling(GpuDrivenScene::CullPassKind kind,
+    const Matrix4f& viewProj,
+    const Vector3f& cameraPos,
+    float fovRadians,
+    float nearPlane,
+    const Texture* hiZPyramid,
+    uint32 hiZWidth,
+    uint32 hiZHeight,
+    uint32 hiZMipCount,
+    bool depthPrepassActive,
+    std::string& error,
+    uint32 depthWidth,
+    uint32 depthHeight)
+{
+    if (!initialized_ || !gpuDriven_.IsAvailable() || !gpuDriven_.HasBatches())
+        return true;
+    return gpuDriven_.ExecuteCulling(kind, viewProj, cameraPos, fovRadians, nearPlane,
+        hiZPyramid, hiZWidth, hiZHeight, hiZMipCount, depthPrepassActive, error, depthWidth, depthHeight);
+}
+
+bool SceneDynamicRenderer::DrawDepthOccluders(const ExtractedRenderScene& extracted, std::string& error)
+{
+    GA_PROFILE_SCOPE_CAT("SceneDynamicRenderer::DrawDepthOccluders", ProfileCategory::Render);
+    error.clear();
+    if (!initialized_ || !GRenderDevice || !extracted.hasCamera)
+        return true;
+
+    const GpuDrivenSettings settings = GetGpuDrivenSettings();
+    const bool gpuActive = gpuDriven_.IsAvailable() && gpuDriven_.HasBatches();
+
+    // 1. Large non-instanced static opaque occluders (not managed by GpuDrivenScene).
+    if (depthStandard_.program)
+    {
+        depthStandard_.view.Set(depthStandard_.viewProj, extracted.camera.viewProj);
+        for (const auto& draw : extracted.dynamicModels)
+        {
+            if (!draw.model || draw.instances)
+                continue;
+            if (gpuActive && gpuDriven_.IsNodeManaged(draw.nodeId))
+                continue;
+            if (draw.lodGroup && draw.lodGroup->IsEnabled() && draw.lodGroup->occluderRole_ == OccluderRole::NeverOccluder)
+                continue;
+
+            const std::string key = ResolveMeshKey(*draw.model, extracted.proceduralAssets);
+            const auto it = meshCache_.find(key);
+            if (it == meshCache_.end() || !it->second.buffer)
+                continue;
+            const GpuMeshEntry& entry = it->second;
+
+            bool hasAlpha = false;
+            if (!draw.model->overrideMaterial_)
+            {
+                for (const auto& gm : entry.materials)
+                {
+                    if (gm.alphaCutoff > 0.0f) { hasAlpha = true; break; }
+                }
+            }
+            if (hasAlpha)
+                continue;
+
+            const bool forceOcc = draw.lodGroup && draw.lodGroup->IsEnabled() &&
+                draw.lodGroup->occluderRole_ == OccluderRole::ForceOccluder;
+            const Vector3f halfExt = (draw.worldBounds.vMax - draw.worldBounds.vMin) * 0.5f;
+            const float worldRadius = halfExt.Length();
+            if (!forceOcc && worldRadius < settings.occluderMinRadius)
+                continue;
+
+            depthStandard_.object.Set(depthStandard_.world, draw.world);
+            const std::uint32_t lodIdx = SelectModelLod(extracted.camera, draw, entry);
+            std::size_t subBegin = 0u;
+            std::size_t subEnd = entry.subMeshes.size();
+            if (!entry.lods.empty())
+            {
+                const auto& lod = entry.lods[(std::min)(lodIdx, static_cast<std::uint32_t>(entry.lods.size() - 1))];
+                subBegin = lod.firstSubMesh;
+                subEnd = (std::min)(entry.subMeshes.size(), static_cast<std::size_t>(lod.firstSubMesh) + lod.subMeshCount);
+            }
+            for (std::size_t s = subBegin; s < subEnd; ++s)
+            {
+                const auto& sm = entry.subMeshes[s];
+                RenderOperator op(entry.buffer.get(), RenderOperator::PT_TRIANGLELIST,
+                    sm.baseVertex, sm.firstIndex, static_cast<int32>(sm.indexCount), &vertexFactory_);
+                op.debugName = "StaticOccluderDepth";
+                depthStandard_.program->Draw(op, depthStandard_.view, depthStandard_.material, depthStandard_.object);
+            }
+        }
+    }
+
+    // 2. Large GPU-driven occluder instance clusters (culled by Stage 1a Frustum-only pass).
+    // Skip while FreezeCulling is active so frozen main-view indirect buffers are never reused as depth occluders.
+    if (gpuActive && !gpuDriven_.IsFrozenMainActive() && settings.occluderInstances &&
+        gpuDriven_.HasOccluderBatches() && depthInstanced_.program)
+    {
+        const GPUBuffer* argsBuf = gpuDriven_.IndirectArgsBuffer();
+        const GPUBuffer* visBuf = gpuDriven_.VisibleInstancesBuffer();
+        if (argsBuf && visBuf)
+        {
+            depthInstanced_.view.Set(depthInstanced_.viewProj, extracted.camera.viewProj);
+            depthInstanced_.object.Set(depthInstanced_.world, Matrix4f::IDENTITY);
+            for (const auto& batch : gpuDriven_.Batches())
+            {
+                if (!batch.isOccluder || !batch.geometry)
+                    continue;
+                for (std::uint32_t l = 0u; l < batch.desc.lodCount && l < 4u; ++l)
+                {
+                    const std::uint32_t baseArg = batch.desc.lodArgIndices[l];
+                    const std::uint32_t subCount = batch.desc.lodSubMeshCounts[l];
+                    const std::uint32_t visByteOffset = batch.desc.lodVisibleOffsets[l] * static_cast<std::uint32_t>(sizeof(GpuInstanceData));
+                    for (std::uint32_t s = 0u; s < subCount; ++s)
+                    {
+                        IndirectDrawDesc ind{};
+                        ind.geometryBuffer = batch.geometry;
+                        ind.instanceBuffer = visBuf;
+                        ind.instanceBufferByteOffset = visByteOffset;
+                        ind.indirectArgsBuffer = argsBuf;
+                        ind.indirectArgsOffset = (baseArg + s) * static_cast<std::uint32_t>(sizeof(DrawIndexedIndirectArgs));
+                        ind.vertexFactory = &instancedVertexFactory_;
+                        ind.primType = RenderOperator::PT_TRIANGLELIST;
+                        ind.debugName = "GpuOccluderDepthIndirect";
+                        depthInstanced_.program->DrawIndirect(ind, depthInstanced_.view, depthInstanced_.material, depthInstanced_.object);
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool SceneDynamicRenderer::DrawGpuShadowCasters(const Matrix4f& lightWorldToClip, std::string& error)
+{
+    GA_PROFILE_SCOPE_CAT("SceneDynamicRenderer::DrawGpuShadowCasters", ProfileCategory::Shadow);
+    error.clear();
+    if (!initialized_ || !gpuDriven_.IsAvailable() || !gpuDriven_.HasBatches() ||
+        !gpuDriven_.HasShadowBatches() || !depthInstanced_.program)
+        return true;
+
+    const GPUBuffer* argsBuf = gpuDriven_.IndirectArgsBuffer();
+    const GPUBuffer* visBuf = gpuDriven_.VisibleInstancesBuffer();
+    if (!argsBuf || !visBuf)
+        return true;
+
+    depthInstanced_.view.Set(depthInstanced_.viewProj, lightWorldToClip);
+    depthInstanced_.object.Set(depthInstanced_.world, Matrix4f::IDENTITY);
+
+    for (const auto& batch : gpuDriven_.Batches())
+    {
+        if (!batch.castsShadow || !batch.geometry)
+            continue;
+        for (std::uint32_t l = 0u; l < batch.desc.lodCount && l < 4u; ++l)
+        {
+            const std::uint32_t baseArg = batch.desc.lodArgIndices[l];
+            const std::uint32_t subCount = batch.desc.lodSubMeshCounts[l];
+            const std::uint32_t visByteOffset = batch.desc.lodVisibleOffsets[l] * static_cast<std::uint32_t>(sizeof(GpuInstanceData));
+            for (std::uint32_t s = 0u; s < subCount; ++s)
+            {
+                IndirectDrawDesc ind{};
+                ind.geometryBuffer = batch.geometry;
+                ind.instanceBuffer = visBuf;
+                ind.instanceBufferByteOffset = visByteOffset;
+                ind.indirectArgsBuffer = argsBuf;
+                ind.indirectArgsOffset = (baseArg + s) * static_cast<std::uint32_t>(sizeof(DrawIndexedIndirectArgs));
+                ind.vertexFactory = &instancedVertexFactory_;
+                ind.primType = RenderOperator::PT_TRIANGLELIST;
+                ind.debugName = "GpuShadowIndirect";
+                depthInstanced_.program->DrawIndirect(ind, depthInstanced_.view, depthInstanced_.material, depthInstanced_.object);
+            }
+        }
+    }
+    return true;
+}
+
+void SceneDynamicRenderer::UpdateGpuStatsReadback(bool forceExact)
+{
+    gpuDriven_.UpdateStatsReadback(forceExact);
+}
+
 std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
-    const ExtractedRenderScene& extracted) const
+    const ExtractedRenderScene& extracted,
+    const std::vector<ExtractedModelDraw>* extraShadowOnly) const
 {
     std::vector<ShadowCasterDraw> casters;
     if (!initialized_)
         return casters;
 
-    for (const auto& draw : extracted.dynamicModels)
-    {
+    const bool gpuActive = gpuDriven_.IsAvailable() && gpuDriven_.HasBatches();
+    auto collectOne = [&](const ExtractedModelDraw& draw) {
         if (!draw.model || !draw.model->castShadow_)
-            continue;
-        std::string key;
-        if (draw.model->source_ == ModelSource::Primitive)
-            key = BuildPrimitiveKey(*draw.model, extracted.proceduralAssets);
-        else if (draw.model->source_ == ModelSource::GltfStatic)
-            key = "gltf:" + draw.model->assetPath_;
-        else if (draw.model->source_ == ModelSource::Procedural)
-            key = BuildProceduralKey(*draw.model, extracted.proceduralAssets);
-        else if (draw.model->source_ == ModelSource::CatalogAsset)
-            key = "catalog:" + draw.model->assetPath_;
-        else
-            continue;
-
+            return;
+        if (gpuActive && gpuDriven_.IsNodeManaged(draw.nodeId))
+        {
+            draw.shadowCaster = true;
+            return;
+        }
+        const std::string key = ResolveMeshKey(*draw.model, extracted.proceduralAssets);
+        if (key.empty())
+            return;
         const auto it = meshCache_.find(key);
         if (it == meshCache_.end() || !it->second.buffer)
-            continue;
+            return;
 
         const GPUBuffer* instBuf = nullptr;
         std::uint32_t instCount = 0u;
@@ -1782,7 +2152,7 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
         {
             const auto instIt = instanceCache_.find(draw.nodeId);
             if (instIt == instanceCache_.end() || !instIt->second.buffer || instIt->second.instanceCount == 0u)
-                continue;
+                return;
             instBuf = instIt->second.buffer.get();
             instCount = instIt->second.instanceCount;
             factory = const_cast<CVertexFactory*>(&instancedVertexFactory_);
@@ -1793,10 +2163,11 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
         std::size_t subEnd = entry.subMeshes.size();
         if (!entry.lods.empty())
         {
+            const int effForcedLod = ResolveEffectiveForcedLod(draw.lodGroup, draw.model->forcedLod_);
             const std::uint32_t lodIdx = extracted.hasCamera
                 ? SelectModelLod(extracted.camera, draw, entry)
-                : (draw.model->forcedLod_ >= 0
-                    ? static_cast<std::uint32_t>((std::min)(draw.model->forcedLod_, static_cast<int>(entry.lods.size() - 1)))
+                : (effForcedLod >= 0
+                    ? static_cast<std::uint32_t>((std::min)(effForcedLod, static_cast<int>(entry.lods.size() - 1)))
                     : 0u);
             const auto& lod = entry.lods[(std::min)(lodIdx, static_cast<std::uint32_t>(entry.lods.size() - 1))];
             subBegin = lod.firstSubMesh;
@@ -1834,6 +2205,14 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
             }
             casters.push_back(caster);
         }
+    };
+
+    for (const auto& draw : extracted.dynamicModels)
+        collectOne(draw);
+    if (extraShadowOnly)
+    {
+        for (const auto& draw : *extraShadowOnly)
+            collectOne(draw);
     }
     return casters;
 }
@@ -1980,6 +2359,7 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
         if (state.disableShadowReceive) state.material.Set(state.disableShadowReceive, draw.model->receiveShadow_ ? 0.0f : 1.0f);
         if (state.normalScale) state.material.Set(state.normalScale, nrmScale);
         if (state.occlusionStrength) state.material.Set(state.occlusionStrength, occStrength);
+        if (state.drawLodLevel) state.material.Set(state.drawLodLevel, static_cast<float>(lodIndex));
 
         RenderOperator op(
             entry.buffer.get(),
@@ -2012,35 +2392,33 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
     RenderVisualizationMode vizMode,
     std::string& error)
 {
-    if (!initialized_ || !GRenderDevice || extracted.dynamicModels.empty() || !extracted.hasCamera)
+    if (!initialized_ || !GRenderDevice || !extracted.hasCamera)
+        return true;
+
+    const bool gpuActive = gpuDriven_.IsAvailable() && gpuDriven_.HasBatches() && instanced_.program;
+    if (extracted.dynamicModels.empty() && !gpuActive)
         return true;
 
     GA_PROFILE_SCOPE_CAT("SceneDynamicRenderer::DrawOpaque", ProfileCategory::Render);
     EnsureDefaults();
 
     bool hasStandard = false;
-    bool hasInstanced = false;
+    bool hasInstancedFallback = false;
     for (const auto& draw : extracted.dynamicModels)
     {
         if (!draw.model)
             continue;
+        if (gpuActive && gpuDriven_.IsNodeManaged(draw.nodeId))
+            continue;
         if (draw.instances)
-            hasInstanced = true;
+            hasInstancedFallback = true;
         else
             hasStandard = true;
     }
 
     auto lookupEntry = [&](const ModelComponent& model) -> const GpuMeshEntry* {
-        std::string key;
-        if (model.source_ == ModelSource::Primitive)
-            key = BuildPrimitiveKey(model, extracted.proceduralAssets);
-        else if (model.source_ == ModelSource::GltfStatic)
-            key = "gltf:" + model.assetPath_;
-        else if (model.source_ == ModelSource::Procedural)
-            key = BuildProceduralKey(model, extracted.proceduralAssets);
-        else if (model.source_ == ModelSource::CatalogAsset)
-            key = "catalog:" + model.assetPath_;
-        else
+        const std::string key = ResolveMeshKey(model, extracted.proceduralAssets);
+        if (key.empty())
             return nullptr;
         const auto it = meshCache_.find(key);
         return (it != meshCache_.end() && it->second.buffer) ? &it->second : nullptr;
@@ -2053,6 +2431,8 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
         for (const auto& draw : extracted.dynamicModels)
         {
             if (!draw.model || draw.instances)
+                continue;
+            if (gpuActive && gpuDriven_.IsNodeManaged(draw.nodeId))
                 continue;
             const auto* entry = lookupEntry(*draw.model);
             if (!entry)
@@ -2069,30 +2449,204 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
         }
     }
 
-    if (hasInstanced && instanced_.program)
+    if ((hasInstancedFallback || gpuActive) && instanced_.program)
     {
         if (!BindCommonViewState(instanced_, extracted, environment, shadowFrame, fog, vizMode, error))
             return false;
-        for (const auto& draw : extracted.dynamicModels)
+
+        // 1. CPU fallback path for non-GPU-driven instanced nodes (e.g. r.GpuDriven.Enabled=false)
+        if (hasInstancedFallback)
         {
-            if (!draw.model || !draw.instances)
-                continue;
-            const auto* entry = lookupEntry(*draw.model);
-            if (!entry)
-                continue;
-            const auto instIt = instanceCache_.find(draw.nodeId);
-            if (instIt == instanceCache_.end() || !instIt->second.buffer || instIt->second.instanceCount == 0u)
-                continue;
-            const std::uint32_t lodIdx = SelectModelLod(extracted.camera, draw, *entry);
-            draw.lodCount = (std::max)(1u, static_cast<std::uint32_t>(entry->lods.size()));
-            draw.activeLod = lodIdx;
-            if (draw.mutableModel)
+            for (const auto& draw : extracted.dynamicModels)
             {
-                draw.mutableModel->lodCount_ = draw.lodCount;
-                draw.mutableModel->activeLod_ = lodIdx;
+                if (!draw.model || !draw.instances)
+                    continue;
+                if (gpuActive && gpuDriven_.IsNodeManaged(draw.nodeId))
+                    continue;
+                const auto* entry = lookupEntry(*draw.model);
+                if (!entry)
+                    continue;
+                const auto instIt = instanceCache_.find(draw.nodeId);
+                if (instIt == instanceCache_.end() || !instIt->second.buffer || instIt->second.instanceCount == 0u)
+                    continue;
+                const std::uint32_t lodIdx = SelectModelLod(extracted.camera, draw, *entry);
+                draw.lodCount = (std::max)(1u, static_cast<std::uint32_t>(entry->lods.size()));
+                draw.activeLod = lodIdx;
+                if (draw.mutableModel)
+                {
+                    draw.mutableModel->lodCount_ = draw.lodCount;
+                    draw.mutableModel->activeLod_ = lodIdx;
+                }
+                DrawModelEntry(instanced_, draw, *entry, lodIdx, instIt->second.buffer.get(),
+                    instIt->second.instanceCount, instancedVertexFactory_);
             }
-            DrawModelEntry(instanced_, draw, *entry, lodIdx, instIt->second.buffer.get(),
-                instIt->second.instanceCount, instancedVertexFactory_);
+        }
+
+        // 2. GPU-driven DrawIndexedInstancedIndirect batches (world matrices pre-multiplied into GpuInstanceData)
+        if (gpuActive)
+        {
+            const GPUBuffer* argsBuf = gpuDriven_.IndirectArgsBuffer();
+            const GPUBuffer* visBuf = gpuDriven_.VisibleInstancesBuffer();
+            if (argsBuf && visBuf)
+            {
+                if (instanced_.world) instanced_.object.Set(instanced_.world, Matrix4f::IDENTITY);
+                if (instanced_.normalTransform) instanced_.object.Set(instanced_.normalTransform, Matrix4f::IDENTITY);
+
+                static constexpr RasterizerDesc kBackCull{true, CullMode::Back, FillMode::Solid};
+                static constexpr RasterizerDesc kNoCull{true, CullMode::None, FillMode::Solid};
+                bool isNoCull = false;
+
+                std::unordered_map<NodeId, const ExtractedModelDraw*> drawByNode;
+                drawByNode.reserve(extracted.dynamicModels.size() + extracted.offFrustumInstancedModels.size());
+                for (const auto& d : extracted.dynamicModels)
+                    drawByNode.emplace(d.nodeId, &d);
+                for (const auto& d : extracted.offFrustumInstancedModels)
+                    drawByNode.emplace(d.nodeId, &d);
+
+                for (const auto& batch : gpuDriven_.Batches())
+                {
+                    if (!batch.geometry)
+                        continue;
+                    const auto meshIt = meshCache_.find(batch.meshKey);
+                    if (meshIt == meshCache_.end())
+                        continue;
+                    const GpuMeshEntry& entry = meshIt->second;
+
+                    std::uint32_t batchSubmitted = 0u;
+                    std::uint32_t batchSolid = 0u;
+
+                    for (std::uint32_t lodIdx = 0u; lodIdx < batch.desc.lodCount && lodIdx < 4u; ++lodIdx)
+                    {
+                        const std::uint32_t baseArg = batch.desc.lodArgIndices[lodIdx];
+                        const std::uint32_t subCount = batch.desc.lodSubMeshCounts[lodIdx];
+                        const std::uint32_t visByteOffset = batch.desc.lodVisibleOffsets[lodIdx] *
+                            static_cast<std::uint32_t>(sizeof(GpuInstanceData));
+
+                        std::size_t subBegin = 0u;
+                        if (!entry.lods.empty() && lodIdx < entry.lods.size())
+                            subBegin = entry.lods[lodIdx].firstSubMesh;
+
+                        for (std::uint32_t s = 0u; s < subCount; ++s)
+                        {
+                            const std::size_t smIdx = subBegin + s;
+                            if (smIdx >= entry.subMeshes.size())
+                                break;
+                            const auto& sm = entry.subMeshes[smIdx];
+                            const bool useOverride = batch.materialOverride.overrideMaterial ||
+                                sm.materialIndex < 0 ||
+                                static_cast<std::size_t>(sm.materialIndex) >= entry.materials.size();
+
+                            Texture* baseTex = whiteTex_.get();
+                            Texture* nrmTex = flatNormalTex_.get();
+                            Texture* ormTex = whiteTex_.get();
+                            Texture* emiTex = whiteTex_.get();
+                            float cutoff = 0.0f;
+                            float metFactor = 0.0f;
+                            float roughFactor = 0.5f;
+                            float nrmScale = 1.0f;
+                            float occStrength = 1.0f;
+                            bool doubleSided = false;
+                            Vector4f baseFactor{1.0f, 1.0f, 1.0f, 1.0f};
+                            Vector4f emiFactor{0.0f, 0.0f, 0.0f, 1.0f};
+
+                            if (useOverride)
+                            {
+                                baseFactor = Vector4f(
+                                    SrgbToLinear(batch.materialOverride.baseColor.x),
+                                    SrgbToLinear(batch.materialOverride.baseColor.y),
+                                    SrgbToLinear(batch.materialOverride.baseColor.z),
+                                    std::clamp(batch.materialOverride.baseColor.w, 0.0f, 1.0f));
+                                metFactor = std::clamp(batch.materialOverride.metallic, 0.0f, 1.0f);
+                                roughFactor = std::clamp(batch.materialOverride.roughness, 0.04f, 1.0f);
+                                if (batch.materialOverride.emissive.LengthSQ() > 1e-6f)
+                                {
+                                    emiFactor = Vector4f(
+                                        SrgbToLinearHdr(batch.materialOverride.emissive.x),
+                                        SrgbToLinearHdr(batch.materialOverride.emissive.y),
+                                        SrgbToLinearHdr(batch.materialOverride.emissive.z),
+                                        1.0f);
+                                }
+                            }
+                            else
+                            {
+                                const auto& gm = entry.materials[static_cast<std::size_t>(sm.materialIndex)];
+                                baseTex = gm.base ? gm.base : whiteTex_.get();
+                                nrmTex = gm.normal ? gm.normal : flatNormalTex_.get();
+                                ormTex = gm.orm ? gm.orm : whiteTex_.get();
+                                emiTex = gm.emissive ? gm.emissive : (gm.emissiveFactor.LengthSQ() > 1e-6f ? whiteTex_.get() : blackTex_.get());
+                                cutoff = gm.alphaCutoff;
+                                nrmScale = gm.normalScale;
+                                occStrength = gm.occlusionStrength;
+                                doubleSided = gm.doubleSided;
+                                baseFactor = gm.baseColorFactor;
+                                metFactor = gm.metallicFactor;
+                                roughFactor = std::clamp(gm.roughnessFactor, 0.04f, 1.0f);
+                                emiFactor = Vector4f(gm.emissiveFactor.x, gm.emissiveFactor.y, gm.emissiveFactor.z, 1.0f);
+                            }
+
+                            if (doubleSided != isNoCull)
+                            {
+                                GRenderDevice->SetRasterizerState(doubleSided ? kNoCull : kBackCull);
+                                isNoCull = doubleSided;
+                            }
+
+                            if (instanced_.baseTexture) instanced_.material.SetTexture(instanced_.baseTexture, baseTex);
+                            if (instanced_.normalMap) instanced_.material.SetTexture(instanced_.normalMap, nrmTex);
+                            if (instanced_.ormMap) instanced_.material.SetTexture(instanced_.ormMap, ormTex);
+                            if (instanced_.emissiveMap) instanced_.material.SetTexture(instanced_.emissiveMap, emiTex);
+                            if (instanced_.alphaCutoff) instanced_.material.Set(instanced_.alphaCutoff, cutoff);
+                            if (instanced_.useMaterialFactors) instanced_.material.Set(instanced_.useMaterialFactors, 1.0f);
+                            if (instanced_.metallicFactor) instanced_.material.Set(instanced_.metallicFactor, metFactor);
+                            if (instanced_.roughnessFactor) instanced_.material.Set(instanced_.roughnessFactor, roughFactor);
+                            if (instanced_.baseColorFactor) instanced_.material.Set(instanced_.baseColorFactor, baseFactor);
+                            if (instanced_.emissiveFactor) instanced_.material.Set(instanced_.emissiveFactor, emiFactor);
+                            if (instanced_.disableShadowReceive) instanced_.material.Set(instanced_.disableShadowReceive, batch.materialOverride.receiveShadow ? 0.0f : 1.0f);
+                            if (instanced_.normalScale) instanced_.material.Set(instanced_.normalScale, nrmScale);
+                            if (instanced_.occlusionStrength) instanced_.material.Set(instanced_.occlusionStrength, occStrength);
+                            if (instanced_.drawLodLevel) instanced_.material.Set(instanced_.drawLodLevel, static_cast<float>(lodIdx));
+
+                            IndirectDrawDesc ind{};
+                            ind.geometryBuffer = batch.geometry;
+                            ind.instanceBuffer = visBuf;
+                            ind.instanceBufferByteOffset = visByteOffset;
+                            ind.indirectArgsBuffer = argsBuf;
+                            ind.indirectArgsOffset = (baseArg + s) * static_cast<std::uint32_t>(sizeof(DrawIndexedIndirectArgs));
+                            ind.vertexFactory = &instancedVertexFactory_;
+                            ind.primType = RenderOperator::PT_TRIANGLELIST;
+                            ind.debugName = "GpuDrivenOpaqueIndirect";
+
+                            if (instanced_.program->DrawIndirect(ind, instanced_.view, instanced_.material, instanced_.object))
+                            {
+                                ++batchSubmitted;
+                                if (useOverride)
+                                    ++batchSolid;
+                            }
+                        }
+                    }
+
+                    for (NodeId nid : batch.sourceNodes)
+                    {
+                        if (const auto dit = drawByNode.find(nid); dit != drawByNode.end() && dit->second)
+                        {
+                            dit->second->submittedDraws += batchSubmitted;
+                            dit->second->solidDraws += batchSolid;
+                            dit->second->lodCount = batch.desc.lodCount;
+                            const std::uint32_t effLod = batch.desc.forcedLod >= 0
+                                ? (std::min)(static_cast<std::uint32_t>(batch.desc.forcedLod), batch.desc.lodCount - 1u)
+                                : 0u;
+                            dit->second->activeLod = effLod;
+                            if (dit->second->mutableModel)
+                            {
+                                dit->second->mutableModel->lodCount_ = batch.desc.lodCount;
+                                dit->second->mutableModel->activeLod_ = effLod;
+                            }
+                        }
+                    }
+                }
+
+                if (isNoCull)
+                    GRenderDevice->SetRasterizerState(kBackCull);
+            }
         }
     }
     return true;

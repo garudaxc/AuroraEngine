@@ -1,10 +1,16 @@
 #include "Render/SceneDiagnostics.h"
 #include "Core/SimulationControl.h"
 #include "Render/CameraProjectionUtils.h"
+#include "Render/MeshGen/GlbExporter.h"
 #include "Render/TextureGen/MaterialTextureStatus.h"
+#include "Scene/InstanceComponent.h"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <unordered_map>
 
@@ -235,6 +241,9 @@ struct SceneDiagnostics::Snapshot
             clamped += node.Clamped();
         }
         const bool brief = breakdown.size() != passes.size();
+        const auto& gd = info.gpuDriven;
+        const auto& gc = gd.counters;
+        const auto& sp = info.spatialIndex;
         return AgentResponse::Ok({{"model_count", models}, {"submitted_models", submitted},
             {"emissive_clamped", clamped}, {"draw_calls", draws}, {"triangles", triangles},
             {"instanced_instances", instances}, {"texture_count", info.textureCount},
@@ -245,8 +254,119 @@ struct SceneDiagnostics::Snapshot
                 {"uncompressed_equivalent_bytes", info.terrainUncompressedEquivalentBytes},
                 {"build_state", info.terrainBuildState.empty() ? "none" : info.terrainBuildState},
                 {"build_progress", info.terrainBuildProgress}}},
+            {"gpu_driven", {{"enabled", gd.active}, {"hiz_enabled", gd.hizActive},
+                {"depth_prepass", gd.depthPrepassActive}, {"freeze_culling", gd.freezeCulling},
+                {"readback_exact", gd.readbackExact}, {"hiz_width", gd.hizWidth},
+                {"hiz_height", gd.hizHeight}, {"hiz_mips", gd.hizMipCount},
+                {"batches", gd.batches}, {"indirect_draws", gd.indirectDraws},
+                {"total_clusters", gc.totalClusters},
+                {"clusters_culled_frustum", gc.clustersCulledFrustum},
+                {"clusters_culled_distance", gc.clustersCulledDistance},
+                {"clusters_culled_hiz", gc.clustersCulledHiZ},
+                {"total_instances", gc.totalInstances},
+                {"culled_frustum", gc.instancesCulledFrustum},
+                {"culled_distance", gc.instancesCulledDistance},
+                {"culled_hiz", gc.instancesCulledHiZ},
+                {"visible_instances", gc.visibleTotal},
+                {"visible_by_lod", {gc.visibleByLod[0], gc.visibleByLod[1], gc.visibleByLod[2], gc.visibleByLod[3]}},
+                {"overflow_dropped", gc.overflowDropped}}},
+            {"spatial_index", {{"indexed_nodes", sp.indexedNodes},
+                {"pending_bounds_nodes", sp.pendingBoundsNodes},
+                {"tree_height", sp.treeHeight},
+                {"dirty_flushed", sp.lastDirtyFlushed},
+                {"tree_reinserts", sp.lastTreeReinserts},
+                {"frustum_tested", sp.lastFrustumTested},
+                {"frustum_passed", sp.lastFrustumPassed}}},
             {"scope", "scene_render_without_ui"}, {"passes", std::move(breakdown)}},
             detail, brief, brief ? std::vector<std::string>{"empty_passes"} : std::vector<std::string>{});
+    }
+
+    AgentResponse Culling(const json& p, AgentDetailLevel detail) const
+    {
+        const bool full = detail == AgentDetailLevel::Full;
+        for (const auto* key : {"offset", "limit"})
+            if (p.contains(key) && (!p[key].is_number_integer() || p[key] < 0))
+                return AgentResponse::Fail("invalid_params", std::string(key) + " must be a nonnegative integer.");
+        if (p.contains("count_only") && !p["count_only"].is_boolean())
+            return AgentResponse::Fail("invalid_params", "count_only must be a boolean.");
+
+        const auto& gd = info.gpuDriven;
+        const auto& gc = gd.counters;
+        const double totalInst = gc.totalInstances > 0u ? static_cast<double>(gc.totalInstances) : 1.0;
+        const double totalClust = gc.totalClusters > 0u ? static_cast<double>(gc.totalClusters) : 1.0;
+        const std::uint32_t clustersEarlyOut =
+            gc.clustersCulledFrustum + gc.clustersCulledDistance + gc.clustersCulledHiZ;
+
+        json result{
+            {"enabled", gd.active},
+            {"hiz_enabled", gd.hizActive},
+            {"depth_prepass", gd.depthPrepassActive},
+            {"freeze_culling", gd.freezeCulling},
+            {"readback_exact", gd.readbackExact},
+            {"hiz_resolution", {gd.hizWidth, gd.hizHeight}},
+            {"hiz_mips", gd.hizMipCount},
+            {"batches_total", gd.batches},
+            {"indirect_draws", gd.indirectDraws},
+            {"total_clusters", gc.totalClusters},
+            {"clusters_culled_frustum", gc.clustersCulledFrustum},
+            {"clusters_culled_distance", gc.clustersCulledDistance},
+            {"clusters_culled_hiz", gc.clustersCulledHiZ},
+            {"cluster_early_out_pct", gc.totalClusters > 0u ? (100.0 * static_cast<double>(clustersEarlyOut) / totalClust) : 0.0},
+            {"total_instances", gc.totalInstances},
+            {"instances_culled_frustum", gc.instancesCulledFrustum},
+            {"instances_culled_distance", gc.instancesCulledDistance},
+            {"instances_culled_hiz", gc.instancesCulledHiZ},
+            {"frustum_cull_pct", gc.totalInstances > 0u ? (100.0 * static_cast<double>(gc.instancesCulledFrustum) / totalInst) : 0.0},
+            {"distance_cull_pct", gc.totalInstances > 0u ? (100.0 * static_cast<double>(gc.instancesCulledDistance) / totalInst) : 0.0},
+            {"hiz_cull_pct", gc.totalInstances > 0u ? (100.0 * static_cast<double>(gc.instancesCulledHiZ) / totalInst) : 0.0},
+            {"visible_instances", gc.visibleTotal},
+            {"visible_by_lod", {gc.visibleByLod[0], gc.visibleByLod[1], gc.visibleByLod[2], gc.visibleByLod[3]}},
+            {"overflow_dropped", gc.overflowDropped},
+        };
+
+        const std::size_t totalBatches = gd.batchInfos.size();
+        const bool countOnly = p.value("count_only", false);
+        if (!full || countOnly)
+        {
+            std::vector<std::string> omitted;
+            if (totalBatches > 0u)
+                omitted.push_back("batches");
+            return AgentResponse::Ok(std::move(result), detail, !omitted.empty(), std::move(omitted));
+        }
+
+        const std::size_t offset = p.value("offset", std::size_t{0});
+        const std::size_t limit = (std::min<std::size_t>)(p.value("limit", std::size_t{32}), 128u);
+        const std::size_t first = (std::min)(offset, totalBatches);
+        const std::size_t end = limit ? first + (std::min)(limit, totalBatches - first) : totalBatches;
+
+        json rows = json::array();
+        for (std::size_t i = first; i < end; ++i)
+        {
+            const auto& b = gd.batchInfos[i];
+            rows.push_back({
+                {"batch_index", i},
+                {"mesh_key", b.meshKey},
+                {"node_count", b.nodeCount},
+                {"input_instances", b.inputInstances},
+                {"clusters", b.clusterCount},
+                {"lod_count", b.lodCount},
+                {"visible_instances", b.visibleTotal},
+                {"visible_by_lod", {b.visibleByLod[0], b.visibleByLod[1], b.visibleByLod[2], b.visibleByLod[3]}},
+                {"is_occluder", b.isOccluder},
+                {"casts_shadow", b.castsShadow},
+                {"receive_shadow", b.receiveShadow},
+            });
+        }
+
+        result["offset"] = offset;
+        result["count"] = rows.size();
+        result["batches"] = std::move(rows);
+        std::vector<std::string> omitted;
+        if (first > 0u || end < totalBatches)
+            omitted.push_back("batches.outside_page");
+        if (end < totalBatches)
+            result["next_offset"] = end;
+        return AgentResponse::Ok(std::move(result), detail, !omitted.empty(), std::move(omitted));
     }
 
     AgentResponse Query(const std::string& cmd, const json& p, AgentDetailLevel detail) const;
@@ -421,10 +541,13 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
     const bool full = detail == AgentDetailLevel::Full;
     if (cmd == "render.stats")
         return Stats(detail);
+    if (cmd == "render.culling")
+        return Culling(p, detail);
     if (cmd == "render.capabilities")
     {
         const auto backend = GActiveRendererType == RendererType::Vulkan ? "vulkan" :
             GActiveRendererType == RendererType::DirectX11 ? "dx11" : "other";
+        const RenderDeviceCaps caps = GRenderDevice ? GRenderDevice->GetCapabilities() : RenderDeviceCaps{};
         json compressed = json::array();
         if (GRenderDevice)
         {
@@ -442,16 +565,22 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
         return AgentResponse::Ok({{"renderer", backend}, {"max_lights", LightRig::MaxLights},
             {"hdr_available", info.hdrAvailable}, {"shadow_map_path", true},
             {"hdr_active", info.hdr}, {"shadow_map_active", info.shadowMap},
-            {"ray_tracing_supported", GRenderDevice && GRenderDevice->SupportsRayTracing()},
+            {"ray_tracing_supported", caps.rayTracing},
             {"rt_shadow_active", info.rtShadow}, {"rtao_active", info.rtao},
             {"dynamic_geometry_in_tlas", false}, {"mesh_instancing", true},
+            {"gpu_driven_culling", caps.compute && caps.drawIndirect},
+            {"hiz_occlusion_culling", caps.compute && caps.drawIndirect},
+            {"draw_indirect", caps.drawIndirect},
+            {"draw_indirect_first_instance", caps.drawIndirectFirstInstance},
+            {"multi_draw_indirect", caps.multiDrawIndirect},
+            {"max_instances_per_node", InstanceComponent::kMaxInstances},
             {"pbr_layout", "orm_4slot"}, {"compressed_textures", std::move(compressed)},
             {"pixel_visibility", "unknown"}, {"solid_material_texture", "cbuffer_hdr"},
             {"hdr_emissive_supported", true},
             {"procedural_mesh", true},
             {"terrain_cdlod", true},
             {"catalog_assets", true},
-            {"procedural_textures", GRenderDevice && GRenderDevice->SupportsCompute()},
+            {"procedural_textures", caps.compute},
             {"infinite_ground_light_slots", info.infiniteGroundLightSlots}}, detail);
     }
     if (cmd.rfind("camera.", 0) == 0 && cmd != "camera.screen_bounds")
@@ -611,8 +740,9 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
     : server_(server), scene_(scene)
 {
     const std::pair<const char*, const char*> commands[] = {
-        {"render.capabilities", "Backend, PBR limits, active HDR and shadow paths."},
-        {"render.stats", "RHI draw and triangle counters per pass, excluding UI."},
+        {"render.capabilities", "Backend, PBR limits, active HDR, shadow and GPU-driven capabilities."},
+        {"render.stats", "RHI draw, triangle, GPU-driven culling and spatial index counters per pass, excluding UI."},
+        {"render.culling", "GPU-driven frustum/distance/Hi-Z culling rates, cluster early-out and per-LOD counts."},
         {"render.lights", "All scene lights ordered by selection rank, slot and exclusion reason."},
         {"render.node_status", "Per-model render route, resources, submissions and shadows."},
         {"render.material_status", "Material values and warnings. Use full detail for per-slot texture generation, fallbacks and cache stats."},
@@ -638,6 +768,11 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
                 properties["depths"] = {{"type", "array"}};
                 properties["plane"] = {{"type", "array"}};
             }
+        }
+        else if (name == "render.culling")
+        {
+            properties = {{"offset", {{"type", "integer"}}}, {"limit", {{"type", "integer"}}},
+                {"count_only", {{"type", "boolean"}}}};
         }
         else if (name != "camera.frustum" && name != "render.stats" && name != "render.capabilities")
         {
@@ -681,6 +816,7 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
             std::string error;
             if (!server_.HasRenderDiagnosticFrame())
                 return AgentResponse::Fail("unavailable", "Host does not provide diagnostic frame rendering.");
+            GpuDrivenScene::RequestExactReadbackOnce();
             if (!server_.RenderDiagnosticFrame(error))
                 return AgentResponse::Fail("refresh_failed", error.empty() ? "Diagnostic render refresh failed." : error);
             if (!frame_)
@@ -694,6 +830,88 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
                 {"camera_id", frame_->cameraId},
                 {"stale", frame_->agentRevision != ctx.currentRevision || frame_->sceneRevision != scene_.Revision()},
             }, ctx.detail);
+        });
+
+    registered.push_back("rhi.export_target");
+    server.RegisterCommand({"rhi.export_target", "rhi",
+        "Export depth pre-pass ('scene_depth') or Hi-Z pyramid mip ('hiz_mip0'..'hiz_mip15') to PNG with depth stats.",
+        {{"type", "object"}, {"required", json::array({"attachment", "output"})}, {"properties", {
+            {"attachment", {{"type", "string"}}},
+            {"output", {{"type", "string"}}},
+        }}}, AgentPermission::ReadOnly, false},
+        [this](const json& p, const AgentRequestContext&) -> AgentResponse {
+            if (!frame_ || !frame_->info.exportHiZ)
+                return AgentResponse::Fail("unavailable", "No depth pre-pass / Hi-Z target available on this host.",
+                    "Render a frame with terrain or GPU-driven instances in CharacterSample first.");
+            if (!p.contains("attachment") || !p["attachment"].is_string() ||
+                !p.contains("output") || !p["output"].is_string())
+                return AgentResponse::Fail("invalid_params", "Expected string 'attachment' and 'output'.");
+
+            const std::string attachment = p["attachment"].get<std::string>();
+            int mipLevel = -1;
+            if (attachment == "scene_depth")
+            {
+                mipLevel = -1;
+            }
+            else if (attachment.rfind("hiz_mip", 0) == 0 && attachment.size() > 7u)
+            {
+                const std::string numStr = attachment.substr(7u);
+                int parsed = -1;
+                const auto res = std::from_chars(numStr.data(), numStr.data() + numStr.size(), parsed);
+                if (res.ec != std::errc{} || res.ptr != numStr.data() + numStr.size() || parsed < 0 || parsed >= 16)
+                    return AgentResponse::Fail("invalid_params", "Hi-Z mip index out of range [0, 15]: " + attachment);
+                mipLevel = parsed;
+            }
+            else
+            {
+                return AgentResponse::Fail("invalid_params",
+                    "Unsupported attachment '" + attachment + "'. Expected 'scene_depth' or 'hiz_mip0'..'hiz_mip15'.");
+            }
+
+            const std::string rawOut = p["output"].get<std::string>();
+            if (rawOut.empty())
+                return AgentResponse::Fail("invalid_params", "output path must be non-empty.");
+            const std::filesystem::path outPath = std::filesystem::u8path(rawOut).lexically_normal();
+            if (!outPath.has_filename())
+                return AgentResponse::Fail("invalid_params", "output path must include a file name.");
+            for (const auto& part : outPath)
+            {
+                if (part == "..")
+                    return AgentResponse::Fail("invalid_params", "output path must not contain parent traversal ('..').");
+            }
+
+            std::vector<std::uint8_t> rgba;
+            uint32 w = 0u, h = 0u;
+            float minD = 1.0f, maxD = 0.0f;
+            std::string err;
+            if (!frame_->info.exportHiZ(mipLevel, rgba, w, h, minD, maxD, err))
+                return AgentResponse::Fail("export_failed", err.empty() ? "Failed to export target." : err);
+
+            std::vector<std::uint8_t> png;
+            if (!MeshGen::EncodeRgba8Png(static_cast<int>(w), static_cast<int>(h), rgba.data(), png, err))
+                return AgentResponse::Fail("export_failed", err.empty() ? "PNG encoding failed." : err);
+
+            std::error_code ec;
+            if (outPath.has_parent_path())
+                std::filesystem::create_directories(outPath.parent_path(), ec);
+            std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+            if (!out)
+                return AgentResponse::Fail("export_failed", "Cannot open output path: " + outPath.u8string());
+            out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+            out.close();
+            if (!out)
+                return AgentResponse::Fail("export_failed", "Failed writing PNG file: " + outPath.u8string());
+
+            return AgentResponse::Ok(json{
+                {"output", outPath.u8string()},
+                {"saved", outPath.u8string()},
+                {"attachment", attachment},
+                {"width", w},
+                {"height", h},
+                {"min_depth", minD},
+                {"max_depth", maxD},
+                {"png_bytes", png.size()},
+            });
         });
 }
 

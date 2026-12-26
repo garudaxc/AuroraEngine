@@ -188,6 +188,32 @@ uint64 RendererDx11::GetDeviceGeneration() const
     return D3D11Device ? DeviceGenerationDX11 : 0;
 }
 
+RenderDeviceCaps RendererDx11::GetCapabilities() const
+{
+    RenderDeviceCaps caps{};
+    if (!D3D11Device)
+        return caps;
+    const bool fl11 = D3D11Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0;
+    caps.compute = fl11;
+    caps.rayTracing = false;
+    caps.drawIndirect = fl11;
+    caps.drawIndirectFirstInstance = fl11;
+    caps.multiDrawIndirect = false;
+    caps.textureCompressionBC = true;
+    caps.textureCompressionASTC = false;
+    caps.fillModeNonSolid = true;
+    caps.samplerAnisotropy = true;
+    caps.maxSamplerAnisotropy = 16.0f;
+    caps.maxTexture2DSize = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    if (fl11)
+    {
+        caps.maxComputeWorkGroupCount[0] = D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+        caps.maxComputeWorkGroupCount[1] = D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+        caps.maxComputeWorkGroupCount[2] = D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    }
+    return caps;
+}
+
 bool RendererDx11::SupportsCompute() const
 {
     return D3D11Device && D3D11Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0;
@@ -471,6 +497,77 @@ bool RendererDx11::ExecuteShaderDraw(const RenderOperator& op, const GPUShaderOb
     return true;
 }
 
+bool RendererDx11::ExecuteShaderDrawIndirect(const IndirectDrawDesc& desc, const GPUShaderObject& vertexShader)
+{
+    if (!D3D11Device || !ImmediateContext || !GetCapabilities().drawIndirect ||
+        !desc.geometryBuffer || !desc.indirectArgsBuffer || !desc.vertexFactory)
+        return false;
+    const auto& dxShader = static_cast<const GPUShaderObjectDX11&>(vertexShader);
+    if (dxShader.Bytecode.empty() ||
+        (dxShader.DeviceGeneration != 0 && dxShader.DeviceGeneration != DeviceGenerationDX11))
+        return false;
+
+    const auto* geometry = AsDX11Type(desc.geometryBuffer);
+    const auto* indirect = AsGPUBufferDX11(desc.indirectArgsBuffer);
+    const UINT vertexStride = desc.vertexFactory->GetStride();
+    if (!geometry || !geometry->mVertexBuffer || !geometry->mVertexBuffer->IsCurrentDevice() ||
+        !geometry->mIndexBuffer || !geometry->mIndexBuffer->IsCurrentDevice() ||
+        !indirect || !indirect->IsCurrentDevice() || !indirect->Buffer() ||
+        !(indirect->GetDesc().bindFlags & GPU_BUFFER_BIND_INDIRECT_ARGS) ||
+        (desc.indirectArgsOffset % 4u) != 0u ||
+        uint64(desc.indirectArgsOffset) + sizeof(DrawIndexedIndirectArgs) > indirect->GetDesc().byteSize ||
+        !vertexStride)
+        return false;
+
+    bool factoryHasInstanceStream = false;
+    for (const auto& item : desc.vertexFactory->mVertexLayouts)
+    {
+        if (item.inputSlot == 1 || item.instanceStepRate > 0)
+        {
+            factoryHasInstanceStream = true;
+            break;
+        }
+    }
+    if (factoryHasInstanceStream && !desc.instanceBuffer)
+        return false;
+
+    auto* layout = GetOrCreateVertexLayout(desc.vertexFactory->mVertexLayouts, &dxShader.Bytecode, false);
+    if (!layout)
+        return false;
+
+    if (desc.instanceBuffer)
+    {
+        const auto* instances = AsGPUBufferDX11(desc.instanceBuffer);
+        const UINT instanceStride = desc.vertexFactory->GetInstanceStride();
+        if (!instances || !instances->IsCurrentDevice() || !instances->Buffer() ||
+            !(instances->GetDesc().bindFlags & GPU_BUFFER_BIND_VERTEX) ||
+            !instanceStride || (desc.instanceBufferByteOffset % 4u) != 0u ||
+            uint64(desc.instanceBufferByteOffset) + instanceStride > instances->GetDesc().byteSize)
+            return false;
+        ID3D11Buffer* buffers[2] = {geometry->mVertexBuffer->Buffer(), instances->Buffer()};
+        const UINT strides[2] = {vertexStride, instanceStride};
+        const UINT offsets[2] = {0u, desc.instanceBufferByteOffset};
+        ImmediateContext->IASetVertexBuffers(0, 2, buffers, strides, offsets);
+    }
+    else
+    {
+        ID3D11Buffer* buffers[2] = {geometry->mVertexBuffer->Buffer(), nullptr};
+        const UINT strides[2] = {vertexStride, 0u};
+        const UINT offsets[2] = {0u, 0u};
+        ImmediateContext->IASetVertexBuffers(0, 2, buffers, strides, offsets);
+    }
+
+    const DXGI_FORMAT indexFormat = geometry->mIndexBuffer->GetDesc().elementStride == 2
+        ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
+    ImmediateContext->IASetPrimitiveTopology(D3D11Mapping::PrimitiveTopology(desc.primType));
+    ImmediateContext->IASetInputLayout(layout);
+    ImmediateContext->IASetIndexBuffer(geometry->mIndexBuffer->Buffer(), indexFormat, 0);
+    ImmediateContext->DrawIndexedInstancedIndirect(indirect->Buffer(), desc.indirectArgsOffset);
+    Profiler::Get().RecordIndirectDrawCall();
+    RhiDebugTracker::Get().OnDrawIndirect(desc);
+    return true;
+}
+
 void RendererDx11::MarkFrameStage(uint32 stage)
 {
     if (!ImmediateContext || stage > 3)
@@ -591,36 +688,80 @@ bool RendererDx11::BeginRenderPass(const RenderPassDesc& desc)
     ImmediateContext->RSGetState(saved.rasterizer.GetAddressOf());
     saved.viewportCount = static_cast<UINT>(saved.viewports.size());
     ImmediateContext->RSGetViewports(&saved.viewportCount, saved.viewports.data());
+    saved.activeColorTarget = activeColorTarget_;
+    saved.activeDepthTarget = activeDepthTarget_;
+
+    auto queryViewTextureSize = [](ID3D11View* view, UINT& outW, UINT& outH) -> bool {
+        if (!view)
+            return false;
+        ComPtr<ID3D11Device> owner;
+        view->GetDevice(owner.GetAddressOf());
+        if (owner.Get() != D3D11Device)
+            return false;
+        ComPtr<ID3D11Resource> res;
+        view->GetResource(res.GetAddressOf());
+        ComPtr<ID3D11Texture2D> tex2d;
+        if (FAILED(res.As(&tex2d)) || !tex2d)
+            return false;
+        D3D11_TEXTURE2D_DESC td{};
+        tex2d->GetDesc(&td);
+        outW = td.Width;
+        outH = td.Height;
+        return true;
+    };
 
     ID3D11RenderTargetView* targetRtv = nullptr;
+    RenderTarget* resolvedColorTarget = nullptr;
     if (desc.colorTarget)
     {
+        if (desc.colorTarget->GetDesc().nUsage != Surface::USAGE_RENDERTARGET)
+            return false;
         auto* bind = static_cast<Dx11TextureBind*>(desc.colorTarget->HALHandleRT);
         targetRtv = bind ? bind->pRTView : nullptr;
         if (!targetRtv)
             return false;
+        resolvedColorTarget = desc.colorTarget;
     }
     else if (desc.useActiveColor)
     {
         targetRtv = saved.targets[0].Get();
         if (!targetRtv)
             return false;
+        resolvedColorTarget = activeColorTarget_;
     }
 
     ID3D11DepthStencilView* targetDsv = nullptr;
+    RenderTarget* resolvedDepthTarget = nullptr;
     if (desc.depthTarget)
     {
+        if (desc.depthTarget->GetDesc().nUsage != Surface::USAGE_DEPTHSTENCIL)
+            return false;
         auto* bind = static_cast<Dx11TextureBind*>(desc.depthTarget->HALHandleRT);
         targetDsv = bind ? bind->pDSView : nullptr;
         if (!targetDsv)
             return false;
+        resolvedDepthTarget = desc.depthTarget;
     }
     else if (desc.useActiveDepth)
     {
         targetDsv = saved.depth.Get();
+        resolvedDepthTarget = activeDepthTarget_;
     }
 
+    if (!targetRtv && !targetDsv)
+        return false;
+
+    UINT colorW = 0, colorH = 0, depthW = 0, depthH = 0;
+    if (targetRtv && !queryViewTextureSize(targetRtv, colorW, colorH))
+        return false;
+    if (targetDsv && !queryViewTextureSize(targetDsv, depthW, depthH))
+        return false;
+    if (targetRtv && targetDsv && (colorW != depthW || colorH != depthH))
+        return false;
+
     renderPassStack_.push_back(std::move(saved));
+    activeColorTarget_ = resolvedColorTarget;
+    activeDepthTarget_ = resolvedDepthTarget;
 
     ImmediateContext->OMSetRenderTargets(targetRtv ? 1u : 0u, targetRtv ? &targetRtv : nullptr, targetDsv);
     GDeviceState = {};
@@ -641,9 +782,24 @@ bool RendererDx11::BeginRenderPass(const RenderPassDesc& desc)
     Profiler::Get().RecordRenderPass();
     uint activeW = desc.viewportWidth;
     uint activeH = desc.viewportHeight;
-    if ((activeW == 0 || activeH == 0) && GRenderDevice)
-        GetFrameBufferSize(activeW, activeH);
-    RhiDebugTracker::Get().OnBeginRenderPass(desc, desc.colorTarget, desc.depthTarget, activeW, activeH);
+    if (activeW == 0 || activeH == 0)
+    {
+        if (targetRtv)
+        {
+            activeW = colorW;
+            activeH = colorH;
+        }
+        else if (targetDsv)
+        {
+            activeW = depthW;
+            activeH = depthH;
+        }
+        else if (GRenderDevice)
+        {
+            GetFrameBufferSize(activeW, activeH);
+        }
+    }
+    RhiDebugTracker::Get().OnBeginRenderPass(desc, resolvedColorTarget, resolvedDepthTarget, activeW, activeH);
     return true;
 }
 
@@ -654,6 +810,8 @@ void RendererDx11::EndRenderPass()
 
     SavedRenderPassState saved = std::move(renderPassStack_.back());
     renderPassStack_.pop_back();
+    activeColorTarget_ = saved.activeColorTarget;
+    activeDepthTarget_ = saved.activeDepthTarget;
 
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets{};
     UINT count = 0;

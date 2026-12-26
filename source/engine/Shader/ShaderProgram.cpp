@@ -183,6 +183,8 @@ ShaderProgram::Parameter ShaderProgram::FindShaderResource(ShaderValueType type,
 ShaderProgram::Parameters ShaderProgram::MakeParameters(Scope scope) const
 {
     Parameters params;
+    if (!program_)
+        return params;
     params.asset_ = program_->asset;
     params.scope_ = scope;
     for (const auto type : program_->types[Index(scope)])
@@ -272,7 +274,7 @@ bool ShaderProgram::Parameters::SetSampler(const Parameter& parameter, const Sam
     return true;
 }
 
-bool ShaderProgram::Draw(const RenderOperator& draw, const Parameters& view,
+bool ShaderProgram::BindGraphicsState(const Parameters& view,
     const Parameters& material, const Parameters& object)
 {
     if (!program_ || !GRenderDevice || program_->deviceGeneration != GRenderDevice->GetDeviceGeneration())
@@ -330,7 +332,13 @@ bool ShaderProgram::Draw(const RenderOperator& draw, const Parameters& view,
                 resourcesBound = false;
         }
     }
-    const bool rendered = resourcesBound && GRenderDevice->ExecuteShaderDraw(draw, *program_->vertex);
+    return resourcesBound;
+}
+
+void ShaderProgram::UnbindGraphicsResources()
+{
+    if (!program_ || !GRenderDevice)
+        return;
     for (const auto& resource : program_->resources)
     {
         if (resource.kind != Kind::Sampler)
@@ -338,6 +346,25 @@ bool ShaderProgram::Draw(const RenderOperator& draw, const Parameters& view,
         else
             GRenderDevice->SetShaderSampler(resource.stage, resource.slot, nullptr);
     }
+}
+
+bool ShaderProgram::Draw(const RenderOperator& draw, const Parameters& view,
+    const Parameters& material, const Parameters& object)
+{
+    const bool bound = BindGraphicsState(view, material, object);
+    const bool rendered = bound && GRenderDevice->ExecuteShaderDraw(draw, *program_->vertex);
+    if (bound && program_ && GRenderDevice)
+        UnbindGraphicsResources();
+    return rendered;
+}
+
+bool ShaderProgram::DrawIndirect(const IndirectDrawDesc& draw, const Parameters& view,
+    const Parameters& material, const Parameters& object)
+{
+    const bool bound = BindGraphicsState(view, material, object);
+    const bool rendered = bound && GRenderDevice->ExecuteShaderDrawIndirect(draw, *program_->vertex);
+    if (bound && program_ && GRenderDevice)
+        UnbindGraphicsResources();
     return rendered;
 }
 

@@ -67,6 +67,8 @@ json WorkToJsonObject(const RhiWorkRecord& work)
         {"prim_type", work.primType},
         {"index_count", work.indexCount},
         {"instance_count", work.instanceCount},
+        {"indirect", work.indirect},
+        {"indirect_args_offset", work.indirectArgsOffset},
         {"groups", json::array({work.groupX, work.groupY, work.groupZ})},
         {"srv_count", work.srvCount},
         {"uav_count", work.uavCount},
@@ -674,6 +676,36 @@ void RhiDebugTracker::OnDraw(const RenderOperator& op, const char* fallbackName)
     }
 }
 
+void RhiDebugTracker::OnDrawIndirect(const IndirectDrawDesc& desc, const char* fallbackName)
+{
+    if (!capturing_ && !sceneCounters_)
+        return;
+
+    const int passIndex = activePassStack_.empty() ? -1 : activePassStack_.back().passIndex;
+    if (sceneCounters_)
+    {
+        auto& pass = sceneCounters_->passes[sceneCounters_->stack.back()];
+        ++sceneCounters_->draws;
+        ++pass.draws;
+    }
+    if (!capturing_)
+        return;
+
+    RhiWorkRecord work;
+    work.workIndex = static_cast<int>(activeFrame_.works.size());
+    work.passIndex = passIndex;
+    work.type = "draw_indirect";
+    work.debugName = desc.debugName ? desc.debugName : (fallbackName ? fallbackName : "");
+    work.debugGroup = CurrentDebugGroup();
+    work.primType = desc.primType;
+    work.indirect = true;
+    work.indirectArgsOffset = desc.indirectArgsOffset;
+    activeFrame_.works.push_back(std::move(work));
+
+    if (passIndex >= 0 && static_cast<std::size_t>(passIndex) < activeFrame_.passes.size())
+        ++activeFrame_.passes[passIndex].drawCount;
+}
+
 void RhiDebugTracker::OnDispatchCompute(const ComputeDispatchDesc& desc)
 {
     if (!capturing_)
@@ -689,10 +721,10 @@ void RhiDebugTracker::OnDispatchCompute(const ComputeDispatchDesc& desc)
     work.groupX = desc.groupCountX;
     work.groupY = desc.groupCountY;
     work.groupZ = desc.groupCountZ;
-    work.srvCount = desc.srvCount + desc.srvTextureCount;
-    work.uavCount = desc.uavCount + desc.uavTextureCount;
+    work.srvCount = desc.srvBufferCount + desc.srvTextureCount;
+    work.uavCount = desc.uavBufferCount + desc.uavTextureCount;
     work.cbCount = desc.constantCount;
-    work.tlasCount = desc.accelerationStructureCount;
+    work.tlasCount = desc.tlasCount;
     activeFrame_.works.push_back(std::move(work));
 
     if (passIndex >= 0 && static_cast<std::size_t>(passIndex) < activeFrame_.passes.size())
@@ -730,7 +762,7 @@ json RhiDebugTracker::FrameToJson(AgentDetailLevel detail, bool& truncated, std:
     {
         if (work.passIndex < 0)
         {
-            if (work.type == "draw")
+            if (work.type == "draw" || work.type == "draw_indirect")
                 ++totalDraws;
             else if (work.type == "compute")
                 ++totalDispatches;

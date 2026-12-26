@@ -61,11 +61,21 @@ bool GPUParticleSystem::Step(const void* constants, uint32 count, uint32 threads
         return true;
     if (!device_->UpdateBuffer(*constants_, constants, constants_->GetDesc().byteSize))
         return false;
-    const GPUBuffer* read[]{states_[current_].get()};
-    GPUBuffer* write[]{states_[current_ ^ 1].get(), instances_.get()};
-    const GPUBuffer* params[]{constants_.get()};
-    ComputeDispatchDesc dispatch{compute_.get(), read, 1, write, 2, params, 1,
-        1 + (count - 1) / threadsPerGroup, 1, 1, true};
+    const ComputeBufferBinding srvs[]{{0, states_[current_].get()}};
+    const ComputeRWBufferBinding uavs[]{{0, states_[current_ ^ 1].get()}, {1, instances_.get()}};
+    const ComputeBufferBinding params[]{{0, constants_.get()}};
+    ComputeDispatchDesc dispatch{};
+    dispatch.shader = compute_.get();
+    dispatch.constantBuffers = params;
+    dispatch.constantCount = 1;
+    dispatch.srvBuffers = srvs;
+    dispatch.srvBufferCount = 1;
+    dispatch.uavBuffers = uavs;
+    dispatch.uavBufferCount = 2;
+    dispatch.groupCountX = 1 + (count - 1) / threadsPerGroup;
+    dispatch.groupCountY = 1;
+    dispatch.groupCountZ = 1;
+    dispatch.recordInFrame = true;
     dispatch.debugName = "ParticleCompute";
     if (!device_->DispatchCompute(dispatch))
         return false;

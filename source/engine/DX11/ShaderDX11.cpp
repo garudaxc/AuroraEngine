@@ -229,6 +229,7 @@ std::unique_ptr<GPUShaderObjectDX11> CreateStageFromBytecode(
 {
     auto obj = std::make_unique<GPUShaderObjectDX11>();
     obj->Name = name;
+    obj->DeviceGeneration = DeviceGenerationDX11;
     const HRESULT result = vertex
         ? D3D11Device->CreateVertexShader(bytes, size, nullptr, &obj->VertexShader)
         : D3D11Device->CreatePixelShader(bytes, size, nullptr, &obj->PixelShader);
@@ -320,6 +321,7 @@ std::unique_ptr<GPUShaderObject> RendererDx11::CreateShaderStage(ShaderStage sta
 
     auto obj = std::make_unique<GPUShaderObjectDX11>();
     obj->Name = name;
+    obj->DeviceGeneration = DeviceGenerationDX11;
     HRESULT result = E_FAIL;
     switch (stage)
     {
@@ -569,73 +571,185 @@ bool RendererDx11::SetShaderSampler(ShaderStage stage, uint32 slot, const Sample
 
 bool RendererDx11::DispatchCompute(const ComputeDispatchDesc& desc)
 {
-    if (!D3D11Device || !ImmediateContext || !SupportsCompute() || !desc.shader ||
-        desc.groupCountX == 0 || desc.groupCountY == 0 || desc.groupCountZ == 0)
+    if (!D3D11Device || !ImmediateContext || !SupportsCompute() || !renderPassStack_.empty() ||
+        !desc.shader || desc.groupCountX == 0 || desc.groupCountY == 0 || desc.groupCountZ == 0 ||
+        desc.groupCountX > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION ||
+        desc.groupCountY > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION ||
+        desc.groupCountZ > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION ||
+        desc.tlasCount > 0)
         return false;
 
     const auto* dxShader = AsDX11Type(desc.shader);
-    if (!dxShader->ComputeShader)
+    if (!dxShader->ComputeShader ||
+        (dxShader->DeviceGeneration != 0 && dxShader->DeviceGeneration != DeviceGenerationDX11))
         return false;
 
-    vector<ID3D11ShaderResourceView*> srvs(desc.srvCount, nullptr);
-    for (uint32 i = 0; i < desc.srvCount; ++i)
-    {
-        const auto* dxBuf = AsGPUBufferDX11(desc.srvBuffers ? desc.srvBuffers[i] : nullptr);
-        if (!dxBuf || !dxBuf->IsCurrentDevice() || !dxBuf->SRV())
-            return false;
-        srvs[i] = dxBuf->SRV();
-    }
+    constexpr uint32 kMaxCbSlots = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
+    constexpr uint32 kMaxSrvSlots = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+    constexpr uint32 kMaxUavSlots = D3D11_PS_CS_UAV_REGISTER_COUNT;
+    constexpr uint32 kMaxSamplerSlots = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
 
-    vector<ID3D11UnorderedAccessView*> uavs(desc.uavCount, nullptr);
-    for (uint32 i = 0; i < desc.uavCount; ++i)
-    {
-        auto* dxBuf = AsGPUBufferDX11(desc.uavBuffers ? desc.uavBuffers[i] : nullptr);
-        if (!dxBuf || !dxBuf->IsCurrentDevice() || !dxBuf->UAV())
-            return false;
-        uavs[i] = dxBuf->UAV();
-    }
-
-    vector<ID3D11Buffer*> cbs(desc.constantCount, nullptr);
+    std::array<ID3D11Buffer*, kMaxCbSlots> cbs{};
+    uint32 maxCbSlot = 0;
     for (uint32 i = 0; i < desc.constantCount; ++i)
     {
-        const auto* dxBuf = AsGPUBufferDX11(desc.constantBuffers ? desc.constantBuffers[i] : nullptr);
+        if (!desc.constantBuffers)
+            return false;
+        const auto& b = desc.constantBuffers[i];
+        if (b.slot >= kMaxCbSlots || cbs[b.slot])
+            return false;
+        const auto* dxBuf = AsGPUBufferDX11(b.buffer);
         if (!dxBuf || !dxBuf->IsCurrentDevice() || !dxBuf->Buffer())
             return false;
-        cbs[i] = dxBuf->Buffer();
+        cbs[b.slot] = dxBuf->Buffer();
+        maxCbSlot = (std::max)(maxCbSlot, b.slot + 1u);
     }
 
-    // Unbind IA slot 0 defensively before binding a writable vertex buffer as a CS UAV.
-    ID3D11Buffer* nullVb = nullptr;
-    UINT zero = 0;
-    ImmediateContext->IASetVertexBuffers(0, 1, &nullVb, &zero, &zero);
+    struct TexRange { const Texture* tex = nullptr; uint32 mip = TextureView::kAllMips; };
+    std::vector<ID3D11Buffer*> srvBufList;
+    std::vector<ID3D11Buffer*> uavBufList;
+    std::vector<TexRange> srvTexList;
+    std::vector<TexRange> uavTexList;
+
+    std::array<ID3D11ShaderResourceView*, kMaxSrvSlots> srvs{};
+    uint32 maxSrvSlot = 0;
+    for (uint32 i = 0; i < desc.srvBufferCount; ++i)
+    {
+        if (!desc.srvBuffers)
+            return false;
+        const auto& b = desc.srvBuffers[i];
+        if (b.slot >= kMaxSrvSlots || srvs[b.slot])
+            return false;
+        const auto* dxBuf = AsGPUBufferDX11(b.buffer);
+        if (!dxBuf || !dxBuf->IsCurrentDevice() || !dxBuf->SRV())
+            return false;
+        srvs[b.slot] = dxBuf->SRV();
+        srvBufList.push_back(dxBuf->Buffer());
+        maxSrvSlot = (std::max)(maxSrvSlot, b.slot + 1u);
+    }
+    for (uint32 i = 0; i < desc.srvTextureCount; ++i)
+    {
+        if (!desc.srvTextures)
+            return false;
+        const auto& b = desc.srvTextures[i];
+        if (b.slot >= kMaxSrvSlots || srvs[b.slot])
+            return false;
+        ID3D11ShaderResourceView* view = GetDx11TextureSrv(b.view.texture, b.view.mipLevel);
+        if (!view)
+            return false;
+        ComPtr<ID3D11Device> owner;
+        view->GetDevice(owner.GetAddressOf());
+        if (owner.Get() != D3D11Device)
+            return false;
+        srvs[b.slot] = view;
+        srvTexList.push_back({b.view.texture, b.view.mipLevel});
+        maxSrvSlot = (std::max)(maxSrvSlot, b.slot + 1u);
+    }
+
+    std::array<ID3D11UnorderedAccessView*, kMaxUavSlots> uavs{};
+    uint32 maxUavSlot = 0;
+    for (uint32 i = 0; i < desc.uavBufferCount; ++i)
+    {
+        if (!desc.uavBuffers)
+            return false;
+        const auto& b = desc.uavBuffers[i];
+        if (b.slot >= kMaxUavSlots || uavs[b.slot])
+            return false;
+        auto* dxBuf = AsGPUBufferDX11(b.buffer);
+        if (!dxBuf || !dxBuf->IsCurrentDevice() || !dxBuf->UAV())
+            return false;
+        if (std::find(srvBufList.begin(), srvBufList.end(), dxBuf->Buffer()) != srvBufList.end() ||
+            std::find(uavBufList.begin(), uavBufList.end(), dxBuf->Buffer()) != uavBufList.end())
+            return false;
+        uavs[b.slot] = dxBuf->UAV();
+        uavBufList.push_back(dxBuf->Buffer());
+        maxUavSlot = (std::max)(maxUavSlot, b.slot + 1u);
+    }
+    for (uint32 i = 0; i < desc.uavTextureCount; ++i)
+    {
+        if (!desc.uavTextures)
+            return false;
+        const auto& b = desc.uavTextures[i];
+        if (b.slot >= kMaxUavSlots || uavs[b.slot])
+            return false;
+        ID3D11UnorderedAccessView* view = GetDx11TextureUav(b.texture, b.mipLevel);
+        if (!view)
+            return false;
+        ComPtr<ID3D11Device> owner;
+        view->GetDevice(owner.GetAddressOf());
+        if (owner.Get() != D3D11Device)
+            return false;
+        for (const auto& s : srvTexList)
+        {
+            if (s.tex == b.texture && (s.mip == TextureView::kAllMips || s.mip == b.mipLevel))
+                return false;
+        }
+        for (const auto& u : uavTexList)
+        {
+            if (u.tex == b.texture && u.mip == b.mipLevel)
+                return false;
+        }
+        uavs[b.slot] = view;
+        uavTexList.push_back({b.texture, b.mipLevel});
+        maxUavSlot = (std::max)(maxUavSlot, b.slot + 1u);
+    }
+
+    std::array<ID3D11SamplerState*, kMaxSamplerSlots> samplers{};
+    uint32 maxSamplerSlot = 0;
+    for (uint32 i = 0; i < desc.samplerCount; ++i)
+    {
+        if (!desc.samplers)
+            return false;
+        const auto& b = desc.samplers[i];
+        if (b.slot >= kMaxSamplerSlots || samplers[b.slot])
+            return false;
+        ID3D11SamplerState* state = nullptr;
+        if (!ResolveSamplerState(samplerStates_, &b.sampler, state) || !state)
+            return false;
+        samplers[b.slot] = state;
+        maxSamplerSlot = (std::max)(maxSamplerSlot, b.slot + 1u);
+    }
+
+    // Unbind IA vertex buffer slots 0 & 1 defensively before binding writable vertex/instance buffers as CS UAVs.
+    ID3D11Buffer* nullVbs[2] = {nullptr, nullptr};
+    UINT zeroStrides[2] = {0, 0};
+    UINT zeroOffsets[2] = {0, 0};
+    ImmediateContext->IASetVertexBuffers(0, 2, nullVbs, zeroStrides, zeroOffsets);
 
     ImmediateContext->CSSetShader(dxShader->ComputeShader, nullptr, 0);
-    if (!srvs.empty())
-        ImmediateContext->CSSetShaderResources(0, desc.srvCount, srvs.data());
-    if (!uavs.empty())
-        ImmediateContext->CSSetUnorderedAccessViews(0, desc.uavCount, uavs.data(), nullptr);
-    if (!cbs.empty())
-        ImmediateContext->CSSetConstantBuffers(0, desc.constantCount, cbs.data());
+    if (maxSrvSlot > 0)
+        ImmediateContext->CSSetShaderResources(0, maxSrvSlot, srvs.data());
+    if (maxUavSlot > 0)
+        ImmediateContext->CSSetUnorderedAccessViews(0, maxUavSlot, uavs.data(), nullptr);
+    if (maxCbSlot > 0)
+        ImmediateContext->CSSetConstantBuffers(0, maxCbSlot, cbs.data());
+    if (maxSamplerSlot > 0)
+        ImmediateContext->CSSetSamplers(0, maxSamplerSlot, samplers.data());
 
     ImmediateContext->Dispatch(desc.groupCountX, desc.groupCountY, desc.groupCountZ);
     Profiler::Get().RecordComputeDispatch();
     RhiDebugTracker::Get().OnDispatchCompute(desc);
 
-    // Clear compute bindings immediately so subsequent graphics draws bind cleanly.
-    if (!uavs.empty())
+    // Clear compute bindings immediately so subsequent graphics passes bind cleanly without hazard warnings.
+    if (maxUavSlot > 0)
     {
-        vector<ID3D11UnorderedAccessView*> nullUavs(desc.uavCount, nullptr);
-        ImmediateContext->CSSetUnorderedAccessViews(0, desc.uavCount, nullUavs.data(), nullptr);
+        std::array<ID3D11UnorderedAccessView*, kMaxUavSlots> nullUavs{};
+        ImmediateContext->CSSetUnorderedAccessViews(0, maxUavSlot, nullUavs.data(), nullptr);
     }
-    if (!srvs.empty())
+    if (maxSrvSlot > 0)
     {
-        vector<ID3D11ShaderResourceView*> nullSrvs(desc.srvCount, nullptr);
-        ImmediateContext->CSSetShaderResources(0, desc.srvCount, nullSrvs.data());
+        std::array<ID3D11ShaderResourceView*, kMaxSrvSlots> nullSrvs{};
+        ImmediateContext->CSSetShaderResources(0, maxSrvSlot, nullSrvs.data());
     }
-    if (!cbs.empty())
+    if (maxCbSlot > 0)
     {
-        vector<ID3D11Buffer*> nullCbs(desc.constantCount, nullptr);
-        ImmediateContext->CSSetConstantBuffers(0, desc.constantCount, nullCbs.data());
+        std::array<ID3D11Buffer*, kMaxCbSlots> nullCbs{};
+        ImmediateContext->CSSetConstantBuffers(0, maxCbSlot, nullCbs.data());
+    }
+    if (maxSamplerSlot > 0)
+    {
+        std::array<ID3D11SamplerState*, kMaxSamplerSlots> nullSamplers{};
+        ImmediateContext->CSSetSamplers(0, maxSamplerSlot, nullSamplers.data());
     }
     ImmediateContext->CSSetShader(nullptr, nullptr, 0);
     return true;

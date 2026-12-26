@@ -52,7 +52,19 @@ float3 SelectVisualizationColor(float3 litFogged, float3 baseColor, float3 world
     if (mode == 11) return saturate(shadowVisibility).xxx;
     if (mode == 12) return EvaluateWalkableSlopeColor(worldNormal);
     if (mode == 13) return float3(0.25, 0.25, 0.28);
+    if (mode == 14) return float3(0.25, 0.25, 0.28);
     return litFogged;
+}
+
+float3 SelectModelVisualizationColor(float3 litFogged, float3 baseColor, float3 worldNormal,
+    float metallic, float roughness, float materialAo, float rtao, float combinedAo,
+    float3 emissive, float3 directLight, float3 indirectLight, float shadowVisibility, float lodLevel)
+{
+    const int mode = (int)(RenderVizMode + 0.5);
+    if (mode == 14)
+        return EvaluateTerrainLodColor(lodLevel);
+    return SelectVisualizationColor(litFogged, baseColor, worldNormal, metallic, roughness,
+        materialAo, rtao, combinedAo, emissive, directLight, indirectLight, shadowVisibility);
 }
 
 float3 SelectTerrainVisualizationColor(float3 litFogged, float3 baseColor, float3 worldNormal,
@@ -60,7 +72,7 @@ float3 SelectTerrainVisualizationColor(float3 litFogged, float3 baseColor, float
     float3 emissive, float3 directLight, float3 indirectLight, float shadowVisibility, float lodLevel)
 {
     const int mode = (int)(RenderVizMode + 0.5);
-    if (mode == 13)
+    if (mode == 13 || mode == 14)
         return EvaluateTerrainLodColor(lodLevel);
     return SelectVisualizationColor(litFogged, baseColor, worldNormal, metallic, roughness,
         materialAo, rtao, combinedAo, emissive, directLight, indirectLight, shadowVisibility);

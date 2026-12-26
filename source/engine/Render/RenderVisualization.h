@@ -24,6 +24,7 @@ enum class RenderVisualizationMode : std::uint8_t
     Shadow = 11,
     WalkableSlope = 12,
     TerrainLod = 13,
+    LodHeatmap = 14,
     Count
 };
 

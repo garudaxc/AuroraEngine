@@ -5,8 +5,10 @@
 #include "Render/LightRig.h"
 #include "Scene/AABB.h"
 #include "Scene/InstanceComponent.h"
+#include "Scene/LODGroupComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
+#include "Scene/SceneSpatialIndex.h"
 #include "Scene/TerrainComponent.h"
 
 #include <memory>
@@ -41,6 +43,7 @@ struct ExtractedModelDraw
     ModelComponent* mutableModel = nullptr;
     const InstanceComponent* instances = nullptr;
     InstanceComponent* mutableInstances = nullptr;
+    const LODGroupComponent* lodGroup = nullptr;
     Matrix4f world = Matrix4f::IDENTITY;
     Matrix4f normalTransform = Matrix4f::IDENTITY;
     AABB worldBounds;
@@ -89,13 +92,26 @@ struct ExtractedRenderScene
     const ParticleSystemComponent* particles = nullptr;
     const ProceduralAssetLibrary* proceduralAssets = nullptr;
 
-    std::vector<ExtractedModelDraw> dynamicModels;  // Primitive, GltfStatic & Procedural
+    std::vector<ExtractedModelDraw> dynamicModels;  // Primitive, GltfStatic, Procedural & CatalogAsset
+    std::vector<ExtractedModelDraw> offFrustumInstancedModels; // Active instanced containers outside camera frustum (for GPU shadow/freeze stability)
     std::vector<ExtractedModelDraw> externalModels; // External & GltfSkinned
     std::vector<ExtractedTerrainDraw> terrains;
     AABB sceneBounds;
+    SpatialIndexStats spatialStats;
+};
+
+struct ExtractRenderOptions
+{
+    bool enableFrustumCulling = true;
 };
 
 ExtractedRenderScene ExtractRenderScene(Scene& scene, float viewportAspect);
 ExtractedRenderScene ExtractRenderScene(const Scene& scene, float viewportAspect);
+ExtractedRenderScene ExtractRenderScene(Scene& scene, float viewportAspect, const ExtractRenderOptions& options);
+ExtractedRenderScene ExtractRenderScene(const Scene& scene, float viewportAspect, const ExtractRenderOptions& options);
+
+// Extracts active models overlapping shadowBounds that were not already collected in extracted (prevents off-frustum shadow loss).
+std::vector<ExtractedModelDraw> ExtractShadowOnlyModels(const Scene& scene,
+    const AABB& shadowBounds, const ExtractedRenderScene& extracted);
 
 } // namespace Aurora

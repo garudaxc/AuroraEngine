@@ -43,12 +43,14 @@ struct RhiWorkRecord
 {
     int workIndex = -1;
     int passIndex = -1;
-    std::string type; // "draw" | "compute"
+    std::string type; // "draw" | "draw_indirect" | "compute"
     std::string debugName;
     std::string debugGroup;
     std::int8_t primType = 0;
     std::uint32_t indexCount = 0;
     std::uint32_t instanceCount = 0;
+    std::uint32_t indirectArgsOffset = 0;
+    bool indirect = false;
     std::uint32_t groupX = 0;
     std::uint32_t groupY = 0;
     std::uint32_t groupZ = 0;
@@ -142,6 +144,7 @@ public:
     // Backends MUST call this after popping their pass/output stack so ReadTexture2D succeeds.
     void OnEndRenderPass(IRenderDevice& device);
     void OnDraw(const RenderOperator& op, const char* fallbackName = nullptr);
+    void OnDrawIndirect(const IndirectDrawDesc& desc, const char* fallbackName = nullptr);
     void OnDispatchCompute(const ComputeDispatchDesc& desc);
 
     const RhiFrameModel& LastFrame() const { return lastFrame_; }

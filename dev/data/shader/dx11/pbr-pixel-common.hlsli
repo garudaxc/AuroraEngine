@@ -96,7 +96,7 @@ float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool
     }
     float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct + emissive,
         input.worldPosition, CameraPosition);
-    float3 outputColor = SelectVisualizationColor(fogged, base, normal, satMetallic, satRoughness,
-        materialAo, rtao, combinedAo, emissive, lighting.direct, lighting.indirect, lighting.shadowVisibility);
+    float3 outputColor = SelectModelVisualizationColor(fogged, base, normal, satMetallic, satRoughness,
+        materialAo, rtao, combinedAo, emissive, lighting.direct, lighting.indirect, lighting.shadowVisibility, DrawLodLevel);
     return float4(outputColor, 1.0);
 }

@@ -323,10 +323,13 @@ RtaoFrame RtaoPass::Execute(IShaderAssetLibrary& assets, const RayTracingTLAS& t
     const std::uint32_t groupsX = (width + 7u) / 8u;
     const std::uint32_t groupsY = (height + 7u) / 8u;
 
-    const RayTracingTLAS* tlasPtrs[] = {&tlas};
-    const Texture* traceSrvs[] = {nullptr, r.depthTarget.get(), r.normalTarget.get()};
-    Texture* traceUavs[] = {r.aoPing.get()};
-    const GPUBuffer* traceCbs[] = {r.traceConstants.get()};
+    const ComputeTlasBinding tlasBindings[] = {{0, &tlas}};
+    const ComputeTextureBinding traceSrvs[] = {
+        {1, {r.depthTarget.get()}},
+        {2, {r.normalTarget.get()}},
+    };
+    const ComputeRWTextureBinding traceUavs[] = {{0, r.aoPing.get(), 0}};
+    const ComputeBufferBinding traceCbs[] = {{0, r.traceConstants.get()}};
 
     ComputeDispatchDesc traceDispatch{};
     traceDispatch.shader = r.traceShader.get();
@@ -336,8 +339,8 @@ RtaoFrame RtaoPass::Execute(IShaderAssetLibrary& assets, const RayTracingTLAS& t
     traceDispatch.srvTextureCount = static_cast<std::uint32_t>(std::size(traceSrvs));
     traceDispatch.uavTextures = traceUavs;
     traceDispatch.uavTextureCount = 1;
-    traceDispatch.accelerationStructures = tlasPtrs;
-    traceDispatch.accelerationStructureCount = 1;
+    traceDispatch.tlasBindings = tlasBindings;
+    traceDispatch.tlasCount = 1;
     traceDispatch.groupCountX = groupsX;
     traceDispatch.groupCountY = groupsY;
     traceDispatch.groupCountZ = 1;
@@ -369,9 +372,13 @@ RtaoFrame RtaoPass::Execute(IShaderAssetLibrary& assets, const RayTracingTLAS& t
                 return {};
             }
 
-            const Texture* denoiseSrvs[] = {currentRead, r.depthTarget.get(), r.normalTarget.get()};
-            Texture* denoiseUavs[] = {currentWrite};
-            const GPUBuffer* denoiseCbs[] = {r.denoiseConstants.get()};
+            const ComputeTextureBinding denoiseSrvs[] = {
+                {0, {currentRead}},
+                {1, {r.depthTarget.get()}},
+                {2, {r.normalTarget.get()}},
+            };
+            const ComputeRWTextureBinding denoiseUavs[] = {{0, currentWrite, 0}};
+            const ComputeBufferBinding denoiseCbs[] = {{0, r.denoiseConstants.get()}};
 
             ComputeDispatchDesc denoiseDispatch{};
             denoiseDispatch.shader = r.denoiseShader.get();

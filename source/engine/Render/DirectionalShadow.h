@@ -37,7 +37,8 @@ public:
         const AABB& sceneBounds, const Vector3f& directionToLight, const ShadowCasterDraw* casters,
         size_t count, std::string& error, bool snapToTexels = true,
         const std::shared_ptr<const ShaderAsset>& instancedCasterShader = nullptr,
-        const std::function<bool(const Matrix4f& lightWorldToClip)>& extraCasters = {});
+        const std::function<bool(const Matrix4f& lightWorldToClip)>& extraCasters = {},
+        const std::function<bool(const Matrix4f& lightWorldToClip)>& preRenderCompute = {});
     void Reset();
 
 private:

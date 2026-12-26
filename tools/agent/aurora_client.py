@@ -390,6 +390,17 @@ class AuroraAgentClient(ABC):
             },
         )
 
+    def rhi_export_target(
+        self,
+        attachment: str,
+        output_path: str | Path,
+        *,
+        resolve_local: bool = True,
+    ) -> Dict[str, Any]:
+        """Export same-frame depth pre-pass ('scene_depth') or Hi-Z mip ('hiz_mip0'..'hiz_mip15') to PNG."""
+        out_str = str(Path(output_path).resolve()) if resolve_local else str(output_path)
+        return self.request("rhi.export_target", {"attachment": attachment, "output": out_str})
+
     def rhi_pick_pixel(
         self,
         pass_index: int,
@@ -705,6 +716,23 @@ class AuroraAgentClient(ABC):
     def render_stats(self, detail: str = "summary") -> Dict[str, Any]:
         return self.request("render.stats", detail=detail)
 
+    def render_culling(
+        self,
+        *,
+        offset: Optional[int] = None,
+        limit: Optional[int] = None,
+        count_only: bool = False,
+        detail: str = "summary",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if offset is not None:
+            params["offset"] = offset
+        if limit is not None:
+            params["limit"] = limit
+        if count_only:
+            params["count_only"] = True
+        return self.request("render.culling", params, detail=detail)
+
     def render_lights(self, *, detail: str = "summary", **filters) -> Dict[str, Any]:
         return self.request("render.lights", filters, detail=detail)
 
@@ -775,6 +803,51 @@ class AuroraAgentClient(ABC):
         if count_only:
             params["count_only"] = True
         return self.request("scene.overlaps", params, detail=detail)
+
+    def scene_query_spatial(
+        self,
+        shape: str,
+        *,
+        min_pt: Optional[Sequence[float]] = None,
+        max_pt: Optional[Sequence[float]] = None,
+        center: Optional[Sequence[float]] = None,
+        radius: Optional[float] = None,
+        origin: Optional[Sequence[float]] = None,
+        direction: Optional[Sequence[float]] = None,
+        max_distance: Optional[float] = None,
+        aspect: Optional[float] = None,
+        categories: Optional[Sequence[str]] = None,
+        offset: Optional[int] = None,
+        limit: Optional[int] = None,
+        count_only: bool = False,
+        detail: str = "summary",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"shape": shape}
+        if min_pt is not None:
+            params["min"] = list(min_pt)
+        if max_pt is not None:
+            params["max"] = list(max_pt)
+        if center is not None:
+            params["center"] = list(center)
+        if radius is not None:
+            params["radius"] = radius
+        if origin is not None:
+            params["origin"] = list(origin)
+        if direction is not None:
+            params["direction"] = list(direction)
+        if max_distance is not None:
+            params["max_distance"] = max_distance
+        if aspect is not None:
+            params["aspect"] = aspect
+        if categories is not None:
+            params["categories"] = list(categories)
+        if offset is not None:
+            params["offset"] = offset
+        if limit is not None:
+            params["limit"] = limit
+        if count_only:
+            params["count_only"] = True
+        return self.request("scene.query_spatial", params, detail=detail)
 
     def scene_tree(
         self,

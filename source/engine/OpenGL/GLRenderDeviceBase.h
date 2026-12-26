@@ -25,6 +25,7 @@ public:
     void SetDepthStencil(RenderTarget* pDepthStencil) override;
     void SetRenderTarget(uint nRTs, RenderTarget** pRenderTargets, RenderTarget* pDepthStencil) override;
 
+    using IRenderDevice::CreateGeometryBuffer;
     CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* InGeometry, CVertexFactory* InVertexFactory) override;
     void ExecuteOperator(const RenderOperator& op) override;
 

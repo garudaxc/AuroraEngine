@@ -1184,6 +1184,64 @@ std::shared_ptr<const TerrainCpuField> TerrainRenderer::GetCpuField(const SceneN
 // Rendering Passes (Forward HDR, Directional Shadow, Vulkan RTAO G-Buffer)
 // ============================================================================
 
+bool TerrainRenderer::DrawDepth(const ExtractedRenderScene& extracted, std::string& error)
+{
+    GA_PROFILE_SCOPE_CAT("TerrainRenderer::DrawDepth", ProfileCategory::Render);
+    error.clear();
+    if (!initialized_ || !shadow_.program || extracted.terrains.empty() || !extracted.hasCamera)
+        return true;
+
+    shadow_.view.Set(shadow_.shadowViewProj, extracted.camera.viewProj);
+    static constexpr SamplerDesc kClampSampler{TextureFilter::Linear, TextureAddress::Clamp};
+    if (shadow_.clampSampler) shadow_.material.SetSampler(shadow_.clampSampler, &kClampSampler);
+
+    for (const auto& draw : extracted.terrains)
+    {
+        if (draw.terrain && draw.terrain->wireframe_)
+            continue;
+        const auto it = entries_.find(draw.nodeId);
+        if (it == entries_.end() || !it->second->quadtree.IsBuilt() || !it->second->cpuField)
+            continue;
+        auto& entry = *it->second;
+        PatchMesh* patch = GetOrCreatePatchMesh(entry.recipe.patchGridSize);
+        if (!patch || !patch->geometry)
+            continue;
+
+        entry.quadtree.SelectPatches(extracted.camera.viewProj, extracted.camera.eye,
+            entry.recipe.lodDistanceScale, entry.recipe.lodMorphStart, 0u, entry.visiblePatches);
+        if (entry.visiblePatches.empty() ||
+            !EnsurePatchInstanceBuffer(entry.patchInstanceBuffer, entry.patchBufferCapacity, entry.visiblePatches))
+            continue;
+        entry.depthPreparedFrame = frameCounter_;
+
+        const TerrainCpuField& field = *entry.cpuField;
+        const Vector2f worldMin = field.WorldMinXY();
+        shadow_.object.Set(shadow_.minXYSizeXY, Vector4f(worldMin.x, worldMin.y, field.worldSizeXY.x, field.worldSizeXY.y));
+        shadow_.object.Set(shadow_.heightParams, Vector4f(field.worldOriginZ + field.minHeight,
+            field.maxHeight - field.minHeight, static_cast<float>(patch->gridSize),
+            static_cast<float>(entry.quadtree.MaxLodLevel())));
+        shadow_.object.Set(shadow_.texelParams, Vector4f(static_cast<float>(field.resolution),
+            1.0f / static_cast<float>(field.resolution), field.CellSizeX(), field.CellSizeY()));
+        // Match DrawOpaque morphing identically (w = 1.0f) so Early-Z LessEqual passes bit-for-bit.
+        shadow_.object.Set(shadow_.morphCamera, Vector4f(extracted.camera.eye.x, extracted.camera.eye.y, extracted.camera.eye.z, 1.0f));
+        shadow_.material.SetTexture(shadow_.heightmapTex, entry.heightTex.ActiveTexture());
+
+        RenderOperator op(patch->geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0,
+            static_cast<int32>(patch->indexCount), &vertexFactory_);
+        op.InstanceBuffer = entry.patchInstanceBuffer.get();
+        op.InstanceCount = static_cast<uint32>(entry.visiblePatches.size());
+        op.FirstInstance = 0;
+        op.debugName = "TerrainDepthPrepass";
+
+        if (!shadow_.program->Draw(op, shadow_.view, shadow_.material, shadow_.object))
+        {
+            error = "Terrain depth prepass draw failed.";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
     const StudioEnvironment& environment,
     const DirectionalShadowFrame* shadowFrame,
@@ -1191,7 +1249,8 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
     const RtaoFrame* rtaoFrame,
     const RtShadowFrame* rtShadowFrame,
     RenderVisualizationMode vizMode,
-    std::string& error)
+    std::string& error,
+    bool depthPrepassed)
 {
     GA_PROFILE_SCOPE_CAT("TerrainRenderer::DrawOpaque", ProfileCategory::Render);
     error.clear();
@@ -1236,11 +1295,14 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
         if (!patch || !patch->geometry)
             continue;
 
-        entry.quadtree.SelectPatches(extracted.camera.viewProj, extracted.camera.eye,
-            entry.recipe.lodDistanceScale, entry.recipe.lodMorphStart, 0u, entry.visiblePatches);
-        if (entry.visiblePatches.empty() ||
-            !EnsurePatchInstanceBuffer(entry.patchInstanceBuffer, entry.patchBufferCapacity, entry.visiblePatches))
-            continue;
+        if (entry.depthPreparedFrame != frameCounter_ || entry.visiblePatches.empty() || !entry.patchInstanceBuffer)
+        {
+            entry.quadtree.SelectPatches(extracted.camera.viewProj, extracted.camera.eye,
+                entry.recipe.lodDistanceScale, entry.recipe.lodMorphStart, 0u, entry.visiblePatches);
+            if (entry.visiblePatches.empty() ||
+                !EnsurePatchInstanceBuffer(entry.patchInstanceBuffer, entry.patchBufferCapacity, entry.visiblePatches))
+                continue;
+        }
 
         const TerrainCpuField& field = *entry.cpuField;
         const Vector2f worldMin = field.WorldMinXY();
@@ -1288,6 +1350,9 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
 
         const bool wire = draw.terrain && draw.terrain->wireframe_;
         GRenderDevice->SetRasterizerState(RasterizerDesc{true, CullMode::Back, wire ? FillMode::WireFrame : FillMode::Solid});
+        const bool reuseEarlyZ = depthPrepassed && !wire && entry.depthPreparedFrame == frameCounter_;
+        if (reuseEarlyZ)
+            GRenderDevice->SetDepthStencilState(DepthStencilDesc{true, false, CompareFunc::LessEqual});
 
         RenderOperator op(patch->geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0,
             static_cast<int32>(patch->indexCount), &vertexFactory_);
@@ -1298,9 +1363,13 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
 
         if (!forward_.program->Draw(op, forward_.view, forward_.material, forward_.object))
         {
+            if (reuseEarlyZ)
+                GRenderDevice->SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::Less});
             error = "Terrain CDLOD forward draw failed.";
             return false;
         }
+        if (reuseEarlyZ)
+            GRenderDevice->SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::Less});
 
         const uint32 patchCount = static_cast<uint32>(entry.visiblePatches.size());
         const uint64 tris = static_cast<uint64>(patchCount) * (patch->indexCount / 3u);
@@ -1399,11 +1468,14 @@ bool TerrainRenderer::DrawGBuffer(const ExtractedRenderScene& extracted, std::st
         if (!patch || !patch->geometry)
             continue;
 
-        entry.quadtree.SelectPatches(extracted.camera.viewProj, extracted.camera.eye,
-            entry.recipe.lodDistanceScale, entry.recipe.lodMorphStart, 0u, entry.visiblePatches);
-        if (entry.visiblePatches.empty() ||
-            !EnsurePatchInstanceBuffer(entry.patchInstanceBuffer, entry.patchBufferCapacity, entry.visiblePatches))
-            continue;
+        if (entry.depthPreparedFrame != frameCounter_ || entry.visiblePatches.empty() || !entry.patchInstanceBuffer)
+        {
+            entry.quadtree.SelectPatches(extracted.camera.viewProj, extracted.camera.eye,
+                entry.recipe.lodDistanceScale, entry.recipe.lodMorphStart, 0u, entry.visiblePatches);
+            if (entry.visiblePatches.empty() ||
+                !EnsurePatchInstanceBuffer(entry.patchInstanceBuffer, entry.patchBufferCapacity, entry.visiblePatches))
+                continue;
+        }
 
         const TerrainCpuField& field = *entry.cpuField;
         const Vector2f worldMin = field.WorldMinXY();

@@ -30,7 +30,7 @@ struct VisualizationCVars
     CVar<std::string> mode{"r.Render.Visualization", "lit", CVarFlags::Engine,
         ValidateVisualizationCVar,
         "Runtime render buffer visualization mode: lit, basecolor, normal, metallic, roughness, "
-        "material-ao, rtao, ao, emissive, direct, indirect, shadow, slope, terrain-lod."};
+        "material-ao, rtao, ao, emissive, direct, indirect, shadow, slope, terrain-lod, lod-heatmap."};
 };
 
 VisualizationCVars& GetVisualizationCVars()
@@ -76,6 +76,7 @@ const char* RenderVisualizationModeName(RenderVisualizationMode mode)
     case RenderVisualizationMode::Shadow: return "shadow";
     case RenderVisualizationMode::WalkableSlope: return "slope";
     case RenderVisualizationMode::TerrainLod: return "terrain-lod";
+    case RenderVisualizationMode::LodHeatmap: return "lod-heatmap";
     default: return "lit";
     }
 }
@@ -98,6 +99,7 @@ const char* RenderVisualizationModeLabel(RenderVisualizationMode mode)
     case RenderVisualizationMode::Shadow: return "Shadow";
     case RenderVisualizationMode::WalkableSlope: return "Walkable Slope";
     case RenderVisualizationMode::TerrainLod: return "Terrain LOD";
+    case RenderVisualizationMode::LodHeatmap: return "LOD Heatmap";
     default: return "Lit";
     }
 }
@@ -175,6 +177,11 @@ bool ParseRenderVisualizationMode(std::string_view text, RenderVisualizationMode
         out = RenderVisualizationMode::TerrainLod;
         return true;
     }
+    if (lower == "lod-heatmap" || lower == "lod_heatmap" || lower == "lodheatmap")
+    {
+        out = RenderVisualizationMode::LodHeatmap;
+        return true;
+    }
     return false;
 }
 
@@ -198,6 +205,7 @@ HdrDisplayMode GetHdrDisplayMode(RenderVisualizationMode mode)
     case RenderVisualizationMode::Shadow:
     case RenderVisualizationMode::WalkableSlope:
     case RenderVisualizationMode::TerrainLod:
+    case RenderVisualizationMode::LodHeatmap:
     default:
         return HdrDisplayMode::SrgbEncodeOnly;
     }

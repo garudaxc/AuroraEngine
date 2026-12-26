@@ -2,6 +2,7 @@
 
 #include "Render/AtmosphereFog.h"
 #include "Render/DirectionalShadow.h"
+#include "Render/GpuDrivenScene.h"
 #include "Render/GpuTextureCache.h"
 #include "Render/MeshGen/GlbExporter.h"
 #include "Render/MeshGen/ProceduralMaterial.h"
@@ -48,11 +49,39 @@ public:
         std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
         std::string& error);
 
-    // Ensures GPU meshes/textures exist for all dynamic models in the extracted scene
-    // and updates read-only bounds/triangle stats on mutable ModelComponents.
+    // Ensures GPU meshes/textures exist for all dynamic models in the extracted scene,
+    // updates read-only bounds/triangle stats, and synchronizes GPU-driven auto-batches.
     bool Prepare(ExtractedRenderScene& extracted, std::string& error);
 
-    std::vector<ShadowCasterDraw> CollectShadowCasters(const ExtractedRenderScene& extracted) const;
+    std::vector<ShadowCasterDraw> CollectShadowCasters(const ExtractedRenderScene& extracted,
+        const std::vector<ExtractedModelDraw>* extraShadowOnly = nullptr) const;
+
+    // GPU-driven & Depth Pre-pass hooks (all ExecuteGpuCulling calls must run outside active RenderPasses).
+    bool HasGpuDrivenBatches() const { return gpuDriven_.IsAvailable() && gpuDriven_.HasBatches(); }
+    GpuDrivenScene& GpuDriven() { return gpuDriven_; }
+    const GpuDrivenScene& GpuDriven() const { return gpuDriven_; }
+
+    bool ExecuteGpuCulling(GpuDrivenScene::CullPassKind kind,
+        const Matrix4f& viewProj,
+        const Vector3f& cameraPos,
+        float fovRadians,
+        float nearPlane,
+        const Texture* hiZPyramid,
+        uint32 hiZWidth,
+        uint32 hiZHeight,
+        uint32 hiZMipCount,
+        bool depthPrepassActive,
+        std::string& error,
+        uint32 depthWidth = 0u,
+        uint32 depthHeight = 0u);
+
+    // Draws large opaque static occluders and GPU-driven occluder instance clusters into the active Depth Pre-pass.
+    bool DrawDepthOccluders(const ExtractedRenderScene& extracted, std::string& error);
+
+    // Draws GPU-driven shadow-casting batches via DrawIndexedInstancedIndirect inside DirectionalShadowPass.
+    bool DrawGpuShadowCasters(const Matrix4f& lightWorldToClip, std::string& error);
+
+    void UpdateGpuStatsReadback(bool forceExact);
 
     bool DrawOpaque(const ExtractedRenderScene& extracted,
         const StudioEnvironment& environment,
@@ -148,9 +177,23 @@ private:
         ShaderProgram::Parameter disableShadowReceive;
         ShaderProgram::Parameter normalScale;
         ShaderProgram::Parameter occlusionStrength;
+        ShaderProgram::Parameter drawLodLevel;
         ShaderProgram::Parameter baseSampler;
 
         bool Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error);
+        void Reset();
+    };
+
+    struct DepthProgramState
+    {
+        std::unique_ptr<ShaderProgram> program;
+        ShaderProgram::Parameters view;
+        ShaderProgram::Parameters material;
+        ShaderProgram::Parameters object;
+        ShaderProgram::Parameter viewProj;
+        ShaderProgram::Parameter world;
+
+        bool Bind(const std::shared_ptr<const ShaderAsset>& asset, CVertexFactory& factory, std::string& error);
         void Reset();
     };
 
@@ -183,6 +226,8 @@ private:
     GpuMeshEntry* GetOrCreateProcedural(const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error);
     GpuMeshEntry* GetOrCreateCatalogAsset(const ModelComponent& model, std::string& error);
     GpuInstanceEntry* UpdateInstanceBuffer(NodeId nodeId, const InstanceComponent& instances);
+    std::string ResolveMeshKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
+    bool SyncGpuDriven(const ExtractedRenderScene& extracted, std::string& error);
     void EvictUnusedMeshes();
     void EnsureDefaults();
 
@@ -190,10 +235,15 @@ private:
     std::uint64_t deviceGeneration_ = 0;
     std::shared_ptr<const ShaderAsset> shaderAsset_;
     std::shared_ptr<const ShaderAsset> instancedShaderAsset_;
+    std::shared_ptr<const ShaderAsset> depthShaderAsset_;
+    std::shared_ptr<const ShaderAsset> depthInstancedShaderAsset_;
     CVertexFactory vertexFactory_;
     CVertexFactory instancedVertexFactory_;
     PbrProgramState standard_;
     PbrProgramState instanced_;
+    DepthProgramState depthStandard_;
+    DepthProgramState depthInstanced_;
+    GpuDrivenScene gpuDriven_;
 
     TextureGenerator* externalTextureGen_ = nullptr;
     std::unique_ptr<TextureGenerator> ownedTextureGen_;

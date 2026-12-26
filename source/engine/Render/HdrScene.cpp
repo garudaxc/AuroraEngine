@@ -128,7 +128,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
 bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
     const BloomSettings& bloom, RenderVisualizationMode visualization,
-    const std::function<void()>& drawOpaque, std::string& error)
+    const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth)
 {
     GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
@@ -193,11 +193,30 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     if (drawOpaque)
     {
         GA_PROFILE_SCOPE_CAT("HdrScene::Opaque", ProfileCategory::Render);
+        if (externalDepth)
+        {
+            const auto& depthDesc = externalDepth->GetDesc();
+            if (depthDesc.nUsage != Surface::USAGE_DEPTHSTENCIL ||
+                depthDesc.nWidth != width || depthDesc.nHeight != height)
+            {
+                error = "The HDR scene external depth target must be a depth-stencil surface matching the scene size.";
+                return false;
+            }
+        }
         RenderPassDesc opaquePass{};
         opaquePass.colorTarget = data.target.get();
-        opaquePass.useActiveDepth = true;
+        if (externalDepth)
+        {
+            opaquePass.depthTarget = externalDepth;
+            opaquePass.useActiveDepth = false;
+        }
+        else
+        {
+            opaquePass.useActiveDepth = true;
+        }
         opaquePass.clearColor = !targetCleared;
         opaquePass.clearColorValue = clearZero;
+        opaquePass.clearDepth = false;
         opaquePass.debugName = "HdrOpaque";
         const ScopedRenderPass opaqueScope(*GRenderDevice, opaquePass);
         if (!opaqueScope)

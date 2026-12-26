@@ -65,7 +65,7 @@ Matrix4f BuildInstanceLocalMatrix(const InstanceRecord& record);
 class InstanceComponent final : public SceneComponent
 {
 public:
-    static constexpr std::uint32_t kMaxInstances = 100000u;
+    static constexpr std::uint32_t kMaxInstances = 1000000u;
 
     const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
     void* ReflectedPtr() override { return this; }

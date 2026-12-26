@@ -96,7 +96,8 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
     const Vector3f& directionToLight, const ShadowCasterDraw* casters, size_t count,
     std::string& error, bool snapToTexels,
     const std::shared_ptr<const ShaderAsset>& instancedCasterShader,
-    const std::function<bool(const Matrix4f& lightWorldToClip)>& extraCasters)
+    const std::function<bool(const Matrix4f& lightWorldToClip)>& extraCasters,
+    const std::function<bool(const Matrix4f& lightWorldToClip)>& preRenderCompute)
 {
     GA_PROFILE_SCOPE_CAT("DirectionalShadowPass::Render", ProfileCategory::Shadow);
     error.clear();
@@ -178,6 +179,13 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
             data.hasInstancedProgram = false;
             data.instancedAsset.reset();
         }
+    }
+
+    if (preRenderCompute && !preRenderCompute(frame.worldToClip))
+    {
+        if (error.empty())
+            error = "Pre-shadow compute culling failed.";
+        return {};
     }
 
     data.view.Set(data.lightProjection, frame.worldToClip);

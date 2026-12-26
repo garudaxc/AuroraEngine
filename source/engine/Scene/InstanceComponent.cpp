@@ -380,11 +380,16 @@ bool InstanceComponent::SameAabb(const AABB& a, const AABB& b)
 void InstanceComponent::MarkDirty()
 {
     dirty_ = true;
+    if (Scene* scene = OwnerScene())
+    {
+        if (Owner())
+            scene->MarkSpatialDirty(Owner()->Id());
+    }
 }
 
 void InstanceComponent::Regenerate()
 {
-    dirty_ = true;
+    MarkDirty();
     AABB protoBounds;
     if (Owner())
     {
@@ -966,9 +971,9 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
             .OnChanged([](InstanceComponent& c) { c.MarkDirty(); })
         .Field("count", &InstanceComponent::count_).Summary().Range(0.0, static_cast<double>(kMaxInstances)).Default(16u)
             .OnChanged([](InstanceComponent& c) { c.MarkDirty(); })
-        .Field("grid_x", &InstanceComponent::gridX_).Range(1.0, 512.0).Default(4u)
+        .Field("grid_x", &InstanceComponent::gridX_).Range(1.0, 2048.0).Default(4u)
             .OnChanged([](InstanceComponent& c) { c.MarkDirty(); })
-        .Field("grid_y", &InstanceComponent::gridY_).Range(1.0, 512.0).Default(4u)
+        .Field("grid_y", &InstanceComponent::gridY_).Range(1.0, 2048.0).Default(4u)
             .OnChanged([](InstanceComponent& c) { c.MarkDirty(); })
         .Field("grid_z", &InstanceComponent::gridZ_).Range(1.0, 512.0).Default(1u)
             .OnChanged([](InstanceComponent& c) { c.MarkDirty(); })

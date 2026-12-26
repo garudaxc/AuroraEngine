@@ -152,9 +152,9 @@ bool SkinningPass::Execute(const std::shared_ptr<const ShaderAsset>& shader, Ski
         return false;
     }
 
-    const std::array<const GPUBuffer*, 3> srvs{sourceVertices, skinWeights, boneBuffer};
-    GPUBuffer* const uavs[] = {outputBuffer};
-    const GPUBuffer* const constants[] = {resources_->constants.get()};
+    const std::array<ComputeBufferBinding, 3> srvs{{{0, sourceVertices}, {1, skinWeights}, {2, boneBuffer}}};
+    const ComputeRWBufferBinding uavs[] = {{0, outputBuffer}};
+    const ComputeBufferBinding constants[] = {{0, resources_->constants.get()}};
 
     const auto& layout = geometry.OutputLayout();
     const std::size_t totalVertices = geometry.SkinnedVertexCount();
@@ -181,9 +181,9 @@ bool SkinningPass::Execute(const std::shared_ptr<const ShaderAsset>& shader, Ski
         ComputeDispatchDesc dispatch{};
         dispatch.shader = resources_->shader.get();
         dispatch.srvBuffers = srvs.data();
-        dispatch.srvCount = static_cast<std::uint32_t>(srvs.size());
+        dispatch.srvBufferCount = static_cast<std::uint32_t>(srvs.size());
         dispatch.uavBuffers = uavs;
-        dispatch.uavCount = 1;
+        dispatch.uavBufferCount = 1;
         dispatch.constantBuffers = constants;
         dispatch.constantCount = 1;
         dispatch.groupCountX = (batch + ThreadsPerGroup - 1) / ThreadsPerGroup;

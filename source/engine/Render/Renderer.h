@@ -167,28 +167,104 @@ namespace Aurora
         const char* debugName = nullptr;
     };
 
+    struct RenderDeviceCaps
+    {
+        bool compute = false;
+        bool rayTracing = false;
+        bool drawIndirect = false;
+        bool drawIndirectFirstInstance = false;
+        bool multiDrawIndirect = false;
+        bool textureCompressionBC = false;
+        bool textureCompressionASTC = false;
+        bool fillModeNonSolid = false;
+        bool samplerAnisotropy = false;
+        float maxSamplerAnisotropy = 1.0f;
+        uint32 maxTexture2DSize = 0;
+        uint32 maxComputeWorkGroupCount[3]{0, 0, 0};
+    };
+
+    struct TextureView
+    {
+        static constexpr uint32 kAllMips = 0xFFFFFFFFu;
+        static constexpr uint32 kAllSlices = 0xFFFFFFFFu;
+
+        const Texture* texture = nullptr;
+        uint32 mipLevel = kAllMips;
+        uint32 arraySlice = kAllSlices;
+    };
+
+    struct ComputeBufferBinding
+    {
+        uint32 slot = 0;
+        const GPUBuffer* buffer = nullptr;
+    };
+
+    struct ComputeRWBufferBinding
+    {
+        uint32 slot = 0;
+        GPUBuffer* buffer = nullptr;
+    };
+
+    struct ComputeTextureBinding
+    {
+        uint32 slot = 0;
+        TextureView view{};
+    };
+
+    struct ComputeRWTextureBinding
+    {
+        uint32 slot = 0;
+        Texture* texture = nullptr;
+        uint32 mipLevel = 0;
+        uint32 arraySlice = 0;
+    };
+
+    struct ComputeSamplerBinding
+    {
+        uint32 slot = 0;
+        SamplerDesc sampler{};
+    };
+
+    struct ComputeTlasBinding
+    {
+        uint32 slot = 0;
+        const RayTracingTLAS* tlas = nullptr;
+    };
+
+    struct IndirectDrawDesc
+    {
+        CGPUGeometryBuffer* geometryBuffer = nullptr;
+        const GPUBuffer* instanceBuffer = nullptr;
+        uint32 instanceBufferByteOffset = 0;
+        const GPUBuffer* indirectArgsBuffer = nullptr;
+        uint32 indirectArgsOffset = 0;
+        CVertexFactory* vertexFactory = nullptr;
+        RenderOperator::EPrimitiveType primType = RenderOperator::PT_TRIANGLELIST;
+        const char* debugName = nullptr;
+    };
+
     struct ComputeDispatchDesc
     {
         GPUShaderObject* shader = nullptr;
-        const GPUBuffer* const* srvBuffers = nullptr;
-        uint32 srvCount = 0;
-        GPUBuffer* const* uavBuffers = nullptr;
-        uint32 uavCount = 0;
-        const GPUBuffer* const* constantBuffers = nullptr;
+        const ComputeBufferBinding* constantBuffers = nullptr;
         uint32 constantCount = 0;
+        const ComputeBufferBinding* srvBuffers = nullptr;
+        uint32 srvBufferCount = 0;
+        const ComputeTextureBinding* srvTextures = nullptr;
+        uint32 srvTextureCount = 0;
+        const ComputeRWBufferBinding* uavBuffers = nullptr;
+        uint32 uavBufferCount = 0;
+        const ComputeRWTextureBinding* uavTextures = nullptr;
+        uint32 uavTextureCount = 0;
+        const ComputeSamplerBinding* samplers = nullptr;
+        uint32 samplerCount = 0;
+        const ComputeTlasBinding* tlasBindings = nullptr;
+        uint32 tlasCount = 0;
         uint32 groupCountX = 0;
         uint32 groupCountY = 0;
         uint32 groupCountZ = 0;
         // Record before the render pass. The caller keeps the resources alive through submission.
         bool recordInFrame = false;
-        const Texture* const* srvTextures = nullptr;
-        uint32 srvTextureCount = 0;
-        Texture* const* uavTextures = nullptr;
-        uint32 uavTextureCount = 0;
-        const SamplerDesc* samplers = nullptr;
-        uint32 samplerCount = 0;
-        const RayTracingTLAS* const* accelerationStructures = nullptr;
-        uint32 accelerationStructureCount = 0;
         const char* debugName = nullptr;
     };
 
@@ -243,18 +319,20 @@ namespace Aurora
         static RendererType GetDefaultType();
         static std::optional<RendererType> GetActiveType();
 
-        virtual GPUShaderObject* CreateGPUShaderObject(const ShaderCode& code, BaseShader* InShader) = 0;
+        // === Modern RHI Core ===
+        // Capabilities & device lifecycle
+        virtual uint64 GetDeviceGeneration() const { return 0; }
+        virtual RenderDeviceCaps GetCapabilities() const { return {}; }
+        virtual bool SupportsCompute() const { return GetCapabilities().compute; }
+        virtual bool SupportsRayTracing() const { return GetCapabilities().rayTracing; }
+        virtual bool SupportsTextureFormat(Surface::Format) const { return false; }
 
-        virtual Texture* CreateTexture(File* file) = 0;
-
-        virtual Texture* CreateTexture(Texture::Type type, const Texture::Desc& desc) = 0;
-
+        // Modern textures, targets & buffers
         // Uploads an immutable, single-mip RGBA8 texture. The caller owns the returned texture.
         virtual std::unique_ptr<Texture> CreateTexture2D(const Texture::Desc&, const Texture::InitialData&) { return {}; }
         // Uploads a 2D texture with explicit mip levels or automatic mipmap generation for uncompressed formats.
         virtual std::unique_ptr<Texture> CreateTexture2DMips(const Texture::Desc&, const Texture::InitialData*,
             size_t /*mipCount*/, bool /*generateMips*/ = false) { return {}; }
-        virtual bool SupportsTextureFormat(Surface::Format) const { return false; }
         // Uploads an immutable cubemap texture (6 * nMipLevels subresources in mip-major face order).
         virtual std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc&, const Texture::InitialData*, size_t) { return {}; }
         // Uploads an immutable 2D texture array (nDepth * nMipLevels subresources in layer-major mip order:
@@ -262,22 +340,25 @@ namespace Aurora
         virtual std::unique_ptr<Texture> CreateTexture2DArray(const Texture::Desc&, const Texture::InitialData*, size_t) { return {}; }
         // Updates a single mip level of a single-layer 2D texture created with bDynamic == 1.
         virtual bool UpdateTexture2D(Texture&, uint /*mipLevel*/, const Texture::InitialData&) { return false; }
-
-        virtual RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) = 0;
+        // Creates a 2D compute storage texture (SRV + UAV, supports 1 or multiple mip levels).
+        virtual std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) { return {}; }
         virtual std::unique_ptr<RenderTarget> CreateColorTarget(uint /*width*/, uint /*height*/, Surface::Format /*format*/) { return {}; }
         virtual std::unique_ptr<RenderTarget> CreateDepthTarget(uint /*width*/, uint /*height*/, Surface::Format /*format*/) { return {}; }
 
-        virtual uint64 GetDeviceGeneration() const { return 0; }
-        virtual bool SupportsCompute() const { return false; }
-        virtual bool SupportsRayTracing() const { return false; }
+        virtual std::unique_ptr<CGPUGeometryBuffer> CreateGeometryBuffer(const CGeometry*, CVertexFactory*,
+            const GeometryBufferDesc&) { return {}; }
+        virtual std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void* /*initialData*/ = nullptr) { return {}; }
+        virtual bool UpdateBuffer(GPUBuffer&, const void*, size_t) { return false; }
+        virtual bool ReadBuffer(const GPUBuffer&, void*, size_t) { return false; }
+        virtual bool ReadTexture2D(const Texture&, void*, size_t) { return false; }
+
+        // Ray tracing acceleration structures
         virtual std::unique_ptr<RayTracingBLAS> CreateRayTracingBLAS(const RayTracingGeometryDesc&) { return {}; }
         virtual bool UpdateRayTracingBLAS(RayTracingBLAS&, const RayTracingGeometryDesc&, bool /*recordInFrame*/ = true) { return false; }
         virtual std::unique_ptr<RayTracingTLAS> CreateRayTracingTLAS(uint32 /*maxInstances*/) { return {}; }
         virtual bool UpdateRayTracingTLAS(RayTracingTLAS&, const RayTracingInstanceDesc*, uint32 /*instanceCount*/, bool /*recordInFrame*/ = true) { return false; }
 
-
-        //////////////////////////////////////////////////////////////////////////
-
+        // Frame, viewport, render passes & state
         virtual void Clear(int clearMask, const Color& clearColor = Color::BLUE, float fDepth = 1.0f, uint8 nStencil = 0) = 0;
         virtual bool Present() = 0;
         virtual PresentationStats GetPresentationStats() const { return {}; }
@@ -288,58 +369,8 @@ namespace Aurora
         virtual void PrepareForShutdown() noexcept {}
         virtual void Shutdown() {}
 
-        virtual RenderTarget* GetFrameBuffer() = 0;
-        virtual RenderTarget* GetDepthStencil() = 0;
         virtual void GetFrameBufferSize(uint& nWidth, uint& nHeight) = 0;
-
-        virtual void SetRenderTarget(uint idx, RenderTarget* pRenderTarget) = 0;
-        virtual void SetDepthStencil(RenderTarget* pDepthStencil) = 0;
-
-        virtual void SetRenderTarget(uint nRTs, RenderTarget** pRenderTargets, RenderTarget* pDepthStencil) = 0;
-
-        virtual void ExecuteOperator(const RenderOperator& op) = 0;
-
         virtual void SetViewport(int x, int y, uint width, uint height) = 0;
-
-        /// Opaque graphics program handle; on OpenGL this is a `GLuint` program name. Zero unbinds.
-        virtual void BindGraphicsProgram(uint32 /*program*/) {}
-
-        /// High-level material bind entry. Backends can keep this as a no-op if unused.
-        virtual void BindMaterial(const MaterialBase* /*material*/) {}
-
-        virtual void BindVertexShader(GPUShaderObject* shaderHandle) = 0;
-        virtual void BindPixelShader(GPUShaderObject* shaderHandle) = 0;
-
-        virtual Handle CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings) = 0;
-        // A null texture clears the reflected shader slot.
-        virtual void BindTexture(Handle binding, Texture* texture) = 0;
-        virtual Handle CreateShaderSamplerBinding(GPUShaderObject*, const char*) { return -1; }
-        // A null descriptor unbinds the sampler. Native states are owned by the device.
-        virtual bool SetSampler(Handle, const SamplerDesc*) { return false; }
-
-        virtual CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* /*InGeometry*/, CVertexFactory* /*InVertexFactory*/) { return nullptr; }
-        virtual std::unique_ptr<CGPUGeometryBuffer> CreateGeometryBuffer(const CGeometry*, CVertexFactory*,
-            const GeometryBufferDesc&) { return {}; }
-        virtual std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void* /*initialData*/ = nullptr) { return {}; }
-        virtual bool UpdateBuffer(GPUBuffer&, const void*, size_t) { return false; }
-        virtual bool ReadBuffer(const GPUBuffer&, void*, size_t) { return false; }
-
-        virtual GPUShaderParameterBuffer*   CreateShaderParameterBuffer(CShaderParameterBuffer* /*InBuffer*/) { return nullptr; }
-
-        virtual void UpdateGPUShaderParameterBuffer(GPUShaderParameterBuffer* /*InBuffer*/, const Array<int8>& /*InData*/) {}
-
-        
-        virtual RenderStateObject*	CreateBlendState(bool /*BlendEnable*/, BlendFactor /*SrcBlend*/, BlendFactor /*DestBlend*/,
-            BlendOp /*op*/, uint8 /*WriteMask*/, bool /*AlphaToCoverageEnable*/)   { return nullptr; }
-
-        virtual void BindBlendState(RenderStateObject* /*handle*/, const Color& /*BlendFactor*/) {}
-
-
-        virtual RenderStateObject*	CreateRasterizerState(bool /*FrontCounterClockwise*/, CullMode /*cullMode*/,
-            FillMode /*fillMode*/, int /*DepthBias*/, int /*SlopeScaledDepthBias*/, bool /*AntialiasedLineEnable*/)     { return nullptr; }
-
-        virtual void BindRasterizerState(RenderStateObject* /*handle*/)     {}
-        // Binds the described state using a device-owned cache.
         virtual bool SetRasterizerState(const RasterizerDesc&) { return false; }
         virtual bool SetDepthStencilState(const DepthStencilDesc&, uint32 /*stencilRef*/ = 0) { return false; }
         virtual bool SetBlendState(const BlendDesc&, const Color& /*blendFactor*/ = Color::BLACK) { return false; }
@@ -347,19 +378,48 @@ namespace Aurora
         virtual bool BeginRenderPass(const RenderPassDesc&) { return false; }
         virtual void EndRenderPass() {}
 
+        // Modern shader stages, resource binding, draw & compute
         virtual std::unique_ptr<GPUShaderObject> CreateShaderStage(ShaderStage, const std::string&, const void*, size_t) { return {}; }
+        virtual void BindVertexShader(GPUShaderObject* shaderHandle) = 0;
+        virtual void BindPixelShader(GPUShaderObject* shaderHandle) = 0;
         virtual void BindConstantBuffer(ShaderStage, uint32 /*slot*/, const GPUBuffer*) {}
         virtual void BindShaderTexture(ShaderStage, uint32 /*slot*/, Texture*) {}
         virtual bool SetShaderSampler(ShaderStage, uint32 /*slot*/, const SamplerDesc*) { return false; }
         virtual bool PrepareShaderLayout(const CVertexFactory&, const GPUShaderObject&) { return false; }
         virtual bool ExecuteShaderDraw(const RenderOperator&, const GPUShaderObject&) { return false; }
-        virtual std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) { return {}; }
+        virtual bool ExecuteShaderDrawIndirect(const IndirectDrawDesc&, const GPUShaderObject&) { return false; }
         virtual bool DispatchTextures(const TextureDispatch*, size_t, double*) { return false; }
         virtual bool DispatchCompute(const ComputeDispatchDesc&) { return false; }
-        virtual bool ReadTexture2D(const Texture&, void*, size_t) { return false; }
         virtual RenderOutputStateSnapshot CaptureOutputState() const { return {}; }
         virtual void PushDebugGroup(const char* /*name*/) {}
         virtual void PopDebugGroup() {}
+
+        // === Legacy Compatibility (OpenGL / legacy shader & sample paths; do not use in new code) ===
+        virtual GPUShaderObject* CreateGPUShaderObject(const ShaderCode& code, BaseShader* InShader) = 0;
+        virtual Texture* CreateTexture(File* file) = 0;
+        virtual Texture* CreateTexture(Texture::Type type, const Texture::Desc& desc) = 0;
+        virtual RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) = 0;
+        virtual RenderTarget* GetFrameBuffer() = 0;
+        virtual RenderTarget* GetDepthStencil() = 0;
+        virtual void SetRenderTarget(uint idx, RenderTarget* pRenderTarget) = 0;
+        virtual void SetDepthStencil(RenderTarget* pDepthStencil) = 0;
+        virtual void SetRenderTarget(uint nRTs, RenderTarget** pRenderTargets, RenderTarget* pDepthStencil) = 0;
+        virtual void ExecuteOperator(const RenderOperator& op) = 0;
+        virtual void BindGraphicsProgram(uint32 /*program*/) {}
+        virtual void BindMaterial(const MaterialBase* /*material*/) {}
+        virtual Handle CreateShaderTextureBinding(GPUShaderObject* shaderHandle, const ShaderTextureBinding& bindings) = 0;
+        virtual void BindTexture(Handle binding, Texture* texture) = 0;
+        virtual Handle CreateShaderSamplerBinding(GPUShaderObject*, const char*) { return -1; }
+        virtual bool SetSampler(Handle, const SamplerDesc*) { return false; }
+        virtual CGPUGeometryBuffer* CreateGeometryBuffer(const CGeometry* /*InGeometry*/, CVertexFactory* /*InVertexFactory*/) { return nullptr; }
+        virtual GPUShaderParameterBuffer* CreateShaderParameterBuffer(CShaderParameterBuffer* /*InBuffer*/) { return nullptr; }
+        virtual void UpdateGPUShaderParameterBuffer(GPUShaderParameterBuffer* /*InBuffer*/, const Array<int8>& /*InData*/) {}
+        virtual RenderStateObject* CreateBlendState(bool /*BlendEnable*/, BlendFactor /*SrcBlend*/, BlendFactor /*DestBlend*/,
+            BlendOp /*op*/, uint8 /*WriteMask*/, bool /*AlphaToCoverageEnable*/) { return nullptr; }
+        virtual void BindBlendState(RenderStateObject* /*handle*/, const Color& /*BlendFactor*/) {}
+        virtual RenderStateObject* CreateRasterizerState(bool /*FrontCounterClockwise*/, CullMode /*cullMode*/,
+            FillMode /*fillMode*/, int /*DepthBias*/, int /*SlopeScaledDepthBias*/, bool /*AntialiasedLineEnable*/) { return nullptr; }
+        virtual void BindRasterizerState(RenderStateObject* /*handle*/) {}
     };
 
     class ScopedDebugGroup

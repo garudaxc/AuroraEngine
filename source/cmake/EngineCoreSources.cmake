@@ -31,8 +31,10 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponents.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InstanceComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/LODGroupComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ColliderComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneSpatialIndex.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneNode.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAssetLibrary.cpp
@@ -75,10 +77,12 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/DirectionalShadow.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/FullscreenDraw.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/GpuDrivenScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GpuTextureCache.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GPUParticleSystem.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/HiZPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/LightRig.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ManagedTexture.cpp

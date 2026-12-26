@@ -506,6 +506,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
         auto& terrain = *node->GetComponent<TerrainComponent>();
         terrain = std::move(candidate);
         const NodeId id = node->Id();
+        scene_.MarkSpatialDirty(id);
         auto& cache = terrainPhysicsState_->cpuFieldCache;
         cache.erase(id);
         if (sync)
@@ -519,9 +520,15 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 if (creating)
                     scene_.DeleteNode(id, true, rollbackError);
                 else if (backup)
+                {
                     terrain = std::move(*backup);
+                    scene_.MarkSpatialDirty(id);
+                }
                 else
+                {
                     node->RemoveComponent<TerrainComponent>();
+                    scene_.MarkSpatialDirty(id);
+                }
                 if (!rollbackError.empty() || !ensurePhysicsWorld(rollbackError))
                     return AgentResponse::Fail("rollback_failed", error, rollbackError);
                 return AgentResponse::Fail("terrain_build_failed", error);

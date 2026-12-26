@@ -213,7 +213,7 @@ public:
     mutable std::uint64_t geometryRevision_ = 1;
 
     AABB LocalBounds() const { return localBounds_; }
-    void MarkGeometryDirty() { geometryDirty_ = true; ++geometryRevision_; }
+    void MarkGeometryDirty();
     void SetStats(const AABB& bounds, std::uint64_t verts, std::uint64_t tris,
         std::uint64_t subMeshes = 1, std::uint64_t mats = 1, bool skinned = false);
 

@@ -16,7 +16,9 @@
 #include "Render/DiffuseSphericalHarmonics.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/FrameReadback.h"
+#include "Render/GpuDrivenScene.h"
 #include "Render/HdrScene.h"
+#include "Render/HiZPass.h"
 #include "Render/ManagedTexture.h"
 #include "Render/PostProcess.h"
 #include "Render/RayTracing.h"
@@ -1332,6 +1334,523 @@ bool CheckTextureArrayAndR16Rhi(const std::filesystem::path& shaderDir)
         return false;
 
     pool.Shutdown();
+    return true;
+}
+
+bool CheckIndirectAndComputeMipRhi(const std::filesystem::path& shaderDir)
+{
+    using namespace Aurora;
+    auto& device = *GRenderDevice;
+    const RenderDeviceCaps caps = device.GetCapabilities();
+    if (!caps.compute || !caps.drawIndirect || caps.maxTexture2DSize < 4096u)
+    {
+        std::cerr << "error: RenderDeviceCaps missing expected compute/drawIndirect support\n";
+        return false;
+    }
+
+    std::string error;
+    const auto library = OpenShaderAssets(shaderDir, {}, error);
+    const auto hizCopyAsset = library ? library->Load("hiz-copy", error) : nullptr;
+    const auto hizDownAsset = library ? library->Load("hiz-downsample", error) : nullptr;
+    const auto clearAsset = library ? library->Load("gpu-cull-clear", error) : nullptr;
+    const auto instPbrAsset = library ? library->Load("forward-pbr-instanced", error) : nullptr;
+    if (!hizCopyAsset || !hizDownAsset || !clearAsset || !instPbrAsset)
+    {
+        std::cerr << "error: failed to load M2.1 RHI test shaders: " << error << '\n';
+        return false;
+    }
+
+    const auto hizCopyCs = device.CreateShaderStage(ShaderStage::Compute, "hiz-copy:CS",
+        hizCopyAsset->compute.bytecode.data(), hizCopyAsset->compute.bytecode.size());
+    const auto hizDownCs = device.CreateShaderStage(ShaderStage::Compute, "hiz-downsample:CS",
+        hizDownAsset->compute.bytecode.data(), hizDownAsset->compute.bytecode.size());
+    const auto clearCs = device.CreateShaderStage(ShaderStage::Compute, "gpu-cull-clear:CS",
+        clearAsset->compute.bytecode.data(), clearAsset->compute.bytecode.size());
+    if (!hizCopyCs || !hizDownCs || !clearCs)
+    {
+        std::cerr << "error: failed to create M2.1 compute shaders\n";
+        return false;
+    }
+
+    // 1. Odd-dimension depth target (33x19) -> multi-mip R32F compute texture (17x10, 5 mips)
+    constexpr uint32 depthW = 33u;
+    constexpr uint32 depthH = 19u;
+    constexpr uint32 hizW = (depthW + 1u) / 2u;  // 17
+    constexpr uint32 hizH = (depthH + 1u) / 2u;  // 10
+    const auto depthRt = device.CreateDepthTarget(depthW, depthH, Surface::FMT_D32F);
+    Texture::Desc hizDesc{};
+    hizDesc.nWidth = hizW;
+    hizDesc.nHeight = hizH;
+    hizDesc.nDepth = 1;
+    hizDesc.nMipLevels = 0; // auto full chain -> 5 mips
+    hizDesc.nFormat = Surface::FMT_R32F;
+    hizDesc.nUsage = Surface::USAGE_DEFAULT;
+    const auto hizTex = device.CreateComputeTexture(hizDesc);
+    if (!depthRt || !hizTex || hizTex->GetDesc().nMipLevels != 5u)
+    {
+        std::cerr << "error: failed to create depth target or 5-mip R32F Hi-Z compute texture\n";
+        return false;
+    }
+
+    // Clear depth target in a depth-only render pass to 0.42f.
+    {
+        RenderPassDesc depthPass{};
+        depthPass.depthTarget = depthRt.get();
+        depthPass.clearDepth = true;
+        depthPass.clearDepthValue = 0.42f;
+        depthPass.viewportWidth = depthW;
+        depthPass.viewportHeight = depthH;
+        depthPass.debugName = "M21DepthClear";
+        ScopedRenderPass scope(device, depthPass);
+        if (!scope)
+        {
+            std::cerr << "error: depth-only render pass failed\n";
+            return false;
+        }
+    }
+
+    struct HiZCb { uint32 srcW, srcH, dstW, dstH; };
+    const auto hizCb = device.CreateBuffer({sizeof(HiZCb), 0, GPUBufferUsage::Dynamic, GPU_BUFFER_BIND_CONSTANT});
+    if (!hizCb)
+        return false;
+
+    // Copy depth -> Hi-Z mip 0
+    {
+        const HiZCb params{depthW, depthH, hizW, hizH};
+        if (!device.UpdateBuffer(*hizCb, &params, sizeof(params)))
+            return false;
+        const ComputeBufferBinding cbs[]{{0, hizCb.get()}};
+        const ComputeTextureBinding srvs[]{{0, {depthRt.get(), TextureView::kAllMips}}};
+        const ComputeRWTextureBinding uavs[]{{0, hizTex.get(), 0u}};
+        ComputeDispatchDesc d{};
+        d.shader = hizCopyCs.get();
+        d.constantBuffers = cbs; d.constantCount = 1;
+        d.srvTextures = srvs; d.srvTextureCount = 1;
+        d.uavTextures = uavs; d.uavTextureCount = 1;
+        d.groupCountX = (hizW + 7u) / 8u;
+        d.groupCountY = (hizH + 7u) / 8u;
+        d.groupCountZ = 1;
+        d.recordInFrame = true;
+        d.debugName = "M21HiZCopy";
+        if (!device.DispatchCompute(d))
+        {
+            std::cerr << "error: hiz-copy compute dispatch failed\n";
+            return false;
+        }
+    }
+
+    // Downsample mip 0 -> 1 -> 2 -> 3 -> 4 (testing per-mip SRV/UAV views & Vulkan per-mip barriers)
+    uint32 prevW = hizW;
+    uint32 prevH = hizH;
+    for (uint32 mip = 1; mip < hizTex->GetDesc().nMipLevels; ++mip)
+    {
+        const uint32 dstW = (std::max)(1u, hizW >> mip);
+        const uint32 dstH = (std::max)(1u, hizH >> mip);
+        const HiZCb params{prevW, prevH, dstW, dstH};
+        if (!device.UpdateBuffer(*hizCb, &params, sizeof(params)))
+            return false;
+        const ComputeBufferBinding cbs[]{{0, hizCb.get()}};
+        const ComputeTextureBinding srvs[]{{0, {hizTex.get(), mip - 1u}}};
+        const ComputeRWTextureBinding uavs[]{{0, hizTex.get(), mip}};
+        ComputeDispatchDesc d{};
+        d.shader = hizDownCs.get();
+        d.constantBuffers = cbs; d.constantCount = 1;
+        d.srvTextures = srvs; d.srvTextureCount = 1;
+        d.uavTextures = uavs; d.uavTextureCount = 1;
+        d.groupCountX = (dstW + 7u) / 8u;
+        d.groupCountY = (dstH + 7u) / 8u;
+        d.groupCountZ = 1;
+        d.recordInFrame = true;
+        d.debugName = "M21HiZDownsample";
+        if (!device.DispatchCompute(d))
+        {
+            std::cerr << "error: hiz-downsample compute dispatch failed at mip " << mip << '\n';
+            return false;
+        }
+        prevW = dstW;
+        prevH = dstH;
+    }
+
+    // Readback mip 0 of hizTex and confirm all texels (including odd edges) match ~0.42f.
+    std::vector<float> hizMip0(size_t(hizW) * hizH, 0.0f);
+    if (!device.ReadTexture2D(*hizTex, hizMip0.data(), hizMip0.size() * sizeof(float)))
+    {
+        std::cerr << "error: ReadTexture2D failed on multi-mip R32F compute texture\n";
+        return false;
+    }
+    for (size_t i = 0; i < hizMip0.size(); ++i)
+    {
+        if (std::fabs(hizMip0[i] - 0.42f) > 1e-3f)
+        {
+            std::cerr << "error: Hi-Z mip0 texel " << i << " = " << hizMip0[i] << ", expected 0.42\n";
+            return false;
+        }
+    }
+
+    // 2. ExecuteShaderDrawIndirect + ShaderProgram::DrawIndirect + gpu-cull-clear verification
+    CVertexFactory geomFactory;
+    geomFactory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0, 0, 0});
+    geomFactory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0, 0, 0});
+    geomFactory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0, 0, 0});
+    geomFactory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0, 0, 0});
+    geomFactory.mStride = 12 * sizeof(float);
+
+    CVertexFactory instFactory;
+    instFactory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0, 0, 0});
+    instFactory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0, 0, 0});
+    instFactory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0, 0, 0});
+    instFactory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0, 0, 0});
+    instFactory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TEXCOORD, 1, 1, 1});
+    instFactory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TEXCOORD, 2, 1, 1});
+    instFactory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TEXCOORD, 3, 1, 1});
+    instFactory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_COLOR, 0, 1, 1});
+    instFactory.mStride = 12 * sizeof(float);
+    instFactory.mInstanceStride = sizeof(GpuInstanceData);
+
+    CGeometry tri(3, 1);
+    const float triPos[] = {-1.0f, 1.0f, 0.5f, 3.0f, 1.0f, 0.5f, -1.0f, -3.0f, 0.5f};
+    const float triNrm[] = {0, 0, 1, 0, 0, 1, 0, 0, 1};
+    const float triTan[] = {1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1};
+    const float triUv[] = {0, 0, 2, 0, 0, 2};
+    const uint32 triIdx[] = {0, 1, 2};
+    std::memcpy(tri.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), triPos, sizeof(triPos));
+    std::memcpy(tri.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3), triNrm, sizeof(triNrm));
+    std::memcpy(tri.AddStream(Vertex::USAGE_TANGENT, Vertex::TYPE_FLOAT4), triTan, sizeof(triTan));
+    std::memcpy(tri.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2), triUv, sizeof(triUv));
+    std::memcpy(tri.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), triIdx, sizeof(triIdx));
+    const auto geom = device.CreateGeometryBuffer(&tri, &geomFactory, GeometryBufferDesc{true, false});
+
+    std::array<GpuInstanceData, 2> instData{};
+    // Slot 0: off-screen green
+    instData[0].row0[3] = 20.0f;
+    instData[0].color[0] = 0.0f; instData[0].color[1] = 1.0f; instData[0].color[2] = 0.0f; instData[0].color[3] = 1.0f;
+    // Slot 1: centered red (selected via instanceBufferByteOffset = 64)
+    instData[1].color[0] = 1.0f; instData[1].color[1] = 0.0f; instData[1].color[2] = 0.0f; instData[1].color[3] = 1.0f;
+
+    const auto instBuf = device.CreateBuffer(
+        {static_cast<uint32>(sizeof(instData)), 0, GPUBufferUsage::Default,
+         GPU_BUFFER_BIND_VERTEX | GPU_BUFFER_BIND_UNORDERED_ACCESS, GPUBufferViewType::Raw},
+        instData.data());
+
+    std::array<DrawIndexedIndirectArgs, 2> args{};
+    args[0] = {3u, 1u, 0u, 0, 0u};
+    args[1] = {3u, 1u, 0u, 0, 0u};
+    const auto argsBuf = device.CreateBuffer(
+        {static_cast<uint32>(sizeof(args)), 0, GPUBufferUsage::Default,
+         GPU_BUFFER_BIND_INDIRECT_ARGS | GPU_BUFFER_BIND_UNORDERED_ACCESS | GPU_BUFFER_BIND_SHADER_RESOURCE,
+         GPUBufferViewType::Raw},
+        args.data());
+    std::array<uint32, 16> initialStats{};
+    initialStats.fill(77u);
+    const auto statsBuf = device.CreateBuffer(
+        {static_cast<uint32>(sizeof(initialStats)), 0, GPUBufferUsage::Default,
+         GPU_BUFFER_BIND_UNORDERED_ACCESS | GPU_BUFFER_BIND_SHADER_RESOURCE, GPUBufferViewType::Raw},
+        initialStats.data());
+
+    ShaderProgram instProgram;
+    const auto colorRt = device.CreateColorTarget(32, 32, Surface::FMT_R8G8B8A8);
+    constexpr uint32 whitePx = 0xFFFFFFFFu;
+    Texture::Desc whiteDesc{1, 1, 1, 1, Surface::FMT_R8G8B8A8, Surface::USAGE_DEFAULT, 0, 0};
+    const auto whiteTex = device.CreateTexture2D(whiteDesc, {&whitePx, 4, 4});
+    if (!geom || !instBuf || !argsBuf || !statsBuf || !colorRt || !whiteTex ||
+        !instProgram.Create(instPbrAsset, error) || !instProgram.Prepare(instFactory))
+    {
+        std::cerr << "error: failed to set up indirect draw test resources: " << error << '\n';
+        return false;
+    }
+
+    auto view = instProgram.MakeParameters(ShaderScope::View);
+    auto material = instProgram.MakeParameters(ShaderScope::Material);
+    auto object = instProgram.MakeParameters(ShaderScope::Draw);
+    if (auto p = instProgram.Find(ShaderScope::View, "ViewProjection")) view.Set(p, Matrix4f::IDENTITY);
+    if (auto p = instProgram.Find(ShaderScope::View, "RenderVizMode")) view.Set(p, static_cast<float>(RenderVisualizationMode::BaseColor));
+    if (auto p = instProgram.Find(ShaderScope::Draw, "World")) object.Set(p, Matrix4f::IDENTITY);
+    if (auto p = instProgram.Find(ShaderScope::Material, "UseMaterialFactors")) material.Set(p, 1.0f);
+    if (auto p = instProgram.Find(ShaderScope::Material, "BaseColorFactor")) material.Set(p, Vector4f(1, 1, 1, 1));
+    if (auto p = instProgram.FindShaderResource(ShaderValueType::Texture2D, "BaseTexture")) material.SetTexture(p, whiteTex.get());
+    if (auto p = instProgram.FindShaderResource(ShaderValueType::Texture2D, "NormalMap")) material.SetTexture(p, whiteTex.get());
+    if (auto p = instProgram.FindShaderResource(ShaderValueType::Texture2D, "OrmMap")) material.SetTexture(p, whiteTex.get());
+    if (auto p = instProgram.FindShaderResource(ShaderValueType::Texture2D, "EmissiveMap")) material.SetTexture(p, whiteTex.get());
+    constexpr SamplerDesc clampSamp{TextureFilter::Point, TextureAddress::Clamp};
+    if (auto p = instProgram.FindShaderResource(ShaderValueType::Sampler, "BaseSampler")) material.SetSampler(p, &clampSamp);
+
+    IndirectDrawDesc drawDesc{};
+    drawDesc.geometryBuffer = geom.get();
+    drawDesc.instanceBuffer = instBuf.get();
+    drawDesc.instanceBufferByteOffset = sizeof(GpuInstanceData); // select instance 1 (red)
+    drawDesc.indirectArgsBuffer = argsBuf.get();
+    drawDesc.indirectArgsOffset = sizeof(DrawIndexedIndirectArgs); // select args slot 1
+    drawDesc.vertexFactory = &instFactory;
+    drawDesc.primType = RenderOperator::PT_TRIANGLELIST;
+    drawDesc.debugName = "M21IndirectRed";
+
+    auto drawAndSampleCenter = [&](uint8_t& outR, uint8_t& outG, uint8_t& outB) -> bool {
+        RenderPassDesc pass{};
+        pass.colorTarget = colorRt.get();
+        pass.clearColor = true;
+        pass.clearColorValue = Color::BLACK;
+        pass.viewportWidth = 32;
+        pass.viewportHeight = 32;
+        pass.resetBlendState = true;
+        {
+            ScopedRenderPass scope(device, pass);
+            if (!scope)
+                return false;
+            device.SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
+            device.SetDepthStencilState(DepthStencilDesc{false, false, CompareFunc::Always, false});
+            if (!instProgram.DrawIndirect(drawDesc, view, material, object))
+                return false;
+        }
+        std::vector<uint8_t> rgba(32u * 32u * 4u, 0u);
+        if (!device.ReadTexture2D(*colorRt, rgba.data(), rgba.size()))
+            return false;
+        const size_t c = (16u * 32u + 16u) * 4u;
+        outR = rgba[c + 0]; outG = rgba[c + 1]; outB = rgba[c + 2];
+        return true;
+    };
+
+    uint8_t r = 0, g = 0, b = 0;
+    if (!drawAndSampleCenter(r, g, b) || r < 240 || g > 10 || b > 10)
+    {
+        std::cerr << "error: DrawIndirect with instanceCount=1 produced ("
+                  << int(r) << "," << int(g) << "," << int(b) << "), expected red\n";
+        return false;
+    }
+
+    // Dispatch gpu-cull-clear to zero instanceCount & stats on GPU, then verify DrawIndirect draws 0 pixels.
+    struct ClearCb { uint32 argCount, clearStats, pad0, pad1; };
+    const ClearCb clearParams{2u, 1u, 0u, 0u};
+    const auto clearCb = device.CreateBuffer({sizeof(ClearCb), 0, GPUBufferUsage::Dynamic, GPU_BUFFER_BIND_CONSTANT}, &clearParams);
+    if (!clearCb)
+        return false;
+    {
+        const ComputeBufferBinding cbs[]{{0, clearCb.get()}};
+        const ComputeRWBufferBinding uavs[]{{0, argsBuf.get()}, {1, statsBuf.get()}};
+        ComputeDispatchDesc d{};
+        d.shader = clearCs.get();
+        d.constantBuffers = cbs; d.constantCount = 1;
+        d.uavBuffers = uavs; d.uavBufferCount = 2;
+        d.groupCountX = 1; d.groupCountY = 1; d.groupCountZ = 1;
+        d.recordInFrame = true;
+        d.debugName = "M21GpuCullClear";
+        if (!device.DispatchCompute(d))
+        {
+            std::cerr << "error: gpu-cull-clear compute dispatch failed\n";
+            return false;
+        }
+    }
+
+    if (!drawAndSampleCenter(r, g, b) || r > 2 || g > 2 || b > 2)
+    {
+        std::cerr << "error: DrawIndirect after gpu-cull-clear produced ("
+                  << int(r) << "," << int(g) << "," << int(b) << "), expected black\n";
+        return false;
+    }
+
+    std::array<DrawIndexedIndirectArgs, 2> clearedArgs{};
+    std::array<uint32, 16> clearedStats{};
+    if (!device.ReadBuffer(*argsBuf, clearedArgs.data(), sizeof(clearedArgs)) ||
+        !device.ReadBuffer(*statsBuf, clearedStats.data(), sizeof(clearedStats)) ||
+        clearedArgs[0].instanceCount != 0u || clearedArgs[1].instanceCount != 0u ||
+        clearedArgs[1].indexCountPerInstance != 3u || clearedStats[0] != 0u || clearedStats[15] != 0u)
+    {
+        std::cerr << "error: gpu-cull-clear readback mismatch\n";
+        return false;
+    }
+
+    // 3. M2.3 Full GPU Driven Pipeline Test:
+    //    Odd-dimension Hi-Z (1003x617) with near occluder wall + 100,000 instances (80k behind wall, 10k off-frustum, 10k visible)
+    {
+        HiZPass hizPass;
+        GpuDrivenScene gpuScene;
+        const auto depthAsset = library->Load(DirectionalShadowPass::CasterShaderId, error);
+        if (!hizPass.Initialize(*library, error) || !gpuScene.Initialize(*library, error) || !depthAsset)
+        {
+            std::cerr << "error: M2.3 HiZPass / GpuDrivenScene init failed: " << error << '\n';
+            return false;
+        }
+
+        // Build a simple near-camera occluder wall covering the view in world space (Y = 12, X in [-30, 30], Z in [-10, 20]).
+        CVertexFactory wallVf;
+        wallVf.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0, 0, 0});
+        wallVf.mStride = 3 * sizeof(float);
+        CGeometry wallGeom(4, 2);
+        const float wallPos[] = {
+            -30.0f, 12.0f, -10.0f,
+             30.0f, 12.0f, -10.0f,
+             30.0f, 12.0f,  20.0f,
+            -30.0f, 12.0f,  20.0f,
+        };
+        const uint32 wallIdx[] = {0, 1, 2, 0, 2, 3};
+        std::memcpy(wallGeom.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3), wallPos, sizeof(wallPos));
+        std::memcpy(wallGeom.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT), wallIdx, sizeof(wallIdx));
+        const auto wallBuf = device.CreateGeometryBuffer(&wallGeom, &wallVf, GeometryBufferDesc{true, false});
+        ShaderProgram wallProg;
+        if (!wallBuf || !wallProg.Create(depthAsset, error) || !wallProg.Prepare(wallVf))
+        {
+            std::cerr << "error: M2.3 occluder wall setup failed: " << error << '\n';
+            return false;
+        }
+        auto wallView = wallProg.MakeParameters(ShaderScope::View);
+        auto wallMat = wallProg.MakeParameters(ShaderScope::Material);
+        auto wallObj = wallProg.MakeParameters(ShaderScope::Draw);
+        const auto pWallVp = wallProg.Find(ShaderScope::View, "ShadowWorldToClip");
+        const auto pWallWorld = wallProg.Find(ShaderScope::Draw, "World");
+
+        constexpr uint32 oddW = 1003u;
+        constexpr uint32 oddH = 617u;
+        const float oddAspect = static_cast<float>(oddW) / static_cast<float>(oddH);
+        const Vector3f camEye(0.0f, 0.0f, 2.0f);
+        const Matrix4f camView = Matrix4f::LookAtRH(camEye, Vector3f(0.0f, 50.0f, 2.0f), Vector3f::UNIT_Z);
+        const Matrix4f camProj = Matrix4f::PerspectiveFovRH(Mathf::PI / 3.0f, oddAspect, 0.2f, 500.0f);
+        Matrix4f camVp;
+        MatrixMultiply(camVp, camView, camProj);
+
+        if (!hizPass.BeginDepthPrepass(oddW, oddH, error))
+        {
+            std::cerr << "error: M2.3 BeginDepthPrepass failed: " << error << '\n';
+            return false;
+        }
+        device.SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
+        wallView.Set(pWallVp, camVp);
+        wallObj.Set(pWallWorld, Matrix4f::IDENTITY);
+        RenderOperator wallOp(wallBuf.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 6, &wallVf);
+        if (!wallProg.Draw(wallOp, wallView, wallMat, wallObj))
+        {
+            hizPass.EndDepthPrepass();
+            std::cerr << "error: M2.3 occluder wall depth draw failed\n";
+            return false;
+        }
+        hizPass.EndDepthPrepass();
+        if (!hizPass.BuildPyramid(error))
+        {
+            std::cerr << "error: M2.3 BuildPyramid failed: " << error << '\n';
+            return false;
+        }
+
+        // Verify odd-dimension Hi-Z pyramid covers occluder wall without underestimating depth.
+        std::vector<uint8_t> hizRgba;
+        uint32 expW = 0, expH = 0;
+        float minD = 1.0f, maxD = 0.0f;
+        if (!hizPass.ExportDepthOrMipRgba8(0, hizRgba, expW, expH, minD, maxD, error) ||
+            expW != (oddW + 1u) / 2u || expH != (oddH + 1u) / 2u || minD >= 0.99f)
+        {
+            std::cerr << "error: M2.3 Hi-Z export check failed (minD=" << minD << ", maxD=" << maxD << ")\n";
+            return false;
+        }
+
+        // Build 100,000 instances:
+        //   80,000 behind the occluder wall (Y in [25, 105], X in [-12, 12], Z in [-2, 6])
+        //   10,000 behind camera (Y in [-80, -20], guaranteed frustum-culled)
+        //   10,000 in front of the wall (Y in [4, 10], X in [-2.5, 2.5], Z in [0, 4], guaranteed visible)
+        InstanceComponent instComp;
+        std::vector<InstanceRecord> recs;
+        recs.reserve(100000u);
+        for (uint32 i = 0; i < 80000u; ++i)
+        {
+            InstanceRecord rec;
+            const float fx = static_cast<float>(i % 200u) / 199.0f;
+            const float fy = static_cast<float>((i / 200u) % 200u) / 199.0f;
+            const float fz = static_cast<float>(i / 40000u);
+            rec.position = Vector3f(-10.0f + fx * 20.0f, 30.0f + fy * 70.0f, -1.0f + fz * 5.0f);
+            rec.scale = Vector3f(0.35f, 0.35f, 0.35f);
+            recs.push_back(rec);
+        }
+        for (uint32 i = 0; i < 10000u; ++i)
+        {
+            InstanceRecord rec;
+            const float fx = static_cast<float>(i % 100u) / 99.0f;
+            const float fy = static_cast<float>(i / 100u) / 99.0f;
+            rec.position = Vector3f(-15.0f + fx * 30.0f, -80.0f + fy * 50.0f, 2.0f);
+            rec.scale = Vector3f(0.35f, 0.35f, 0.35f);
+            recs.push_back(rec);
+        }
+        for (uint32 i = 0; i < 10000u; ++i)
+        {
+            InstanceRecord rec;
+            const float fx = static_cast<float>(i % 100u) / 99.0f;
+            const float fy = static_cast<float>(i / 100u) / 99.0f;
+            rec.position = Vector3f(-2.0f + fx * 4.0f, 4.0f + fy * 5.0f, 1.5f);
+            rec.scale = Vector3f(0.25f, 0.25f, 0.25f);
+            recs.push_back(rec);
+        }
+        instComp.SetExplicitInstances(std::move(recs));
+        instComp.EnsureGenerated(AABB(Vector3f(-0.5f, -0.5f, -0.5f), Vector3f(0.5f, 0.5f, 0.5f)));
+
+        GpuDrivenNodeInput nodeIn{};
+        nodeIn.nodeId = 42u;
+        nodeIn.world = Matrix4f::IDENTITY;
+        nodeIn.instances = &instComp;
+        nodeIn.mesh.meshKey = "m23_test_rock";
+        nodeIn.mesh.geometry = geom.get();
+        nodeIn.mesh.localBoundingSphere = Vector4f(0.0f, 0.0f, 0.0f, 0.87f);
+        nodeIn.mesh.subMeshes.push_back(GpuDrivenSubMeshDesc{0, 0u, 3u, -1});
+        nodeIn.mesh.lods.push_back(GpuDrivenLodDesc{0u, 1u, 0.25f});
+
+        if (!gpuScene.SyncInputs({nodeIn}, error))
+        {
+            std::cerr << "error: M2.3 SyncInputs failed: " << error << '\n';
+            return false;
+        }
+        if (!gpuScene.ExecuteCulling(GpuDrivenScene::CullPassKind::MainView,
+                camVp, camEye, Mathf::PI / 3.0f, 0.2f,
+                hizPass.PyramidTexture(), hizPass.HiZWidth(), hizPass.HiZHeight(), hizPass.MipCount(),
+                true, error))
+        {
+            std::cerr << "error: M2.3 ExecuteCulling (occluded) failed: " << error << '\n';
+            return false;
+        }
+        gpuScene.UpdateStatsReadback(true);
+        const auto sOcc = gpuScene.GetLastFrameStats();
+        if (sOcc.counters.totalInstances != 100000u ||
+            sOcc.counters.instancesCulledFrustum < 9500u ||
+            sOcc.counters.instancesCulledHiZ < 70000u ||
+            sOcc.counters.visibleTotal < 9500u ||
+            sOcc.counters.overflowDropped != 0u)
+        {
+            std::cerr << "error: M2.3 occluded culling counters unexpected: total=" << sOcc.counters.totalInstances
+                      << " frustum=" << sOcc.counters.instancesCulledFrustum
+                      << " hiz=" << sOcc.counters.instancesCulledHiZ
+                      << " visible=" << sOcc.counters.visibleTotal
+                      << " overflow=" << sOcc.counters.overflowDropped << '\n';
+            return false;
+        }
+
+        // Top-down aerial camera with empty depth prepass -> zero Hi-Z false culls!
+        const Vector3f topEye(0.0f, 55.0f, 180.0f);
+        const Matrix4f topView = Matrix4f::LookAtRH(topEye, Vector3f(0.0f, 55.0f, 0.0f), Vector3f::UNIT_Y);
+        const Matrix4f topProj = Matrix4f::PerspectiveFovRH(Mathf::PI / 2.5f, oddAspect, 1.0f, 600.0f);
+        Matrix4f topVp;
+        MatrixMultiply(topVp, topView, topProj);
+
+        if (!hizPass.BeginDepthPrepass(oddW, oddH, error))
+            return false;
+        hizPass.EndDepthPrepass();
+        if (!hizPass.BuildPyramid(error))
+            return false;
+        if (!gpuScene.ExecuteCulling(GpuDrivenScene::CullPassKind::MainView,
+                topVp, topEye, Mathf::PI / 2.5f, 1.0f,
+                hizPass.PyramidTexture(), hizPass.HiZWidth(), hizPass.HiZHeight(), hizPass.MipCount(),
+                true, error))
+        {
+            std::cerr << "error: M2.3 ExecuteCulling (top-down) failed: " << error << '\n';
+            return false;
+        }
+        gpuScene.UpdateStatsReadback(true);
+        const auto sTop = gpuScene.GetLastFrameStats();
+        if (sTop.counters.instancesCulledHiZ != 0u || sTop.counters.visibleTotal < 88000u ||
+            sTop.counters.overflowDropped != 0u)
+        {
+            std::cerr << "error: M2.3 top-down culling counters unexpected: hiz=" << sTop.counters.instancesCulledHiZ
+                      << " visible=" << sTop.counters.visibleTotal << '\n';
+            return false;
+        }
+        std::cout << "M2.3 GPU culling check passed: occluded_hiz=" << sOcc.counters.instancesCulledHiZ
+                  << "/100000, occluded_vis=" << sOcc.counters.visibleTotal
+                  << ", topdown_hiz=" << sTop.counters.instancesCulledHiZ
+                  << ", topdown_vis=" << sTop.counters.visibleTotal << '\n';
+    }
+
     return true;
 }
 
@@ -2651,10 +3170,20 @@ bool CheckVulkanCompute(const std::filesystem::path& root)
         GPU_BUFFER_BIND_CONSTANT}, params.data());
     if (!shader || !input || !output || !constants)
         return false;
-    const GPUBuffer* srvs[]{nullptr, input.get()};
-    GPUBuffer* uavs[]{nullptr, nullptr, output.get()};
-    const GPUBuffer* cbuffers[]{nullptr, nullptr, nullptr, constants.get()};
-    ComputeDispatchDesc dispatch{shader.get(), srvs, 2, uavs, 3, cbuffers, 4, 3, 1, 1};
+    const ComputeBufferBinding srvs[]{{1, input.get()}};
+    const ComputeRWBufferBinding uavs[]{{2, output.get()}};
+    const ComputeBufferBinding cbuffers[]{{3, constants.get()}};
+    ComputeDispatchDesc dispatch{};
+    dispatch.shader = shader.get();
+    dispatch.constantBuffers = cbuffers;
+    dispatch.constantCount = 1;
+    dispatch.srvBuffers = srvs;
+    dispatch.srvBufferCount = 1;
+    dispatch.uavBuffers = uavs;
+    dispatch.uavBufferCount = 1;
+    dispatch.groupCountX = 3;
+    dispatch.groupCountY = 1;
+    dispatch.groupCountZ = 1;
     std::array<uint32, values.size()> actual{};
     const auto verify = [&](const auto& expectedParams) {
         if (!device.DispatchCompute(dispatch) || !device.ReadBuffer(*output, actual.data(), sizeof(actual)))
@@ -2665,7 +3194,7 @@ bool CheckVulkanCompute(const std::filesystem::path& root)
         return true;
     };
     auto invalid = dispatch;
-    invalid.uavCount = 2;
+    invalid.uavBufferCount = 0;
     const std::array<uint32, 4> nextParams{5, 2, params[2], 0};
     return !device.DispatchCompute(invalid) && verify(params) &&
         device.UpdateBuffer(*constants, nextParams.data(), sizeof(nextParams)) && verify(nextParams);
@@ -3123,8 +3652,8 @@ int wmain(int argc, wchar_t* argv[])
         return 0;
     }
     if ((argc == 3 && (arg1 == L"--vulkan-unlit" || arg1 == L"--vulkan-targets" ||
-            arg1 == L"--vulkan-compute" || arg1 == L"--vulkan-texarray" || arg1 == L"--vulkan-terrain" ||
-            arg1 == L"--vulkan-hdr" || arg1 == L"--vulkan-raytracing")) ||
+            arg1 == L"--vulkan-compute" || arg1 == L"--vulkan-texarray" || arg1 == L"--vulkan-indirect" ||
+            arg1 == L"--vulkan-terrain" || arg1 == L"--vulkan-hdr" || arg1 == L"--vulkan-raytracing")) ||
         (argc == 5 && (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning")))
     {
         using namespace Aurora;
@@ -3144,6 +3673,8 @@ int wmain(int argc, wchar_t* argv[])
                 passed = CheckVulkanCompute(argv[2]);
             else if (arg1 == L"--vulkan-texarray")
                 passed = CheckTextureArrayAndR16Rhi(argv[2]);
+            else if (arg1 == L"--vulkan-indirect")
+                passed = CheckIndirectAndComputeMipRhi(argv[2]);
             else if (arg1 == L"--vulkan-terrain")
                 passed = CheckTerrainCdlodRendering(argv[2]);
             else if (arg1 == L"--vulkan-hdr")
@@ -3245,6 +3776,22 @@ int wmain(int argc, wchar_t* argv[])
                 return false;
             }
             std::cout << "FBXViewerSwitchTest: DX11 Texture2DArray + R16_UNORM + async BC7 upload passed\n";
+            return true;
+        };
+        return Aurora::RunWindowsApplication("", options);
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--dx11-indirect")
+    {
+        TestApp app;
+        Aurora::WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            if (!CheckIndirectAndComputeMipRhi(argv[2]))
+            {
+                std::cerr << "error: DX11 Indirect Draw + multi-mip R32F compute RHI validation failed\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: DX11 Indirect Draw + multi-mip R32F compute RHI passed\n";
             return true;
         };
         return Aurora::RunWindowsApplication("", options);

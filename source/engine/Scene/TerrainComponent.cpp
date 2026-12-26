@@ -1,6 +1,7 @@
 #include "Core/stdheader.h"
 #include "Scene/TerrainComponent.h"
 #include "Core/Reflection.h"
+#include "Scene/Scene.h"
 #include "Scene/SceneNode.h"
 
 #include <algorithm>
@@ -241,6 +242,11 @@ void TerrainComponent::UpdateRuntimeBounds(float actualMinZ, float actualMaxZ, f
     const float loZ = (std::min)(actualMinZ, actualMaxZ) - worldOriginZ;
     const float hiZ = (std::max)(actualMinZ, actualMaxZ) - worldOriginZ;
     localBounds_ = AABB(Vector3f(-hx, -hy, loZ), Vector3f(hx, hy, hiZ));
+    if (Scene* scene = OwnerScene())
+    {
+        if (Owner())
+            scene->MarkSpatialDirty(Owner()->Id());
+    }
 }
 
 const TypeDesc& TerrainComponent::StaticTypeDesc()

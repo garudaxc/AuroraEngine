@@ -768,19 +768,34 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
         extracted.camera.proj = projection;
         MatrixMultiply(extracted.camera.viewProj, view, projection);
         extracted.camera.eye = eye;
+        extracted.camera.fovRadians = fov;
+        extracted.camera.nearPlane = clip.x;
+        extracted.camera.farPlane = clip.y;
         extracted.hasCamera = true;
     }
 
-    if (dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty())
+    if (dynamicRenderer_.IsInitialized())
     {
         std::string dynErr;
         dynamicRenderer_.Prepare(extracted, dynErr);
+        if (dynamicRenderer_.HasGpuDrivenBatches() && extracted.hasCamera)
+        {
+            std::string cullErr;
+            dynamicRenderer_.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::MainView,
+                extracted.camera.viewProj, extracted.camera.eye,
+                extracted.camera.fovRadians, extracted.camera.nearPlane,
+                nullptr, 0u, 0u, 0u, false, cullErr);
+        }
     }
 
     const PreviewDrawView frame{world, bounds, extracted.camera.viewProj, eye};
     auto* surface = model ? &SurfaceProgram(request.style, request.interactive) : nullptr;
     const bool hdrSurface = surface && surface->linearHdr;
-    const bool hasDynamic = dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty();
+    const bool hasDynamic = dynamicRenderer_.IsInitialized() &&
+        (!extracted.dynamicModels.empty() || dynamicRenderer_.HasGpuDrivenBatches());
+    const RenderVisualizationMode vizMode = extracted.postProcess
+        ? extracted.postProcess->visualizationMode_
+        : RenderVisualizationMode::Lit;
     const bool showSky = hdrScene_ && request.settings.showSky;
 
     if (surface)
@@ -806,13 +821,13 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
                     {
                         std::string dynErr;
                         dynamicRenderer_.DrawOpaque(extracted, environment_, nullptr, nullptr,
-                            RenderVisualizationMode::Lit, dynErr);
+                            vizMode, dynErr);
                     }
                 };
             }
             std::string error;
             if (!hdrScene_.Draw(request.width, request.height, showSky ? &clipToSky : nullptr,
-                    request.settings.exposureEv, request.settings.bloom, opaque, error))
+                    request.settings.exposureEv, request.settings.bloom, vizMode, opaque, error))
                 ReportDrawFailure(error, errorOut);
         }
         else
@@ -823,7 +838,7 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
             {
                 std::string dynErr;
                 dynamicRenderer_.DrawOpaque(extracted, environment_, nullptr, nullptr,
-                    RenderVisualizationMode::Lit, dynErr);
+                    vizMode, dynErr);
             }
         }
         if (surface && !hdrSurface && model)
@@ -831,6 +846,8 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
     };
     if (!request.settings.fxaa || !DrawWithFxaa(request, drawScene))
         drawScene();
+    if (dynamicRenderer_.HasGpuDrivenBatches())
+        dynamicRenderer_.UpdateGpuStatsReadback(!request.interactive);
     if (model && supportsWireframe_ && wireOverlay_ && request.style.wireframe == WireframeMode::Overlay)
     {
         GA_PROFILE_SCOPE_CAT("PreviewRenderer::WireframeOverlay", ProfileCategory::Render);

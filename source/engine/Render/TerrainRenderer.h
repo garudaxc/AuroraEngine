@@ -129,6 +129,8 @@ public:
         std::shared_ptr<const TerrainCpuField>& field,
         std::function<void(NodeId, TerrainComponent&)>& commit, std::string& error);
 
+    bool DrawDepth(const ExtractedRenderScene& extracted, std::string& error);
+
     bool DrawOpaque(const ExtractedRenderScene& extracted,
         const StudioEnvironment& environment,
         const DirectionalShadowFrame* shadowFrame,
@@ -136,7 +138,8 @@ public:
         const RtaoFrame* rtaoFrame,
         const RtShadowFrame* rtShadowFrame,
         RenderVisualizationMode vizMode,
-        std::string& error);
+        std::string& error,
+        bool depthPrepassed = false);
 
     bool DrawShadow(const ExtractedRenderScene& extracted,
         const Matrix4f& lightWorldToClip,
@@ -156,6 +159,7 @@ private:
         std::uint64_t requestedRevision = 0;
         std::uint64_t heightUploadedRevision = 0;
         std::uint64_t lastUseFrame = 0;
+        std::uint64_t depthPreparedFrame = 0;
         TerrainRecipe recipe;
         std::shared_ptr<const TerrainCpuField> cpuField;
         std::shared_ptr<TerrainCpuField> pendingCpuField;

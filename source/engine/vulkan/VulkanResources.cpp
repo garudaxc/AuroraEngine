@@ -207,7 +207,7 @@ std::unique_ptr<Texture> RenderDeviceVulkan::CreateTexture2DMips(const Texture::
                     VK_IMAGE_ASPECT_COLOR_BIT, finalMips, 1);
             }
         });
-        image->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        image->SetAllLayouts(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         Texture::Desc outDesc = desc;
         outDesc.nMipLevels = finalMips;
         return std::make_unique<TextureVulkan>(outDesc, Texture::TP_2D, std::move(image));
@@ -332,7 +332,7 @@ std::unique_ptr<Texture> RenderDeviceVulkan::CreateTexture2DArray(const Texture:
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                 VK_IMAGE_ASPECT_COLOR_BIT, desc.nMipLevels, desc.nDepth);
         });
-        image->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        image->SetAllLayouts(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         return std::make_unique<TextureVulkan>(desc, Texture::TP_2D_ARRAY, std::move(image));
     }
     catch (const std::exception& e)
@@ -392,35 +392,13 @@ bool RenderDeviceVulkan::UpdateTexture2D(Texture& texture, uint mipLevel, const 
 
         ImageStorage& img = *uploaded->storage;
         Upload([&](VkCommandBuffer command) {
-            VkImageMemoryBarrier toDst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            toDst.image = img.image;
-            toDst.srcQueueFamilyIndex = toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toDst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mipLevel, 1, 0, 1};
-            toDst.oldLayout = img.layout;
-            toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            toDst.srcAccessMask = img.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ? VK_ACCESS_SHADER_READ_BIT : 0;
-            toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vkCmdPipelineBarrier(command,
-                img.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toDst);
-
+            TransitionTargetMip(command, img, mipLevel, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             VkBufferImageCopy copy{};
             copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mipLevel, 0, 1};
             copy.imageExtent = {mw, mh, 1};
             vkCmdCopyBufferToImage(command, staging->buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-
-            VkImageMemoryBarrier toRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            toRead.image = img.image;
-            toRead.srcQueueFamilyIndex = toRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toRead.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mipLevel, 1, 0, 1};
-            toRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            toRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            toRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                0, 0, nullptr, 0, nullptr, 1, &toRead);
+            TransitionTargetMip(command, img, mipLevel, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         });
-        img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         return true;
     }
     catch (const std::exception& e)
@@ -527,7 +505,7 @@ std::unique_ptr<Texture> RenderDeviceVulkan::CreateTextureCube(const Texture::De
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                 VK_IMAGE_ASPECT_COLOR_BIT, desc.nMipLevels, 6);
         });
-        image->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        image->SetAllLayouts(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         return std::make_unique<TextureVulkan>(desc, Texture::TP_CUBE, std::move(image));
     }
     catch (const std::exception& e)
@@ -584,7 +562,7 @@ bool RenderDeviceVulkan::ReadTexture2D(const Texture& texture, void* destination
     {
         auto staging = AllocateBuffer(totalBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, HostMemory);
         const auto recordCopy = [&](VkCommandBuffer command) {
-            TransitionTarget(command, *image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            TransitionTargetMip(command, *image, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy copy{};
             copy.imageSubresource = {image->aspect, 0, 0, 1};
             copy.imageExtent = {image->extent.width, image->extent.height, 1};
@@ -599,7 +577,7 @@ bool RenderDeviceVulkan::ReadTexture2D(const Texture& texture, void* destination
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                 0, nullptr, 1, &barrier, 0, nullptr);
             if (image->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
-                TransitionTarget(command, *image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                TransitionTargetMip(command, *image, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         };
         if (recording_)
         {
@@ -623,24 +601,40 @@ bool RenderDeviceVulkan::ReadTexture2D(const Texture& texture, void* destination
 std::unique_ptr<Texture> RenderDeviceVulkan::CreateComputeTexture(const Texture::Desc& desc)
 {
     if (!supportsCompute_ || failed_ || !desc.nWidth || !desc.nHeight || desc.nDepth != 1 ||
-        desc.nMipLevels != 1 || desc.bDynamic || desc.bMultiSample || desc.nUsage != Surface::USAGE_DEFAULT ||
+        desc.nWidth > maxTargetExtent_.width || desc.nHeight > maxTargetExtent_.height ||
+        desc.bDynamic || desc.bMultiSample || desc.nUsage != Surface::USAGE_DEFAULT ||
         (desc.nFormat != Surface::FMT_R8G8B8A8 && desc.nFormat != Surface::FMT_A16B16G16R16F &&
             desc.nFormat != Surface::FMT_R32F &&
             !(extendedStorage_ && desc.nFormat == Surface::FMT_R16F)))
         return {};
+    uint32 maxMips = 1;
+    uint32 maxDim = (std::max)(desc.nWidth, desc.nHeight);
+    while (maxDim > 1)
+    {
+        maxDim >>= 1;
+        ++maxMips;
+    }
+    const uint32 finalMips = desc.nMipLevels == 0 ? maxMips : desc.nMipLevels;
+    if (finalMips == 0 || finalMips > maxMips || finalMips > 16)
+        return {};
+
     const auto format = MapVulkanFormat(desc.nFormat);
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(physical_, format, &properties);
-    constexpr auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
-        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    if (desc.nFormat != Surface::FMT_R32F && desc.nFormat != Surface::FMT_R16F)
+        required |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     if ((properties.optimalTilingFeatures & required) != required)
         return {};
     try
     {
         auto storage = AllocateImage({desc.nWidth, desc.nHeight}, format,
             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-            VK_IMAGE_ASPECT_COLOR_BIT);
-        return std::make_unique<TextureVulkan>(desc, Texture::TP_2D, std::move(storage));
+            VK_IMAGE_ASPECT_COLOR_BIT, finalMips);
+        Texture::Desc outDesc = desc;
+        outDesc.nMipLevels = finalMips;
+        return std::make_unique<TextureVulkan>(outDesc, Texture::TP_2D, std::move(storage));
     }
     catch (const std::exception& e)
     {
@@ -669,10 +663,17 @@ std::unique_ptr<GPUBuffer> RenderDeviceVulkan::CreateBuffer(const GPUBufferDesc&
             VkBufferUsageFlags usage = 0;
             const bool needsSrv = (desc.bindFlags & GPU_BUFFER_BIND_SHADER_RESOURCE) != 0;
             const bool needsUav = (desc.bindFlags & GPU_BUFFER_BIND_UNORDERED_ACCESS) != 0;
+            const bool needsIndirect = (desc.bindFlags & GPU_BUFFER_BIND_INDIRECT_ARGS) != 0;
             if (desc.bindFlags & GPU_BUFFER_BIND_VERTEX)
                 usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
             if (desc.bindFlags & GPU_BUFFER_BIND_INDEX)
                 usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+            if (needsIndirect)
+            {
+                if (desc.byteSize < sizeof(DrawIndexedIndirectArgs) || (desc.byteSize % 4) != 0)
+                    return {};
+                usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            }
 #if GA_VULKAN_RAY_TRACING
             if (supportsRayTracing_ && (desc.bindFlags & (GPU_BUFFER_BIND_VERTEX | GPU_BUFFER_BIND_INDEX)) != 0)
                 usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
@@ -759,6 +760,11 @@ bool RenderDeviceVulkan::ReadBuffer(const GPUBuffer& buffer, void* destination, 
             GLog->Error("Vulkan buffer readback: %s", e.what());
             return false;
         }
+    }
+    if (recording_ && (native->GetDesc().bindFlags & GPU_BUFFER_BIND_UNORDERED_ACCESS))
+    {
+        if (!FinishFrame())
+            return false;
     }
     std::memcpy(destination, native->storage->mapped, size);
     return true;

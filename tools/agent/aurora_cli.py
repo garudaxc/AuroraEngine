@@ -549,7 +549,7 @@ def _output_document(document: dict, output: str | None) -> None:
 
 def _scene_payload(args: argparse.Namespace) -> Any:
     """Validate local input before connecting, especially options that would silently change an edit."""
-    if args.action != "query" and args.action != "overlaps" and (
+    if args.action not in ("query", "overlaps", "query-spatial") and (
         args.active_only or args.count_only or any(getattr(args, flag) is not None
             for flag in ("tag", "path_prefix", "limit", "offset", "fields"))
     ):
@@ -558,8 +558,12 @@ def _scene_payload(args: argparse.Namespace) -> Any:
         args.active_only or any(getattr(args, flag) is not None for flag in ("tag", "path_prefix", "fields"))
     ):
         raise ValueError("scene overlaps only accepts --limit, --offset, --count-only, --min-penetration, and --include-hierarchy")
+    if args.action == "query-spatial" and (
+        args.active_only or any(getattr(args, flag) is not None for flag in ("tag", "path_prefix", "fields"))
+    ):
+        raise ValueError("scene query-spatial only accepts --json/--file, --limit, --offset, and --count-only")
     if args.file is not None or args.payload is not None:
-        if args.action not in ("batch", "expand", "query", "create", "duplicate", "set", "invoke", "spawn", "load"):
+        if args.action not in ("batch", "expand", "query", "query-spatial", "create", "duplicate", "set", "invoke", "spawn", "load"):
             raise ValueError(f"scene {args.action} does not accept --file or --json")
         if args.action == "load" and args.path:
             raise ValueError("Use either --path or a local JSON document for scene load")
@@ -620,6 +624,21 @@ def _scene_payload(args: argparse.Namespace) -> Any:
             payload["offset"] = args.offset
         if args.count_only:
             payload["count_only"] = True
+    elif args.action == "query-spatial":
+        unknown = set(payload) - {
+            "shape", "min", "max", "center", "radius", "origin", "direction",
+            "max_distance", "aspect", "categories", "limit", "offset", "count_only",
+        }
+        if unknown:
+            raise ValueError(f"Unknown scene query-spatial fields: {', '.join(sorted(unknown))}")
+        if args.limit is not None:
+            payload["limit"] = args.limit
+        if args.offset is not None:
+            payload["offset"] = args.offset
+        if args.count_only:
+            payload["count_only"] = True
+        if "shape" not in payload:
+            raise ValueError("scene query-spatial requires 'shape' (aabb|sphere|frustum|ray) in --json/--file")
     elif args.action == "load":
         if not args.path and args.file is None and args.payload is None:
             raise ValueError("scene load requires --path, --file, or --json")
@@ -785,11 +804,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rhi = sub.add_parser("rhi", help="RHI frame diagnostics commands")
     _add_target_args(p_rhi)
-    p_rhi.add_argument("action", choices=["capture", "passes", "work", "dump", "pick"])
+    p_rhi.add_argument("action", choices=["capture", "passes", "work", "dump", "pick", "export-target"])
     p_rhi.add_argument("--detail", choices=["summary", "full"], default="summary")
     p_rhi.add_argument("--work-index", type=int)
     p_rhi.add_argument("--pass-index", type=int)
-    p_rhi.add_argument("--attachment", choices=["color", "depth"], default="color")
+    p_rhi.add_argument("--attachment", default=None,
+                       help="Attachment name: color|depth for dump/pick, or scene_depth|hiz_mip0..hiz_mip15 for export-target")
     p_rhi.add_argument("--output")
     p_rhi.add_argument("--x", type=int)
     p_rhi.add_argument("--y", type=int)
@@ -836,7 +856,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_asset.add_argument("--albedo-range", type=json.loads, help="Target linear luminance range [min,max] as JSON")
 
     for group, actions in (
-        ("render", ["capabilities", "refresh", "stats", "lights", "node-status", "material-status", "visibility"]),
+        ("render", ["capabilities", "refresh", "stats", "culling", "lights", "node-status", "material-status", "visibility"]),
         ("camera", ["project", "screen-ray", "unproject", "screen-bounds", "frustum"]),
     ):
         diag = sub.add_parser(group, help="Inspect the last rendered scene and actual viewport")
@@ -857,7 +877,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scene = sub.add_parser("scene", help="Unified 3D scene graph inspection and live editing")
     _add_target_args(p_scene, required=False)
     p_scene.add_argument("action", choices=[
-        "schema", "tree", "query", "get", "create", "delete", "set", "invoke",
+        "schema", "tree", "query", "query-spatial", "get", "create", "delete", "set", "invoke",
         "batch", "spawn", "load-model", "undo", "redo", "export", "save", "load",
         "duplicate", "expand", "export-template", "overlaps",
     ])
@@ -1270,14 +1290,20 @@ def main() -> int:
                     _print_json(client.rhi_inspect_work(args.work_index))
                 elif args.action == "dump":
                     _assert(args.pass_index is not None and bool(args.output), "--pass-index and --output are required")
+                    att = args.attachment if args.attachment is not None else "color"
                     if isinstance(ctx, (AndroidAdbSession, HarmonyHdcSession)):
-                        _print_json(ctx.dump_pass_target_to_host(args.pass_index, args.output, attachment=args.attachment))
+                        _print_json(ctx.dump_pass_target_to_host(args.pass_index, args.output, attachment=att))
                     else:
-                        _print_json(client.rhi_dump_pass_target(args.pass_index, args.output, args.attachment))
+                        _print_json(client.rhi_dump_pass_target(args.pass_index, args.output, att))
+                elif args.action == "export-target":
+                    _assert(bool(args.output), "--output is required for rhi export-target")
+                    att = args.attachment if args.attachment is not None else "hiz_mip0"
+                    _print_json(client.rhi_export_target(att, args.output))
                 else:
                     _assert(args.pass_index is not None and args.x is not None and args.y is not None,
                             "--pass-index, --x, and --y are required")
-                    _print_json(client.rhi_pick_pixel(args.pass_index, args.x, args.y, args.attachment))
+                    att = args.attachment if args.attachment is not None else "color"
+                    _print_json(client.rhi_pick_pixel(args.pass_index, args.x, args.y, att))
                 return 0
             if args.subcommand == "asset":
                 if args.action == "summary":
@@ -1334,6 +1360,8 @@ def main() -> int:
                     _print_json(client.scene_tree(root=node_tok, max_depth=args.max_depth, detail=args.detail))
                 elif args.action == "query":
                     _print_json(client.scene_query(detail=args.detail, **payload))
+                elif args.action == "query-spatial":
+                    _print_json(client.request("scene.query_spatial", payload, detail=args.detail))
                 elif args.action == "overlaps":
                     _print_json(client.scene_overlaps(detail=args.detail, **payload))
                 elif args.action == "get":

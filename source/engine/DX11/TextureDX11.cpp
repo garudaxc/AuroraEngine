@@ -26,6 +26,8 @@ public:
     }
 
     ComPtr<ID3D11UnorderedAccessView> writable;
+    vector<ComPtr<ID3D11ShaderResourceView>> mipSrvs;
+    vector<ComPtr<ID3D11UnorderedAccessView>> mipUavs;
 private:
     ComPtr<ID3D11ShaderResourceView> view_;
 };
@@ -86,27 +88,98 @@ uint BytesPerPixelDX11(DXGI_FORMAT format, Surface::Format engineFormat)
 
 std::unique_ptr<Texture> RendererDx11::CreateComputeTexture(const Texture::Desc& desc)
 {
-    if (!SupportsCompute() || !desc.nWidth || !desc.nHeight || desc.nDepth != 1 || desc.nMipLevels != 1 ||
+    if (!SupportsCompute() || !desc.nWidth || !desc.nHeight || desc.nDepth != 1 ||
+        desc.nWidth > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        desc.nHeight > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         desc.nUsage != Surface::USAGE_DEFAULT || desc.bDynamic || desc.bMultiSample ||
         (desc.nFormat != Surface::FMT_R8G8B8A8 && desc.nFormat != Surface::FMT_A16B16G16R16F &&
-            desc.nFormat != Surface::FMT_R16F))
+            desc.nFormat != Surface::FMT_R16F && desc.nFormat != Surface::FMT_R32F))
         return {};
 
+    uint maxMips = 1;
+    uint maxDim = (std::max)(desc.nWidth, desc.nHeight);
+    while (maxDim > 1)
+    {
+        maxDim >>= 1;
+        ++maxMips;
+    }
+    const uint finalMips = desc.nMipLevels == 0 ? maxMips : desc.nMipLevels;
+    if (finalMips == 0 || finalMips > maxMips || finalMips > 16)
+        return {};
+
+    const DXGI_FORMAT nativeFormat = FormatEngineToD3D(desc.nFormat);
     D3D11_TEXTURE2D_DESC native{};
     native.Width = desc.nWidth;
     native.Height = desc.nHeight;
-    native.MipLevels = native.ArraySize = native.SampleDesc.Count = 1;
-    native.Format = FormatEngineToD3D(desc.nFormat);
+    native.MipLevels = finalMips;
+    native.ArraySize = 1;
+    native.SampleDesc.Count = 1;
+    native.Format = nativeFormat;
     native.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC fullSrvDesc{};
+    fullSrvDesc.Format = nativeFormat;
+    fullSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    fullSrvDesc.Texture2D.MostDetailedMip = 0;
+    fullSrvDesc.Texture2D.MipLevels = finalMips;
+
     ComPtr<ID3D11Texture2D> image;
     ComPtr<ID3D11ShaderResourceView> view;
     if (FAILED(D3D11Device->CreateTexture2D(&native, nullptr, &image)) ||
-        FAILED(D3D11Device->CreateShaderResourceView(image.Get(), nullptr, &view)))
+        FAILED(D3D11Device->CreateShaderResourceView(image.Get(), &fullSrvDesc, &view)))
         return {};
-    auto result = std::make_unique<SampledTextureDx11>(desc, Texture::TP_2D, std::move(view));
-    if (FAILED(D3D11Device->CreateUnorderedAccessView(image.Get(), nullptr, &result->writable)))
-        return {};
+
+    Texture::Desc outDesc = desc;
+    outDesc.nMipLevels = finalMips;
+    auto result = std::make_unique<SampledTextureDx11>(outDesc, Texture::TP_2D, std::move(view));
+    result->mipSrvs.resize(finalMips);
+    result->mipUavs.resize(finalMips);
+    for (uint mip = 0; mip < finalMips; ++mip)
+    {
+        D3D11_SHADER_RESOURCE_VIEW_DESC mipSrvDesc{};
+        mipSrvDesc.Format = nativeFormat;
+        mipSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        mipSrvDesc.Texture2D.MostDetailedMip = mip;
+        mipSrvDesc.Texture2D.MipLevels = 1;
+        if (FAILED(D3D11Device->CreateShaderResourceView(image.Get(), &mipSrvDesc, &result->mipSrvs[mip])))
+            return {};
+
+        D3D11_UNORDERED_ACCESS_VIEW_DESC mipUavDesc{};
+        mipUavDesc.Format = nativeFormat;
+        mipUavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+        mipUavDesc.Texture2D.MipSlice = mip;
+        if (FAILED(D3D11Device->CreateUnorderedAccessView(image.Get(), &mipUavDesc, &result->mipUavs[mip])))
+            return {};
+    }
+    result->writable = result->mipUavs[0];
     return result;
+}
+
+ID3D11ShaderResourceView* GetDx11TextureSrv(const Texture* texture, uint32 mipLevel)
+{
+    if (!texture || !texture->HALHandle)
+        return nullptr;
+    if (mipLevel == TextureView::kAllMips)
+        return static_cast<ID3D11ShaderResourceView*>(texture->HALHandle);
+    if (const auto* sampled = dynamic_cast<const SampledTextureDx11*>(texture))
+    {
+        if (mipLevel < sampled->mipSrvs.size())
+            return sampled->mipSrvs[mipLevel].Get();
+        if (mipLevel == 0 && sampled->GetDesc().nMipLevels <= 1)
+            return static_cast<ID3D11ShaderResourceView*>(texture->HALHandle);
+        return nullptr;
+    }
+    if (mipLevel == 0 && texture->GetDesc().nMipLevels <= 1)
+        return static_cast<ID3D11ShaderResourceView*>(texture->HALHandle);
+    return nullptr;
+}
+
+ID3D11UnorderedAccessView* GetDx11TextureUav(Texture* texture, uint32 mipLevel)
+{
+    auto* sampled = dynamic_cast<SampledTextureDx11*>(texture);
+    if (!sampled || mipLevel >= sampled->mipUavs.size())
+        return nullptr;
+    return sampled->mipUavs[mipLevel].Get();
 }
 
 namespace
@@ -706,7 +779,7 @@ bool RendererDx11::ReadTexture2D(const Texture& texture, void* destination, size
     if (FAILED(D3D11Device->CreateTexture2D(&stagingDesc, nullptr, staging.GetAddressOf())))
         return false;
 
-    ImmediateContext->CopyResource(staging.Get(), sourceTexture.Get());
+    ImmediateContext->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, sourceTexture.Get(), 0, nullptr);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(ImmediateContext->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
         return false;
@@ -853,7 +926,7 @@ RenderTarget* RendererDx11::CreateRenderTarget(const RenderTarget::Desc& desc)
 
     pRT->HALHandle = pShaderResourceView;
 
-    Dx11TextureBind* pBind = new Dx11TextureBind;
+    Dx11TextureBind* pBind = new Dx11TextureBind{};
     pBind->pTexture = pD3DTex;
 
     if (desc.nUsage == Surface::USAGE_RENDERTARGET)

@@ -13,6 +13,7 @@
 namespace Aurora
 {
 class CVertexFactory;
+struct IndirectDrawDesc;
 class RenderOperator;
 class Texture;
 
@@ -78,8 +79,12 @@ public:
     Parameters MakeParameters(ShaderScope scope) const;
     bool Draw(const RenderOperator& draw, const Parameters& view,
         const Parameters& material, const Parameters& object);
+    bool DrawIndirect(const IndirectDrawDesc& draw, const Parameters& view,
+        const Parameters& material, const Parameters& object);
 
 private:
+    bool BindGraphicsState(const Parameters& view, const Parameters& material, const Parameters& object);
+    void UnbindGraphicsResources();
     struct DeviceProgram;
     std::unique_ptr<DeviceProgram> program_;
 };

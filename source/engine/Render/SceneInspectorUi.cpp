@@ -522,11 +522,16 @@ void SceneInspectorUi::DrawSelectedInspector(Scene& scene, SceneAgentBridge* bri
         {
             nlohmann::json beforeComp = bridge ? bridge->CaptureUndoState() : nlohmann::json();
             const bool compChanged = DrawTypeInspectorGui(compPtr->ReflectedPtr(), desc, header.c_str(),
-                [&scene](std::string_view reason) {
+                [&scene, node](std::string_view reason) {
+                    scene.MarkSpatialDirty(node->Id());
                     scene.BumpRevision(reason);
                 });
-            if (compChanged && bridge)
-                bridge->CommitExternalEdit(std::move(beforeComp), "ui.component_edit");
+            if (compChanged)
+            {
+                scene.MarkSpatialDirty(node->Id());
+                if (bridge)
+                    bridge->CommitExternalEdit(std::move(beforeComp), "ui.component_edit");
+            }
             if (!node->IsLocked())
             {
                 const std::string remBtn = "Remove " + desc.name + "##rem_" + std::to_string(node->Id());

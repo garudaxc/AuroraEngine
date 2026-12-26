@@ -611,6 +611,17 @@ std::unique_ptr<SceneComponent> LightComponent::Clone() const
 // ModelComponent
 // ============================================================================
 
+void ModelComponent::MarkGeometryDirty()
+{
+    geometryDirty_ = true;
+    ++geometryRevision_;
+    if (Scene* scene = OwnerScene())
+    {
+        if (Owner())
+            scene->MarkSpatialDirty(Owner()->Id());
+    }
+}
+
 void ModelComponent::SetStats(const AABB& bounds, std::uint64_t verts, std::uint64_t tris,
     std::uint64_t subMeshes, std::uint64_t mats, bool skinned)
 {
@@ -620,6 +631,12 @@ void ModelComponent::SetStats(const AABB& bounds, std::uint64_t verts, std::uint
     subMeshCount_ = subMeshes;
     materialCount_ = mats;
     hasSkeleton_ = skinned;
+    geometryDirty_ = false;
+    if (Scene* scene = OwnerScene())
+    {
+        if (Owner())
+            scene->MarkSpatialDirty(Owner()->Id());
+    }
 }
 
 const TypeDesc& ModelComponent::StaticTypeDesc()

@@ -150,6 +150,7 @@ struct BufferStorage
     VkDevice device;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
     void* mapped = nullptr;
 };
 
@@ -159,15 +160,27 @@ struct ImageStorage
         : lifetime(std::move(ctx)), device(lifetime->device) {}
     ~ImageStorage()
     {
+        for (VkImageView mv : mipViews)
+        {
+            if (mv) vkDestroyImageView(device, mv, nullptr);
+        }
         if (view) vkDestroyImageView(device, view, nullptr);
         if (image) vkDestroyImage(device, image, nullptr);
         if (memory) vkFreeMemory(device, memory, nullptr);
+    }
+    void SetAllLayouts(VkImageLayout newLayout)
+    {
+        layout = newLayout;
+        if (!mipLayouts.empty())
+            std::fill(mipLayouts.begin(), mipLayouts.end(), newLayout);
     }
     std::shared_ptr<VulkanDeviceLifetime> lifetime;
     VkDevice device;
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
+    std::vector<VkImageView> mipViews;
+    std::vector<VkImageLayout> mipLayouts;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkExtent2D extent{};
@@ -215,12 +228,12 @@ struct RenderStateVulkan final : RenderStateObject
 
 struct TextureVulkan final : Texture
 {
-    TextureVulkan(const Desc& desc, Type type, std::unique_ptr<ImageStorage> image)
+    TextureVulkan(const Desc& desc, Type type, std::shared_ptr<ImageStorage> image)
         : Texture(desc), storage(std::move(image))
     {
         type_ = type;
     }
-    std::unique_ptr<ImageStorage> storage;
+    std::shared_ptr<ImageStorage> storage;
 };
 
 struct BufferVulkan final : GPUBuffer
@@ -451,15 +464,48 @@ inline ImageAccess TargetAccess(VkImageLayout layout)
     }
 }
 
+inline void TransitionTargetMip(VkCommandBuffer command, ImageStorage& image, uint32 mipLevel, VkImageLayout newLayout)
+{
+    if (mipLevel >= image.mipLevels)
+        return;
+    if (image.mipLayouts.size() != image.mipLevels)
+        image.mipLayouts.assign(image.mipLevels, image.layout == VK_IMAGE_LAYOUT_MAX_ENUM ? VK_IMAGE_LAYOUT_UNDEFINED : image.layout);
+    const VkImageLayout oldLayout = image.mipLayouts[mipLevel];
+    if (oldLayout == newLayout && newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        return;
+    const auto before = TargetAccess(oldLayout);
+    const auto after = TargetAccess(newLayout);
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.srcAccessMask = before.access;
+    barrier.dstAccessMask = after.access;
+    barrier.oldLayout = oldLayout;
+    barrier.newLayout = newLayout;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image.image;
+    barrier.subresourceRange = {BarrierAspect(image.format), mipLevel, 1, 0, image.arrayLayers};
+    vkCmdPipelineBarrier(command, before.stages, after.stages, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    image.mipLayouts[mipLevel] = newLayout;
+    const bool allSame = std::all_of(image.mipLayouts.begin(), image.mipLayouts.end(),
+        [newLayout](VkImageLayout l) { return l == newLayout; });
+    image.layout = allSame ? newLayout : VK_IMAGE_LAYOUT_MAX_ENUM;
+}
+
 inline void TransitionTarget(VkCommandBuffer command, ImageStorage& image, VkImageLayout layout)
 {
+    if (image.layout == VK_IMAGE_LAYOUT_MAX_ENUM && image.mipLevels > 1)
+    {
+        for (uint32 mip = 0; mip < image.mipLevels; ++mip)
+            TransitionTargetMip(command, image, mip, layout);
+        image.layout = layout;
+        return;
+    }
     if (image.layout == layout && layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
         return;
     const auto before = TargetAccess(image.layout);
     const auto after = TargetAccess(layout);
     ImageBarrier(command, image.image, image.layout, layout, before.stages, after.stages, before.access, after.access,
         BarrierAspect(image.format), image.mipLevels, image.arrayLayers);
-    image.layout = layout;
+    image.SetAllLayouts(layout);
 }
 
 inline uint64 PackDepthState(const DepthStencilDesc& d)
@@ -496,6 +542,7 @@ public:
     void PrepareForShutdown() noexcept override;
     void Shutdown() override { delete this; }
     uint64 GetDeviceGeneration() const override { return generation_; }
+    RenderDeviceCaps GetCapabilities() const override;
     bool SupportsCompute() const override { return supportsCompute_; }
 #if GA_VULKAN_RAY_TRACING
     bool SupportsRayTracing() const override { return supportsRayTracing_; }
@@ -595,6 +642,7 @@ public:
         return true;
     }
     bool ExecuteShaderDraw(const RenderOperator&, const GPUShaderObject&) override;
+    bool ExecuteShaderDrawIndirect(const IndirectDrawDesc&, const GPUShaderObject&) override;
     bool Capture(FramePixels& frame);
     bool EnableGui(CScreen* screen);
     void GuiStartFrame();
@@ -669,6 +717,8 @@ private:
     VkQueue queue_ = VK_NULL_HANDLE;
     uint32 family_ = 0;
     bool supportsCompute_ = false;
+    bool supportsDrawIndirectFirstInstance_ = false;
+    bool supportsMultiDrawIndirect_ = false;
     bool supportsFillModeNonSolid_ = false;
     bool swapchainSuboptimalOk_ = false;
     bool supportsAnisotropy_ = false;

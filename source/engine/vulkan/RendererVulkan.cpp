@@ -160,6 +160,8 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     VkPhysicalDeviceProperties deviceProps{};
     vkGetPhysicalDeviceProperties(physical_, &deviceProps);
     extendedStorage_ = available.shaderStorageImageExtendedFormats != VK_FALSE;
+    supportsDrawIndirectFirstInstance_ = available.drawIndirectFirstInstance != VK_FALSE;
+    supportsMultiDrawIndirect_ = available.multiDrawIndirect != VK_FALSE;
     supportsAnisotropy_ = available.samplerAnisotropy != VK_FALSE;
     maxSamplerAnisotropy_ = supportsAnisotropy_
         ? (std::min)(deviceProps.limits.maxSamplerAnisotropy, 16.0f)
@@ -168,6 +170,8 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     supportsBc_ = available.textureCompressionBC != VK_FALSE;
     VkPhysicalDeviceFeatures enabledFeatures{};
     enabledFeatures.shaderStorageImageExtendedFormats = available.shaderStorageImageExtendedFormats;
+    enabledFeatures.drawIndirectFirstInstance = supportsDrawIndirectFirstInstance_ ? VK_TRUE : VK_FALSE;
+    enabledFeatures.multiDrawIndirect = supportsMultiDrawIndirect_ ? VK_TRUE : VK_FALSE;
     enabledFeatures.fillModeNonSolid = supportsFillModeNonSolid_ ? VK_TRUE : VK_FALSE;
     enabledFeatures.samplerAnisotropy = supportsAnisotropy_ ? VK_TRUE : VK_FALSE;
     enabledFeatures.textureCompressionASTC_LDR = supportsAstcLdr_ ? VK_TRUE : VK_FALSE;
@@ -379,6 +383,7 @@ std::unique_ptr<BufferStorage> RenderDeviceVulkan::AllocateBuffer(VkDeviceSize s
     VkMemoryPropertyFlags properties)
 {
     auto result = std::make_unique<BufferStorage>(lifetime_);
+    result->size = size;
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.size = size;
     info.usage = usage;
@@ -437,7 +442,44 @@ std::unique_ptr<ImageStorage> RenderDeviceVulkan::AllocateImage(VkExtent2D size,
     view.format = format;
     view.subresourceRange = {aspect, 0, mipLevels, 0, arrayLayers};
     Check(vkCreateImageView(device_, &view, nullptr, &result->view), "vkCreateImageView");
+    result->mipLayouts.assign(mipLevels, VK_IMAGE_LAYOUT_UNDEFINED);
+    if (usage & VK_IMAGE_USAGE_STORAGE_BIT)
+    {
+        result->mipViews.resize(mipLevels, VK_NULL_HANDLE);
+        for (uint32 mip = 0; mip < mipLevels; ++mip)
+        {
+            VkImageViewCreateInfo mipView = view;
+            mipView.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            mipView.subresourceRange = {aspect, mip, 1, 0, 1};
+            Check(vkCreateImageView(device_, &mipView, nullptr, &result->mipViews[mip]), "vkCreateImageView (mip)");
+        }
+    }
     return result;
+}
+
+RenderDeviceCaps RenderDeviceVulkan::GetCapabilities() const
+{
+    RenderDeviceCaps caps{};
+    if (!device_)
+        return caps;
+    caps.compute = supportsCompute_;
+#if GA_VULKAN_RAY_TRACING
+    caps.rayTracing = supportsRayTracing_;
+#else
+    caps.rayTracing = false;
+#endif
+    caps.drawIndirect = true;
+    caps.drawIndirectFirstInstance = supportsDrawIndirectFirstInstance_;
+    caps.multiDrawIndirect = supportsMultiDrawIndirect_;
+    caps.textureCompressionBC = supportsBc_;
+    caps.textureCompressionASTC = supportsAstcLdr_;
+    caps.fillModeNonSolid = supportsFillModeNonSolid_;
+    caps.samplerAnisotropy = supportsAnisotropy_;
+    caps.maxSamplerAnisotropy = maxSamplerAnisotropy_;
+    caps.maxTexture2DSize = (std::min)(maxTargetExtent_.width, maxTargetExtent_.height);
+    for (size_t i = 0; i < 3; ++i)
+        caps.maxComputeWorkGroupCount[i] = maxComputeGroups_[i];
+    return caps;
 }
 
 VkRenderPass RenderDeviceVulkan::GetRenderPass(VkFormat colorFormat, VkFormat depthFormat)

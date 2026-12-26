@@ -361,6 +361,10 @@ if(TARGET FBXViewerSwitchTest)
             COMMAND FBXViewerSwitchTest --dx11-texarray "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/rhi-texarray"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(Dx11RhiTextureArray PROPERTIES LABELS "gpu")
+        add_test(NAME Dx11RhiIndirect
+            COMMAND FBXViewerSwitchTest --dx11-indirect "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(Dx11RhiIndirect PROPERTIES LABELS "gpu")
         add_test(NAME Dx11RhiTerrain
             COMMAND FBXViewerSwitchTest --dx11-terrain "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -381,6 +385,9 @@ if(TARGET FBXViewerSwitchTest)
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME VulkanRhiTextureArray
             COMMAND FBXViewerSwitchTest --vulkan-texarray "${vulkanRhiTestShaders}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiIndirect
+            COMMAND FBXViewerSwitchTest --vulkan-indirect "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME VulkanRhiTerrain
             COMMAND FBXViewerSwitchTest --vulkan-terrain "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
@@ -406,7 +413,7 @@ if(TARGET FBXViewerSwitchTest)
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(VulkanRhiShaderPack PROPERTIES LABELS "cpu")
         set_tests_properties(FBXViewerVulkanUnlit VulkanRhiRenderTargets VulkanRhiCompute VulkanRhiTextureArray
-            VulkanRhiTerrain VulkanRhiHdrAndFxaa VulkanRhiShadows VulkanRhiSkinning VulkanRhiRayTracing
+            VulkanRhiIndirect VulkanRhiTerrain VulkanRhiHdrAndFxaa VulkanRhiShadows VulkanRhiSkinning VulkanRhiRayTracing
             PROPERTIES LABELS "gpu" RESOURCE_LOCK "vulkan_rhi_test_log")
     endif()
 endif()

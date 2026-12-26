@@ -40,12 +40,9 @@ struct DeviceState11
 
 struct Dx11TextureBind
 {
-    ID3D11Resource* pTexture;
-    union
-    {
-        ID3D11RenderTargetView* pRTView;
-        ID3D11DepthStencilView* pDSView;
-    };
+    ID3D11Resource* pTexture = nullptr;
+    ID3D11RenderTargetView* pRTView = nullptr;
+    ID3D11DepthStencilView* pDSView = nullptr;
 };
 
 class GPUShaderObjectDX11 : public GPUShaderObject
@@ -60,6 +57,7 @@ public:
     ~GPUShaderObjectDX11() override;
 
     string Name;
+    uint64 DeviceGeneration = 0;
 
     ID3D11VertexShader* VertexShader = nullptr;
     ID3D11PixelShader* PixelShader = nullptr;
@@ -152,6 +150,7 @@ public:
     std::unique_ptr<RenderTarget> CreateDepthTarget(uint width, uint height, Surface::Format format) override;
 
     uint64 GetDeviceGeneration() const override;
+    RenderDeviceCaps GetCapabilities() const override;
     bool SupportsCompute() const override;
 
     void Clear(int clearMask, const Color& clearColor = Color::BLUE, float fDepth = 1.0f, uint8 nStencil = 0) override;
@@ -221,6 +220,7 @@ public:
 
     bool PrepareShaderLayout(const CVertexFactory& factory, const GPUShaderObject& vertexShader) override;
     bool ExecuteShaderDraw(const RenderOperator& op, const GPUShaderObject& vertexShader) override;
+    bool ExecuteShaderDrawIndirect(const IndirectDrawDesc& desc, const GPUShaderObject& vertexShader) override;
     std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) override;
     bool DispatchTextures(const TextureDispatch*, size_t, double*) override;
     bool DispatchCompute(const ComputeDispatchDesc& desc) override;
@@ -255,6 +255,8 @@ private:
         Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer;
         std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> viewports{};
         UINT viewportCount = 0;
+        RenderTarget* activeColorTarget = nullptr;
+        RenderTarget* activeDepthTarget = nullptr;
     };
 
     vector<pair<RasterizerDesc, std::unique_ptr<RenderStateObject>>> rasterizerStates_;
@@ -262,6 +264,8 @@ private:
     vector<pair<BlendDesc, Microsoft::WRL::ComPtr<ID3D11BlendState>>> blendStates_;
     vector<pair<SamplerDesc, Microsoft::WRL::ComPtr<ID3D11SamplerState>>> samplerStates_;
     vector<SavedRenderPassState> renderPassStack_;
+    RenderTarget* activeColorTarget_ = nullptr;
+    RenderTarget* activeDepthTarget_ = nullptr;
 };
 
 extern ID3D11Device* D3D11Device;
@@ -301,5 +305,7 @@ D3D11_STENCIL_OP MapStencilOp(StencilOp op);
 
 void ReleaseDX11GeometryBufferCache();
 void ReleaseDX11VertexLayoutCache();
+ID3D11ShaderResourceView* GetDx11TextureSrv(const Texture* texture, uint32 mipLevel);
+ID3D11UnorderedAccessView* GetDx11TextureUav(Texture* texture, uint32 mipLevel);
 
 } // namespace Aurora

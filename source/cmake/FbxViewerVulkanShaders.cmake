@@ -57,7 +57,8 @@ function(ga_add_viewer_vulkan_shaders shader_root)
                 add_custom_command(OUTPUT "${output}"
                     COMMAND ${CMAKE_COMMAND} -E make_directory "${artifact_dir}"
                     COMMAND "${dxc}" -spirv -fspv-target-env=vulkan1.1 -T cs_6_0 -E "${entry}"
-                        -fvk-b-shift 0 0 -fvk-t-shift 32 0 -fvk-u-shift 160 0
+                        -I "${shader_root}"
+                        -fvk-b-shift 0 0 -fvk-t-shift 32 0 -fvk-u-shift 160 0 -fvk-s-shift 192 0
                         -Fo "${output}.tmp" "${manifest_dir}/${source}"
                     COMMAND "${validator}" --target-env vulkan1.1 "${output}.tmp"
                     COMMAND ${CMAKE_COMMAND} -E rename "${output}.tmp" "${output}"

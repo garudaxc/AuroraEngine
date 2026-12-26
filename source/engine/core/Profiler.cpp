@@ -586,6 +586,17 @@ void Profiler::RecordDrawCall(std::int8_t primType, std::uint32_t indexCount, st
         stats.instances += inst;
 }
 
+void Profiler::RecordIndirectDrawCall()
+{
+    if (!IsCapturing())
+        return;
+    auto& stats = impl_->activeRenderStats;
+    ++stats.drawCalls;
+    ++stats.drawIndexedCalls;
+    ++stats.drawInstancedCalls;
+    ++stats.drawIndirectCalls;
+}
+
 void Profiler::RecordComputeDispatch(std::uint32_t count)
 {
     if (!IsCapturing() || count == 0)

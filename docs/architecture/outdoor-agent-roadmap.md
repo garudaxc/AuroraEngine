@@ -75,17 +75,21 @@
 
 ### 3.3 场景空间加速、相机剔除与 GPU Driven 渲染
 
-- **CPU 空间索引层**：
-  - 为 [Scene.h](../../source/engine/Scene/Scene.h) 引入增量维护的 Dynamic BVH 或 Loose 2D Grid 与 `Transform / AABB` 脏标记，替代每帧全场景树遍历，并同时加速射线查询与空间重叠检测。
-- **RHI 间接绘制扩展（DX11 / Vulkan 双后端兼容）**：
-  - 在 [GPUBuffer.h](../../source/engine/Render/GPUBuffer.h) 中增加 `GPU_BUFFER_BIND_INDIRECT_ARGS` 标志；
-  - 在 [Renderer.h](../../source/engine/Render/Renderer.h) 中补充 `DrawIndexedInstancedIndirect` 接口。Vulkan 后端可按能力可选启用 `DrawIndexedIndirectCount` 与 Descriptor Indexing 纹理索引；DX11 后端采用 Material Batch + `Texture2DArray` 聚合 Indirect Call 保持功能一致。
-- **GPU Driven 剔除管线**：
-  - 静态扫描资产与植被实例统一注册至 GPU `InstanceSceneBuffer`（变换、包围球、LOD 阈值、材质句柄）；
-  - 通过 **Depth Pre-pass + Compute Hi-Z Depth Pyramid** 为 GPU 剔除提供层次深度输入；
-  - **Compute Culling Pass** 并行完成视锥剔除、屏幕占比 LOD 选择与 Hi-Z 遮挡剔除（如山脊背后的植被簇零绘制提交），输出压缩后的可见实例列表与 Indirect 参数。
+> 详细设计已落盘：[m2-spatial-and-gpu-driven.md](m2-spatial-and-gpu-driven.md)。
+
+- **CPU 空间索引层与 `LODGroupComponent`**：
+  - 为 [Scene.h](../../source/engine/Scene/Scene.h) 引入增量维护的 **Dynamic AABB Tree（动态 BVH，Fat AABB 15% 松弛边界 + SAH 最小增量插入 + 延迟脏队列）**与轻量组件类型注册表，替代每帧全场景树遍历，加速主视锥/阴影 AABB 提取、`scene.overlaps`（$O(N \log N + K)$）与 `scene.query_spatial`；
+  - 新增 `LODGroupComponent` 统一管理屏幕占比阈值、`lodBias`、`cullDistanceM`、`minScreenSize`、`occluderRole` 与跨资产 LOD 槽位（零配置自动继承 M0 `.mesh` 内置 LOD）。
+- **RHI 现代接口整理与双后端间接绘制（DX11 / Vulkan 同构）**：
+  - 对 [Renderer.h](../../source/engine/Render/Renderer.h) 执行渐进式高杠杆重构（不做大爆炸式 CommandList/Explicit PSO 推倒重写）：引入 `RenderDeviceCaps` 聚合能力查询、统一 `TextureView`（含 `mipLevel` / `arraySlice`）与显式槽位 `ComputeDispatchDesc`、独立 `IndirectDrawDesc` + `ExecuteShaderDrawIndirect` + `ShaderProgram::DrawIndirect`，并将 Legacy 兼容虚函数分区隔离；
+  - 在 [GPUBuffer.h](../../source/engine/Render/GPUBuffer.h) 中增加 `GPU_BUFFER_BIND_INDIRECT_ARGS`（DX11 配合 `Raw` 视图，Vulkan 同步启用 `drawIndirectFirstInstance` 与 `DRAW_INDIRECT` 屏障）；补齐 DX11 `DispatchCompute` 纹理/采样器绑定与双后端多级 Mip `CreateComputeTexture`（含 `FMT_R32F`），并扩展 `HdrScene` 共享可读 `FMT_D32F` 深度缓冲（提前为 M3 铺路）；
+  - 双后端统一采用 **Material-Batched GPU Driven Indirect Draw + 双流可见实例压实**，100% 复用现有 `vs_4_0 / ps_4_0` 实例化管线与 4 槽 PBR，不引入 Vulkan-only Bindless 分裂架构。
+- **百万级空间分簇与单帧确定性 Hi-Z 剔除管线**：
+  - `InstanceComponent` 上限提升至 `1,000,000`，按 **30-bit Morton 空间码切分为 64 实例空间簇**并支持跨节点同原型合批；
+  - 采用**同帧 Occluder Depth Pre-pass（地形 + 角色/大静态体 + 可选大巨石簇）+ 同帧保守奇边 3×3 `max` Hi-Z Depth Pyramid**（零跨帧历史状态、100% 单帧确定）；
+  - **Compute Culling Pass（`[numthreads(64,1,1)]`）** 执行 Workgroup-Level Cluster 早退、视锥/距离剔除、屏幕占比 LOD 选择、4-tap Hi-Z 遮挡剔除与 LDS 聚合压实输出 Indirect 参数。
 - **诊断回接**：
-  - 将 GPU Culling 统计（视锥剔除数、Hi-Z 遮挡剔除数、各级 LOD 分布）回接至 [SceneDiagnostics.h](../../source/engine/Render/SceneDiagnostics.h)，确保 `render visibility` 与 `render stats` 对 Agent 持续准确透明。
+  - 采用实时异步环形 + 诊断同步双模式回读 `GpuCullStats`，将 GPU 剔除率、Cluster 早退率与各级 LOD 分布回接至 [SceneDiagnostics.h](../../source/engine/Render/SceneDiagnostics.h)（`render.stats`、`render.culling`、`LodHeatmap` 与 Hi-Z Mip 导出）。
 
 ### 3.4 双轨植被与生态系统（Foliage & Biome System）
 
@@ -180,7 +184,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- | :--- |
 | **M0** | 打通高规格扫描资源摄入与 Agent 检索能力 | 补齐 DX11 `CreateTexture2DMips` 与双后端 `BC1`/`BC4`/`BC5`、全引擎统一 4 槽 PBR 重构、`GpuTextureCache`、`AssetIngest`（`meshoptimizer` + `bc7enc_rdo`）、`.mesh` 多 LOD 几何 + 简化碰撞体 + 无超压缩 `KTX2`、4 视角缩略图烘焙、`asset.*` 分级检索协议 | 显存较原始 `RGBA8` 下降 `>= 70%`；CPU 单测与双后端回归通过且 Vulkan 零错误；Agent 可通过 CLI 检索并读取缩略图 | **已定案**（详见 [m0-scanned-assets-and-discovery.md](m0-scanned-assets-and-discovery.md)：内置离线编码、聚焦 `.glb/.gltf` 与 `.fbx`+贴图、`KTX2`+`.mesh`、暂不做纹理 Streaming、统一 4 槽 PBR） |
 | **M1** | 建立三维起伏可碰撞地形与角色/相机防穿模 | 双后端 `FMT_R16_UNORM` + `Texture2DArray`、统一纹理抽象（`ITextureSource`/`ManagedTexture`/`ManagedTextureArray`，同时支持外部文件与程序化生成）、后台异步 Worker 块压缩池 `AsyncBlockCompressor`、`TerrainComponent`（四叉树 CDLOD 实例化 Patch + 连续 Morph、4 层 Height-Based Splatting / Triplanar / Macro Variation）、裁剪版 `Jolt Physics` 碰撞底座、基于 `CharacterVirtual` 升级 `CharacterController` 与相机 SphereCast 防穿模、`terrain.*` & `physics.*` 协议 | 百米级起伏山坡与扫描巨石上角色行走/跳跃/台阶/滑坡正常，相机零穿地，Checkpoint 确定性恢复；外部/扫描/程序化异构源混搭正确，异步压缩不阻塞主线程且显存降 `>= 70%`；双后端渲染一致且 Vulkan 零错误 | **已定案**（详见 [m1-terrain-and-physics.md](m1-terrain-and-physics.md)：裁剪版 Jolt Physics、四叉树 CDLOD、4 层 `Texture2DArray`、统一纹理对象抽象 + 后台异步 Worker 压缩） |
-| **M2** | 支撑十万至百万级室外多 LOD 实例高效渲染 | `Scene` 增量 BVH/Loose Grid 与脏标记、`LODGroup` 组件、`GPUBuffer` Indirect 标志、双后端 `DrawIndexedInstancedIndirect`、Depth Pre-pass + Hi-Z Compute Culling、诊断统计回接 | 大规模扫描岩石/树木实例下山体遮挡剔除生效，CPU 提交开销稳定；`render stats` 与 DX11/Vulkan 画面一致 | DX11 与 Vulkan 的 Shader 参数与材质批处理差异（Bindless vs `Texture2DArray`/Batch）；Hi-Z 单帧重投影或双阶段遮挡取舍 |
+| **M2** | 支撑十万至百万级室外多 LOD 实例高效渲染 | `IRenderDevice` 现代层精准重构（`RenderDeviceCaps`、`TextureView`、显式槽位 `ComputeDispatchDesc`、`IndirectDrawDesc`）、双后端 Indirect Draw 与多级 Compute Mip、`SceneSpatialIndex` 增量动态 BVH + 延迟脏队列、`LODGroupComponent`、`HdrScene` 共享可读 `FMT_D32F` 深度、同帧 Occluder Depth Pre-pass + 保守 Hi-Z 金字塔、百万级 30-bit Morton 64-实例分簇与 Material-Batched Compute 剔除压实、`render.culling` / `scene.query_spatial` / `LodHeatmap` 诊断回接 | 10 万~100 万级扫描岩石/树木实例下山体背后 Hi-Z 遮挡剔除率 `> 80%`，零误剔且单帧 100% 确定；CPU 提交开销恒定 `O(唯一原型材质 × LOD)`；`render.culling` / `render.stats` 与 DX11/Vulkan 双后端画面一致且 Vulkan 零错误 | **已定案**（详见 [m2-spatial-and-gpu-driven.md](m2-spatial-and-gpu-driven.md)：渐进式整理 `IRenderDevice` 现代层、统一 Material-Batched Indirect + 双流压实、暂不做 Vulkan Bindless、同帧 Depth Pre-pass + 保守 Hi-Z、Morton 64-实例分簇早退，拆分为 `M2.1 ~ M2.4`） |
 | **M3** | 拉升室外大尺度光影、多光源与反射质感 | 3~4 级 CSM + Contact Shadows + 远景 Heightfield 阴影、3D Clustered Forward+ 与局部 Shadow Atlas、物理大气散射 + Time-of-Day 动态 IBL + Froxel 体积雾、SSR（空间双边滤波）+ 局部反射探针/天空遮蔽、基础水体、Specular AA / GTAO / 自动曝光 | `rhi.capture_frame` 验证各通道健全；昼夜切换、远近阴影、多点光源营地与水面反射正常；Vulkan 零 Validation Error | 级联阴影级数/分辨率与更新频率预算；Clustered 分片粒度（如 `16×9×24`）；动态 IBL 分帧重卷积与反射探针烘焙时机 |
 | **M4** | 消除室外拼接感与死寂感，落地自然生态 | 乔木/灌木双面透射着色、Impostor 远景 LOD、层次风场与角色交互弯曲、GPU Compute 动态环形草丛与微碎石、地形高度图接触混合、世界空间顶部风化层与投射贴花 | 扫描岩石与树根接缝自然无硬边；远近植被过渡平滑；无历史帧抗锯齿方案下远景枝叶与高光稳定度可接受 | Impostor 烘焙工具流（离线 vs 引擎内 Headless）；风场顶点动画与阴影通道的一致性；接触混合采样频率与 Shader 开销 |
 | **M5** | 形成 AI Agent 自主搭建与质检室外场景闭环 | 非破坏性地形修饰栈与 Spline 道路/溪流、`terrain.analyze`、多点智能接地与主次伴生簇散布、`scene.audit_outdoor`、专项诊断视图、`verify.traverse_path` 自动跑图验收、配套技能手册与端到端范例 | Agent 根据单句高层需求完成选材、雕刻开路、生态铺设、主景陈设、光影布置与碰撞跑图验收，全程零错误 | 修饰栈节点表达形式与序列化体积上限；`audit_outdoor` 启发式阈值标定；端到端室外范例场景资产打包与版权策略 |

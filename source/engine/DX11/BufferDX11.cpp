@@ -226,10 +226,22 @@ std::unique_ptr<GPUBuffer> RendererDx11::CreateBuffer(const GPUBufferDesc& desc,
 
     const bool needsSrv = (desc.bindFlags & GPU_BUFFER_BIND_SHADER_RESOURCE) != 0;
     const bool needsUav = (desc.bindFlags & GPU_BUFFER_BIND_UNORDERED_ACCESS) != 0;
+    const bool needsIndirect = (desc.bindFlags & GPU_BUFFER_BIND_INDIRECT_ARGS) != 0;
     if (needsUav && (D3D11Device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || desc.usage != GPUBufferUsage::Default))
     {
         GLog->Error("DX11 UAV buffers require feature level 11.0+ and Default usage.");
         return {};
+    }
+    if (needsIndirect)
+    {
+        if (D3D11Device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 ||
+            desc.usage == GPUBufferUsage::Dynamic ||
+            desc.viewType == GPUBufferViewType::Structured ||
+            desc.byteSize < sizeof(DrawIndexedIndirectArgs) || (desc.byteSize % 4) != 0)
+        {
+            GLog->Error("DX11 indirect args buffers require feature level 11.0+, non-Dynamic usage, non-Structured view and 4-byte aligned size >= 20.");
+            return {};
+        }
     }
     if (desc.usage == GPUBufferUsage::Immutable && !initialData)
         return {};
@@ -288,6 +300,9 @@ std::unique_ptr<GPUBuffer> RendererDx11::CreateBuffer(const GPUBufferDesc& desc,
     default:
         return {};
     }
+
+    if (needsIndirect)
+        d3dDesc.MiscFlags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
 
     D3D11_SUBRESOURCE_DATA initData{};
     initData.pSysMem = initialData;

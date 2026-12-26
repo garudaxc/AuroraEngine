@@ -1,6 +1,7 @@
 #include "Scene/SceneComponent.h"
 #include "Scene/ColliderComponent.h"
 #include "Scene/InstanceComponent.h"
+#include "Scene/LODGroupComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 #include "Scene/SceneNode.h"
@@ -68,7 +69,11 @@ Scene* SceneComponent::OwnerScene() const
 void SceneComponent::MarkSceneDirty(std::string_view reason)
 {
     if (Scene* scene = OwnerScene())
+    {
+        if (owner_)
+            scene->MarkSpatialDirty(owner_->Id());
         scene->BumpRevision(reason);
+    }
 }
 
 SceneComponentRegistry& SceneComponentRegistry::Get()
@@ -178,6 +183,7 @@ void RegisterBuiltinSceneComponents(SceneComponentRegistry* registry)
         RegisterSceneComponent<PostProcessComponent>(&target);
         RegisterSceneComponent<ParticleSystemComponent>(&target);
         RegisterSceneComponent<InstanceComponent>(&target);
+        RegisterSceneComponent<LODGroupComponent>(&target);
         RegisterSceneComponent<TerrainComponent>(&target);
         RegisterSceneComponent<ColliderComponent>(&target);
     });

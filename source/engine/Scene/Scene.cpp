@@ -185,6 +185,58 @@ void Scene::DetachAndDestroyAllNodes()
     if (root_)
         root_->children_.clear();
     nodes_.clear();
+    spatialIndex_.Clear();
+    ClearComponentRegistries();
+}
+
+std::vector<NodeId>* Scene::FindComponentRegistryList(std::string_view typeName)
+{
+    if (typeName == "Camera") return &cameraNodes_;
+    if (typeName == "Light") return &lightNodes_;
+    if (typeName == "Environment") return &environmentNodes_;
+    if (typeName == "PostProcess") return &postProcessNodes_;
+    if (typeName == "Terrain") return &terrainNodes_;
+    if (typeName == "ParticleSystem") return &particleNodes_;
+    return nullptr;
+}
+
+const std::vector<NodeId>* Scene::FindComponentRegistryList(std::string_view typeName) const
+{
+    return const_cast<Scene*>(this)->FindComponentRegistryList(typeName);
+}
+
+void Scene::ClearComponentRegistries()
+{
+    cameraNodes_.clear();
+    lightNodes_.clear();
+    environmentNodes_.clear();
+    postProcessNodes_.clear();
+    terrainNodes_.clear();
+    particleNodes_.clear();
+}
+
+const std::vector<NodeId>* Scene::ComponentNodes(std::string_view typeName) const
+{
+    return FindComponentRegistryList(typeName);
+}
+
+void Scene::RegisterComponentNode(std::string_view typeName, NodeId id)
+{
+    if (auto* list = FindComponentRegistryList(typeName))
+    {
+        if (std::find(list->begin(), list->end(), id) == list->end())
+            list->push_back(id);
+    }
+}
+
+void Scene::UnregisterComponentNode(std::string_view typeName, NodeId id)
+{
+    if (auto* list = FindComponentRegistryList(typeName))
+    {
+        const auto it = std::find(list->begin(), list->end(), id);
+        if (it != list->end())
+            list->erase(it);
+    }
 }
 
 SceneNode* Scene::CreateNodeWithId(NodeId id, std::string name, SceneNode* parent, SceneNodeFlags flags, std::string* error)
@@ -283,8 +335,12 @@ bool Scene::DeleteNode(NodeId id, bool force, std::string& error)
             auto comp = std::move(sub.components_.back());
             sub.components_.pop_back();
             if (comp)
+            {
+                UnregisterComponentNode(comp->TypeName(), subId);
                 comp->OnDetach();
+            }
         }
+        spatialIndex_.MarkNodeRemoved(subId);
         if (sub.parent_)
             sub.parent_->RemoveChildRaw(&sub);
         sub.parent_ = nullptr;
@@ -323,8 +379,10 @@ SceneNode* Scene::DuplicateSubtree(const SceneNode& source, SceneNode& destParen
             SceneComponent* ptr = cloned.get();
             copy->components_.push_back(std::move(cloned));
             ptr->OnAttach(*copy);
+            RegisterComponentNode(ptr->TypeName(), copy->Id());
         }
     }
+    MarkSpatialDirty(copy->Id());
 
     for (const SceneNode* child : source.children_)
     {
@@ -602,17 +660,22 @@ const CameraComponent* Scene::FindPrimaryCamera() const
 {
     const CameraComponent* fallback = nullptr;
     const CameraComponent* primary = nullptr;
-    VisitPreOrder([&](const SceneNode& node) {
-        if (primary || !node.IsActiveInHierarchy())
-            return;
-        const CameraComponent* cam = node.GetComponent<CameraComponent>();
+    for (NodeId id : cameraNodes_)
+    {
+        const SceneNode* node = FindById(id);
+        if (!node || !node->IsActiveInHierarchy())
+            continue;
+        const CameraComponent* cam = node->GetComponent<CameraComponent>();
         if (!cam || !cam->IsEnabled())
-            return;
+            continue;
         if (cam->isPrimary_)
+        {
             primary = cam;
-        else if (!fallback)
+            break;
+        }
+        if (!fallback)
             fallback = cam;
-    });
+    }
     return primary ? primary : fallback;
 }
 
@@ -648,10 +711,22 @@ void Scene::VisitPreOrder(const std::function<void(const SceneNode&)>& fn) const
 
 AABB Scene::ComputeSceneBounds(bool activeOnly) const
 {
+    if (activeOnly)
+    {
+        spatialIndex_.FlushDirty(*this);
+        AABB bounds = spatialIndex_.GlobalBounds(SPATIAL_MODEL | SPATIAL_INSTANCED | SPATIAL_TERRAIN);
+        for (NodeId pendingId : spatialIndex_.PendingBoundsNodes())
+        {
+            if (const SceneNode* node = FindById(pendingId))
+            {
+                if (node->IsActiveInHierarchy())
+                    bounds.Merge(node->WorldBounds(false));
+            }
+        }
+        return bounds;
+    }
     AABB bounds;
     VisitPreOrder([&](const SceneNode& node) {
-        if (activeOnly && !node.IsActiveInHierarchy())
-            return;
         bounds.Merge(node.WorldBounds(false));
     });
     return bounds;
@@ -754,7 +829,10 @@ bool Scene::DeserializeNodeBody(SceneNode& node, const json& entry, std::string&
         auto comp = std::move(node.components_.back());
         node.components_.pop_back();
         if (comp)
+        {
+            UnregisterComponentNode(comp->TypeName(), node.Id());
             comp->OnDetach();
+        }
     }
     if (const auto it = entry.find("components"); it != entry.end())
     {
@@ -772,6 +850,7 @@ bool Scene::DeserializeNodeBody(SceneNode& node, const json& entry, std::string&
                 return false;
         }
     }
+    MarkSpatialDirty(node.Id());
     return true;
 }
 

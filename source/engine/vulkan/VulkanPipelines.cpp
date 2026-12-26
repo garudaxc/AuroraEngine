@@ -132,7 +132,11 @@ bool RenderDeviceVulkan::DispatchTextures(const TextureDispatch* passes, size_t 
                 if (binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && binding.slot == 0)
                     write.pBufferInfo = &buffer;
                 else if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && binding.slot == 0)
-                    image = {VK_NULL_HANDLE, step.output->view, VK_IMAGE_LAYOUT_GENERAL};
+                {
+                    const VkImageView mip0View = !step.output->mipViews.empty()
+                        ? step.output->mipViews[0] : step.output->view;
+                    image = {VK_NULL_HANDLE, mip0View, VK_IMAGE_LAYOUT_GENERAL};
+                }
                 else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLER && binding.slot == 0)
                     image.sampler = GetSampler(pass.sampler);
                 else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE && binding.slot < 3 && binding.textureType == Texture::TP_2D)
@@ -168,12 +172,12 @@ bool RenderDeviceVulkan::DispatchTextures(const TextureDispatch* passes, size_t 
             for (size_t i = 0; i < count; ++i)
             {
                 const auto& step = steps[i];
-                TransitionTarget(command, *step.output, VK_IMAGE_LAYOUT_GENERAL);
+                TransitionTargetMip(command, *step.output, 0, VK_IMAGE_LAYOUT_GENERAL);
                 vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, step.pipeline->handle);
                 vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, step.pipeline->layout,
                     0, 1, &step.set, 0, nullptr);
                 vkCmdDispatch(command, passes[i].groupsX, passes[i].groupsY, 1);
-                TransitionTarget(command, *step.output, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                TransitionTargetMip(command, *step.output, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
             if (pool.queries)
                 vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool.queries, 1);
@@ -205,10 +209,215 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
         return false;
     try
     {
+        auto findBufferSlot = [](const ComputeBufferBinding* items, uint32 count, uint32 slot) -> const GPUBuffer* {
+            if (!items) return nullptr;
+            for (uint32 i = 0; i < count; ++i)
+                if (items[i].slot == slot)
+                    return items[i].buffer;
+            return nullptr;
+        };
+        auto findRwBufferSlot = [](const ComputeRWBufferBinding* items, uint32 count, uint32 slot) -> GPUBuffer* {
+            if (!items) return nullptr;
+            for (uint32 i = 0; i < count; ++i)
+                if (items[i].slot == slot)
+                    return items[i].buffer;
+            return nullptr;
+        };
+        auto findSrvTextureSlot = [](const ComputeTextureBinding* items, uint32 count, uint32 slot) -> const ComputeTextureBinding* {
+            if (!items) return nullptr;
+            for (uint32 i = 0; i < count; ++i)
+                if (items[i].slot == slot)
+                    return &items[i];
+            return nullptr;
+        };
+        auto findUavTextureSlot = [](const ComputeRWTextureBinding* items, uint32 count, uint32 slot) -> const ComputeRWTextureBinding* {
+            if (!items) return nullptr;
+            for (uint32 i = 0; i < count; ++i)
+                if (items[i].slot == slot)
+                    return &items[i];
+            return nullptr;
+        };
+        auto findSamplerSlot = [](const ComputeSamplerBinding* items, uint32 count, uint32 slot) -> const ComputeSamplerBinding* {
+            if (!items) return nullptr;
+            for (uint32 i = 0; i < count; ++i)
+                if (items[i].slot == slot)
+                    return &items[i];
+            return nullptr;
+        };
+#if GA_VULKAN_RAY_TRACING
+        auto findTlasSlot = [](const ComputeTlasBinding* items, uint32 count, uint32 slot) -> const RayTracingTLAS* {
+            if (!items) return nullptr;
+            for (uint32 i = 0; i < count; ++i)
+                if (items[i].slot == slot)
+                    return items[i].tlas;
+            return nullptr;
+        };
+#endif
+
+        struct ImageTransitionReq
+        {
+            ImageStorage* img = nullptr;
+            uint32 mipLevel = TextureView::kAllMips;
+        };
+        struct ResolvedBinding
+        {
+            uint32 dstBinding = 0;
+            VkDescriptorType type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
+            const BufferVulkan* buffer = nullptr;
+            VkImageView imageView = VK_NULL_HANDLE;
+            VkImageLayout imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            SamplerDesc sampler{};
+#if GA_VULKAN_RAY_TRACING
+            VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
+#endif
+        };
+
+        const size_t bindingCount = shader->reflection.bindings.size();
+        std::vector<ResolvedBinding> resolved;
+        resolved.reserve(bindingCount);
+        std::vector<ImageTransitionReq> srvImagesToTransition;
+        std::vector<ImageTransitionReq> uavImagesToTransition;
+        std::vector<std::shared_ptr<ImageStorage>> keepAliveImages;
+        std::vector<VkBuffer> srvBufferHandles;
+        std::vector<VkBuffer> uavBufferHandles;
+
+        // Pre-validate all bindings and aliasing conflicts before mutating frame/command state.
+        for (const auto& binding : shader->reflection.bindings)
+        {
+            ResolvedBinding item{};
+            item.dstBinding = binding.binding;
+            item.type = binding.type;
+            if (binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+            {
+                const GPUBuffer* buffer = findBufferSlot(desc.constantBuffers, desc.constantCount, binding.slot);
+                const auto* native = dynamic_cast<const BufferVulkan*>(buffer);
+                if (!native || native->uniformBytes.empty() || native->uniformBytes.size() > maxUniformRange_)
+                    return false;
+                item.buffer = native;
+            }
+            else if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            {
+                const GPUBuffer* buffer = binding.writable
+                    ? static_cast<const GPUBuffer*>(findRwBufferSlot(desc.uavBuffers, desc.uavBufferCount, binding.slot))
+                    : findBufferSlot(desc.srvBuffers, desc.srvBufferCount, binding.slot);
+                const auto* native = dynamic_cast<const BufferVulkan*>(buffer);
+                const auto flag = binding.writable ? GPU_BUFFER_BIND_UNORDERED_ACCESS : GPU_BUFFER_BIND_SHADER_RESOURCE;
+                if (!native || !native->storage || native->storage->device != device_ || !(native->GetDesc().bindFlags & flag))
+                    return false;
+                if (binding.writable)
+                {
+                    if (std::find(uavBufferHandles.begin(), uavBufferHandles.end(), native->storage->buffer) != uavBufferHandles.end())
+                        return false;
+                    uavBufferHandles.push_back(native->storage->buffer);
+                }
+                else
+                {
+                    srvBufferHandles.push_back(native->storage->buffer);
+                }
+                item.buffer = native;
+            }
+            else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
+            {
+                const auto* entry = findSrvTextureSlot(desc.srvTextures, desc.srvTextureCount, binding.slot);
+                const Texture* tex = entry ? entry->view.texture : nullptr;
+                const uint32 mip = entry ? entry->view.mipLevel : TextureView::kAllMips;
+                std::shared_ptr<ImageStorage> imgHolder;
+                if (const auto* uploaded = dynamic_cast<const TextureVulkan*>(tex))
+                    imgHolder = uploaded->storage;
+                else if (const auto* rt = dynamic_cast<const RenderTargetVulkan*>(tex))
+                    imgHolder = rt->storage;
+                if (!imgHolder || imgHolder->device != device_ || !(imgHolder->usage & VK_IMAGE_USAGE_SAMPLED_BIT))
+                    return false;
+                VkImageView vkView = imgHolder->view;
+                if (mip != TextureView::kAllMips)
+                {
+                    if (mip < imgHolder->mipViews.size())
+                        vkView = imgHolder->mipViews[mip];
+                    else if (mip == 0 && imgHolder->mipLevels == 1)
+                        vkView = imgHolder->view;
+                    else
+                        return false;
+                }
+                srvImagesToTransition.push_back({imgHolder.get(), mip});
+                keepAliveImages.push_back(std::move(imgHolder));
+                item.imageView = vkView;
+                item.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            }
+            else if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+            {
+                const auto* entry = findUavTextureSlot(desc.uavTextures, desc.uavTextureCount, binding.slot);
+                Texture* tex = entry ? entry->texture : nullptr;
+                const uint32 mip = entry ? entry->mipLevel : 0u;
+                const auto* native = dynamic_cast<const TextureVulkan*>(tex);
+                if (!native || !native->storage || native->storage->device != device_ ||
+                    !(native->storage->usage & VK_IMAGE_USAGE_STORAGE_BIT))
+                    return false;
+                const auto& imgHolder = native->storage;
+                VkImageView vkView = VK_NULL_HANDLE;
+                if (mip < imgHolder->mipViews.size())
+                    vkView = imgHolder->mipViews[mip];
+                else if (mip == 0 && imgHolder->mipLevels == 1)
+                    vkView = imgHolder->view;
+                else
+                    return false;
+                for (const auto& existingUav : uavImagesToTransition)
+                {
+                    if (existingUav.img == imgHolder.get() && existingUav.mipLevel == mip)
+                        return false;
+                }
+                uavImagesToTransition.push_back({imgHolder.get(), mip});
+                keepAliveImages.push_back(imgHolder);
+                item.imageView = vkView;
+                item.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            }
+            else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLER)
+            {
+                const auto* entry = findSamplerSlot(desc.samplers, desc.samplerCount, binding.slot);
+                item.sampler = entry ? entry->sampler : SamplerDesc{};
+            }
+#if GA_VULKAN_RAY_TRACING
+            else if (binding.type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+            {
+                if (!supportsRayTracing_)
+                    return false;
+                const RayTracingTLAS* tlas = findTlasSlot(desc.tlasBindings, desc.tlasCount, binding.slot);
+                const auto* native = dynamic_cast<const TLASVulkan*>(tlas);
+                if (!native || !native->handle || native->device != device_)
+                    return false;
+                item.tlas = native->handle;
+            }
+#endif
+            else
+            {
+                return false;
+            }
+            resolved.push_back(item);
+        }
+
+        // Guard against SRV/UAV aliasing on both buffers and images in a single dispatch.
+        for (VkBuffer sb : srvBufferHandles)
+        {
+            if (std::find(uavBufferHandles.begin(), uavBufferHandles.end(), sb) != uavBufferHandles.end())
+                return false;
+        }
+        for (const auto& s : srvImagesToTransition)
+        {
+            for (const auto& u : uavImagesToTransition)
+            {
+                if (s.img == u.img && (s.mipLevel == TextureView::kAllMips || s.mipLevel == u.mipLevel))
+                    return false;
+            }
+        }
+
         if (desc.recordInFrame)
         {
             BeginFrame();
             EndOutputPass();
+            for (const auto& holder : keepAliveImages)
+            {
+                if (std::find(sampledTargets_.begin(), sampledTargets_.end(), holder) == sampledTargets_.end())
+                    sampledTargets_.push_back(holder);
+            }
         }
         else if (recording_)
         {
@@ -248,13 +457,10 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
         else
             Check(vkAllocateDescriptorSets(device_, &allocation, &set), "allocate Vulkan compute descriptors");
 
-        const size_t bindingCount = shader->reflection.bindings.size();
         size_t uniformIndex = 0;
         std::vector<VkDescriptorBufferInfo> buffers;
         std::vector<VkDescriptorImageInfo> images;
         std::vector<VkWriteDescriptorSet> writes;
-        std::vector<ImageStorage*> srvImagesToTransition;
-        std::vector<ImageStorage*> uavImagesToTransition;
 #if GA_VULKAN_RAY_TRACING
         std::vector<VkAccelerationStructureKHR> asHandles;
         std::vector<VkWriteDescriptorSetAccelerationStructureKHR> asWrites;
@@ -265,21 +471,17 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
         images.reserve(bindingCount);
         writes.reserve(bindingCount);
 
-        for (const auto& binding : shader->reflection.bindings)
+        for (const auto& item : resolved)
         {
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstSet = set;
-            write.dstBinding = binding.binding;
+            write.dstBinding = item.dstBinding;
             write.descriptorCount = 1;
-            write.descriptorType = binding.type;
+            write.descriptorType = item.type;
 
-            if (binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+            if (item.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
             {
-                const GPUBuffer* buffer = (desc.constantBuffers && binding.slot < desc.constantCount)
-                    ? desc.constantBuffers[binding.slot] : nullptr;
-                const auto* native = dynamic_cast<const BufferVulkan*>(buffer);
-                if (!native || native->uniformBytes.empty() || native->uniformBytes.size() > maxUniformRange_)
-                    return false;
+                const auto* native = item.buffer;
                 if (desc.recordInFrame)
                     buffers.push_back(Snapshot(*native));
                 else
@@ -289,10 +491,7 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
                             static_cast<VkDeviceSize>(native->uniformBytes.size())),
                             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HostMemory));
                     auto& uniform = computeUniforms_[uniformIndex];
-                    // Reallocate if an existing pooled uniform slot is smaller than the current block.
-                    VkMemoryRequirements req{};
-                    vkGetBufferMemoryRequirements(device_, uniform->buffer, &req);
-                    if (req.size < native->uniformBytes.size())
+                    if (uniform->size < native->uniformBytes.size())
                         uniform = AllocateBuffer(native->uniformBytes.size(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HostMemory);
                     std::memcpy(uniform->mapped, native->uniformBytes.data(), native->uniformBytes.size());
                     buffers.push_back({uniform->buffer, 0, native->uniformBytes.size()});
@@ -300,73 +499,26 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
                 }
                 write.pBufferInfo = &buffers.back();
             }
-            else if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            else if (item.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
             {
-                const GPUBuffer* buffer = nullptr;
-                if (binding.writable)
-                {
-                    if (desc.uavBuffers && binding.slot < desc.uavCount)
-                        buffer = desc.uavBuffers[binding.slot];
-                }
-                else if (desc.srvBuffers && binding.slot < desc.srvCount)
-                    buffer = desc.srvBuffers[binding.slot];
-                const auto* native = dynamic_cast<const BufferVulkan*>(buffer);
-                const auto flag = binding.writable ? GPU_BUFFER_BIND_UNORDERED_ACCESS : GPU_BUFFER_BIND_SHADER_RESOURCE;
-                if (!native || !native->storage || native->storage->device != device_ || !(native->GetDesc().bindFlags & flag))
-                    return false;
+                const auto* native = item.buffer;
                 buffers.push_back({native->storage->buffer, 0, native->GetDesc().byteSize});
                 write.pBufferInfo = &buffers.back();
             }
-            else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
+            else if (item.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE || item.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
             {
-                const Texture* tex = (desc.srvTextures && binding.slot < desc.srvTextureCount)
-                    ? desc.srvTextures[binding.slot] : nullptr;
-                ImageStorage* img = nullptr;
-                if (const auto* uploaded = dynamic_cast<const TextureVulkan*>(tex))
-                    img = uploaded->storage.get();
-                else if (const auto* rt = dynamic_cast<const RenderTargetVulkan*>(tex))
-                {
-                    img = rt->storage.get();
-                    if (desc.recordInFrame && img && img->device == device_ &&
-                        std::find(sampledTargets_.begin(), sampledTargets_.end(), rt->storage) == sampledTargets_.end())
-                        sampledTargets_.push_back(rt->storage);
-                }
-                if (!img || img->device != device_ || !(img->usage & VK_IMAGE_USAGE_SAMPLED_BIT))
-                    return false;
-                srvImagesToTransition.push_back(img);
-                images.push_back({VK_NULL_HANDLE, img->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+                images.push_back({VK_NULL_HANDLE, item.imageView, item.imageLayout});
                 write.pImageInfo = &images.back();
             }
-            else if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+            else if (item.type == VK_DESCRIPTOR_TYPE_SAMPLER)
             {
-                Texture* tex = (desc.uavTextures && binding.slot < desc.uavTextureCount)
-                    ? desc.uavTextures[binding.slot] : nullptr;
-                const auto* native = dynamic_cast<const TextureVulkan*>(tex);
-                if (!native || !native->storage || native->storage->device != device_ ||
-                    !(native->storage->usage & VK_IMAGE_USAGE_STORAGE_BIT))
-                    return false;
-                uavImagesToTransition.push_back(native->storage.get());
-                images.push_back({VK_NULL_HANDLE, native->storage->view, VK_IMAGE_LAYOUT_GENERAL});
-                write.pImageInfo = &images.back();
-            }
-            else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLER)
-            {
-                const SamplerDesc samplerDesc = (desc.samplers && binding.slot < desc.samplerCount)
-                    ? desc.samplers[binding.slot] : SamplerDesc{};
-                images.push_back({GetSampler(samplerDesc), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
+                images.push_back({GetSampler(item.sampler), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
                 write.pImageInfo = &images.back();
             }
 #if GA_VULKAN_RAY_TRACING
-            else if (binding.type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+            else if (item.type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
             {
-                if (!supportsRayTracing_)
-                    return false;
-                const RayTracingTLAS* tlas = (desc.accelerationStructures && binding.slot < desc.accelerationStructureCount)
-                    ? desc.accelerationStructures[binding.slot] : nullptr;
-                const auto* native = dynamic_cast<const TLASVulkan*>(tlas);
-                if (!native || !native->handle || native->device != device_)
-                    return false;
-                asHandles.push_back(native->handle);
+                asHandles.push_back(item.tlas);
                 VkWriteDescriptorSetAccelerationStructureKHR asWrite{
                     VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
                 asWrite.accelerationStructureCount = 1;
@@ -375,10 +527,6 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
                 write.pNext = &asWrites.back();
             }
 #endif
-            else
-            {
-                return false;
-            }
             writes.push_back(write);
         }
 
@@ -387,33 +535,42 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
             if (desc.recordInFrame)
             {
                 VkMemoryBarrier reuse{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-                reuse.srcAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+                reuse.srcAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
                 reuse.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                vkCmdPipelineBarrier(command,
+                    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &reuse, 0, nullptr, 0, nullptr);
             }
-            for (auto* img : srvImagesToTransition)
-                TransitionTarget(command, *img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            for (auto* img : uavImagesToTransition)
-                TransitionTarget(command, *img, VK_IMAGE_LAYOUT_GENERAL);
+            for (const auto& req : srvImagesToTransition)
+            {
+                if (req.mipLevel == TextureView::kAllMips)
+                    TransitionTarget(command, *req.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                else
+                    TransitionTargetMip(command, *req.img, req.mipLevel, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
+            for (const auto& req : uavImagesToTransition)
+                TransitionTargetMip(command, *req.img, req.mipLevel, VK_IMAGE_LAYOUT_GENERAL);
 
             vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.handle);
             vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, 0, 1, &set, 0, nullptr);
             vkCmdDispatch(command, desc.groupCountX, desc.groupCountY, desc.groupCountZ);
 
-            for (auto* img : uavImagesToTransition)
+            for (const auto& req : uavImagesToTransition)
             {
-                if (img->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
-                    TransitionTarget(command, *img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                if (req.img->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
+                    TransitionTargetMip(command, *req.img, req.mipLevel, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
 
             VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
             barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
-                VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+                VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+                VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                0, 1, &barrier, 0, nullptr, 0, nullptr);
         };
         if (desc.recordInFrame)
             record(frame_);
@@ -679,8 +836,15 @@ void RenderDeviceVulkan::BindDrawDescriptors(const Pipeline& pipeline)
                 if (texture->GetType() != resource.textureType)
                     throw std::runtime_error("Vulkan texture dimension mismatch");
                 const ImageStorage* image = nullptr;
-                if (const auto* uploaded = dynamic_cast<const TextureVulkan*>(texture))
+                if (const auto* uploaded = dynamic_cast<const TextureVulkan*>(texture);
+                    uploaded && uploaded->storage &&
+                    uploaded->storage->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                {
                     image = uploaded->storage.get();
+                    if (image->device == device_ && std::find(sampledTargets_.begin(), sampledTargets_.end(),
+                        uploaded->storage) == sampledTargets_.end())
+                        sampledTargets_.push_back(uploaded->storage);
+                }
                 else if (const auto* target = dynamic_cast<const RenderTargetVulkan*>(texture);
                     target && target->storage->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                 {
@@ -720,12 +884,18 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
         return false;
     const auto* geometry = dynamic_cast<const GeometryVulkan*>(op.GeometryBuffer);
     const auto* instances = dynamic_cast<const BufferVulkan*>(op.InstanceBuffer);
+    auto isDeviceOwnedBuffer = [&](const GPUBuffer* buf) {
+        const auto* native = dynamic_cast<const BufferVulkan*>(buf);
+        return native && native->storage && native->storage->device == device_;
+    };
     const bool dualStreamInstanced = (op.GeometryBuffer != nullptr && op.InstanceBuffer != nullptr);
     const bool singleStreamInstanced = (op.GeometryBuffer == nullptr && op.InstanceBuffer != nullptr);
     if (dualStreamInstanced)
     {
         const auto instanceStride = op.mVertexFactory->GetInstanceStride();
-        if (!geometry || !geometry->vertices || !instances || !instances->storage ||
+        if (!geometry || !isDeviceOwnedBuffer(geometry->vertices.get()) ||
+            (geometry->indices && !isDeviceOwnedBuffer(geometry->indices.get())) ||
+            !instances || !instances->storage ||
             instances->storage->device != device_ ||
             !(instances->GetDesc().bindFlags & GPU_BUFFER_BIND_VERTEX) || !instanceStride ||
             uint64(op.FirstInstance) + op.InstanceCount > instances->GetDesc().byteSize / instanceStride ||
@@ -757,7 +927,8 @@ bool RenderDeviceVulkan::ExecuteShaderDraw(const RenderOperator& op, const GPUSh
         if (!op.InstanceCount)
             return true;
     }
-    else if (!geometry || !geometry->vertices)
+    else if (!geometry || !isDeviceOwnedBuffer(geometry->vertices.get()) ||
+        (geometry->indices && !isDeviceOwnedBuffer(geometry->indices.get())))
         return false;
     else if (geometry->indices)
     {
@@ -857,6 +1028,104 @@ void RenderDeviceVulkan::ExecuteOperator(const RenderOperator& op)
 {
     if (vertex_)
         ExecuteShaderDraw(op, *vertex_);
+}
+
+bool RenderDeviceVulkan::ExecuteShaderDrawIndirect(const IndirectDrawDesc& drawDesc, const GPUShaderObject& shader)
+{
+    const auto& view = output_.viewport;
+    if (failed_ || (!output_.color && !output_.depth) || !vertex_ || vertex_ != &shader ||
+        vertex_->stage != ShaderStage::Vertex ||
+        (output_.color && (!pixel_ || pixel_->stage != ShaderStage::Pixel)) ||
+        (pixel_ && pixel_->stage != ShaderStage::Pixel) ||
+        !drawDesc.vertexFactory || static_cast<uint8>(drawDesc.primType) > static_cast<uint8>(RenderOperator::PT_TRIANGLESTRIP) ||
+        !view.extent.width || !view.extent.height)
+        return false;
+
+    const auto* geometry = dynamic_cast<const GeometryVulkan*>(drawDesc.geometryBuffer);
+    const auto* indirect = dynamic_cast<const BufferVulkan*>(drawDesc.indirectArgsBuffer);
+    const auto* instances = dynamic_cast<const BufferVulkan*>(drawDesc.instanceBuffer);
+    auto isDeviceOwnedBuffer = [&](const GPUBuffer* buf) {
+        const auto* native = dynamic_cast<const BufferVulkan*>(buf);
+        return native && native->storage && native->storage->device == device_;
+    };
+    if (!geometry || !isDeviceOwnedBuffer(geometry->vertices.get()) ||
+        !isDeviceOwnedBuffer(geometry->indices.get()) ||
+        !indirect || !indirect->storage || indirect->storage->device != device_ ||
+        !(indirect->GetDesc().bindFlags & GPU_BUFFER_BIND_INDIRECT_ARGS) ||
+        (drawDesc.indirectArgsOffset % 4u) != 0u ||
+        uint64(drawDesc.indirectArgsOffset) + sizeof(DrawIndexedIndirectArgs) > indirect->GetDesc().byteSize)
+        return false;
+
+    bool factoryHasInstanceStream = false;
+    for (const auto& item : drawDesc.vertexFactory->mVertexLayouts)
+    {
+        if (item.inputSlot == 1 || item.instanceStepRate > 0)
+        {
+            factoryHasInstanceStream = true;
+            break;
+        }
+    }
+    if (factoryHasInstanceStream && !drawDesc.instanceBuffer)
+        return false;
+
+    if (drawDesc.instanceBuffer)
+    {
+        const auto instanceStride = drawDesc.vertexFactory->GetInstanceStride();
+        if (!instances || !instances->storage || instances->storage->device != device_ ||
+            !(instances->GetDesc().bindFlags & GPU_BUFFER_BIND_VERTEX) || !instanceStride ||
+            (drawDesc.instanceBufferByteOffset % 4u) != 0u ||
+            uint64(drawDesc.instanceBufferByteOffset) + instanceStride > instances->GetDesc().byteSize)
+            return false;
+    }
+
+    try
+    {
+        BeginOutputPass();
+        const auto& pipeline = PreparePipeline(*drawDesc.vertexFactory, *vertex_, drawDesc.primType, false);
+        vkCmdBindPipeline(frame_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
+        BindDrawDescriptors(pipeline);
+        const VkViewport viewport{static_cast<float>(view.offset.x),
+            static_cast<float>(view.offset.y) + view.extent.height,
+            static_cast<float>(view.extent.width), -static_cast<float>(view.extent.height), 0.0f, 1.0f};
+        vkCmdSetViewport(frame_, 0, 1, &viewport);
+        const auto& targetDesc = output_.color ? output_.color->GetDesc() : output_.depth->GetDesc();
+        const auto x = std::clamp<int64>(view.offset.x, 0, targetDesc.nWidth);
+        const auto y = std::clamp<int64>(view.offset.y, 0, targetDesc.nHeight);
+        const auto right = std::clamp<int64>(static_cast<int64>(view.offset.x) + view.extent.width, x, targetDesc.nWidth);
+        const auto bottom = std::clamp<int64>(static_cast<int64>(view.offset.y) + view.extent.height, y, targetDesc.nHeight);
+        const VkRect2D scissor{{static_cast<int32>(x), static_cast<int32>(y)},
+            {static_cast<uint32>(right - x), static_cast<uint32>(bottom - y)}};
+        vkCmdSetScissor(frame_, 0, 1, &scissor);
+        vkCmdSetBlendConstants(frame_, output_.blendFactor.Ptr());
+
+        if (instances)
+        {
+            const VkBuffer buffers[2]{
+                static_cast<const BufferVulkan&>(*geometry->vertices).storage->buffer,
+                instances->storage->buffer,
+            };
+            const VkDeviceSize starts[2]{0, drawDesc.instanceBufferByteOffset};
+            vkCmdBindVertexBuffers(frame_, 0, 2, buffers, starts);
+        }
+        else
+        {
+            const VkBuffer vertex = static_cast<const BufferVulkan&>(*geometry->vertices).storage->buffer;
+            const VkDeviceSize start = 0;
+            vkCmdBindVertexBuffers(frame_, 0, 1, &vertex, &start);
+        }
+        const auto index = static_cast<const BufferVulkan&>(*geometry->indices).storage->buffer;
+        vkCmdBindIndexBuffer(frame_, index, 0, geometry->indexType);
+        vkCmdDrawIndexedIndirect(frame_, indirect->storage->buffer, drawDesc.indirectArgsOffset,
+            1u, sizeof(DrawIndexedIndirectArgs));
+        Profiler::Get().RecordIndirectDrawCall();
+        RhiDebugTracker::Get().OnDrawIndirect(drawDesc);
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        GLog->Error("Vulkan indirect draw: %s", e.what());
+        return false;
+    }
 }
 
 } // namespace VulkanDetail

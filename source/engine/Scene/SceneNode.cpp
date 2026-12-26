@@ -58,7 +58,18 @@ void SceneNode::SetActive(bool active)
         return;
     active_ = active;
     if (scene_)
+    {
+        std::function<void(SceneNode&)> markSubtree = [&](SceneNode& n) {
+            scene_->MarkSpatialDirty(n.Id());
+            for (SceneNode* c : n.children_)
+            {
+                if (c)
+                    markSubtree(*c);
+            }
+        };
+        markSubtree(*this);
         scene_->BumpRevision("node.active");
+    }
 }
 
 bool SceneNode::IsActiveInHierarchy() const
@@ -171,6 +182,8 @@ void SceneNode::SetLocalScale(const Vector3f& scale)
 void SceneNode::MarkTransformDirty()
 {
     worldDirty_ = true;
+    if (scene_)
+        scene_->MarkSpatialDirty(id_);
     for (SceneNode* child : children_)
     {
         if (child)
@@ -328,6 +341,7 @@ void SceneNode::LookAt(const Vector3f& worldTarget, const Vector3f& worldUp)
 
 AABB SceneNode::LocalBounds() const
 {
+    AABB bounds;
     if (const auto* model = GetComponent<ModelComponent>())
     {
         if (model->IsEnabled() && model->visible_)
@@ -337,18 +351,25 @@ AABB SceneNode::LocalBounds() const
                 if (inst->IsEnabled())
                 {
                     inst->EnsureGenerated(model->LocalBounds());
-                    return inst->LocalBounds();
+                    bounds.Merge(inst->LocalBounds());
+                }
+                else
+                {
+                    bounds.Merge(model->LocalBounds());
                 }
             }
-            return model->LocalBounds();
+            else
+            {
+                bounds.Merge(model->LocalBounds());
+            }
         }
     }
     if (const auto* terrain = GetComponent<TerrainComponent>())
     {
         if (terrain->IsEnabled() && terrain->visible_)
-            return terrain->LocalBounds();
+            bounds.Merge(terrain->LocalBounds());
     }
-    return AABB();
+    return bounds;
 }
 
 AABB SceneNode::WorldBounds(bool includeChildren) const
@@ -371,7 +392,11 @@ void SceneNode::AttachComponentInternal(std::unique_ptr<SceneComponent> comp)
     components_.push_back(std::move(comp));
     ptr->OnAttach(*this);
     if (scene_)
+    {
+        scene_->RegisterComponentNode(ptr->TypeName(), id_);
+        scene_->MarkSpatialDirty(id_);
         scene_->BumpRevision("component.add");
+    }
 }
 
 SceneComponent* SceneNode::AddComponentByType(std::string_view typeName, std::string& error)
@@ -420,9 +445,16 @@ bool SceneNode::RemoveComponentByType(std::string_view typeName)
     auto removed = std::move(*it);
     components_.erase(it);
     if (removed)
+    {
+        if (scene_)
+            scene_->UnregisterComponentNode(removed->TypeName(), id_);
         removed->OnDetach();
+    }
     if (scene_)
+    {
+        scene_->MarkSpatialDirty(id_);
         scene_->BumpRevision("component.remove");
+    }
     return true;
 }
 
