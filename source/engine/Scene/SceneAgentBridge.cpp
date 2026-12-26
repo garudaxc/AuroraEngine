@@ -2212,6 +2212,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
     };
 
     RegisterProceduralCommands(server);
+    RegisterTerrainAndPhysicsCommands(server);
 
     registerCmd(
         AgentCommandSpec{"mesh.validate", "mesh", "Validate a procedural MeshGraph (and optional materials) on CPU and optionally evaluate stats.",
@@ -2663,6 +2664,7 @@ void SceneAgentBridge::Detach()
             server_->UnregisterCommand(cmd);
     }
     registeredCommands_.clear();
+    terrainPhysicsState_.reset();
     diagnostics_.reset();
     server_ = nullptr;
 }

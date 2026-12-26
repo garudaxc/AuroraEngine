@@ -88,10 +88,24 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect)
     out.particles = scenePtr->template FindFirstComponent<ParticleSystemComponent>(true);
     out.proceduralAssets = &scenePtr->ProceduralAssets();
 
-    // Collect models
+    // Collect models & terrains
     auto collectNode = [&out](auto& node) {
         if (!node.IsActiveInHierarchy())
             return;
+        if (auto* terrain = node.template GetComponent<TerrainComponent>())
+        {
+            if (terrain->IsEnabled() && terrain->visible_)
+            {
+                ExtractedTerrainDraw td;
+                td.nodeId = node.Id();
+                td.node = &node;
+                td.terrain = terrain;
+                if constexpr (!std::is_const_v<std::remove_reference_t<decltype(node)>>)
+                    td.mutableTerrain = terrain;
+                td.worldBounds = node.WorldBounds(false);
+                out.terrains.push_back(td);
+            }
+        }
         auto* model = node.template GetComponent<ModelComponent>();
         if (!model || !model->IsEnabled() || !model->visible_)
             return;

@@ -18,7 +18,9 @@
 
 namespace Aurora
 {
+class PhysicsWorld;
 class SceneDiagnostics;
+struct TerrainCpuField;
 
 struct SceneAgentHooks
 {
@@ -29,6 +31,14 @@ struct SceneAgentHooks
     std::function<void(std::string_view reason)> onSceneMutated;
     std::function<void(Scene& scene)> onSceneRestored;
     std::function<bool(const nlohmann::json&, nlohmann::json&, std::string&)> onPreviewTexture;
+
+    // Optional terrain & physics host hooks (CharacterSample / outdoor apps).
+    // When omitted, TerrainPhysicsAgent falls back to on-demand CPU terrain & deterministic PhysicsWorld.
+    std::function<std::shared_ptr<const TerrainCpuField>(NodeId nodeId)> onGetTerrainField;
+    std::function<bool(bool syncAll, std::string& error)> onFlushTerrain;
+    std::function<PhysicsWorld*()> onGetPhysicsWorld;
+    std::function<bool(std::string& error)> onSyncPhysics;
+    std::function<nlohmann::json()> onQueryCharacterPhysics;
 };
 
 class SceneAgentBridge
@@ -60,7 +70,14 @@ public:
     nlohmann::json BuildInspectValue(AgentDetailLevel detail, std::string_view subPath = {}) const;
 
 private:
+    struct TerrainPhysicsState;
+    struct TerrainPhysicsStateDeleter
+    {
+        void operator()(TerrainPhysicsState* ptr) const noexcept;
+    };
+
     void RegisterProceduralCommands(AgentServer& server);
+    void RegisterTerrainAndPhysicsCommands(AgentServer& server);
     nlohmann::json CaptureBeforeEdit(const nlohmann::json& edits) const;
     bool RestoreEdit(const nlohmann::json& snapshot, std::string& error);
     bool TransferHistory(std::deque<nlohmann::json>& from, std::deque<nlohmann::json>& to,
@@ -79,6 +96,7 @@ private:
     SceneAgentHooks hooks_;
     AgentServer* server_ = nullptr;
     std::unique_ptr<SceneDiagnostics> diagnostics_;
+    std::unique_ptr<TerrainPhysicsState, TerrainPhysicsStateDeleter> terrainPhysicsState_;
     std::vector<std::string> registeredCommands_;
     ScopedInspectNode inspectNode_;
     ScopedCheckpointProvider checkpointProvider_;

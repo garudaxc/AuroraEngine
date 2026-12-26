@@ -396,6 +396,8 @@ const EnumDesc& GetRenderVisualizationModeEnum()
             {"direct", static_cast<std::int64_t>(RenderVisualizationMode::DirectLighting)},
             {"indirect", static_cast<std::int64_t>(RenderVisualizationMode::IndirectLighting)},
             {"shadow", static_cast<std::int64_t>(RenderVisualizationMode::Shadow)},
+            {"slope", static_cast<std::int64_t>(RenderVisualizationMode::WalkableSlope)},
+            {"terrain-lod", static_cast<std::int64_t>(RenderVisualizationMode::TerrainLod)},
         },
     };
     return desc;

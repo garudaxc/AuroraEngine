@@ -2,6 +2,7 @@
 #include "Core/CmdSystem.h"
 #include "Core/Profiler.h"
 #include "Core/StartupProfiler.h"
+#include "Render/AsyncBlockCompressor.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/RenderVisualization.h"
 #include "Render/RtaoPass.h"
@@ -106,6 +107,7 @@ namespace Aurora
 		RegisterProfilerCVars();
 		RegisterStartupProfilerCVars();
 		RegisterDirectionalShadowCVars();
+		RegisterTextureAsyncCVars();
 		RegisterRenderVisualizationCVars();
 		RegisterRtaoCVars();
 		RegisterRtShadowCVars();

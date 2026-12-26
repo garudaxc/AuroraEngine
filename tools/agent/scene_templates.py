@@ -31,8 +31,9 @@ _MODEL = {"primitive": "primitive_kind", "size": "primitive_size", "segments": "
           "mesh": "procedural_asset", "mesh_params": "procedural_params",
           "material": "procedural_material", "material_overrides": "procedural_material_overrides",
           "asset": "asset_path", "forced_lod": "forced_lod"}
-_NODE = {"name", "children", "active", "tags", "flags", "components", "transform", "pivot"} | set(_TRANSFORM) | _MODEL.keys()
-_SHORTHANDS = set(_TRANSFORM) | _MODEL.keys() | {"pivot"}
+_NODE = {"name", "children", "active", "tags", "flags", "components", "transform", "pivot",
+          "terrain", "collider"} | set(_TRANSFORM) | _MODEL.keys()
+_SHORTHANDS = set(_TRANSFORM) | _MODEL.keys() | {"pivot", "terrain", "collider"}
 _ZERO = [0, 0, 0]
 _BUDGET = 4 * 1024 * 1024
 _ENVELOPE_RESERVE = 128
@@ -279,6 +280,30 @@ def _normalize(node):
             values = _vec(model[key], key, n) if n > 1 else [_number(model[key], key)]
             if min(values) < lo or max(values) > hi:
                 raise ValueError(f"{key} must be in [{lo},{hi}]")
+    if "terrain" in node:
+        raw_terrain = node.pop("terrain")
+        if isinstance(raw_terrain, str):
+            raw_terrain = {"preset": raw_terrain}
+        elif not isinstance(raw_terrain, dict):
+            raise ValueError("terrain shorthand must be a preset string or an object")
+        terrain_comp = comps.setdefault("Terrain", {})
+        for k, v in raw_terrain.items():
+            if k in terrain_comp:
+                raise ValueError(f"Repeated Terrain field {k}")
+            terrain_comp[k] = v
+    if "collider" in node:
+        raw_collider = node.pop("collider")
+        if type(raw_collider) is bool:
+            raw_collider = {"enabled": raw_collider, "mode": "auto" if raw_collider else "none"}
+        elif isinstance(raw_collider, str):
+            raw_collider = {"mode": raw_collider}
+        elif not isinstance(raw_collider, dict):
+            raise ValueError("collider shorthand must be a boolean, mode string, or an object")
+        collider_comp = comps.setdefault("Collider", {})
+        for k, v in raw_collider.items():
+            if k in collider_comp:
+                raise ValueError(f"Repeated Collider field {k}")
+            collider_comp[k] = v
     if "pivot" in node:
         pivot = node.pop("pivot")
         if pivot not in ("center", "bottom", "top"):

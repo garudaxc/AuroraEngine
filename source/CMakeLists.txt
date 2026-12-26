@@ -37,6 +37,7 @@ if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID STREQ
             CMAKE_${language}_FLAGS_RELEASE "${CMAKE_${language}_FLAGS_RELEASE}")
     endforeach()
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    add_link_options($<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 endif()
 
 # Shared build configuration interface
@@ -134,10 +135,25 @@ if(MSVC)
     target_compile_options(ufbx PRIVATE /W0)
 endif()
 
+# Lightweight runtime & offline block compressor (BC1/BC4/BC5/BC7 with compact tables)
+set(GA_BC7ENC_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/bc7enc_rdo/bc7enc.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/bc7enc_rdo/rgbcx.cpp
+)
+add_library(ga_bc7enc STATIC ${GA_BC7ENC_SOURCES})
+target_include_directories(ga_bc7enc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/bc7enc_rdo)
+target_compile_features(ga_bc7enc PUBLIC cxx_std_17)
+target_compile_definitions(ga_bc7enc PRIVATE RGBCX_USE_SMALLER_TABLES=1)
+if(MSVC)
+    target_compile_options(ga_bc7enc PRIVATE /W0)
+endif()
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/JoltPhysics.cmake")
+
 # Cross-platform core common library (shared with AndroidEngine.cmake)
 source_group_by_dir(GA_CORE_COMMON_SOURCES)
 add_library(ga_core_common STATIC ${GA_CORE_COMMON_SOURCES})
-target_link_libraries(ga_core_common PUBLIC ga_build_config ga_thirdparty ufbx)
+target_link_libraries(ga_core_common PUBLIC ga_build_config ga_thirdparty ufbx ga_bc7enc ga_jolt)
 
 # OpenGL backend
 set(GA_OPENGL_SOURCES
@@ -341,6 +357,14 @@ if(TARGET FBXViewerSwitchTest)
             COMMAND FBXViewerSwitchTest --bloom "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(FBXViewerBloom PROPERTIES LABELS "gpu")
+        add_test(NAME Dx11RhiTextureArray
+            COMMAND FBXViewerSwitchTest --dx11-texarray "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/rhi-texarray"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(Dx11RhiTextureArray PROPERTIES LABELS "gpu")
+        add_test(NAME Dx11RhiTerrain
+            COMMAND FBXViewerSwitchTest --dx11-terrain "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/shader/dx11"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(Dx11RhiTerrain PROPERTIES LABELS "gpu")
     endif()
     if(TARGET FBXViewerVulkanShaders)
         set(vulkanRhiTestShaders "${CMAKE_CURRENT_BINARY_DIR}/vulkan-rhi-test")
@@ -354,6 +378,12 @@ if(TARGET FBXViewerSwitchTest)
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME VulkanRhiCompute
             COMMAND FBXViewerSwitchTest --vulkan-compute "${vulkanRhiTestShaders}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiTextureArray
+            COMMAND FBXViewerSwitchTest --vulkan-texarray "${vulkanRhiTestShaders}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME VulkanRhiTerrain
+            COMMAND FBXViewerSwitchTest --vulkan-terrain "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME VulkanRhiHdrAndFxaa
             COMMAND FBXViewerSwitchTest --vulkan-hdr "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
@@ -375,8 +405,8 @@ if(TARGET FBXViewerSwitchTest)
             COMMAND FBXViewerSwitchTest --vulkan-pack "$<TARGET_FILE_DIR:FBXViewer>/fbxviewer.vulkan"
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(VulkanRhiShaderPack PROPERTIES LABELS "cpu")
-        set_tests_properties(FBXViewerVulkanUnlit VulkanRhiRenderTargets VulkanRhiCompute
-            VulkanRhiHdrAndFxaa VulkanRhiShadows VulkanRhiSkinning VulkanRhiRayTracing
+        set_tests_properties(FBXViewerVulkanUnlit VulkanRhiRenderTargets VulkanRhiCompute VulkanRhiTextureArray
+            VulkanRhiTerrain VulkanRhiHdrAndFxaa VulkanRhiShadows VulkanRhiSkinning VulkanRhiRayTracing
             PROPERTIES LABELS "gpu" RESOURCE_LOCK "vulkan_rhi_test_log")
     endif()
 endif()

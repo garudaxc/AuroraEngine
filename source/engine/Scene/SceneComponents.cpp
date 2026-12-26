@@ -258,6 +258,7 @@ void CameraComponent::SyncNodeFromRig()
     Vector3f eye = orbitTarget_ - lookDir * orbitDistance_;
     if (eye.z < minEyeZ_)
         eye.z = minEyeZ_;
+    resolvedOrbitDistance_ = orbitDistance_;
 
     Transform world = owner_->WorldTransform();
     Vector3f upHint = Vector3f::UNIT_Z;
@@ -452,6 +453,12 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
             .OnChanged([](CameraComponent& c) { if (c.maxDistance_ < c.minDistance_) c.minDistance_ = c.maxDistance_; c.ClampRigAngles(); })
         .Field("min_eye_z", &CameraComponent::minEyeZ_).Unit("meters").Default(-1000.0f)
         .Field("smooth_rate", &CameraComponent::smoothRate_).Range(0.0, 60.0).Default(0.0f)
+        .Field("collision_enabled", &CameraComponent::collisionEnabled_).Default(true)
+        .Field("collision_probe_radius", &CameraComponent::collisionProbeRadius_).Range(0.04, 1.0).Unit("meters").Default(0.22f)
+        .Field("collision_min_distance", &CameraComponent::collisionMinDistance_).Range(0.1, 20.0).Unit("meters").Default(0.65f)
+        .Field("collision_recover_rate", &CameraComponent::collisionRecoverRate_).Range(0.0, 60.0).Default(10.0f)
+        .Field("terrain_clearance", &CameraComponent::terrainClearance_).Range(0.0, 5.0).Unit("meters").Default(0.25f)
+        .Field("resolved_orbit_distance", &CameraComponent::resolvedOrbitDistance_).ReadOnly().Unit("meters")
         .Action("look_at", "Point camera at a world-space target position.",
             nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"target"})},
                 {"properties", nlohmann::json{{"target", nlohmann::json{{"type", "array"}}}}}},

@@ -3,11 +3,14 @@
 
 #include "Core/AgentServer.h"
 #include "Core/Application.h"
+#include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
 #include "Core/EngineCVars.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Core/Reflection.h"
+#include "Physics/CameraCollision.h"
+#include "Physics/PhysicsWorld.h"
 #include "PlatformWin.h"
 #include "Render/AtmosphereFog.h"
 #include "Render/DirectionalShadow.h"
@@ -28,6 +31,7 @@
 #include "Render/SkinnedModel.h"
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
+#include "Render/TerrainRenderer.h"
 #include "Render/TextureGen/TextureGraph.h"
 #include "Resource/AssetCatalog.h"
 #include "Resource/FbxAnimationLoader.h"
@@ -36,6 +40,7 @@
 #include "Scene/Scene.h"
 #include "Scene/SceneAgentBridge.h"
 #include "Scene/SceneComponents.h"
+#include "Scene/TerrainComponent.h"
 #include "Shader/ShaderAsset.h"
 #include "Shader/ShaderProgram.h"
 #include "System/Platform.h"
@@ -76,10 +81,18 @@ public:
             .Field("facing_yaw", &CharacterControllerComponent::facingYaw_).Summary().Unit("radians")
                 .OnChanged([](CharacterControllerComponent& c) { c.positionDirty_ = true; })
             .Field("grounded", &CharacterControllerComponent::grounded_).Summary().ReadOnly()
+            .Field("ground_normal", &CharacterControllerComponent::groundNormal_).ReadOnly()
+            .Field("slope_angle_deg", &CharacterControllerComponent::slopeAngleDeg_).Summary().ReadOnly().Unit("degrees")
+            .Field("sliding", &CharacterControllerComponent::sliding_).Summary().ReadOnly()
             .Field("locomotion_state", &CharacterControllerComponent::locomotionState_).Summary().ReadOnly()
             .Field("walk_speed", &CharacterControllerComponent::walkSpeed_).Range(1.0, 6.0).Unit("m/s").Default(2.2f)
             .Field("run_speed", &CharacterControllerComponent::runSpeed_).Range(3.0, 12.0).Unit("m/s").Default(5.6f)
-            .Field("jump_speed", &CharacterControllerComponent::jumpSpeed_).Range(2.0, 12.0).Unit("m/s").Default(5.8f)
+            .Field("jump_speed", &CharacterControllerComponent::jumpSpeed_).Range(2.0, 12.0).Unit("m/s").Default(6.2f)
+            .Field("capsule_radius", &CharacterControllerComponent::capsuleRadius_).Range(0.1, 1.5).Unit("meters").Default(0.32f)
+            .Field("capsule_height", &CharacterControllerComponent::capsuleHeight_).Range(0.5, 3.5).Unit("meters").Default(1.75f)
+            .Field("max_slope_deg", &CharacterControllerComponent::maxSlopeDeg_).Range(10.0, 80.0).Unit("degrees").Default(45.0f)
+            .Field("max_step_height", &CharacterControllerComponent::maxStepHeight_).Range(0.0, 1.0).Unit("meters").Default(0.40f)
+            .Field("stick_to_floor_step_down", &CharacterControllerComponent::stickToFloorStepDown_).Range(0.0, 1.5).Unit("meters").Default(0.50f)
             .Field("target_anchor_height", &CharacterControllerComponent::targetAnchorHeight_).Range(0.4, 2.5).Unit("meters").Default(1.25f)
             .Field("mouse_sensitivity", &CharacterControllerComponent::mouseSensitivity_).Range(0.0005, 0.02).Default(0.0028f)
             .Action("reset", "Reset character controller, locomotion, and camera to origin.",
@@ -108,10 +121,18 @@ public:
     float horizontalSpeed_ = 0.0f;
     float facingYaw_ = -Mathf::HALF_PI;
     bool grounded_ = true;
+    Vector3f groundNormal_ = Vector3f::UNIT_Z;
+    float slopeAngleDeg_ = 0.0f;
+    bool sliding_ = false;
     std::string locomotionState_ = "Idle";
     float walkSpeed_ = 2.2f;
     float runSpeed_ = 5.6f;
-    float jumpSpeed_ = 5.8f;
+    float jumpSpeed_ = 6.2f;
+    float capsuleRadius_ = 0.32f;
+    float capsuleHeight_ = 1.75f;
+    float maxSlopeDeg_ = 45.0f;
+    float maxStepHeight_ = 0.40f;
+    float stickToFloorStepDown_ = 0.50f;
     float targetAnchorHeight_ = 1.25f;
     float mouseSensitivity_ = 0.0028f;
 
@@ -130,6 +151,7 @@ struct Options
     fs::path animDir;
     fs::path pngPath;
     std::string previewPose;
+    std::string terrainPreset;
     std::optional<RenderVisualizationMode> vizOverride;
     std::optional<bool> rtaoOverride;
     std::optional<SceneShadowMode> shadowOverride;
@@ -225,6 +247,10 @@ public:
             if (!dynamicRenderer_.Initialize(*assets_, dynErr) && GLog)
                 GLog->Warning("CharacterSample SceneDynamicRenderer unavailable: %s", dynErr.c_str());
 
+            std::string terrErr;
+            if (!terrainRenderer_.Initialize(*assets_, terrErr) && GLog)
+                GLog->Warning("CharacterSample TerrainRenderer unavailable: %s", terrErr.c_str());
+
             postProcess_.Create(*assets_, error);
 
             if (!LoadCharacterAndAnimations(exeDir, error))
@@ -250,6 +276,12 @@ public:
 
             TryInitProceduralGround(exeDir);
 
+            PhysicsWorldConfig physCfg;
+            physCfg.deterministicSingleThread = options_.Offscreen() || options_.headless;
+            physicsWorld_.Initialize(physCfg);
+            SyncPhysicsFromScene();
+            controller_.AttachPhysics(&physicsWorld_);
+
             ResetCharacterState();
 
             if (!options_.Offscreen())
@@ -268,9 +300,13 @@ public:
 
     void OnShutdownApp() override
     {
+        characterCheckpoint_.Reset();
         agentBridge_.reset();
         SetRelativeMouseMode(false);
         input_.Detach();
+        controller_.DetachPhysics();
+        physicsWorld_.Shutdown();
+        terrainRenderer_.Reset();
         dynamicRenderer_.Reset();
         sceneTlas_.reset();
         charBlas_.reset();
@@ -363,6 +399,7 @@ public:
             BindCharacterCallbacks();
             // Runtime mesh metadata is deliberately not restored by the scene loader.
             UpdateCharacterMeshStats();
+            SyncPhysicsFromScene();
             if (auto* cc = CharComp())
             {
                 controller_.Reset(cc->position_, cc->facingYaw_);
@@ -373,6 +410,8 @@ public:
             locomotion_.Reset();
             locomotion_.Update(controller_, 0.0f);
             PushCharacterToScene();
+            if (physicsWorld_.IsInitialized())
+                ApplyCameraCollisionToComponent(physicsWorld_, CameraComp(), 0.0f, true);
             input_.ClearAll();
         };
         hooks.onSceneMutated = [this](std::string_view) {
@@ -386,8 +425,107 @@ public:
             std::string& error) {
             return dynamicRenderer_.BakeProceduralMaterialImages(mats, outImages, error);
         };
+        hooks.onGetTerrainField = [this](NodeId nodeId) -> std::shared_ptr<const TerrainCpuField> {
+            return terrainRenderer_.IsInitialized() ? terrainRenderer_.GetCpuField(nodeId) : nullptr;
+        };
+        hooks.onFlushTerrain = [this](bool syncAll, std::string& error) -> bool {
+            if (!terrainRenderer_.IsInitialized())
+                return true;
+            uint width = 0, height = 0;
+            if (GRenderDevice)
+                GRenderDevice->GetFrameBufferSize(width, height);
+            const float aspect = (width > 0 && height > 0)
+                ? static_cast<float>(width) / static_cast<float>(height)
+                : (16.0f / 9.0f);
+            ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
+            if (!extracted.terrains.empty())
+            {
+                if (!terrainRenderer_.Prepare(extracted, syncAll, error))
+                    return false;
+                if (syncAll && !terrainRenderer_.FlushAll(error))
+                    return false;
+            }
+            SyncPhysicsFromScene();
+            return true;
+        };
+        hooks.onGetPhysicsWorld = [this]() -> PhysicsWorld* {
+            return physicsWorld_.IsInitialized() ? &physicsWorld_ : nullptr;
+        };
+        hooks.onSyncPhysics = [this](std::string& error) -> bool {
+            if (!physicsWorld_.IsInitialized())
+                return true;
+            auto provider = [this](NodeId id) -> std::shared_ptr<const TerrainCpuField> {
+                return terrainRenderer_.IsInitialized() ? terrainRenderer_.GetCpuField(id) : nullptr;
+            };
+            return physicsWorld_.SyncFromScene(scene_, provider, &error);
+        };
+        hooks.onQueryCharacterPhysics = [this]() -> nlohmann::json {
+            const auto cs = controller_.CaptureState();
+            return nlohmann::json{
+                {"has_physics", controller_.HasPhysics()},
+                {"grounded", cs.grounded},
+                {"slope_deg", cs.slopeAngleDeg},
+                {"sliding", cs.sliding},
+                {"position", {cs.position.x, cs.position.y, cs.position.z}},
+                {"velocity", {cs.velocity.x, cs.velocity.y, cs.velocity.z}},
+                {"ground_normal", {cs.groundNormal.x, cs.groundNormal.y, cs.groundNormal.z}},
+                {"resolved_orbit_distance", CameraComp().resolvedOrbitDistance_},
+            };
+        };
         agentBridge_ = std::make_unique<SceneAgentBridge>(scene_, std::move(hooks));
         agentBridge_->Attach(server);
+
+        characterCheckpoint_ = ScopedCheckpointProvider(CheckpointRegistry::Get(), "character_physics",
+            CheckpointProvider{
+                [this]() -> nlohmann::json {
+                    const auto cs = controller_.CaptureState();
+                    return nlohmann::json{
+                        {"position", {cs.position.x, cs.position.y, cs.position.z}},
+                        {"velocity", {cs.velocity.x, cs.velocity.y, cs.velocity.z}},
+                        {"facing_yaw", cs.facingYaw},
+                        {"grounded", cs.grounded},
+                        {"just_jumped", cs.justJumped},
+                        {"just_landed", cs.justLanded},
+                        {"wants_sprint", cs.wantsSprint},
+                        {"coyote_timer", cs.coyoteTimer},
+                        {"jump_buffer_timer", cs.jumpBufferTimer},
+                        {"landing_timer", cs.landingTimer},
+                        {"ground_normal", {cs.groundNormal.x, cs.groundNormal.y, cs.groundNormal.z}},
+                        {"slope_angle_deg", cs.slopeAngleDeg},
+                        {"sliding", cs.sliding},
+                        {"resolved_orbit_distance", CameraComp().resolvedOrbitDistance_},
+                    };
+                },
+                [this](const nlohmann::json& data, std::string&) -> bool {
+                    if (!data.is_object())
+                        return true;
+                    SyncPhysicsFromScene();
+                    CharacterControllerState cs = controller_.CaptureState();
+                    if (data.contains("position") && data["position"].is_array() && data["position"].size() >= 3)
+                        cs.position = Vector3f(data["position"][0].get<float>(), data["position"][1].get<float>(), data["position"][2].get<float>());
+                    if (data.contains("velocity") && data["velocity"].is_array() && data["velocity"].size() >= 3)
+                        cs.velocity = Vector3f(data["velocity"][0].get<float>(), data["velocity"][1].get<float>(), data["velocity"][2].get<float>());
+                    cs.facingYaw = data.value("facing_yaw", cs.facingYaw);
+                    cs.grounded = data.value("grounded", cs.grounded);
+                    cs.justJumped = data.value("just_jumped", cs.justJumped);
+                    cs.justLanded = data.value("just_landed", cs.justLanded);
+                    cs.wantsSprint = data.value("wants_sprint", cs.wantsSprint);
+                    cs.coyoteTimer = data.value("coyote_timer", cs.coyoteTimer);
+                    cs.jumpBufferTimer = data.value("jump_buffer_timer", cs.jumpBufferTimer);
+                    cs.landingTimer = data.value("landing_timer", cs.landingTimer);
+                    if (data.contains("ground_normal") && data["ground_normal"].is_array() && data["ground_normal"].size() >= 3)
+                        cs.groundNormal = Vector3f(data["ground_normal"][0].get<float>(), data["ground_normal"][1].get<float>(), data["ground_normal"][2].get<float>());
+                    cs.slopeAngleDeg = data.value("slope_angle_deg", cs.slopeAngleDeg);
+                    cs.sliding = data.value("sliding", cs.sliding);
+                    PullComponentOverrides();
+                    controller_.RestoreState(cs);
+                    auto& cam = CameraComp();
+                    cam.resolvedOrbitDistance_ = data.value("resolved_orbit_distance", cam.orbitDistance_);
+                    ApplyCameraCollisionToComponent(physicsWorld_, cam, 0.0f, true);
+                    PushCharacterToScene();
+                    return true;
+                },
+            });
         if (SceneNode* n = scene_.FindByPath("/Character"))
             inspector_.SelectNode(n->Id());
     }
@@ -452,6 +590,15 @@ private:
         charModel.externalKey_ = "main_character";
         charNode.AddComponent<CharacterControllerComponent>();
         BindCharacterCallbacks();
+
+        if (!options_.terrainPreset.empty())
+        {
+            cam.farPlane_ = 1200.0f;
+            SceneNode& terrNode = scene_.CreateNode("Terrain", &scene_.Root());
+            auto& terr = terrNode.AddComponent<TerrainComponent>();
+            terr.preset_ = options_.terrainPreset;
+            terr.MarkTerrainDirty();
+        }
     }
 
     void BindCharacterCallbacks()
@@ -506,6 +653,18 @@ private:
         return scene_.FindFirstComponent<CharacterControllerComponent>(false);
     }
 
+    void SyncPhysicsFromScene()
+    {
+        if (!physicsWorld_.IsInitialized())
+            return;
+        auto provider = [this](NodeId id) -> std::shared_ptr<const TerrainCpuField> {
+            return terrainRenderer_.IsInitialized() ? terrainRenderer_.GetCpuField(id) : nullptr;
+        };
+        std::string physErr;
+        if (!physicsWorld_.SyncFromScene(scene_, provider, &physErr) && !physErr.empty() && GLog)
+            GLog->Warning("CharacterSample PhysicsWorld sync warning: %s", physErr.c_str());
+    }
+
     void ResetCharacterState()
     {
         auto* cc = CharComp();
@@ -514,8 +673,13 @@ private:
             cc->resetRequested_ = false;
             cc->positionDirty_ = false;
         }
+        SyncPhysicsFromScene();
+        Vector3f spawnPos = Vector3f::ZERO;
+        float terrainZ = 0.0f;
+        if (physicsWorld_.IsInitialized() && physicsWorld_.SampleTerrainHeight(0.0f, 0.0f, terrainZ))
+            spawnPos.z = terrainZ;
         const float anchor = cc ? cc->targetAnchorHeight_ : 1.25f;
-        controller_.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+        controller_.Reset(spawnPos, -Mathf::HALF_PI);
         locomotion_.Reset();
         auto& cam = CameraComp();
         cam.orbitYaw_ = cam.orbitGoalYaw_ = -Mathf::HALF_PI;
@@ -523,6 +687,8 @@ private:
         cam.orbitDistance_ = cam.orbitTargetDistance_ = 4.4f;
         cam.orbitTarget_ = cam.orbitGoalTarget_ = controller_.Position() + Vector3f(0.0f, 0.0f, anchor);
         cam.SyncNodeFromRig();
+        if (physicsWorld_.IsInitialized())
+            ApplyCameraCollisionToComponent(physicsWorld_, cam, 0.0f, true);
         input_.ClearAll();
         PushCharacterToScene();
     }
@@ -534,6 +700,11 @@ private:
             controller_.config.walkSpeed = cc->walkSpeed_;
             controller_.config.runSpeed = cc->runSpeed_;
             controller_.config.jumpSpeed = cc->jumpSpeed_;
+            controller_.config.capsuleRadius = cc->capsuleRadius_;
+            controller_.config.capsuleHeight = cc->capsuleHeight_;
+            controller_.config.maxSlopeDeg = cc->maxSlopeDeg_;
+            controller_.config.maxStepHeight = cc->maxStepHeight_;
+            controller_.config.stickToFloorStepDown = cc->stickToFloorStepDown_;
             if (cc->resetRequested_)
             {
                 cc->resetRequested_ = false;
@@ -564,6 +735,9 @@ private:
                 cc->horizontalSpeed_ = controller_.HorizontalSpeed();
                 cc->facingYaw_ = controller_.FacingYaw();
                 cc->grounded_ = controller_.IsGrounded();
+                cc->groundNormal_ = controller_.GroundNormal();
+                cc->slopeAngleDeg_ = controller_.SlopeAngleDeg();
+                cc->sliding_ = controller_.IsSliding();
                 cc->locomotionState_ = LocomotionStateName(locomotion_.State());
             }
         }
@@ -925,6 +1099,7 @@ private:
     void StepCharacterAndCamera(float dt, const CharacterMoveInput& move)
     {
         GA_PROFILE_SCOPE_CAT("StepCharacterAndCamera", ProfileCategory::Update);
+        SyncPhysicsFromScene();
         controller_.Update(move, dt);
         locomotion_.Update(controller_, dt);
         PushCharacterToScene();
@@ -934,6 +1109,8 @@ private:
             const float anchor = CharComp() ? CharComp()->targetAnchorHeight_ : 1.25f;
             cam.orbitGoalTarget_ = controller_.Position() + Vector3f(0.0f, 0.0f, anchor);
             cam.StepRig(dt);
+            if (physicsWorld_.IsInitialized())
+                ApplyCameraCollisionToComponent(physicsWorld_, cam, dt, false);
         }
     }
 
@@ -980,6 +1157,14 @@ private:
             std::string dynErr;
             dynamicRenderer_.Prepare(extracted, dynErr);
         }
+        if (terrainRenderer_.IsInitialized() && !extracted.terrains.empty())
+        {
+            std::string terrErr;
+            const bool syncTerrain = options_.Offscreen() || options_.headless;
+            if (!terrainRenderer_.Prepare(extracted, syncTerrain, terrErr) && GLog)
+                GLog->Warning("CharacterSample TerrainRenderer prepare failed: %s", terrErr.c_str());
+            SyncPhysicsFromScene();
+        }
 
         auto& pp = PostProcessComp();
         const RenderVisualizationMode vizMode = pp.visualizationMode_;
@@ -1003,8 +1188,10 @@ private:
         rtShadowActiveLastFrame_ = false;
         const bool rtReady = device.SupportsRayTracing() &&
             charBlas_ && groundBlas_ && sceneTlas_ && gbufferProgram_ && groundGBufferProgram_;
-        const bool wantRtao = rtReady && pp.rtao_.enabled;
-        const bool wantRtShadow = rtReady && pp.shadowMode_ == SceneShadowMode::RayTraced;
+        // Flat groundBlas_ cannot represent sculpted heightfields; use DirectionalShadowPass when terrains are active.
+        const bool allowGroundRt = rtReady && extracted.terrains.empty();
+        const bool wantRtao = allowGroundRt && pp.rtao_.enabled;
+        const bool wantRtShadow = allowGroundRt && pp.shadowMode_ == SceneShadowMode::RayTraced;
         if (wantRtao || wantRtShadow)
         {
             std::string rtErr;
@@ -1030,9 +1217,11 @@ private:
                 rtaoPass_.BeginGBufferPass(width, height, rtErr))
             {
                 device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
-                const bool gbufGroundOk = groundPass_.DrawGBuffer(*groundGBufferProgram_,
-                    groundGbufView_, groundGbufMaterial_, groundGbufObject_,
-                    groundGbufViewProj_, groundGbufWorld_, viewProj, eye);
+                const bool gbufGroundOk = extracted.terrains.empty()
+                    ? groundPass_.DrawGBuffer(*groundGBufferProgram_,
+                        groundGbufView_, groundGbufMaterial_, groundGbufObject_,
+                        groundGbufViewProj_, groundGbufWorld_, viewProj, eye)
+                    : (!terrainRenderer_.IsInitialized() || terrainRenderer_.DrawGBuffer(extracted, rtErr));
                 if (gbufViewProj_)
                     gbufView_.Set(gbufViewProj_, viewProj);
                 const bool gbufCharOk = model_.DrawGBuffer(*gbufferProgram_,
@@ -1076,10 +1265,13 @@ private:
         if (useShadowMap)
         {
             const Vector3f p = controller_.Position();
-            const Vector3f shadowCenter(p.x, p.y, 0.0f);
+            const bool hasTerrains = !extracted.terrains.empty();
+            const Vector3f shadowCenter(p.x, p.y, hasTerrains ? p.z : 0.0f);
+            const float zBelow = hasTerrains ? (std::max)(8.0f, extracted.shadowBoundsRadius) : 0.5f;
+            const float zAbove = hasTerrains ? (std::max)(12.0f, extracted.shadowBoundsRadius) : 4.5f;
             AABB shadowBounds(
-                shadowCenter + Vector3f(-extracted.shadowBoundsRadius, -extracted.shadowBoundsRadius, -0.5f),
-                shadowCenter + Vector3f(extracted.shadowBoundsRadius, extracted.shadowBoundsRadius, 4.5f));
+                shadowCenter + Vector3f(-extracted.shadowBoundsRadius, -extracted.shadowBoundsRadius, -zBelow),
+                shadowCenter + Vector3f(extracted.shadowBoundsRadius, extracted.shadowBoundsRadius, zAbove));
             shadowBounds.Merge(extracted.sceneBounds);
             std::vector<ShadowCasterDraw> casters = model_.BuildShadowCasters(charWorld);
             if (dynamicRenderer_.IsInitialized())
@@ -1087,12 +1279,21 @@ private:
                 const auto dynCasters = dynamicRenderer_.CollectShadowCasters(extracted);
                 casters.insert(casters.end(), dynCasters.begin(), dynCasters.end());
             }
-            if (!casters.empty())
+            const bool hasTerrainShadow = terrainRenderer_.IsInitialized() && hasTerrains;
+            std::function<bool(const Matrix4f&)> extraShadowCasters;
+            if (hasTerrainShadow)
+            {
+                extraShadowCasters = [&](const Matrix4f& lightWorldToClip) {
+                    std::string terrShadowErr;
+                    return terrainRenderer_.DrawShadow(extracted, lightWorldToClip, terrShadowErr);
+                };
+            }
+            if (!casters.empty() || hasTerrainShadow)
             {
                 std::string shadowErr;
                 shadowFrame = shadowPass_.Render(shadowCasterShader_, shadowBounds, sun.directionToLight,
                     casters.data(), casters.size(), shadowErr, extracted.shadowTexelSnapping,
-                    instancedShadowCasterShader_);
+                    instancedShadowCasterShader_, extraShadowCasters);
                 if (shadowFrame)
                 {
                     shadowFrame.normalBias = extracted.shadowNormalBias;
@@ -1106,7 +1307,8 @@ private:
             Color(0.0f, 0.0f, 0.0f, 1.0f));
 
         const bool showSky = !extracted.environment || extracted.environment->showSky_;
-        const bool showGround = !extracted.environment || extracted.environment->infiniteGroundEnabled_;
+        const bool showGround = extracted.terrains.empty() &&
+            (!extracted.environment || extracted.environment->infiniteGroundEnabled_);
         bool drawOk = true;
         auto drawScene = [&]
         {
@@ -1122,6 +1324,17 @@ private:
                     {
                         drawOk = false;
                         error = sceneErr;
+                        return;
+                    }
+                }
+                if (terrainRenderer_.IsInitialized() && !extracted.terrains.empty())
+                {
+                    std::string terrErr;
+                    if (!terrainRenderer_.DrawOpaque(extracted, environment_, &shadowFrame, &fog,
+                            &rtaoFrame, &rtShadowFrame, vizMode, terrErr))
+                    {
+                        drawOk = false;
+                        error = terrErr;
                         return;
                     }
                 }
@@ -1186,6 +1399,18 @@ private:
                 info.compressedTextureCount = texStats.compressedTextures;
                 info.textureVramBytes = texStats.totalVramBytes;
                 model_.AccumulateTextureStats(info.textureCount, info.compressedTextureCount, info.textureVramBytes);
+                if (terrainRenderer_.IsInitialized())
+                {
+                    const auto terrStats = terrainRenderer_.GetLastFrameStats();
+                    info.terrainCount = terrStats.terrainCount;
+                    info.terrainVisiblePatches = terrStats.visiblePatches;
+                    info.terrainTriangles = terrStats.renderedTriangles;
+                    info.terrainVramBytes = terrStats.vramBytes;
+                    info.terrainUncompressedEquivalentBytes = terrStats.uncompressedEquivalentBytes;
+                    info.terrainBuildState = terrStats.buildState;
+                    info.terrainBuildProgress = terrStats.buildProgress;
+                    info.textureVramBytes += terrStats.vramBytes;
+                }
             }
             if (const SceneNode* charNode = scene_.FindByPath("/Character"))
             {
@@ -1223,6 +1448,9 @@ private:
         ImGui::Text("State: %s | Grounded: %s | Speed: %.2f m/s | Pos: (%.2f, %.2f, %.2f)",
             LocomotionStateName(locomotion_.State()), controller_.IsGrounded() ? "Yes" : "No",
             controller_.HorizontalSpeed(), pos.x, pos.y, pos.z);
+        ImGui::Text("Slope: %.1f deg | Sliding: %s | CamDist: %.2f m",
+            controller_.SlopeAngleDeg(), controller_.IsSliding() ? "Yes" : "No",
+            CameraComp().resolvedOrbitDistance_);
         ImGui::Text("WASD Move | Shift Run | Space Jump | Wheel Zoom | R Reset");
         ImGui::Checkbox("Scene Inspector", &showInspector_);
         if (proceduralGroundTex_)
@@ -1365,9 +1593,11 @@ private:
     Options options_;
     Scene scene_;
     std::unique_ptr<SceneAgentBridge> agentBridge_;
+    ScopedCheckpointProvider characterCheckpoint_;
     SceneInspectorUi inspector_;
 
     InputState input_;
+    PhysicsWorld physicsWorld_;
     CharacterController controller_;
     CharacterLocomotion locomotion_;
 
@@ -1386,6 +1616,7 @@ private:
     RtShadowReceiver charRtShadow_;
     RenderVisualizationReceiver charViz_;
     SceneDynamicRenderer dynamicRenderer_;
+    TerrainRenderer terrainRenderer_;
 
     RtaoPass rtaoPass_;
     RtShadowPass rtShadowPass_;
@@ -1469,6 +1700,8 @@ int wmain(int argc, wchar_t** argv)
                 options.pngPath = fs::absolute(nextValue());
             else if (arg == L"--pose")
                 options.previewPose = fs::path(nextValue()).u8string();
+            else if (arg == L"--terrain-preset")
+                options.terrainPreset = fs::path(nextValue()).u8string();
             else if (arg == L"--viz")
             {
                 const std::string token = fs::path(nextValue()).u8string();
@@ -1509,6 +1742,7 @@ int wmain(int argc, wchar_t** argv)
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
+                             "  [--terrain-preset flat|nordic_hills|alpine_ridge|canyon|plateau]\n"
                              "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n"
                              "  [--asset-library DIR] (repeatable)\n"
                              "  [--agent-pipe NAME] [--agent-mode readonly|dev] [--headless]\n";

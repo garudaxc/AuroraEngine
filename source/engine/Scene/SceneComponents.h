@@ -68,6 +68,12 @@ public:
     float maxDistance_ = 250.0f;
     float minEyeZ_ = -1000.0f;
     float smoothRate_ = 0.0f; // 0 = immediate (snap)
+    bool collisionEnabled_ = true;
+    float collisionProbeRadius_ = 0.22f;
+    float collisionMinDistance_ = 0.65f;
+    float collisionRecoverRate_ = 10.0f;
+    float terrainClearance_ = 0.25f;
+    float resolvedOrbitDistance_ = 4.5f;
 
     float GetFovRadians() const { return fovDeg_ * (Mathf::PI / 180.0f); }
     float GetFocalLengthMm() const;

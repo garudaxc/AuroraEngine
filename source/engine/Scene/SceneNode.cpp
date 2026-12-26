@@ -2,6 +2,7 @@
 #include "Scene/InstanceComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
+#include "Scene/TerrainComponent.h"
 
 #include <algorithm>
 
@@ -341,6 +342,11 @@ AABB SceneNode::LocalBounds() const
             }
             return model->LocalBounds();
         }
+    }
+    if (const auto* terrain = GetComponent<TerrainComponent>())
+    {
+        if (terrain->IsEnabled() && terrain->visible_)
+            return terrain->LocalBounds();
     }
     return AABB();
 }

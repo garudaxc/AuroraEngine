@@ -95,21 +95,23 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
     const std::shared_ptr<const ShaderAsset>& casterShader, const AABB& sceneBounds,
     const Vector3f& directionToLight, const ShadowCasterDraw* casters, size_t count,
     std::string& error, bool snapToTexels,
-    const std::shared_ptr<const ShaderAsset>& instancedCasterShader)
+    const std::shared_ptr<const ShaderAsset>& instancedCasterShader,
+    const std::function<bool(const Matrix4f& lightWorldToClip)>& extraCasters)
 {
     GA_PROFILE_SCOPE_CAT("DirectionalShadowPass::Render", ProfileCategory::Shadow);
     error.clear();
     DirectionalShadowFrame frame;
-    if (!casters || !count || !FitDirectionalShadow(sceneBounds, directionToLight, mapSize_,
+    const bool hasRegularCasters = casters && count > 0;
+    if ((!hasRegularCasters && !extraCasters) || !FitDirectionalShadow(sceneBounds, directionToLight, mapSize_,
             frame.worldToClip, snapToTexels, &frame.texelWorldSize))
         return {};
     const auto& cvars = GetDirectionalShadowCVars();
     frame.normalBias = cvars.normalBias.Get();
     frame.depthBias = cvars.receiverDepthBias.Get();
 
-    const auto* end = casters + count;
-    const auto* first = std::find_if(casters, end, CanCast);
-    if (first == end)
+    const ShadowCasterDraw* end = hasRegularCasters ? (casters + count) : nullptr;
+    const ShadowCasterDraw* first = hasRegularCasters ? std::find_if(casters, end, CanCast) : nullptr;
+    if (first == end && !extraCasters)
         return {};
 
     const uint64 generation = GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0;
@@ -226,6 +228,12 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
                 error = "Could not submit a shadow caster draw.";
                 return {};
             }
+        }
+        if (extraCasters && !extraCasters(frame.worldToClip))
+        {
+            if (error.empty())
+                error = "Could not submit extra shadow casters.";
+            return {};
         }
     }
     frame.depth = data.depth.get();

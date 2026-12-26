@@ -30,7 +30,7 @@ struct VisualizationCVars
     CVar<std::string> mode{"r.Render.Visualization", "lit", CVarFlags::Engine,
         ValidateVisualizationCVar,
         "Runtime render buffer visualization mode: lit, basecolor, normal, metallic, roughness, "
-        "material-ao, rtao, ao, emissive, direct, indirect, shadow."};
+        "material-ao, rtao, ao, emissive, direct, indirect, shadow, slope, terrain-lod."};
 };
 
 VisualizationCVars& GetVisualizationCVars()
@@ -74,6 +74,8 @@ const char* RenderVisualizationModeName(RenderVisualizationMode mode)
     case RenderVisualizationMode::DirectLighting: return "direct";
     case RenderVisualizationMode::IndirectLighting: return "indirect";
     case RenderVisualizationMode::Shadow: return "shadow";
+    case RenderVisualizationMode::WalkableSlope: return "slope";
+    case RenderVisualizationMode::TerrainLod: return "terrain-lod";
     default: return "lit";
     }
 }
@@ -94,6 +96,8 @@ const char* RenderVisualizationModeLabel(RenderVisualizationMode mode)
     case RenderVisualizationMode::DirectLighting: return "Direct Lighting";
     case RenderVisualizationMode::IndirectLighting: return "Indirect Lighting";
     case RenderVisualizationMode::Shadow: return "Shadow";
+    case RenderVisualizationMode::WalkableSlope: return "Walkable Slope";
+    case RenderVisualizationMode::TerrainLod: return "Terrain LOD";
     default: return "Lit";
     }
 }
@@ -161,6 +165,16 @@ bool ParseRenderVisualizationMode(std::string_view text, RenderVisualizationMode
         out = RenderVisualizationMode::Shadow;
         return true;
     }
+    if (lower == "slope" || lower == "walkable-slope" || lower == "walkable_slope" || lower == "walkableslope")
+    {
+        out = RenderVisualizationMode::WalkableSlope;
+        return true;
+    }
+    if (lower == "terrain-lod" || lower == "terrain_lod" || lower == "terrainlod" || lower == "lod")
+    {
+        out = RenderVisualizationMode::TerrainLod;
+        return true;
+    }
     return false;
 }
 
@@ -182,6 +196,8 @@ HdrDisplayMode GetHdrDisplayMode(RenderVisualizationMode mode)
     case RenderVisualizationMode::RTAO:
     case RenderVisualizationMode::CombinedAO:
     case RenderVisualizationMode::Shadow:
+    case RenderVisualizationMode::WalkableSlope:
+    case RenderVisualizationMode::TerrainLod:
     default:
         return HdrDisplayMode::SrgbEncodeOnly;
     }

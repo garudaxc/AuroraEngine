@@ -243,6 +243,12 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     fallbackCubeTexture_ = CreateTextureCube(texture, whiteFaces.data(), whiteFaces.size());
     if (!fallbackCubeTexture_)
         throw std::runtime_error("cannot create Vulkan fallback cube texture");
+    Texture::Desc arrayDesc = texture;
+    arrayDesc.nDepth = 1;
+    const Texture::InitialData whiteSlice{&white, sizeof(white), sizeof(white)};
+    fallbackTextureArray_ = CreateTexture2DArray(arrayDesc, &whiteSlice, 1);
+    if (!fallbackTextureArray_)
+        throw std::runtime_error("cannot create Vulkan fallback 2D array texture");
     static uint64 nextGeneration = 0;
     generation_ = ++nextGeneration;
 }
@@ -346,6 +352,7 @@ RenderDeviceVulkan::~RenderDeviceVulkan()
         for (const auto& sampler : samplers_) vkDestroySampler(device_, sampler.second, nullptr);
         fallbackTexture_.reset();
         fallbackCubeTexture_.reset();
+        fallbackTextureArray_.reset();
         uniformPages_.clear();
         mainFramebuffer_.reset();
         mainColor_.reset();

@@ -31,12 +31,15 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponents.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InstanceComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ColliderComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneNode.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAssetLibrary.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAgent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPreview.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainPhysicsAgent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
@@ -56,8 +59,15 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Resource/Ktx2Loader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileReplacement.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/Texture.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Resource/TextureSource.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Thread.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Physics/JoltTypeRegistry.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Physics/ColliderLoader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Physics/PhysicsWorld.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Physics/CharacterPhysics.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Physics/CameraCollision.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/AsyncBlockCompressor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/AtmosphereFog.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/BloomPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/CameraProjectionUtils.cpp
@@ -71,6 +81,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/LightRig.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/ManagedTexture.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProceduralMesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/TextureGraph.cpp
@@ -99,6 +110,8 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/StudioEnvironment.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/TerrainGenerator.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/TerrainRenderer.cpp
 )
 
 set(GA_GL_COMMON_SOURCES

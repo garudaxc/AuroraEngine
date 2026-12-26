@@ -1,0 +1,167 @@
+{
+  "preset": "custom",
+  "seed": 4201,
+  "world_size_xy": [256.0, 256.0],
+  "min_height": -20.0,
+  "max_height": 110.0,
+  "heightmap_resolution": 512,
+  "splatmap_resolution": 512,
+  "layer_texture_resolution": 512,
+  "patch_grid_size": 16,
+  "lod_distance_scale": 2.0,
+  "lod_morph_start": 0.65,
+  "triplanar_slope_min_deg": 30.0,
+  "triplanar_slope_max_deg": 50.0,
+  "height_source": { "kind": "procedural" },
+  "splat_source": { "kind": "procedural" },
+  "height_ops": [
+    {
+      "op": "domain_warp",
+      "frequency": 0.005,
+      "octaves": 3,
+      "strength": 15.0
+    },
+    {
+      "op": "fbm",
+      "frequency": 0.006,
+      "octaves": 5,
+      "lacunarity": 2.05,
+      "gain": 0.48,
+      "amplitude": 22.0,
+      "offset": 4.0
+    },
+    {
+      "op": "ridged",
+      "frequency": 0.0085,
+      "octaves": 4,
+      "amplitude": 14.0,
+      "sharpness": 1.65,
+      "seed_offset": 37
+    },
+    {
+      "op": "thermal_erosion",
+      "iterations": 6,
+      "talus_angle_deg": 38.0,
+      "strength": 0.30
+    },
+    {
+      "op": "flatten_path",
+      "points_xy": [
+        [0.0, 0.0],
+        [6.0, 18.0],
+        [18.0, 40.0],
+        [36.0, 62.0]
+      ],
+      "width": 5.0,
+      "falloff": 8.0,
+      "target_height": 1.5
+    },
+    {
+      "op": "flatten_disk",
+      "center_xy": [0.0, 0.0],
+      "radius": 10.0,
+      "falloff": 20.0,
+      "target_height": 0.0
+    }
+  ],
+  "splat_ops": [
+    {
+      "op": "paint_path",
+      "layer": 2,
+      "points_xy": [
+        [0.0, 0.0],
+        [6.0, 18.0],
+        [18.0, 40.0],
+        [36.0, 62.0]
+      ],
+      "width": 3.5,
+      "falloff": 3.0,
+      "strength": 0.85
+    }
+  ],
+  "layers": [
+    {
+      "name": "meadow_grass",
+      "procedural_recipe": "grass",
+      "fallback_albedo": [0.20, 0.30, 0.14],
+      "fallback_roughness": 0.85,
+      "tile_size_m": 4.0,
+      "height_contrast": 0.16,
+      "triplanar": false,
+      "splat_rule": {
+        "base_weight": 1.0,
+        "height_range": [-20.0, 48.0],
+        "height_falloff": 14.0,
+        "slope_range_deg": [0.0, 30.0],
+        "slope_falloff_deg": 7.0,
+        "concavity_bias": 0.0,
+        "noise_scale": 0.04,
+        "noise_strength": 0.25
+      }
+    },
+    {
+      "name": "forest_soil",
+      "procedural_recipe": "soil",
+      "fallback_albedo": [0.18, 0.14, 0.10],
+      "fallback_roughness": 0.90,
+      "tile_size_m": 3.5,
+      "height_contrast": 0.14,
+      "triplanar": false,
+      "splat_rule": {
+        "base_weight": 0.0,
+        "height_range": [-20.0, 38.0],
+        "height_falloff": 10.0,
+        "slope_range_deg": [6.0, 36.0],
+        "slope_falloff_deg": 6.0,
+        "concavity_bias": 0.55,
+        "noise_scale": 0.055,
+        "noise_strength": 0.35
+      }
+    },
+    {
+      "name": "scree_gravel",
+      "procedural_recipe": "gravel",
+      "fallback_albedo": [0.34, 0.33, 0.30],
+      "fallback_roughness": 0.86,
+      "tile_size_m": 3.0,
+      "height_contrast": 0.18,
+      "triplanar": false,
+      "splat_rule": {
+        "base_weight": 0.0,
+        "height_range": [18.0, 110.0],
+        "height_falloff": 12.0,
+        "slope_range_deg": [16.0, 46.0],
+        "slope_falloff_deg": 6.0,
+        "concavity_bias": -0.25,
+        "noise_scale": 0.07,
+        "noise_strength": 0.30
+      }
+    },
+    {
+      "name": "cliff_granite",
+      "procedural_recipe": "rock",
+      "fallback_albedo": [0.26, 0.27, 0.29],
+      "fallback_roughness": 0.78,
+      "tile_size_m": 6.0,
+      "height_contrast": 0.20,
+      "triplanar": true,
+      "splat_rule": {
+        "base_weight": 0.0,
+        "height_range": [-20.0, 110.0],
+        "height_falloff": 10.0,
+        "slope_range_deg": [28.0, 90.0],
+        "slope_falloff_deg": 7.0,
+        "concavity_bias": -0.35,
+        "noise_scale": 0.05,
+        "noise_strength": 0.18
+      }
+    }
+  ],
+  "macro_variation": {
+    "source": { "kind": "procedural" },
+    "near_scale_m": 19.0,
+    "far_scale_m": 79.0,
+    "tint_strength": 0.22,
+    "roughness_strength": 0.12
+  }
+}

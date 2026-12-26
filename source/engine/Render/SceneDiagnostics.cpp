@@ -20,7 +20,7 @@ struct NodeRecord
     std::string name;
     std::size_t parent = 0;
     AABB own, subtree;
-    bool active = false, model = false, enabled = false, visible = false;
+    bool active = false, model = false, terrain = false, enabled = false, visible = false;
     bool ready = false, casts = false, receives = false, overrideMaterial = false;
     const char* pathType = "none";
     std::uint32_t draws = 0, solidDraws = 0, instanceCount = 0;
@@ -240,6 +240,11 @@ struct SceneDiagnostics::Snapshot
             {"instanced_instances", instances}, {"texture_count", info.textureCount},
             {"compressed_texture_count", info.compressedTextureCount},
             {"texture_vram_bytes", info.textureVramBytes},
+            {"terrain", {{"count", info.terrainCount}, {"visible_patches", info.terrainVisiblePatches},
+                {"triangles", info.terrainTriangles}, {"vram_bytes", info.terrainVramBytes},
+                {"uncompressed_equivalent_bytes", info.terrainUncompressedEquivalentBytes},
+                {"build_state", info.terrainBuildState.empty() ? "none" : info.terrainBuildState},
+                {"build_progress", info.terrainBuildProgress}}},
             {"scope", "scene_render_without_ui"}, {"passes", std::move(breakdown)}},
             detail, brief, brief ? std::vector<std::string>{"empty_passes"} : std::vector<std::string>{});
     }
@@ -348,6 +353,17 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
                 item.pathType = "unbound";
             }
         }
+        if (const auto* terrain = node.GetComponent<TerrainComponent>())
+        {
+            item.terrain = true;
+            if (!item.model)
+            {
+                item.enabled = terrain->IsEnabled();
+                item.visible = terrain->visible_;
+                item.pathType = "terrain_cdlod";
+                item.own = (item.enabled && item.visible) ? node.WorldBounds(false) : AABB();
+            }
+        }
         item.subtree = item.own;
     });
     for (std::size_t i = snap.nodes.size(); i-- > 1;)
@@ -371,6 +387,22 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
         item.casts = d.shadowCaster && info.shadowMap;
         item.receives = d.submittedDraws && info.dynamicReceivesShadow && info.shadowMap &&
             d.model && d.model->receiveShadow_;
+    }
+    for (const auto& t : extracted.terrains)
+    {
+        const auto idxIt = snap.indices.find(t.nodeId);
+        if (idxIt == snap.indices.end())
+            continue;
+        auto& item = snap.nodes[idxIt->second];
+        item.terrain = true;
+        item.pathType = "terrain_cdlod";
+        item.ready = t.ready;
+        item.draws = t.submittedDraws;
+        item.instanceCount = t.visiblePatches;
+        item.casts = t.shadowCaster && info.shadowMap;
+        item.receives = t.submittedDraws != 0 && info.shadowMap && t.terrain && t.terrain->receiveShadow_;
+        if (t.worldBounds.vMin.x <= t.worldBounds.vMax.x)
+            item.own = t.worldBounds;
     }
     // Use the extractor's actual ordering rather than duplicating its priority rules.
     std::unordered_map<NodeId, std::size_t> ranks;
@@ -417,6 +449,7 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
             {"pixel_visibility", "unknown"}, {"solid_material_texture", "cbuffer_hdr"},
             {"hdr_emissive_supported", true},
             {"procedural_mesh", true},
+            {"terrain_cdlod", true},
             {"catalog_assets", true},
             {"procedural_textures", GRenderDevice && GRenderDevice->SupportsCompute()},
             {"infinite_ground_light_slots", info.infiniteGroundLightSlots}}, detail);
@@ -486,7 +519,7 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
         if (selection.empty())
         {
             for (std::size_t i = 0; i < nodes.size(); ++i)
-                if (nodes[i].model)
+                if (nodes[i].model || (!material && nodes[i].terrain))
                     selection.push_back(i);
         }
         for (auto i : selection)
@@ -566,7 +599,7 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
         row["forced_lod"] = n.forcedLod;
         row["casts_shadow"] = n.casts;
         row["receives_shadow"] = n.receives;
-        row["submission_reason"] = n.draws ? "submitted" : !n.model ? "no_model" :
+        row["submission_reason"] = n.draws ? "submitted" : !(n.model || n.terrain) ? "no_model" :
             !n.active ? "inactive" : !n.enabled ? "disabled" : !n.visible ? "hidden" :
             !n.ready ? "resource_unavailable" : "not_submitted";
     }

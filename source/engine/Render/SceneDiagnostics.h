@@ -36,6 +36,13 @@ struct SceneFrameInfo
     std::uint32_t textureCount = 0;
     std::uint32_t compressedTextureCount = 0;
     std::uint64_t textureVramBytes = 0;
+    std::uint32_t terrainCount = 0;
+    std::uint32_t terrainVisiblePatches = 0;
+    std::uint64_t terrainTriangles = 0;
+    std::uint64_t terrainVramBytes = 0;
+    std::uint64_t terrainUncompressedEquivalentBytes = 0;
+    std::string terrainBuildState = "none";
+    float terrainBuildProgress = 0.0f;
     std::vector<ExternalNodeRenderState> externalNodes;
 };
 

@@ -14,6 +14,7 @@ enum class ShaderValueType : std::uint8_t
     Texture2D,
     Sampler,
     TextureCube,
+    Texture2DArray,
 };
 
 constexpr unsigned ShaderFloatCount(ShaderValueType type)

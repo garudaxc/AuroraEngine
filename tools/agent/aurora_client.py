@@ -532,6 +532,168 @@ class AuroraAgentClient(ABC):
             params["library"] = str(Path(library).resolve())
         return self.request("asset.reload_catalog", params)
 
+    # ---- Terrain & Physics Control Plane API ----
+
+    def terrain_summary(
+        self,
+        *,
+        node: Optional[int | str] = None,
+        detail: str = "summary",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if node is not None:
+            params["node"] = node
+        return self.request("terrain.summary", params, detail=detail)
+
+    def terrain_sample(
+        self,
+        points: Sequence[Sequence[float]],
+        *,
+        node: Optional[int | str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"points": [list(p) for p in points]}
+        if node is not None:
+            params["node"] = node
+        return self.request("terrain.sample", params)
+
+    def terrain_set_recipe(
+        self,
+        recipe: Optional[Dict[str, Any]] = None,
+        *,
+        node: Optional[int | str] = None,
+        sync: bool = True,
+        create_if_missing: bool = False,
+        expected_revision: Optional[int] = None,
+        **fields: Any,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"sync": sync}
+        if node is not None:
+            params["node"] = node
+        if create_if_missing:
+            params["create_if_missing"] = True
+        if recipe is not None:
+            params["recipe"] = recipe
+        for key, value in fields.items():
+            if value is not None:
+                params[key] = value
+        return self.request("terrain.set_recipe", params, expected_revision=expected_revision)
+
+    def terrain_sculpt(
+        self,
+        op: str,
+        *,
+        node: Optional[int | str] = None,
+        sync: bool = True,
+        expected_revision: Optional[int] = None,
+        **op_params: Any,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"op": op, "sync": sync}
+        if node is not None:
+            params["node"] = node
+        for key, value in op_params.items():
+            if value is not None:
+                params[key] = value
+        return self.request("terrain.sculpt", params, expected_revision=expected_revision)
+
+    def terrain_flush(self, *, node: Optional[int | str] = None) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if node is not None:
+            params["node"] = node
+        return self.request("terrain.flush", params)
+
+    def physics_status(self) -> Dict[str, Any]:
+        return self.request("physics.status")
+
+    def physics_raycast(
+        self,
+        origin: Optional[Sequence[float]] = None,
+        direction: Optional[Sequence[float]] = None,
+        *,
+        max_distance: Optional[float] = None,
+        layers: Optional[Sequence[str]] = None,
+        ignore_node: Optional[int | str] = None,
+        rays: Optional[Sequence[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if rays is not None:
+            params["rays"] = list(rays)
+        else:
+            if origin is None or direction is None:
+                raise ValueError("Provide either rays or both origin and direction.")
+            params["origin"] = list(origin)
+            params["direction"] = list(direction)
+        if max_distance is not None:
+            params["max_distance"] = max_distance
+        if layers is not None:
+            params["layers"] = list(layers)
+        if ignore_node is not None:
+            params["ignore_node"] = ignore_node
+        return self.request("physics.raycast", params)
+
+    def physics_sweep(
+        self,
+        from_pos: Sequence[float],
+        to_pos: Sequence[float],
+        *,
+        shape: str = "sphere",
+        radius: Optional[float] = None,
+        height: Optional[float] = None,
+        half_extents: Optional[Sequence[float]] = None,
+        layers: Optional[Sequence[str]] = None,
+        ignore_node: Optional[int | str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "shape": shape,
+            "from": list(from_pos),
+            "to": list(to_pos),
+        }
+        if radius is not None:
+            params["radius"] = radius
+        if height is not None:
+            params["height"] = height
+        if half_extents is not None:
+            params["half_extents"] = list(half_extents)
+        if layers is not None:
+            params["layers"] = list(layers)
+        if ignore_node is not None:
+            params["ignore_node"] = ignore_node
+        return self.request("physics.sweep", params)
+
+    def physics_drop_to_ground(
+        self,
+        *,
+        node: Optional[int | str] = None,
+        points: Optional[Sequence[Sequence[float]]] = None,
+        footprint_radius_m: Optional[float] = None,
+        sink_m: Optional[float] = None,
+        align_to_normal: Optional[bool] = None,
+        max_slope_deg: Optional[float] = None,
+        start_z: Optional[float] = None,
+        max_distance: Optional[float] = None,
+        apply: bool = False,
+        expected_revision: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        if (node is not None) == (points is not None):
+            raise ValueError("Provide exactly one of node or points.")
+        params: Dict[str, Any] = {"apply": apply}
+        if node is not None:
+            params["node"] = node
+        if points is not None:
+            params["points"] = [list(p) for p in points]
+        if footprint_radius_m is not None:
+            params["footprint_radius_m"] = footprint_radius_m
+        if sink_m is not None:
+            params["sink_m"] = sink_m
+        if align_to_normal is not None:
+            params["align_to_normal"] = align_to_normal
+        if max_slope_deg is not None:
+            params["max_slope_deg"] = max_slope_deg
+        if start_z is not None:
+            params["start_z"] = start_z
+        if max_distance is not None:
+            params["max_distance"] = max_distance
+        return self.request("physics.drop_to_ground", params, expected_revision=expected_revision)
+
     # ---- Unified 3D Scene Management API ----
 
     def render_capabilities(self) -> Dict[str, Any]:

@@ -1,4 +1,5 @@
 include("${CMAKE_CURRENT_LIST_DIR}/EngineCoreSources.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/JoltPhysics.cmake")
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     message(FATAL_ERROR "HarmonyEngine requires the HarmonyOS native CMake toolchain.")
@@ -38,6 +39,8 @@ add_library(ga_ohos_thirdparty STATIC
     "${GAENGINE_SOURCE_DIR}/ThirdParty/stb/stb_image.c"
     "${GAENGINE_SOURCE_DIR}/ThirdParty/pcg/pcg_basic.c"
     "${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx/ufbx.c"
+    "${GAENGINE_SOURCE_DIR}/ThirdParty/bc7enc_rdo/bc7enc.cpp"
+    "${GAENGINE_SOURCE_DIR}/ThirdParty/bc7enc_rdo/rgbcx.cpp"
     "${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui.cpp"
     "${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui_draw.cpp"
     "${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui_widgets.cpp"
@@ -45,6 +48,7 @@ add_library(ga_ohos_thirdparty STATIC
     "${GAENGINE_SOURCE_DIR}/ThirdParty/ImGuizmo/ImGuizmo.cpp"
     "${reflect}/spirv_reflect.c")
 target_link_libraries(ga_ohos_thirdparty PUBLIC ga_ohos_build_config)
+target_compile_definitions(ga_ohos_thirdparty PRIVATE RGBCX_USE_SMALLER_TABLES=1)
 target_compile_options(ga_ohos_thirdparty PRIVATE -w)
 
 add_library(ga_platform_ohos OBJECT
@@ -61,7 +65,7 @@ add_library(gaengine_core STATIC
     ${GA_CORE_COMMON_SOURCES}
     ${GA_VULKAN_COMMON_SOURCES})
 target_include_directories(gaengine_core PRIVATE "${reflect}")
-target_link_libraries(gaengine_core PUBLIC ga_platform_ohos ga_ohos_thirdparty vulkan)
+target_link_libraries(gaengine_core PUBLIC ga_platform_ohos ga_ohos_thirdparty ga_jolt vulkan)
 
 add_library(ga_fbxviewer_core STATIC
     ${GA_FBXVIEWER_CORE_SOURCES}

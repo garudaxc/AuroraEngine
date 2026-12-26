@@ -22,6 +22,8 @@ enum class RenderVisualizationMode : std::uint8_t
     DirectLighting = 9,
     IndirectLighting = 10,
     Shadow = 11,
+    WalkableSlope = 12,
+    TerrainLod = 13,
     Count
 };
 

@@ -144,6 +144,9 @@ public:
     bool SupportsTextureFormat(Surface::Format format) const override;
     std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc& desc, const Texture::InitialData* subresources,
         size_t subresourceCount) override;
+    std::unique_ptr<Texture> CreateTexture2DArray(const Texture::Desc& desc, const Texture::InitialData* subresources,
+        size_t subresourceCount) override;
+    bool UpdateTexture2D(Texture& texture, uint mipLevel, const Texture::InitialData& data) override;
     RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) override;
     std::unique_ptr<RenderTarget> CreateColorTarget(uint width, uint height, Surface::Format format) override;
     std::unique_ptr<RenderTarget> CreateDepthTarget(uint width, uint height, Surface::Format format) override;

@@ -1,0 +1,1566 @@
+#include "Core/stdheader.h"
+#include "Scene/SceneAgentBridge.h"
+
+#include "Core/Reflection.h"
+#include "Physics/PhysicsTypes.h"
+#include "Physics/PhysicsWorld.h"
+#include "Render/TerrainGenerator.h"
+#include "Resource/AssetCatalog.h"
+#include "Resource/TextureSource.h"
+#include "Scene/ColliderComponent.h"
+#include "Scene/SceneComponents.h"
+#include "Scene/TerrainComponent.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace Aurora
+{
+
+struct SceneAgentBridge::TerrainPhysicsState
+{
+    struct CachedTerrainField
+    {
+        std::uint64_t signature = 0;
+        std::shared_ptr<const TerrainCpuField> field;
+    };
+
+    std::unique_ptr<PhysicsWorld> fallbackPhysicsWorld;
+    std::unordered_map<NodeId, CachedTerrainField> cpuFieldCache;
+};
+
+void SceneAgentBridge::TerrainPhysicsStateDeleter::operator()(TerrainPhysicsState* ptr) const noexcept
+{
+    delete ptr;
+}
+
+namespace
+{
+
+using nlohmann::json;
+
+constexpr std::size_t kMaxTerrainSamples = 4096u;
+constexpr std::size_t kMaxPhysicsBatchRays = 1024u;
+constexpr std::size_t kMaxDropPoints = 1024u;
+
+std::string ToLowerAscii(std::string_view input)
+{
+    std::string out(input);
+    std::transform(out.begin(), out.end(), out.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+const char* SourceKindName(TextureSourceKind kind)
+{
+    switch (kind)
+    {
+    case TextureSourceKind::Constant: return "constant";
+    case TextureSourceKind::File: return "file";
+    case TextureSourceKind::CatalogAsset: return "catalog";
+    case TextureSourceKind::Procedural: return "procedural";
+    default: return "unknown";
+    }
+}
+
+std::uint64_t HashCombine64(std::uint64_t seed, std::uint64_t v)
+{
+    seed ^= v + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+    return seed;
+}
+
+std::uint64_t HashFloatBits(float f)
+{
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    return static_cast<std::uint64_t>(bits);
+}
+
+std::uint64_t ComputeTerrainSignature(const SceneNode& node, const TerrainComponent& terrain)
+{
+    const Vector3f wp = node.WorldPosition();
+    std::uint64_t sig = 0x54524E31ULL;
+    sig = HashCombine64(sig, terrain.terrainRevision_);
+    sig = HashCombine64(sig, HashFloatBits(wp.x));
+    sig = HashCombine64(sig, HashFloatBits(wp.y));
+    sig = HashCombine64(sig, HashFloatBits(wp.z));
+    return sig;
+}
+
+json Vec3ToJson(const Vector3f& v)
+{
+    return json::array({v.x, v.y, v.z});
+}
+
+json QuatToJson(const Quaternionf& q)
+{
+    return json::array({q.x, q.y, q.z, q.w});
+}
+
+bool ParseVec2Json(const json& v, Vector2f& out, std::string& error)
+{
+    if (!v.is_array() || v.size() < 2 || !v[0].is_number() || !v[1].is_number())
+    {
+        error = "Expected [x, y] numeric array.";
+        return false;
+    }
+    const double x = v[0].get<double>();
+    const double y = v[1].get<double>();
+    if (!std::isfinite(x) || !std::isfinite(y))
+    {
+        error = "Vector2 components must be finite.";
+        return false;
+    }
+    out = Vector2f(static_cast<float>(x), static_cast<float>(y));
+    return true;
+}
+
+bool ParseLayerMask(const json& params, std::uint32_t defaultMask, std::uint32_t& outMask, std::string& error)
+{
+    outMask = defaultMask;
+    if (!params.contains("layers") || params["layers"].is_null())
+        return true;
+    const auto& v = params["layers"];
+    if (!v.is_array() || v.empty())
+    {
+        error = "layers must be a non-empty array of layer names (terrain, static, character, all).";
+        return false;
+    }
+    std::uint32_t mask = 0u;
+    for (const auto& item : v)
+    {
+        if (!item.is_string())
+        {
+            error = "layers items must be strings.";
+            return false;
+        }
+        const std::string name = ToLowerAscii(item.get<std::string>());
+        if (name == "terrain") mask |= kPhysicsMaskTerrain;
+        else if (name == "static" || name == "static_prop" || name == "prop") mask |= kPhysicsMaskStatic;
+        else if (name == "character") mask |= kPhysicsMaskCharacter;
+        else if (name == "world") mask |= kPhysicsMaskWorld;
+        else if (name == "all") mask |= kPhysicsMaskAll;
+        else
+        {
+            error = "Unknown physics layer: " + name;
+            return false;
+        }
+    }
+    if (mask == 0u)
+    {
+        error = "Resolved physics layer mask is empty.";
+        return false;
+    }
+    outMask = mask;
+    return true;
+}
+
+json SerializeHeightOp(const TerrainHeightOp& op)
+{
+    json j{{"op", op.op}};
+    if (!op.blend.empty() && op.blend != "add")
+        j["blend"] = op.blend;
+    if (op.op == "domain_warp")
+    {
+        j["frequency"] = op.frequency;
+        j["octaves"] = op.octaves;
+        j["strength"] = op.strength;
+        if (op.seedOffset != 0) j["seed_offset"] = op.seedOffset;
+    }
+    else if (op.op == "fbm")
+    {
+        j["frequency"] = op.frequency;
+        j["octaves"] = op.octaves;
+        j["lacunarity"] = op.lacunarity;
+        j["gain"] = op.gain;
+        j["amplitude"] = op.amplitude;
+        j["offset"] = op.offset;
+        if (op.seedOffset != 0) j["seed_offset"] = op.seedOffset;
+    }
+    else if (op.op == "ridged")
+    {
+        j["frequency"] = op.frequency;
+        j["octaves"] = op.octaves;
+        j["lacunarity"] = op.lacunarity;
+        j["gain"] = op.gain;
+        j["amplitude"] = op.amplitude;
+        j["sharpness"] = op.sharpness;
+        if (op.seedOffset != 0) j["seed_offset"] = op.seedOffset;
+    }
+    else if (op.op == "voronoi")
+    {
+        j["frequency"] = op.frequency;
+        j["amplitude"] = op.amplitude;
+        if (op.seedOffset != 0) j["seed_offset"] = op.seedOffset;
+    }
+    else if (op.op == "terrace")
+    {
+        j["steps"] = op.steps;
+        j["smoothness"] = op.smoothness;
+    }
+    else if (op.op == "thermal_erosion")
+    {
+        j["iterations"] = op.iterations;
+        j["talus_angle_deg"] = op.talusAngleDeg;
+        j["strength"] = op.strength;
+    }
+    else if (op.op == "flatten_disk")
+    {
+        j["center_xy"] = {op.centerXY.x, op.centerXY.y};
+        j["radius"] = op.radius;
+        j["falloff"] = op.falloff;
+        j["target_height"] = op.targetHeight;
+    }
+    else if (op.op == "stamp_hill")
+    {
+        j["center_xy"] = {op.centerXY.x, op.centerXY.y};
+        j["radius"] = op.radius;
+        j["falloff"] = op.falloff;
+        j["delta_height"] = op.deltaHeight;
+    }
+    else if (op.op == "flatten_path")
+    {
+        json pts = json::array();
+        for (const auto& pt : op.pointsXY)
+            pts.push_back({pt.x, pt.y});
+        j["points_xy"] = std::move(pts);
+        j["width"] = op.width;
+        j["falloff"] = op.falloff;
+        j["target_height"] = op.targetHeight;
+    }
+    else if (op.op == "clamp_remap")
+    {
+        j["min"] = op.minVal;
+        j["max"] = op.maxVal;
+        j["exponent"] = op.exponent;
+    }
+    return j;
+}
+
+SceneNode* FindTerrainNode(Scene& scene, const json& params, bool allowCreate, std::string& error)
+{
+    if (params.contains("node") && !params["node"].is_null())
+    {
+        SceneNode* node = scene.ResolveNode(params["node"], error);
+        if (!node)
+        {
+            if (allowCreate && params["node"].is_string())
+            {
+                std::string path = params["node"].get<std::string>();
+                if (!path.empty() && path.front() == '/')
+                    path.erase(path.begin());
+                if (!path.empty() && path.find('/') == std::string::npos)
+                {
+                    error.clear();
+                    SceneNode& created = scene.CreateNode(path);
+                    created.AddComponent<TerrainComponent>();
+                    return &created;
+                }
+            }
+            return nullptr;
+        }
+        if (!node->GetComponent<TerrainComponent>())
+        {
+            if (allowCreate)
+            {
+                node->AddComponent<TerrainComponent>();
+                return node;
+            }
+            error = "Node does not have a Terrain component: " + node->Path();
+            return nullptr;
+        }
+        return node;
+    }
+
+    SceneNode* firstEnabled = nullptr;
+    SceneNode* firstAny = nullptr;
+    scene.VisitPreOrder([&](SceneNode& node) {
+        if (const auto* tc = node.GetComponent<TerrainComponent>())
+        {
+            if (!firstAny)
+                firstAny = &node;
+            if (!firstEnabled && node.IsActiveInHierarchy() && tc->IsEnabled())
+                firstEnabled = &node;
+        }
+    });
+    if (firstEnabled)
+        return firstEnabled;
+    if (firstAny)
+        return firstAny;
+    error = "No Terrain node found in scene.";
+    return nullptr;
+}
+
+std::vector<SceneNode*> CollectTerrainNodes(Scene& scene, const json& params, std::string& error)
+{
+    std::vector<SceneNode*> nodes;
+    if (params.contains("node") && !params["node"].is_null())
+    {
+        SceneNode* n = FindTerrainNode(scene, params, false, error);
+        if (n)
+            nodes.push_back(n);
+        return nodes;
+    }
+    scene.VisitPreOrder([&](SceneNode& node) {
+        if (node.GetComponent<TerrainComponent>())
+            nodes.push_back(&node);
+    });
+    return nodes;
+}
+
+std::shared_ptr<const TerrainCpuField> BuildCpuTerrainField(const SceneNode& node,
+    TerrainComponent& terrain,
+    std::string& error)
+{
+    TerrainRecipe recipe;
+    if (!ParseTerrainRecipe(terrain, node.WorldPosition(), recipe, error))
+        return nullptr;
+
+    std::atomic<bool> cancel{false};
+    TextureMipPayload baseHeightPayload;
+    const TextureMipPayload* baseHeightPtr = nullptr;
+    if (recipe.heightSource.kind != TextureSourceKind::Procedural &&
+        recipe.heightSource.kind != TextureSourceKind::Constant)
+    {
+        if (auto src = CreateTextureSourceFromSpec(recipe.heightSource))
+        {
+            TextureTargetSpec target;
+            target.width = recipe.heightmapResolution;
+            target.height = recipe.heightmapResolution;
+            target.targetFormat = Surface::FMT_R16_UNORM;
+            target.generateMips = false;
+            std::string loadErr;
+            if (src->ProducePayload(baseHeightPayload, target, cancel, loadErr) && baseHeightPayload.IsValid())
+                baseHeightPtr = &baseHeightPayload;
+        }
+    }
+
+    auto field = std::make_shared<TerrainCpuField>();
+    if (!GenerateTerrainHeightField(recipe, baseHeightPtr, *field, &cancel, error))
+        return nullptr;
+
+    TextureMipPayload baseSplatPayload;
+    const TextureMipPayload* baseSplatPtr = nullptr;
+    if (recipe.splatSource.kind != TextureSourceKind::Procedural &&
+        recipe.splatSource.kind != TextureSourceKind::Constant)
+    {
+        if (auto src = CreateTextureSourceFromSpec(recipe.splatSource))
+        {
+            TextureTargetSpec target;
+            target.width = recipe.splatmapResolution;
+            target.height = recipe.splatmapResolution;
+            target.targetFormat = Surface::FMT_R8G8B8A8;
+            target.generateMips = false;
+            target.isSplatWeights = true;
+            std::string loadErr;
+            if (src->ProducePayload(baseSplatPayload, target, cancel, loadErr) && baseSplatPayload.IsValid())
+                baseSplatPtr = &baseSplatPayload;
+        }
+    }
+
+    std::vector<uint8_t> splatRgba8;
+    std::string splatErr;
+    if (GenerateTerrainSplatRgba8(recipe, *field, baseSplatPtr, splatRgba8, &cancel, splatErr))
+    {
+        field->splatResolution = recipe.splatmapResolution;
+        field->splatRgba8 = std::move(splatRgba8);
+    }
+
+    terrain.UpdateRuntimeBounds(field->actualMinZ, field->actualMaxZ);
+    if (terrain.buildState_ == "empty")
+    {
+        terrain.buildState_ = "cpu_ready";
+        terrain.buildProgress_ = 1.0f;
+    }
+    return field;
+}
+
+json SerializeHit(const Scene& scene, const PhysicsHit& hit)
+{
+    json res{{"hit", hit.hit}};
+    if (!hit.hit)
+        return res;
+
+    res["fraction"] = hit.fraction;
+    res["distance"] = hit.distance;
+    res["point"] = Vec3ToJson(hit.point);
+    res["normal"] = Vec3ToJson(hit.normal);
+    res["slope_deg"] = hit.slopeDeg;
+    res["layer"] = PhysicsLayerName(hit.layer);
+    if (hit.nodeId != InvalidNodeId)
+    {
+        res["node_id"] = hit.nodeId;
+        if (const SceneNode* n = scene.FindById(hit.nodeId))
+            res["node_path"] = n->Path();
+    }
+    else
+    {
+        res["node_id"] = nullptr;
+        res["node_path"] = nullptr;
+    }
+    return res;
+}
+
+} // namespace
+
+void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
+{
+    terrainPhysicsState_.reset(new TerrainPhysicsState());
+
+    auto add = [&](const char* name, const char* category, const char* description, json schema,
+                   AgentPermission permission, bool supportsDetail, AgentCommandHandler handler) {
+        registeredCommands_.push_back(name);
+        server.RegisterCommand(
+            AgentCommandSpec{name, category, description, std::move(schema), permission, supportsDetail},
+            [handler = std::move(handler)](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+                try
+                {
+                    return handler(params, ctx);
+                }
+                catch (const json::exception& e)
+                {
+                    return AgentResponse::Fail("invalid_params", e.what());
+                }
+                catch (const std::exception& e)
+                {
+                    return AgentResponse::Fail("command_failed", e.what());
+                }
+            });
+    };
+
+    auto getOrBuildTerrainField = [this](SceneNode& node, TerrainComponent& terrain, bool preferHostFlush,
+        std::string& error) -> std::shared_ptr<const TerrainCpuField> {
+        if (preferHostFlush && terrain.terrainDirty_ && hooks_.onFlushTerrain)
+        {
+            std::string flushErr;
+            hooks_.onFlushTerrain(true, flushErr);
+        }
+        if (hooks_.onGetTerrainField && !terrain.terrainDirty_)
+        {
+            if (auto hostField = hooks_.onGetTerrainField(node.Id()); hostField && hostField->IsValid())
+                return hostField;
+        }
+        const std::uint64_t sig = ComputeTerrainSignature(node, terrain);
+        auto& cache = terrainPhysicsState_->cpuFieldCache;
+        if (const auto it = cache.find(node.Id());
+            it != cache.end() && it->second.signature == sig && it->second.field && it->second.field->IsValid())
+        {
+            return it->second.field;
+        }
+        auto built = BuildCpuTerrainField(node, terrain, error);
+        if (built)
+            cache[node.Id()] = {sig, built};
+        return built;
+    };
+
+    auto makeTerrainFieldProvider = [this, getOrBuildTerrainField]() -> TerrainFieldProvider {
+        return [this, getOrBuildTerrainField](NodeId id) -> std::shared_ptr<const TerrainCpuField> {
+            SceneNode* node = scene_.FindById(id);
+            if (!node)
+                return nullptr;
+            auto* tc = node->GetComponent<TerrainComponent>();
+            if (!tc)
+                return nullptr;
+            std::string ignoredErr;
+            return getOrBuildTerrainField(*node, *tc, false, ignoredErr);
+        };
+    };
+
+    auto ensurePhysicsWorld = [this, makeTerrainFieldProvider](std::string& error) -> PhysicsWorld* {
+        if (hooks_.onGetPhysicsWorld)
+        {
+            if (PhysicsWorld* hostWorld = hooks_.onGetPhysicsWorld(); hostWorld && hostWorld->IsInitialized())
+            {
+                if (hooks_.onSyncPhysics)
+                {
+                    if (!hooks_.onSyncPhysics(error))
+                        return nullptr;
+                }
+                else if (!hostWorld->SyncFromScene(scene_, makeTerrainFieldProvider(), &error))
+                {
+                    return nullptr;
+                }
+                return hostWorld;
+            }
+        }
+        if (!terrainPhysicsState_->fallbackPhysicsWorld)
+        {
+            auto world = std::make_unique<PhysicsWorld>();
+            PhysicsWorldConfig cfg;
+            cfg.deterministicSingleThread = true;
+            if (!world->Initialize(cfg))
+            {
+                error = "Failed to initialize fallback PhysicsWorld.";
+                return nullptr;
+            }
+            terrainPhysicsState_->fallbackPhysicsWorld = std::move(world);
+        }
+        if (!terrainPhysicsState_->fallbackPhysicsWorld->SyncFromScene(scene_, makeTerrainFieldProvider(), &error))
+            return nullptr;
+        return terrainPhysicsState_->fallbackPhysicsWorld.get();
+    };
+
+    // ========================================================================
+    // 1. terrain.summary
+    // ========================================================================
+    add("terrain.summary", "terrain",
+        "Summarize terrain nodes, dimensions, resolutions, texture source kinds, build progress and VRAM usage.",
+        json{{"type", "object"}, {"properties", json{
+            {"node", json{}},
+        }}},
+        AgentPermission::ReadOnly, true,
+        [this, getOrBuildTerrainField](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            std::string err;
+            const auto nodes = CollectTerrainNodes(scene_, params, err);
+            if (!err.empty())
+                return AgentResponse::Fail("node_not_found", err);
+
+            json items = json::array();
+            std::uint64_t totalVram = 0;
+            std::uint64_t totalUncomp = 0;
+            for (SceneNode* node : nodes)
+            {
+                auto* tc = node->GetComponent<TerrainComponent>();
+                if (!tc)
+                    continue;
+                TerrainRecipe recipe;
+                std::string parseErr;
+                const bool recipeValid = ParseTerrainRecipe(*tc, node->WorldPosition(), recipe, parseErr);
+
+                if (tc->buildState_ == "empty")
+                {
+                    std::string buildErr;
+                    getOrBuildTerrainField(*node, *tc, false, buildErr);
+                }
+
+                json layerSources = json::array();
+                if (recipeValid)
+                {
+                    for (std::size_t i = 0; i < 4; ++i)
+                    {
+                        const auto& l = recipe.layers[i];
+                        layerSources.push_back(json{
+                            {"index", i},
+                            {"name", l.name},
+                            {"tile_size_m", l.tileSizeM},
+                            {"triplanar", l.triplanar},
+                            {"albedo", SourceKindName(l.albedoSource.kind)},
+                            {"normal", SourceKindName(l.normalSource.kind)},
+                            {"orm", SourceKindName(l.ormSource.kind)},
+                            {"height", SourceKindName(l.heightSource.kind)},
+                        });
+                    }
+                }
+
+                const double savingsPct = tc->uncompressedEquivalentBytes_ > 0
+                    ? (1.0 - static_cast<double>(tc->estimatedVramBytes_) / static_cast<double>(tc->uncompressedEquivalentBytes_)) * 100.0
+                    : 0.0;
+                totalVram += tc->estimatedVramBytes_;
+                totalUncomp += tc->uncompressedEquivalentBytes_;
+
+                json item{
+                    {"id", node->Id()},
+                    {"name", node->Name()},
+                    {"path", node->Path()},
+                    {"enabled", tc->IsEnabled()},
+                    {"visible", tc->visible_},
+                    {"collision_enabled", tc->collisionEnabled_},
+                    {"preset", tc->preset_},
+                    {"seed", tc->seed_},
+                    {"world_size_xy", {tc->worldSizeXY_.x, tc->worldSizeXY_.y}},
+                    {"height_range", {tc->minHeight_, tc->maxHeight_}},
+                    {"actual_height_range", {tc->actualMinHeight_, tc->actualMaxHeight_}},
+                    {"heightmap_resolution", ClampTerrainPowerOfTwo(tc->heightmapResolution_)},
+                    {"splatmap_resolution", ClampTerrainPowerOfTwo(tc->splatmapResolution_)},
+                    {"layer_texture_resolution", ClampTerrainPowerOfTwo(tc->layerTextureResolution_)},
+                    {"patch_grid_size", tc->patchGridSize_},
+                    {"lod_distance_scale", tc->lodDistanceScale_},
+                    {"height_op_count", tc->heightOps_.is_array() ? tc->heightOps_.size() : 0u},
+                    {"splat_op_count", tc->splatOps_.is_array() ? tc->splatOps_.size() : 0u},
+                    {"sources", json{
+                        {"height", recipeValid ? SourceKindName(recipe.heightSource.kind) : "invalid"},
+                        {"splat", recipeValid ? SourceKindName(recipe.splatSource.kind) : "invalid"},
+                        {"macro", recipeValid ? SourceKindName(recipe.macro.source.kind) : "invalid"},
+                        {"layers", std::move(layerSources)},
+                    }},
+                    {"build_state", tc->buildState_},
+                    {"build_progress", tc->buildProgress_},
+                    {"visible_patches", tc->visiblePatches_},
+                    {"rendered_triangles", tc->renderedTriangles_},
+                    {"estimated_vram_bytes", tc->estimatedVramBytes_},
+                    {"uncompressed_equivalent_bytes", tc->uncompressedEquivalentBytes_},
+                    {"compression_savings_pct", savingsPct},
+                };
+
+                if (ctx.detail == AgentDetailLevel::Full)
+                {
+                    item["height_source"] = tc->heightSource_;
+                    item["splat_source"] = tc->splatSource_;
+                    item["height_ops"] = tc->heightOps_;
+                    item["splat_ops"] = tc->splatOps_;
+                    item["layers"] = tc->layers_;
+                    item["macro_variation"] = tc->macroVariation_;
+                }
+                items.push_back(std::move(item));
+            }
+
+            const bool summary = ctx.detail == AgentDetailLevel::Summary;
+            std::vector<std::string> omitted;
+            if (summary)
+                omitted = {"terrains.height_ops", "terrains.splat_ops", "terrains.layers", "terrains.macro_variation"};
+            return AgentResponse::Ok(json{
+                {"count", items.size()},
+                {"total_vram_bytes", totalVram},
+                {"total_uncompressed_equivalent_bytes", totalUncomp},
+                {"terrains", std::move(items)},
+            }, ctx.detail, summary, std::move(omitted));
+        });
+
+    // ========================================================================
+    // 2. terrain.sample
+    // ========================================================================
+    add("terrain.sample", "terrain",
+        "Batch sample terrain world height, unit normal, slope angle and 4-layer splat weights at XY points (1..4096).",
+        json{{"type", "object"}, {"required", json::array({"points"})}, {"properties", json{
+            {"node", json{}},
+            {"points", json{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxTerrainSamples}}},
+        }}},
+        AgentPermission::ReadOnly, false,
+        [this, getOrBuildTerrainField](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (!params.contains("points") || !params["points"].is_array() ||
+                params["points"].empty() || params["points"].size() > kMaxTerrainSamples)
+            {
+                return AgentResponse::Fail("invalid_params", "Expected 'points' array with 1 to 4096 [x, y] items.");
+            }
+            std::string err;
+            SceneNode* node = FindTerrainNode(scene_, params, false, err);
+            if (!node)
+                return AgentResponse::Fail("node_not_found", err);
+            auto* tc = node->GetComponent<TerrainComponent>();
+            auto field = getOrBuildTerrainField(*node, *tc, true, err);
+            if (!field || !field->IsValid())
+                return AgentResponse::Fail("terrain_eval_failed", err.empty() ? "Terrain heightfield unavailable." : err);
+
+            json samples = json::array();
+            for (const auto& ptJson : params["points"])
+            {
+                Vector2f xy;
+                if (!ParseVec2Json(ptJson, xy, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                const TerrainSampleResult s = field->SampleAll(xy.x, xy.y);
+                samples.push_back(json{
+                    {"point", {xy.x, xy.y}},
+                    {"inside", s.inside},
+                    {"height", s.height},
+                    {"z", s.height},
+                    {"normal", Vec3ToJson(s.normal)},
+                    {"slope_deg", s.slopeDeg},
+                    {"splat_weights", {s.splatWeights[0], s.splatWeights[1], s.splatWeights[2], s.splatWeights[3]}},
+                    {"dominant_layer", s.dominantLayer},
+                });
+            }
+            return AgentResponse::Ok(json{
+                {"node_id", node->Id()},
+                {"node_path", node->Path()},
+                {"count", samples.size()},
+                {"samples", std::move(samples)},
+            });
+        });
+
+    // ========================================================================
+    // 3. terrain.set_recipe
+    // ========================================================================
+    add("terrain.set_recipe", "terrain",
+        "Atomically update terrain procedural recipe or external texture sources, push undo snapshot, and optionally rebuild synchronously.",
+        json{{"type", "object"}, {"properties", json{
+            {"node", json{}},
+            {"create_if_missing", json{{"type", "boolean"}}},
+            {"sync", json{{"type", "boolean"}}},
+            {"recipe", json{{"type", "object"}}},
+            {"preset", json{{"type", "string"}}},
+            {"seed", json{{"type", "integer"}}},
+            {"world_size_xy", json{{"type", "array"}}},
+            {"min_height", json{{"type", "number"}}},
+            {"max_height", json{{"type", "number"}}},
+            {"heightmap_resolution", json{{"type", "integer"}}},
+            {"splatmap_resolution", json{{"type", "integer"}}},
+            {"layer_texture_resolution", json{{"type", "integer"}}},
+            {"patch_grid_size", json{{"type", "integer"}}},
+            {"lod_distance_scale", json{{"type", "number"}}},
+            {"lod_morph_start", json{{"type", "number"}}},
+            {"triplanar_slope_min_deg", json{{"type", "number"}}},
+            {"triplanar_slope_max_deg", json{{"type", "number"}}},
+            {"height_source", json{{"type", "object"}}},
+            {"splat_source", json{{"type", "object"}}},
+            {"height_ops", json{{"type", "array"}}},
+            {"splat_ops", json{{"type", "array"}}},
+            {"layers", json{{"type", "array"}}},
+            {"macro_variation", json{{"type", "object"}}},
+            {"visible", json{{"type", "boolean"}}},
+            {"cast_shadow", json{{"type", "boolean"}}},
+            {"receive_shadow", json{{"type", "boolean"}}},
+            {"collision_enabled", json{{"type", "boolean"}}},
+            {"wireframe", json{{"type", "boolean"}}},
+        }}},
+        AgentPermission::RuntimeMutate, false,
+        [this, getOrBuildTerrainField, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (params.contains("sync") && !params["sync"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "sync must be a boolean.");
+            if (params.contains("create_if_missing") && !params["create_if_missing"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "create_if_missing must be a boolean.");
+            if (params.contains("recipe") && !params["recipe"].is_object())
+                return AgentResponse::Fail("invalid_params", "recipe must be a JSON object.");
+
+            const bool sync = params.value("sync", true);
+            const bool createIfMissing = params.value("create_if_missing", false);
+
+            static const std::set<std::string> kRecipeKeys{
+                "enabled", "visible", "cast_shadow", "receive_shadow", "collision_enabled", "wireframe",
+                "world_size_xy", "min_height", "max_height",
+                "heightmap_resolution", "splatmap_resolution", "layer_texture_resolution",
+                "patch_grid_size", "lod_distance_scale", "lod_morph_start",
+                "triplanar_slope_min_deg", "triplanar_slope_max_deg",
+                "seed", "preset", "height_source", "splat_source",
+                "height_ops", "splat_ops", "layers", "macro_variation",
+            };
+
+            json patch = json::object();
+            if (params.contains("recipe"))
+            {
+                for (auto it = params["recipe"].begin(); it != params["recipe"].end(); ++it)
+                {
+                    if (kRecipeKeys.count(it.key()))
+                        patch[it.key()] = it.value();
+                }
+            }
+            for (auto it = params.begin(); it != params.end(); ++it)
+            {
+                if (kRecipeKeys.count(it.key()))
+                    patch[it.key()] = it.value();
+            }
+            if (patch.empty())
+                return AgentResponse::Fail("invalid_params", "No terrain recipe fields provided.");
+
+            std::string err;
+            SceneNode* existing = nullptr;
+            if (!createIfMissing)
+            {
+                existing = FindTerrainNode(scene_, params, false, err);
+                if (!existing)
+                    return AgentResponse::Fail("node_not_found", err);
+            }
+            else if (params.contains("node") && !params["node"].is_null())
+            {
+                existing = scene_.ResolveNode(params["node"], err);
+                err.clear();
+            }
+
+            // Validate patch on a temporary clone before mutating scene
+            TerrainComponent validator = (existing && existing->GetComponent<TerrainComponent>())
+                ? *existing->GetComponent<TerrainComponent>()
+                : TerrainComponent{};
+            if (!validator.ApplyPatch(patch, false, err))
+                return AgentResponse::Fail("invalid_params", err);
+            TerrainRecipe parsedCheck;
+            const Vector3f checkPos = existing ? existing->WorldPosition() : Vector3f::ZERO;
+            if (!ParseTerrainRecipe(validator, checkPos, parsedCheck, err))
+                return AgentResponse::Fail("invalid_params", err);
+
+            const auto startTime = std::chrono::steady_clock::now();
+            json before = CaptureUndoState();
+
+            SceneNode* node = FindTerrainNode(scene_, params, createIfMissing, err);
+            if (!node)
+                return AgentResponse::Fail("node_not_found", err);
+            auto* tc = node->GetComponent<TerrainComponent>();
+            if (!tc->ApplyPatch(patch, false, err))
+                return AgentResponse::Fail("terrain_edit_failed", err);
+            tc->MarkTerrainDirty();
+
+            CommitExternalEdit(std::move(before), "terrain.set_recipe");
+
+            std::shared_ptr<const TerrainCpuField> field;
+            if (sync)
+            {
+                if (hooks_.onFlushTerrain)
+                {
+                    std::string flushErr;
+                    if (!hooks_.onFlushTerrain(true, flushErr))
+                        return AgentResponse::Fail("terrain_build_failed", flushErr);
+                }
+                field = getOrBuildTerrainField(*node, *tc, false, err);
+                if (!field)
+                    return AgentResponse::Fail("terrain_build_failed", err);
+                std::string physErr;
+                ensurePhysicsWorld(physErr);
+            }
+
+            const double elapsedMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - startTime).count();
+
+            return AgentResponse::Ok(json{
+                {"node_id", node->Id()},
+                {"node_path", node->Path()},
+                {"revision", server_ ? server_->Revision() : scene_.Revision()},
+                {"scene_revision", scene_.Revision()},
+                {"preset", tc->preset_},
+                {"seed", tc->seed_},
+                {"synced", sync},
+                {"actual_height_range", {tc->actualMinHeight_, tc->actualMaxHeight_}},
+                {"build_state", tc->buildState_},
+                {"elapsed_ms", elapsedMs},
+            });
+        });
+
+    // ========================================================================
+    // 4. terrain.sculpt
+    // ========================================================================
+    add("terrain.sculpt", "terrain",
+        "Append a non-destructive sculpt or splat paint operator (undoable via scene.undo) and optionally rebuild.",
+        json{{"type", "object"}, {"required", json::array({"op"})}, {"properties", json{
+            {"node", json{}},
+            {"op", json{{"type", "string"}}},
+            {"center_xy", json{{"type", "array"}}},
+            {"center", json{{"type", "array"}}},
+            {"points_xy", json{{"type", "array"}}},
+            {"points", json{{"type", "array"}}},
+            {"radius", json{{"type", "number"}}},
+            {"falloff", json{{"type", "number"}}},
+            {"target_height", json{{"type", "number"}}},
+            {"delta_height", json{{"type", "number"}}},
+            {"width", json{{"type", "number"}}},
+            {"layer", json{{"type", "integer"}}},
+            {"strength", json{{"type", "number"}}},
+            {"blend", json{{"type", "string"}}},
+            {"weight", json{{"type", "number"}}},
+            {"steps", json{{"type", "integer"}}},
+            {"smoothness", json{{"type", "number"}}},
+            {"iterations", json{{"type", "integer"}}},
+            {"talus_angle_deg", json{{"type", "number"}}},
+            {"sync", json{{"type", "boolean"}}},
+        }}},
+        AgentPermission::RuntimeMutate, false,
+        [this, getOrBuildTerrainField, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (!params.contains("op") || !params["op"].is_string())
+                return AgentResponse::Fail("invalid_params", "Expected string 'op'.");
+            if (params.contains("sync") && !params["sync"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "sync must be a boolean.");
+
+            const std::string opKind = ToLowerAscii(params["op"].get<std::string>());
+            const bool isSplatOp = (opKind == "paint_disk" || opKind == "paint_path");
+            static const std::set<std::string> kAllowedHeightOps{
+                "flatten_disk", "stamp_hill", "flatten_path", "terrace", "thermal_erosion",
+                "fbm", "ridged", "voronoi", "domain_warp", "clamp_remap",
+            };
+            if (!isSplatOp && !kAllowedHeightOps.count(opKind))
+                return AgentResponse::Fail("invalid_params", "Unsupported sculpt op: " + opKind);
+
+            std::string err;
+            SceneNode* node = FindTerrainNode(scene_, params, false, err);
+            if (!node)
+                return AgentResponse::Fail("node_not_found", err);
+            auto* tc = node->GetComponent<TerrainComponent>();
+
+            json opDoc{{"op", opKind}};
+            auto readCenter = [&]() -> bool {
+                const json* c = params.contains("center_xy") ? &params["center_xy"]
+                    : (params.contains("center") ? &params["center"] : nullptr);
+                if (!c)
+                {
+                    err = opKind + " requires 'center_xy' (or 'center') [x, y].";
+                    return false;
+                }
+                Vector2f xy;
+                if (!ParseVec2Json(*c, xy, err))
+                    return false;
+                opDoc["center_xy"] = {xy.x, xy.y};
+                return true;
+            };
+            auto readPoints = [&]() -> bool {
+                const json* pts = params.contains("points_xy") ? &params["points_xy"]
+                    : (params.contains("points") ? &params["points"] : nullptr);
+                if (!pts || !pts->is_array() || pts->size() < 2)
+                {
+                    err = opKind + " requires 'points_xy' (or 'points') array with at least 2 [x, y] points.";
+                    return false;
+                }
+                json outPts = json::array();
+                for (const auto& pt : *pts)
+                {
+                    Vector2f xy;
+                    if (!ParseVec2Json(pt, xy, err))
+                        return false;
+                    outPts.push_back({xy.x, xy.y});
+                }
+                opDoc["points_xy"] = std::move(outPts);
+                return true;
+            };
+
+            if (opKind == "flatten_disk" || opKind == "stamp_hill" || opKind == "paint_disk")
+            {
+                if (!readCenter())
+                    return AgentResponse::Fail("invalid_params", err);
+            }
+            if (opKind == "flatten_path" || opKind == "paint_path")
+            {
+                if (!readPoints())
+                    return AgentResponse::Fail("invalid_params", err);
+            }
+
+            if (isSplatOp)
+            {
+                if (!params.contains("layer") || !params["layer"].is_number_integer())
+                    return AgentResponse::Fail("invalid_params", opKind + " requires integer 'layer' in [0, 3].");
+                const int layer = params["layer"].get<int>();
+                if (layer < 0 || layer > 3)
+                    return AgentResponse::Fail("invalid_params", "layer must be in [0, 3].");
+                opDoc["layer"] = layer;
+                if (params.contains("radius")) opDoc["radius"] = params["radius"];
+                if (params.contains("falloff")) opDoc["falloff"] = params["falloff"];
+                if (params.contains("width")) opDoc["width"] = params["width"];
+                if (params.contains("strength")) opDoc["strength"] = params["strength"];
+            }
+            else
+            {
+                for (const char* k : {"blend", "frequency", "octaves", "lacunarity", "gain",
+                    "amplitude", "offset", "sharpness", "strength", "smoothness", "steps",
+                    "iterations", "talus_angle_deg", "radius", "falloff", "target_height",
+                    "delta_height", "weight", "width", "min", "max", "exponent", "seed_offset"})
+                {
+                    if (params.contains(k))
+                        opDoc[k] = params[k];
+                }
+            }
+
+            const bool sync = params.value("sync", true);
+            const auto startTime = std::chrono::steady_clock::now();
+            json before = CaptureUndoState();
+
+            if (isSplatOp)
+            {
+                if (!tc->splatOps_.is_array())
+                    tc->splatOps_ = json::array();
+                tc->splatOps_.push_back(opDoc);
+            }
+            else
+            {
+                if (!tc->heightOps_.is_array())
+                    tc->heightOps_ = json::array();
+
+                // Materialize preset base ops before appending the first sculpt op so existing
+                // preset terrain (e.g. nordic_hills) is preserved and modified non-destructively.
+                if (tc->heightOps_.empty())
+                {
+                    TerrainRecipe curRecipe;
+                    std::string parseErr;
+                    if (ParseTerrainRecipe(*tc, node->WorldPosition(), curRecipe, parseErr) &&
+                        curRecipe.heightSource.kind == TextureSourceKind::Procedural &&
+                        curRecipe.preset != "custom" && curRecipe.preset != "flat")
+                    {
+                        const auto presetOps = ResolveEffectiveHeightOps(curRecipe);
+                        for (const auto& baseOp : presetOps)
+                            tc->heightOps_.push_back(SerializeHeightOp(baseOp));
+                    }
+                }
+                tc->heightOps_.push_back(opDoc);
+            }
+            tc->MarkTerrainDirty();
+
+            CommitExternalEdit(std::move(before), "terrain.sculpt");
+
+            if (sync)
+            {
+                if (hooks_.onFlushTerrain)
+                {
+                    std::string flushErr;
+                    if (!hooks_.onFlushTerrain(true, flushErr))
+                        return AgentResponse::Fail("terrain_build_failed", flushErr);
+                }
+                auto field = getOrBuildTerrainField(*node, *tc, false, err);
+                if (!field)
+                    return AgentResponse::Fail("terrain_build_failed", err);
+                std::string physErr;
+                ensurePhysicsWorld(physErr);
+            }
+
+            const double elapsedMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - startTime).count();
+
+            return AgentResponse::Ok(json{
+                {"node_id", node->Id()},
+                {"node_path", node->Path()},
+                {"op", opKind},
+                {"kind", isSplatOp ? "splat" : "height"},
+                {"height_op_count", tc->heightOps_.is_array() ? tc->heightOps_.size() : 0u},
+                {"splat_op_count", tc->splatOps_.is_array() ? tc->splatOps_.size() : 0u},
+                {"revision", server_ ? server_->Revision() : scene_.Revision()},
+                {"scene_revision", scene_.Revision()},
+                {"actual_height_range", {tc->actualMinHeight_, tc->actualMaxHeight_}},
+                {"synced", sync},
+                {"elapsed_ms", elapsedMs},
+            });
+        });
+
+    // ========================================================================
+    // 5. terrain.flush
+    // ========================================================================
+    add("terrain.flush", "terrain",
+        "Block until all in-flight async terrain texture loads, builds and worker compressions finish and upload to GPU.",
+        json{{"type", "object"}, {"properties", json{
+            {"node", json{}},
+        }}},
+        AgentPermission::RuntimeMutate, false,
+        [this, getOrBuildTerrainField, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
+            std::string err;
+            const auto nodes = CollectTerrainNodes(scene_, params, err);
+            if (!err.empty())
+                return AgentResponse::Fail("node_not_found", err);
+
+            const auto startTime = std::chrono::steady_clock::now();
+            if (hooks_.onFlushTerrain)
+            {
+                if (!hooks_.onFlushTerrain(true, err))
+                    return AgentResponse::Fail("terrain_flush_failed", err);
+            }
+
+            json flushed = json::array();
+            std::uint64_t totalVram = 0;
+            std::uint64_t totalUncomp = 0;
+            for (SceneNode* node : nodes)
+            {
+                auto* tc = node->GetComponent<TerrainComponent>();
+                if (!tc)
+                    continue;
+                std::string evalErr;
+                auto field = getOrBuildTerrainField(*node, *tc, false, evalErr);
+                if (!field)
+                    return AgentResponse::Fail("terrain_flush_failed", evalErr);
+                if (!hooks_.onFlushTerrain)
+                {
+                    tc->buildState_ = "ready";
+                    tc->buildProgress_ = 1.0f;
+                }
+                totalVram += tc->estimatedVramBytes_;
+                totalUncomp += tc->uncompressedEquivalentBytes_;
+                flushed.push_back(json{
+                    {"id", node->Id()},
+                    {"path", node->Path()},
+                    {"build_state", tc->buildState_},
+                    {"build_progress", tc->buildProgress_},
+                    {"actual_height_range", {tc->actualMinHeight_, tc->actualMaxHeight_}},
+                    {"estimated_vram_bytes", tc->estimatedVramBytes_},
+                    {"uncompressed_equivalent_bytes", tc->uncompressedEquivalentBytes_},
+                });
+            }
+
+            std::string physErr;
+            ensurePhysicsWorld(physErr);
+
+            const double elapsedMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - startTime).count();
+
+            return AgentResponse::Ok(json{
+                {"count", flushed.size()},
+                {"total_vram_bytes", totalVram},
+                {"total_uncompressed_equivalent_bytes", totalUncomp},
+                {"elapsed_ms", elapsedMs},
+                {"terrains", std::move(flushed)},
+            });
+        });
+
+    // ========================================================================
+    // 6. physics.status
+    // ========================================================================
+    add("physics.status", "physics",
+        "Inspect Jolt physics world status, terrain collider resolution, static/instance bodies and character state.",
+        json{{"type", "object"}, {"properties", json::object()}},
+        AgentPermission::ReadOnly, false,
+        [this, ensurePhysicsWorld](const json&, const AgentRequestContext&) -> AgentResponse {
+            std::string err;
+            PhysicsWorld* world = ensurePhysicsWorld(err);
+            if (!world)
+                return AgentResponse::Fail("physics_unavailable", err);
+
+            const PhysicsWorldStats st = world->Stats();
+            json res{
+                {"initialized", st.initialized},
+                {"deterministic_single_thread", st.deterministicSingleThread},
+                {"has_default_ground_plane", st.hasDefaultGroundPlane},
+                {"terrain_body_count", st.terrainBodyCount},
+                {"terrain_sample_resolution", st.terrainSampleResolution},
+                {"static_body_count", st.staticBodyCount},
+                {"instance_collider_count", st.instanceColliderCount},
+                {"shared_asset_shape_count", st.sharedAssetShapeCount},
+                {"total_body_count", st.totalBodyCount},
+                {"last_sync_ms", st.lastSyncMs},
+            };
+            if (hooks_.onQueryCharacterPhysics)
+                res["character"] = hooks_.onQueryCharacterPhysics();
+            return AgentResponse::Ok(std::move(res));
+        });
+
+    // ========================================================================
+    // 7. physics.raycast
+    // ========================================================================
+    add("physics.raycast", "physics",
+        "Cast a single ray or a batch of rays (1..1024) against Jolt physics terrain and static colliders.",
+        json{{"type", "object"}, {"properties", json{
+            {"origin", json{{"type", "array"}}},
+            {"direction", json{{"type", "array"}}},
+            {"max_distance", json{{"type", "number"}}},
+            {"layers", json{{"type", "array"}}},
+            {"ignore_node", json{}},
+            {"rays", json{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxPhysicsBatchRays}}},
+        }}},
+        AgentPermission::ReadOnly, false,
+        [this, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
+            std::string err;
+            PhysicsWorld* world = ensurePhysicsWorld(err);
+            if (!world)
+                return AgentResponse::Fail("physics_unavailable", err);
+
+            std::uint32_t defaultMask = kPhysicsMaskWorld;
+            if (!ParseLayerMask(params, kPhysicsMaskWorld, defaultMask, err))
+                return AgentResponse::Fail("invalid_params", err);
+
+            NodeId defaultIgnore = InvalidNodeId;
+            if (params.contains("ignore_node") && !params["ignore_node"].is_null())
+            {
+                const SceneNode* ign = scene_.ResolveNode(params["ignore_node"], err);
+                if (!ign)
+                    return AgentResponse::Fail("node_not_found", err);
+                defaultIgnore = ign->Id();
+            }
+
+            if (params.contains("rays"))
+            {
+                if (!params["rays"].is_array() || params["rays"].empty() ||
+                    params["rays"].size() > kMaxPhysicsBatchRays)
+                {
+                    return AgentResponse::Fail("invalid_params", "rays must be an array of 1 to 1024 ray objects.");
+                }
+                json results = json::array();
+                std::size_t hitCount = 0;
+                for (const auto& item : params["rays"])
+                {
+                    if (!item.is_object())
+                        return AgentResponse::Fail("invalid_params", "Each rays[] item must be an object.");
+                    Vector3f origin, dir;
+                    if (!item.contains("origin") ||
+                        !ReflectionDetail::ParseVec3(item["origin"], origin, std::nullopt, std::nullopt, err))
+                        return AgentResponse::Fail("invalid_params", "Ray origin invalid: " + err);
+                    if (!item.contains("direction") ||
+                        !ReflectionDetail::ParseVec3(item["direction"], dir, std::nullopt, std::nullopt, err))
+                        return AgentResponse::Fail("invalid_params", "Ray direction invalid: " + err);
+                    double maxDist = 1000.0;
+                    if (item.contains("max_distance") &&
+                        !ReflectionDetail::ParseDouble(item["max_distance"], maxDist, 1e-4, 1e6, err))
+                        return AgentResponse::Fail("invalid_params", err);
+                    std::uint32_t mask = defaultMask;
+                    if (!ParseLayerMask(item, defaultMask, mask, err))
+                        return AgentResponse::Fail("invalid_params", err);
+                    NodeId ignoreId = defaultIgnore;
+                    if (item.contains("ignore_node") && !item["ignore_node"].is_null())
+                    {
+                        const SceneNode* ign = scene_.ResolveNode(item["ignore_node"], err);
+                        if (!ign)
+                            return AgentResponse::Fail("node_not_found", err);
+                        ignoreId = ign->Id();
+                    }
+
+                    PhysicsHit hit;
+                    world->Raycast(origin, dir, static_cast<float>(maxDist), mask, hit, ignoreId);
+                    if (hit.hit)
+                        ++hitCount;
+                    results.push_back(SerializeHit(scene_, hit));
+                }
+                return AgentResponse::Ok(json{
+                    {"count", results.size()},
+                    {"hit_count", hitCount},
+                    {"results", std::move(results)},
+                });
+            }
+
+            Vector3f origin, dir;
+            if (!params.contains("origin") ||
+                !ReflectionDetail::ParseVec3(params["origin"], origin, std::nullopt, std::nullopt, err))
+                return AgentResponse::Fail("invalid_params", "Expected numeric [x,y,z] 'origin': " + err);
+            if (!params.contains("direction") ||
+                !ReflectionDetail::ParseVec3(params["direction"], dir, std::nullopt, std::nullopt, err))
+                return AgentResponse::Fail("invalid_params", "Expected numeric [x,y,z] 'direction': " + err);
+            double maxDist = 1000.0;
+            if (params.contains("max_distance") &&
+                !ReflectionDetail::ParseDouble(params["max_distance"], maxDist, 1e-4, 1e6, err))
+                return AgentResponse::Fail("invalid_params", err);
+
+            PhysicsHit hit;
+            world->Raycast(origin, dir, static_cast<float>(maxDist), defaultMask, hit, defaultIgnore);
+            return AgentResponse::Ok(SerializeHit(scene_, hit));
+        });
+
+    // ========================================================================
+    // 8. physics.sweep
+    // ========================================================================
+    add("physics.sweep", "physics",
+        "Sweep a sphere, capsule, or box shape from 'from' to 'to' against Jolt physics colliders.",
+        json{{"type", "object"}, {"required", json::array({"from", "to"})}, {"properties", json{
+            {"shape", json{{"type", "string"}, {"enum", json::array({"sphere", "capsule", "box"})}}},
+            {"radius", json{{"type", "number"}}},
+            {"height", json{{"type", "number"}}},
+            {"half_extents", json{{"type", "array"}}},
+            {"from", json{{"type", "array"}}},
+            {"to", json{{"type", "array"}}},
+            {"layers", json{{"type", "array"}}},
+            {"ignore_node", json{}},
+        }}},
+        AgentPermission::ReadOnly, false,
+        [this, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
+            std::string err;
+            PhysicsWorld* world = ensurePhysicsWorld(err);
+            if (!world)
+                return AgentResponse::Fail("physics_unavailable", err);
+
+            Vector3f from, to;
+            if (!params.contains("from") ||
+                !ReflectionDetail::ParseVec3(params["from"], from, std::nullopt, std::nullopt, err))
+                return AgentResponse::Fail("invalid_params", "Expected [x,y,z] 'from': " + err);
+            if (!params.contains("to") ||
+                !ReflectionDetail::ParseVec3(params["to"], to, std::nullopt, std::nullopt, err))
+                return AgentResponse::Fail("invalid_params", "Expected [x,y,z] 'to': " + err);
+
+            const std::string shapeKind = ToLowerAscii(params.value("shape", "sphere"));
+            PhysicsSweepShape sweepShape;
+            if (shapeKind == "sphere")
+            {
+                double radius = 0.25;
+                if (params.contains("radius") &&
+                    !ReflectionDetail::ParseDouble(params["radius"], radius, 0.01, 50.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                sweepShape = PhysicsSweepShape::Sphere(static_cast<float>(radius));
+            }
+            else if (shapeKind == "capsule")
+            {
+                double radius = 0.32;
+                double height = 1.75;
+                if (params.contains("radius") &&
+                    !ReflectionDetail::ParseDouble(params["radius"], radius, 0.01, 50.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                if (params.contains("height") &&
+                    !ReflectionDetail::ParseDouble(params["height"], height, radius * 2.0 + 0.01, 100.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                sweepShape = PhysicsSweepShape::Capsule(static_cast<float>(radius), static_cast<float>(height));
+            }
+            else if (shapeKind == "box")
+            {
+                Vector3f he(0.5f, 0.5f, 0.5f);
+                if (params.contains("half_extents") &&
+                    !ReflectionDetail::ParseVec3(params["half_extents"], he, 0.01, 100.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                sweepShape = PhysicsSweepShape::Box(he);
+            }
+            else
+            {
+                return AgentResponse::Fail("invalid_params", "Unknown sweep shape: " + shapeKind);
+            }
+
+            std::uint32_t mask = kPhysicsMaskWorld;
+            if (!ParseLayerMask(params, kPhysicsMaskWorld, mask, err))
+                return AgentResponse::Fail("invalid_params", err);
+
+            NodeId ignoreId = InvalidNodeId;
+            if (params.contains("ignore_node") && !params["ignore_node"].is_null())
+            {
+                const SceneNode* ign = scene_.ResolveNode(params["ignore_node"], err);
+                if (!ign)
+                    return AgentResponse::Fail("node_not_found", err);
+                ignoreId = ign->Id();
+            }
+
+            PhysicsHit hit;
+            world->Sweep(sweepShape, from, to, mask, hit, ignoreId);
+            json res = SerializeHit(scene_, hit);
+            res["shape"] = shapeKind;
+            return AgentResponse::Ok(std::move(res));
+        });
+
+    // ========================================================================
+    // 9. physics.drop_to_ground
+    // ========================================================================
+    add("physics.drop_to_ground", "physics",
+        "Compute multi-point ground placement for a node or XY points; when apply=true (requires dev mode), writes transform and pushes undo.",
+        json{{"type", "object"}, {"properties", json{
+            {"node", json{}},
+            {"points", json{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxDropPoints}}},
+            {"footprint_radius_m", json{{"type", "number"}}},
+            {"sink_m", json{{"type", "number"}}},
+            {"align_to_normal", json{{"type", "boolean"}}},
+            {"max_slope_deg", json{{"type", "number"}}},
+            {"start_z", json{{"type", "number"}}},
+            {"max_distance", json{{"type", "number"}}},
+            {"apply", json{{"type", "boolean"}}},
+        }}},
+        AgentPermission::ReadOnly, false,
+        [this, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
+            if (params.contains("apply") && !params["apply"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "apply must be a boolean.");
+            if (params.contains("align_to_normal") && !params["align_to_normal"].is_boolean())
+                return AgentResponse::Fail("invalid_params", "align_to_normal must be a boolean.");
+
+            const bool apply = params.value("apply", false);
+            if (apply && server_ && server_->Mode() == AgentMode::ReadOnly)
+            {
+                return AgentResponse::Fail("permission_denied",
+                    "physics.drop_to_ground with apply=true requires dev mode.");
+            }
+
+            const bool hasNode = params.contains("node") && !params["node"].is_null();
+            const bool hasPoints = params.contains("points") && !params["points"].is_null();
+            if (hasNode == hasPoints)
+                return AgentResponse::Fail("invalid_params", "Specify exactly one of 'node' or 'points'.");
+
+            std::string err;
+            PhysicsWorld* world = ensurePhysicsWorld(err);
+            if (!world)
+                return AgentResponse::Fail("physics_unavailable", err);
+
+            double maxDistance = 4000.0;
+            if (params.contains("max_distance") &&
+                !ReflectionDetail::ParseDouble(params["max_distance"], maxDistance, 1.0, 20000.0, err))
+                return AgentResponse::Fail("invalid_params", err);
+
+            // Compute a safe upper ray start Z above all terrains in the scene.
+            float sceneCeilingZ = 500.0f;
+            scene_.VisitPreOrder([&](const SceneNode& n) {
+                if (const auto* tc = n.GetComponent<TerrainComponent>())
+                    sceneCeilingZ = (std::max)(sceneCeilingZ, n.WorldPosition().z + tc->maxHeight_ + 100.0f);
+            });
+
+            if (hasPoints)
+            {
+                if (apply)
+                    return AgentResponse::Fail("invalid_params", "apply=true is only supported when 'node' is specified.");
+                if (!params["points"].is_array() || params["points"].empty() ||
+                    params["points"].size() > kMaxDropPoints)
+                {
+                    return AgentResponse::Fail("invalid_params", "points must be an array of 1 to 1024 [x, y] items.");
+                }
+                double footprintRadius = 0.0;
+                double sinkM = 0.0;
+                double maxSlopeDeg = 45.0;
+                if (params.contains("footprint_radius_m") &&
+                    !ReflectionDetail::ParseDouble(params["footprint_radius_m"], footprintRadius, 0.0, 100.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                if (params.contains("sink_m") &&
+                    !ReflectionDetail::ParseDouble(params["sink_m"], sinkM, -10.0, 10.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                if (params.contains("max_slope_deg") &&
+                    !ReflectionDetail::ParseDouble(params["max_slope_deg"], maxSlopeDeg, 0.0, 90.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                const bool alignNormal = params.value("align_to_normal", false);
+                const float startZ = params.contains("start_z") ? params["start_z"].get<float>() : sceneCeilingZ;
+
+                json placements = json::array();
+                std::size_t validCount = 0;
+                for (const auto& pt : params["points"])
+                {
+                    Vector2f xy;
+                    if (!ParseVec2Json(pt, xy, err))
+                        return AgentResponse::Fail("invalid_params", err);
+                    Vector3f outPos = Vector3f::ZERO;
+                    Quaternionf outRot = Quaternionf::IDENTITY;
+                    float outSlope = 0.0f;
+                    PhysicsHit centerHit;
+                    const bool withinSlope = world->DropToGround(
+                        Vector3f(xy.x, xy.y, 0.0f), startZ, static_cast<float>(maxDistance),
+                        static_cast<float>(footprintRadius), static_cast<float>(sinkM),
+                        static_cast<float>(maxSlopeDeg), outPos, outRot, outSlope, &centerHit, InvalidNodeId);
+                    const bool hitAny = centerHit.hit;
+                    const bool valid = hitAny && withinSlope;
+                    if (valid)
+                        ++validCount;
+                    placements.push_back(json{
+                        {"point", {xy.x, xy.y}},
+                        {"hit", hitAny},
+                        {"valid", valid},
+                        {"reason", !hitAny ? "no_ground_hit" : (withinSlope ? "ok" : "slope_exceeded")},
+                        {"position", Vec3ToJson(outPos)},
+                        {"rotation", QuatToJson(alignNormal ? outRot : Quaternionf::IDENTITY)},
+                        {"normal", Vec3ToJson(centerHit.normal)},
+                        {"slope_deg", outSlope},
+                        {"hit_layer", hitAny ? PhysicsLayerName(centerHit.layer) : "none"},
+                    });
+                }
+                return AgentResponse::Ok(json{
+                    {"count", placements.size()},
+                    {"valid_count", validCount},
+                    {"applied", false},
+                    {"placements", std::move(placements)},
+                });
+            }
+
+            // Single-node drop-to-ground
+            SceneNode* node = scene_.ResolveNode(params["node"], err);
+            if (!node)
+                return AgentResponse::Fail("node_not_found", err);
+            if (node->Id() == scene_.Root().Id())
+                return AgentResponse::Fail("invalid_params", "Cannot drop root node.");
+
+            float footprintRadius = 0.0f;
+            float sinkM = 0.0f;
+            float maxSlopeDeg = 45.0f;
+            bool alignToNormal = false;
+            std::string assetSource;
+
+            if (const auto* model = node->GetComponent<ModelComponent>())
+            {
+                if (model->source_ == ModelSource::CatalogAsset && !model->assetPath_.empty())
+                {
+                    AssetCatalogEntry catEntry;
+                    std::string catErr;
+                    if (AssetCatalog::Global().Resolve(model->assetPath_, catEntry, catErr))
+                    {
+                        footprintRadius = catEntry.metrics.footprintRadiusM;
+                        sinkM = 0.5f * (catEntry.metrics.recommendedSinkM[0] + catEntry.metrics.recommendedSinkM[1]);
+                        maxSlopeDeg = catEntry.metrics.maxSlopeDeg > 0.0f ? catEntry.metrics.maxSlopeDeg : 45.0f;
+                        alignToNormal = catEntry.metrics.alignToNormal;
+                        assetSource = catEntry.id;
+                    }
+                }
+                if (footprintRadius <= 1e-4f)
+                {
+                    const AABB lb = model->LocalBounds();
+                    if (lb.vMin.x <= lb.vMax.x)
+                    {
+                        const Vector3f ext = (lb.vMax - lb.vMin) * 0.5f;
+                        const Vector3f sc = node->LocalTransform().GetScale();
+                        footprintRadius = 0.5f * (std::abs(ext.x * sc.x) + std::abs(ext.y * sc.y));
+                    }
+                }
+            }
+
+            if (params.contains("footprint_radius_m"))
+            {
+                double v = 0.0;
+                if (!ReflectionDetail::ParseDouble(params["footprint_radius_m"], v, 0.0, 100.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                footprintRadius = static_cast<float>(v);
+            }
+            if (params.contains("sink_m"))
+            {
+                double v = 0.0;
+                if (!ReflectionDetail::ParseDouble(params["sink_m"], v, -10.0, 10.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                sinkM = static_cast<float>(v);
+            }
+            if (params.contains("max_slope_deg"))
+            {
+                double v = 45.0;
+                if (!ReflectionDetail::ParseDouble(params["max_slope_deg"], v, 0.0, 90.0, err))
+                    return AgentResponse::Fail("invalid_params", err);
+                maxSlopeDeg = static_cast<float>(v);
+            }
+            if (params.contains("align_to_normal"))
+                alignToNormal = params["align_to_normal"].get<bool>();
+
+            const Vector3f worldPos = node->WorldPosition();
+            const float startZ = params.contains("start_z")
+                ? params["start_z"].get<float>()
+                : (std::max)(sceneCeilingZ, worldPos.z + 50.0f);
+
+            Vector3f outPos = worldPos;
+            Quaternionf alignRot = Quaternionf::IDENTITY;
+            float outSlope = 0.0f;
+            PhysicsHit centerHit;
+            const bool withinSlope = world->DropToGround(
+                Vector3f(worldPos.x, worldPos.y, 0.0f), startZ, static_cast<float>(maxDistance),
+                footprintRadius, sinkM, maxSlopeDeg, outPos, alignRot, outSlope, &centerHit, node->Id());
+
+            if (!centerHit.hit)
+            {
+                return AgentResponse::Fail("no_ground_hit",
+                    "No terrain or static collider found underneath node " + node->Path());
+            }
+
+            // Preserve the node's local vertical pivot offset if its local AABB doesn't start at z=0.
+            float pivotBottomOffsetZ = 0.0f;
+            if (const auto* model = node->GetComponent<ModelComponent>())
+            {
+                const AABB lb = model->LocalBounds();
+                if (lb.vMin.x <= lb.vMax.x && lb.vMin.z < -1e-4f)
+                    pivotBottomOffsetZ = -lb.vMin.z * std::abs(node->LocalTransform().GetScale().z);
+            }
+            outPos.z += pivotBottomOffsetZ;
+
+            Transform localTx = node->LocalTransform();
+            Quaternionf finalLocalRot = localTx.GetRotation();
+            if (alignToNormal)
+            {
+                QuaternionMultiply(finalLocalRot, alignRot, localTx.GetRotation());
+                finalLocalRot.Normalize();
+            }
+
+            bool applied = false;
+            if (apply && withinSlope)
+            {
+                json before = CaptureUndoState();
+
+                Vector3f newLocalPos = outPos;
+                if (const SceneNode* parent = node->Parent(); parent && parent->Id() != scene_.Root().Id())
+                {
+                    Matrix4f invParent;
+                    MatrixInverse(invParent, parent->WorldMatrix());
+                    newLocalPos = outPos * invParent;
+                }
+                localTx.SetTranslation(newLocalPos);
+                if (alignToNormal)
+                    localTx.SetRotation(finalLocalRot);
+                node->SetLocalTransform(localTx);
+
+                CommitExternalEdit(std::move(before), "physics.drop_to_ground");
+                std::string syncErr;
+                ensurePhysicsWorld(syncErr);
+                applied = true;
+            }
+
+            json res{
+                {"node_id", node->Id()},
+                {"node_path", node->Path()},
+                {"hit", true},
+                {"valid", withinSlope},
+                {"reason", withinSlope ? "ok" : "slope_exceeded"},
+                {"applied", applied},
+                {"position", Vec3ToJson(outPos)},
+                {"rotation", QuatToJson(finalLocalRot)},
+                {"align_to_normal", alignToNormal},
+                {"normal", Vec3ToJson(centerHit.normal)},
+                {"slope_deg", outSlope},
+                {"max_slope_deg", maxSlopeDeg},
+                {"footprint_radius_m", footprintRadius},
+                {"sink_m", sinkM},
+                {"hit_layer", PhysicsLayerName(centerHit.layer)},
+            };
+            if (!assetSource.empty())
+                res["asset_id"] = assetSource;
+            if (centerHit.nodeId != InvalidNodeId)
+            {
+                res["hit_node_id"] = centerHit.nodeId;
+                if (const SceneNode* hn = scene_.FindById(centerHit.nodeId))
+                    res["hit_node_path"] = hn->Path();
+            }
+            if (applied)
+                res["revision"] = server_ ? server_->Revision() : scene_.Revision();
+            return AgentResponse::Ok(std::move(res));
+        });
+}
+
+} // namespace Aurora

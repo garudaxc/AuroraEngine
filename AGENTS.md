@@ -57,6 +57,7 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - **按需查询**：优先 `scene query --component Light --fields id,path,components.Light.intensity --limit 10`，只需数量时用 `--count-only`。单值用 `inspect scene.by_name.<节点>.<字段>`。
 - **程序化建模与纹理**：生成地形、岩石或植被前，先读[建模指南](docs/agent/skills/procedural-modeling.md)和[纹理指南](docs/agent/skills/assets-and-texturegen.md)。在目标进程用 `mesh schema --op heightfield_to_mesh`、`texture schema --recipe rock` 查签名与示例，优先复用引擎图，Python 负责外部编排。可从 [nordic_slope.json](tools/agent/examples/nordic_slope.json) 开始，先校验和预览中间节点，再定义资产、创建节点和检查实帧。
 - **扫描资产与目录发现**：离线摄入外部 `.glb`/`.gltf`、`.fbx`+贴图或地表材质目录用 `asset ingest --src <源> --library <库>`；运行期通过 `--asset-library` 挂载并用 `asset summary/search/inspect/recommend/reload` 发现资产、读取 `preview_sheet.png` 与 `recommended_sink_m`，场景中用 `"asset": "<id>"` 简写实例化，详见[扫描资产指南](docs/agent/skills/scanned-assets-and-catalog.md)。
+- **CDLOD 地形与 Jolt 物理**：大尺度室外地形用 `terrain summary/sample/set-recipe/sculpt/flush`（范例 [nordic_terrain.json](tools/agent/examples/nordic_terrain.json)），物理查询与贴地落位用 `physics status/raycast/sweep/drop-to-ground`（`--apply` 需 dev 权限，支持 `--expected-revision` 与 `scene undo`）。坡度与 LOD 检查切换 `PostProcess.visualization_mode` 至 `slope`/`terrain-lod`，详见[地形与物理指南](docs/agent/skills/terrain-and-physics.md)。
 - **地形采样与实例**：`mesh sample-field` 查数学高度场或 SDF，`mesh sample-surface --space world` 查网格在世界 XY 的最高交点。大量同一原型用 `mesh scatter-instances --node /Hill --target-node /Rocks --count 32 --expected-revision <revision>` 一次替换目标实例，`instance query` 只读分页。核对 `placed`、`rejected`、`render node-status` 和 `render stats --detail full`。单次查询上限 4096 点。
 - **纹理排障**：`texture validate` 查看 `missing_inputs`，`texture preview` 可读回中间节点 PNG 和 UV 样本。用 `render material-status --detail full` 检查材质槽、通道、回退和覆盖警告。CPU 校验无法保证 GPU 生成或绑定成功。
 - **交还交互**：需要用户操作时启动有窗口的 CharacterSample。保留原相机控制方式，检查 `status` 的模拟模式，恢复本次自动化改变的暂停与输入状态，详见[运行时指南](docs/agent/skills/runtime-inspect-and-play.md)。
@@ -83,5 +84,6 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - RHI 帧诊断、RT 读回与资产校验回滚：[rhi-render-debugging.md](docs/agent/skills/rhi-render-debugging.md)
 - `TextureGraph` 程序化纹理与 PBR 纹理路由预设：[assets-and-texturegen.md](docs/agent/skills/assets-and-texturegen.md)
 - 扫描资产离线摄入、`preview_sheet.png` 与 `asset.*` 目录发现：[scanned-assets-and-catalog.md](docs/agent/skills/scanned-assets-and-catalog.md)
+- CDLOD 地形控制、非破坏性雕刻与 Jolt 物理查询/贴地：[terrain-and-physics.md](docs/agent/skills/terrain-and-physics.md)
 - Android 真机构建、Socket 转发与自动验收：[android-device-testing.md](docs/agent/skills/android-device-testing.md)
 - HarmonyOS 真机构建、HDC 转发与自动验收：[harmonyos-device-testing.md](docs/agent/skills/harmonyos-device-testing.md)

@@ -1,6 +1,6 @@
 # Offline scanned asset ingestion tool (AssetIngest) and CPU unit tests.
-# Third-party meshoptimizer and bc7enc_rdo are strictly isolated to offline targets
-# and MUST NOT be linked into the runtime engine.lib.
+# meshoptimizer remains strictly isolated to offline targets; lightweight ga_bc7enc
+# is defined in the root CMakeLists.txt and shared with runtime AsyncBlockCompressor.
 
 set(GA_MESHOPTIMIZER_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer/allocator.cpp
@@ -16,17 +16,6 @@ target_include_directories(ga_meshoptimizer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/T
 target_compile_features(ga_meshoptimizer PUBLIC cxx_std_17)
 if(MSVC)
     target_compile_options(ga_meshoptimizer PRIVATE /W0)
-endif()
-
-set(GA_BC7ENC_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/bc7enc_rdo/bc7enc.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/bc7enc_rdo/rgbcx.cpp
-)
-add_library(ga_bc7enc STATIC ${GA_BC7ENC_SOURCES})
-target_include_directories(ga_bc7enc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/bc7enc_rdo)
-target_compile_features(ga_bc7enc PUBLIC cxx_std_17)
-if(MSVC)
-    target_compile_options(ga_bc7enc PRIVATE /W0)
 endif()
 
 set(GA_ASSET_INGEST_SOURCES

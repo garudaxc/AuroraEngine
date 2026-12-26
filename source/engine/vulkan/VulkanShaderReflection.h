@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Render/RenderState.h"
+#include "Resource/Texture.h"
 #include "Shader/ShaderAsset.h"
 
 #include <vulkan/vulkan.h>
@@ -14,7 +15,7 @@ struct VulkanShaderBinding
     uint32_t slot;
     VkDescriptorType type;
     bool writable = false;
-    bool isCube = false;
+    Texture::Type textureType = Texture::TP_2D;
 };
 
 struct VulkanShaderInput

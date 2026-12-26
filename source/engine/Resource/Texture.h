@@ -35,6 +35,7 @@ struct Surface
 		FMT_BC1_SRGB,
 		FMT_BC4_UNORM,
 		FMT_BC5_UNORM,
+		FMT_R16_UNORM,
 	};
 
 	enum Usage
@@ -77,6 +78,7 @@ public:
 		TP_2D,
 		TP_3D,
 		TP_CUBE,
+		TP_2D_ARRAY,
 	};
 
 	struct Desc

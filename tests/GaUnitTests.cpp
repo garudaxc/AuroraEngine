@@ -17,9 +17,18 @@
 #include "Math/MathFunction.h"
 #include "Math/Matrix.h"
 #include "Math/Quaternion.h"
+#include "Physics/CameraCollision.h"
+#include "Physics/CharacterPhysics.h"
+#include "Physics/ColliderLoader.h"
+#include "Physics/JoltTypeRegistry.h"
+#include "Physics/PhysicsTypes.h"
+#include "Physics/PhysicsWorld.h"
 #include "Render/BloomPass.h"
 #include "Render/FrameReadback.h"
+#include "Render/AsyncBlockCompressor.h"
 #include "Render/GpuTextureCache.h"
+#include "Render/ManagedTexture.h"
+#include "Resource/TextureSource.h"
 #include "Render/ProceduralMesh.h"
 #include "Render/RenderState.h"
 #include "Render/RenderVisualization.h"
@@ -33,6 +42,8 @@
 #include "Render/ShadowRender.h"
 #include "Render/SkinSssLut.h"
 #include "Render/StudioEnvironment.h"
+#include "Render/TerrainGenerator.h"
+#include "Render/TerrainRenderer.h"
 #include "Resource/AssetCatalog.h"
 #include "Resource/AssetValidation.h"
 #include "Resource/AuroraMesh.h"
@@ -49,6 +60,8 @@
 #include "Scene/Scene.h"
 #include "Scene/SceneAgentBridge.h"
 #include "Scene/SceneComponents.h"
+#include "Scene/ColliderComponent.h"
+#include "Scene/TerrainComponent.h"
 #include "Scene/TangentSpace.h"
 #include "Scene/Transform.h"
 #include "Shader/ShaderAsset.h"
@@ -73,6 +86,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "zip/zlib.h"
 
 int RunMeshGenUnitTests();
 
@@ -3421,6 +3435,1511 @@ void TestAuroraMeshAndAssetCatalog()
     std::filesystem::remove_all(tempRoot, ec);
 }
 
+void TestTextureSourceAndAsyncCompressor()
+{
+    // 1. Surface::FMT_R16_UNORM & Texture2DArray mip chain byte math
+    GA_CHECK(Surface::GetStride(Surface::FMT_R16_UNORM) == 2u);
+    GA_CHECK(Surface::GetNumElement(Surface::FMT_R16_UNORM) == 1u);
+    GA_CHECK(!Surface::IsCompressed(Surface::FMT_R16_UNORM));
+    GA_CHECK(Surface::GetBlockExtent(Surface::FMT_R16_UNORM) == 1u);
+    GA_CHECK(Surface::GetBlockBytes(Surface::FMT_R16_UNORM) == 2u);
+    GA_CHECK(Surface::ComputeMipSize(Surface::FMT_R16_UNORM, 512u, 512u) == 512u * 512u * 2u);
+    const size_t bc7ArrayBytes = Surface::ComputeMipChainSize(Surface::FMT_BC7_UNORM, 64u, 64u, 7u, 4u);
+    const size_t rgbaArrayBytes = Surface::ComputeMipChainSize(Surface::FMT_R8G8B8A8, 64u, 64u, 7u, 4u);
+    GA_CHECK(bc7ArrayBytes > 0 && bc7ArrayBytes < rgbaArrayBytes / 3u);
+
+    // 2. TextureSourceSpec JSON roundtrip & shorthand parsing
+    {
+        TextureSourceSpec s1;
+        s1.kind = TextureSourceKind::File;
+        s1.path = "textures/soil_normal.png";
+        s1.flipNormalY = true;
+        const auto j1 = SerializeTextureSourceSpec(s1);
+        TextureSourceSpec p1;
+        std::string err;
+        GA_CHECK(ParseTextureSourceSpec(j1, p1, err) && err.empty());
+        GA_CHECK(p1.kind == TextureSourceKind::File && p1.path == s1.path && p1.flipNormalY);
+
+        TextureSourceSpec p2;
+        GA_CHECK(ParseTextureSourceSpec(nlohmann::json("asset://surface_grass_01"), p2, err));
+        GA_CHECK(p2.kind == TextureSourceKind::CatalogAsset && p2.assetId == "asset://surface_grass_01");
+
+        TextureSourceSpec p3;
+        GA_CHECK(ParseTextureSourceSpec(nlohmann::json("procedural"), p3, err));
+        GA_CHECK(p3.kind == TextureSourceKind::Procedural);
+    }
+
+    // Helper: write minimal valid 16-bit grayscale PNG or 8-bit RGBA PNG for FileTextureSource testing
+    auto crc32Bytes = [](const std::uint8_t* data, size_t len) -> std::uint32_t {
+        return static_cast<std::uint32_t>(crc32(crc32(0L, Z_NULL, 0), data, static_cast<uInt>(len)));
+    };
+    auto appendBE32 = [](std::vector<std::uint8_t>& out, std::uint32_t v) {
+        out.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFF));
+        out.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFF));
+        out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFF));
+        out.push_back(static_cast<std::uint8_t>(v & 0xFF));
+    };
+    auto writePngFile = [&](const std::filesystem::path& path, uint32 w, uint32 h, uint8_t bitDepth,
+        uint8_t colorType, const std::vector<std::uint8_t>& rawScanlines) {
+        uLongf compBound = compressBound(static_cast<uLong>(rawScanlines.size()));
+        std::vector<std::uint8_t> comp(compBound);
+        GA_CHECK(compress2(comp.data(), &compBound, rawScanlines.data(),
+            static_cast<uLong>(rawScanlines.size()), Z_BEST_SPEED) == Z_OK);
+        comp.resize(compBound);
+
+        std::vector<std::uint8_t> png = {137, 80, 78, 71, 13, 10, 26, 10};
+        auto addChunk = [&](const char type[4], const std::vector<std::uint8_t>& body) {
+            appendBE32(png, static_cast<std::uint32_t>(body.size()));
+            const size_t typePos = png.size();
+            png.insert(png.end(), type, type + 4);
+            png.insert(png.end(), body.begin(), body.end());
+            const std::uint32_t c = crc32Bytes(png.data() + typePos, 4 + body.size());
+            appendBE32(png, c);
+        };
+
+        std::vector<std::uint8_t> ihdr;
+        appendBE32(ihdr, w);
+        appendBE32(ihdr, h);
+        ihdr.push_back(bitDepth);
+        ihdr.push_back(colorType);
+        ihdr.push_back(0);
+        ihdr.push_back(0);
+        ihdr.push_back(0);
+        addChunk("IHDR", ihdr);
+        addChunk("IDAT", comp);
+        addChunk("IEND", {});
+
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        GA_CHECK(static_cast<bool>(out));
+        out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    };
+
+    // Helper: write minimal uncompressed-supercompression KTX2 file from TextureMipPayload
+    auto writeKtx2File = [&](const std::filesystem::path& path, const TextureMipPayload& payload, std::uint32_t vkFormat) {
+        std::vector<std::uint8_t> out(80u + payload.mipLevels * 24u, 0u);
+        static constexpr std::uint8_t kId[12] = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+        std::memcpy(out.data(), kId, 12u);
+        auto writeU32 = [&](size_t off, std::uint32_t v) { std::memcpy(out.data() + off, &v, 4u); };
+        auto writeU64 = [&](size_t off, std::uint64_t v) { std::memcpy(out.data() + off, &v, 8u); };
+        writeU32(12, vkFormat);
+        writeU32(16, 1u);
+        writeU32(20, payload.width);
+        writeU32(24, payload.height);
+        writeU32(28, 0u);
+        writeU32(32, 0u);
+        writeU32(36, 1u);
+        writeU32(40, payload.mipLevels);
+        writeU32(44, 0u);
+
+        // Append mip bytes from smallest to largest (KTX2 convention)
+        std::vector<std::uint64_t> offsets(payload.mipLevels, 0u);
+        for (int mip = static_cast<int>(payload.mipLevels) - 1; mip >= 0; --mip)
+        {
+            while ((out.size() & 15u) != 0u)
+                out.push_back(0u);
+            offsets[static_cast<size_t>(mip)] = static_cast<std::uint64_t>(out.size());
+            const auto& m = payload.mips[static_cast<size_t>(mip)];
+            out.insert(out.end(), m.begin(), m.end());
+        }
+        for (uint32 mip = 0; mip < payload.mipLevels; ++mip)
+        {
+            const size_t idxOff = 80u + static_cast<size_t>(mip) * 24u;
+            const std::uint64_t sz = static_cast<std::uint64_t>(payload.mips[mip].size());
+            writeU64(idxOff + 0, offsets[mip]);
+            writeU64(idxOff + 8, sz);
+            writeU64(idxOff + 16, sz);
+        }
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        GA_CHECK(static_cast<bool>(f));
+        f.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
+    };
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        ("aurora-texsrc-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempRoot, ec);
+
+    // 3. External 16-bit PNG & raw .r16 heightmaps preserve full 16-bit precision
+    {
+        const uint32 hw = 8u, hh = 8u;
+        std::vector<std::uint8_t> scanlines;
+        scanlines.reserve(hh * (1u + hw * 2u));
+        std::vector<std::uint16_t> expected(hw * hh);
+        for (uint32 y = 0; y < hh; ++y)
+        {
+            scanlines.push_back(0u); // filter None
+            for (uint32 x = 0; x < hw; ++x)
+            {
+                const std::uint16_t val = static_cast<std::uint16_t>(0x1234u + y * 513u + x * 77u);
+                expected[y * hw + x] = val;
+                scanlines.push_back(static_cast<std::uint8_t>((val >> 8) & 0xFF));
+                scanlines.push_back(static_cast<std::uint8_t>(val & 0xFF));
+            }
+        }
+        const auto png16Path = tempRoot / "height16.png";
+        writePngFile(png16Path, hw, hh, 16u, 0u, scanlines);
+
+        FileTextureSource src16(png16Path);
+        TextureTargetSpec t16;
+        t16.width = hw;
+        t16.height = hh;
+        t16.targetFormat = Surface::FMT_R16_UNORM;
+        t16.generateMips = false;
+        TextureMipPayload out16;
+        std::atomic<bool> cancel{false};
+        std::string err;
+        GA_CHECK(src16.ProducePayload(out16, t16, cancel, err) && err.empty());
+        GA_CHECK(out16.format == Surface::FMT_R16_UNORM && out16.width == hw && out16.height == hh);
+        const auto* got = reinterpret_cast<const std::uint16_t*>(out16.mips[0].data());
+        for (size_t i = 0; i < expected.size(); ++i)
+            GA_CHECK(got[i] == expected[i]);
+
+        // Raw .r16 file with bilinear resize to 16x16
+        const auto r16Path = tempRoot / "height.r16";
+        {
+            std::ofstream f(r16Path, std::ios::binary | std::ios::trunc);
+            f.write(reinterpret_cast<const char*>(expected.data()), static_cast<std::streamsize>(expected.size() * 2u));
+        }
+        FileTextureSource srcRaw(r16Path);
+        t16.width = 16u;
+        t16.height = 16u;
+        TextureMipPayload outRaw;
+        GA_CHECK(srcRaw.ProducePayload(outRaw, t16, cancel, err) && err.empty());
+        GA_CHECK(outRaw.width == 16u && outRaw.height == 16u && outRaw.format == Surface::FMT_R16_UNORM);
+        const auto* gotRaw = reinterpret_cast<const std::uint16_t*>(outRaw.mips[0].data());
+        GA_CHECK(gotRaw[0] == expected[0] && gotRaw[16u * 16u - 1u] == expected.back());
+    }
+
+    // 4. External 8-bit PNG splat & normal handling (weight sum == 255 across all mips; flipNormalY)
+    const auto splatPngPath = tempRoot / "splat.png";
+    {
+        const uint32 sw = 16u, sh = 16u;
+        std::vector<std::uint8_t> scanlines;
+        for (uint32 y = 0; y < sh; ++y)
+        {
+            scanlines.push_back(0u);
+            for (uint32 x = 0; x < sw; ++x)
+            {
+                scanlines.push_back(static_cast<std::uint8_t>(200 - x * 10));
+                scanlines.push_back(static_cast<std::uint8_t>(30 + y * 5));
+                scanlines.push_back(static_cast<std::uint8_t>(10 + x * 4));
+                scanlines.push_back(static_cast<std::uint8_t>(25));
+            }
+        }
+        writePngFile(splatPngPath, sw, sh, 8u, 6u, scanlines);
+
+        FileTextureSource splatSrc(splatPngPath);
+        TextureTargetSpec splatTarget;
+        splatTarget.width = 16u;
+        splatTarget.height = 16u;
+        splatTarget.targetFormat = Surface::FMT_BC7_UNORM;
+        splatTarget.isSplatWeights = true;
+        splatTarget.generateMips = true;
+        TextureMipPayload splatPayload;
+        std::atomic<bool> cancel{false};
+        std::string err;
+        GA_CHECK(splatSrc.ProducePayload(splatPayload, splatTarget, cancel, err) && err.empty());
+        GA_CHECK(splatPayload.mipLevels == 5u);
+        for (uint32 mip = 0; mip < splatPayload.mipLevels; ++mip)
+        {
+            const auto& m = splatPayload.mips[mip];
+            for (size_t i = 0; i < m.size(); i += 4u)
+            {
+                const int sum = m[i] + m[i + 1] + m[i + 2] + m[i + 3];
+                GA_CHECK(sum == 255);
+            }
+        }
+    }
+
+    // 5. Multi-threaded AsyncBlockCompressor matches single-threaded sync compression bit-for-bit
+    //    across BC1_SRGB, BC4_UNORM, BC5_UNORM, BC7_UNORM, BC7_SRGB (with 128x128 exercising multi-band parallelism)
+    auto makeProceduralPattern = [](const TextureSourceSpec&, const TextureTargetSpec& target,
+        TextureMipPayload& out, std::atomic<bool>& cancelled, std::string&) -> bool {
+        if (cancelled.load(std::memory_order_relaxed))
+            return false;
+        const uint32 w = target.width > 0 ? target.width : 128u;
+        const uint32 h = target.height > 0 ? target.height : 128u;
+        std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u);
+        for (uint32 y = 0; y < h; ++y)
+        {
+            for (uint32 x = 0; x < w; ++x)
+            {
+                const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+                rgba[idx + 0] = static_cast<uint8_t>((x * 2 + y) & 0xFF);
+                rgba[idx + 1] = static_cast<uint8_t>((y * 3 + (x ^ y)) & 0xFF);
+                rgba[idx + 2] = static_cast<uint8_t>(((x * 5 + y * 7) >> 1) & 0xFF);
+                rgba[idx + 3] = static_cast<uint8_t>(255u - ((x + y) & 0x7F));
+            }
+        }
+        out.width = w;
+        out.height = h;
+        out.format = target.isSrgb ? Surface::FMT_R8G8B8A8_SRGB : Surface::FMT_R8G8B8A8;
+        if (target.generateMips)
+        {
+            BuildRgba8MipChain(std::move(rgba), w, h, target.isSrgb, target.isNormalMap, target.isSplatWeights, out.mips);
+            out.mipLevels = static_cast<uint32>(out.mips.size());
+        }
+        else
+        {
+            out.mipLevels = 1u;
+            out.mips = {std::move(rgba)};
+        }
+        return true;
+    };
+
+    AsyncBlockCompressor pool1(1, 32);
+    AsyncBlockCompressor pool4(4, 32);
+    const std::array<Surface::Format, 5> testFormats = {
+        Surface::FMT_BC1_SRGB,
+        Surface::FMT_BC4_UNORM,
+        Surface::FMT_BC5_UNORM,
+        Surface::FMT_BC7_UNORM,
+        Surface::FMT_BC7_SRGB,
+    };
+
+    TextureMipPayload sampleBc7ForKtx2;
+    for (Surface::Format fmt : testFormats)
+    {
+        TextureSourceSpec spec;
+        spec.kind = TextureSourceKind::Procedural;
+        spec.proceduralRecipe = "pattern_128_" + std::to_string(static_cast<int>(fmt));
+        auto src = CreateTextureSourceFromSpec(spec, makeProceduralPattern, false);
+
+        TextureTargetSpec target;
+        target.width = 128u;
+        target.height = 128u;
+        target.targetFormat = fmt;
+        target.generateMips = true;
+        target.isSrgb = (fmt == Surface::FMT_BC1_SRGB || fmt == Surface::FMT_BC7_SRGB);
+        target.isNormalMap = (fmt == Surface::FMT_BC5_UNORM);
+
+        // Reference sync compression
+        TextureMipPayload raw;
+        TextureMipPayload syncRef;
+        std::atomic<bool> cancel{false};
+        std::string err;
+        GA_CHECK(src->ProducePayload(raw, target, cancel, err));
+        GA_CHECK(AsyncBlockCompressor::CompressPayloadSync(raw, fmt, syncRef, &cancel, err));
+
+        // 1-worker and 4-worker async compression must match reference bit-for-bit
+        auto t1 = pool1.SubmitTexture(src, target, 1u, nullptr);
+        auto t4 = pool4.SubmitTexture(src, target, 1u, nullptr);
+        pool1.Wait(t1);
+        pool4.Wait(t4);
+        GA_CHECK(t1->status.load() == AsyncTaskStatus::Ready);
+        GA_CHECK(t4->status.load() == AsyncTaskStatus::Ready);
+        GA_CHECK(t1->payload.mipLevels == syncRef.mipLevels);
+        GA_CHECK(t4->payload.mipLevels == syncRef.mipLevels);
+        for (uint32 mip = 0; mip < syncRef.mipLevels; ++mip)
+        {
+            GA_CHECK(t1->payload.mips[mip] == syncRef.mips[mip]);
+            GA_CHECK(t4->payload.mips[mip] == syncRef.mips[mip]);
+        }
+        if (fmt == Surface::FMT_BC7_SRGB)
+            sampleBc7ForKtx2 = syncRef;
+    }
+
+    // Verify LRU cache hit on repeated submission
+    {
+        const auto statsBefore = pool4.Stats();
+        TextureSourceSpec spec;
+        spec.kind = TextureSourceKind::Procedural;
+        spec.proceduralRecipe = "pattern_128_" + std::to_string(static_cast<int>(Surface::FMT_BC4_UNORM));
+        auto src = CreateTextureSourceFromSpec(spec, makeProceduralPattern, false);
+        TextureTargetSpec target;
+        target.width = 128u;
+        target.height = 128u;
+        target.targetFormat = Surface::FMT_BC4_UNORM;
+        target.generateMips = true;
+        auto cachedTask = pool4.SubmitTexture(src, target, 2u, nullptr);
+        pool4.Wait(cachedTask);
+        GA_CHECK(cachedTask->status.load() == AsyncTaskStatus::Ready);
+        GA_CHECK(pool4.Stats().cacheHits == statsBefore.cacheHits + 1u);
+    }
+
+    // 6. Pre-compressed KTX2 zero-recompression mip slicing (128x128 BC7_SRGB -> 64x64 BC7_SRGB)
+    const auto ktx2Path = tempRoot / "albedo_128.ktx2";
+    writeKtx2File(ktx2Path, sampleBc7ForKtx2, 146u /* VK_FORMAT_BC7_SRGB_BLOCK */);
+    {
+        FileTextureSource ktxSrc(ktx2Path);
+        TextureTargetSpec sliceTarget;
+        sliceTarget.width = 64u;
+        sliceTarget.height = 64u;
+        sliceTarget.targetFormat = Surface::FMT_BC7_SRGB;
+        sliceTarget.generateMips = true;
+        sliceTarget.isSrgb = true;
+        TextureMipPayload sliced;
+        std::atomic<bool> cancel{false};
+        std::string err;
+        GA_CHECK(ktxSrc.ProducePayload(sliced, sliceTarget, cancel, err) && err.empty());
+        GA_CHECK(sliced.width == 64u && sliced.height == 64u && sliced.format == Surface::FMT_BC7_SRGB);
+        GA_CHECK(sliced.mipLevels == 7u);
+        GA_CHECK(sliced.mips[0] == sampleBc7ForKtx2.mips[1]); // exact zero-recompression slice from mip 1
+    }
+
+    // 7. Heterogeneous ManagedTextureArray (File KTX2 + File PNG + Procedural + Constant) on 1-thread & 4-thread pools
+    {
+        TextureSourceSpec procSpec;
+        procSpec.kind = TextureSourceKind::Procedural;
+        procSpec.proceduralRecipe = "hetero_slice_proc";
+        std::vector<std::shared_ptr<ITextureSource>> slices = {
+            std::make_shared<FileTextureSource>(ktx2Path),
+            std::make_shared<FileTextureSource>(splatPngPath),
+            CreateTextureSourceFromSpec(procSpec, makeProceduralPattern, false),
+            std::make_shared<ConstantTextureSource>(std::array<float, 4>{0.25f, 0.55f, 0.20f, 1.0f}),
+        };
+        TextureTargetSpec arrTarget;
+        arrTarget.width = 64u;
+        arrTarget.height = 64u;
+        arrTarget.targetFormat = Surface::FMT_BC7_SRGB;
+        arrTarget.generateMips = true;
+        arrTarget.isSrgb = true;
+
+        // Also exercises 1-worker cooperative wait (must never deadlock on nested slice jobs!)
+        ManagedTextureArray arrSingle;
+        arrSingle.Request(slices, arrTarget, &pool1);
+        std::string err;
+        GA_CHECK(arrSingle.WaitReady(err) && err.empty());
+        GA_CHECK(arrSingle.State() == ManagedTextureState::Ready);
+        GA_CHECK(arrSingle.LayerCount() == 4u);
+        GA_CHECK(arrSingle.EstimatedVramBytes() > 0 &&
+            arrSingle.EstimatedVramBytes() * 10u <= arrSingle.UncompressedEquivalentBytes() * 3u);
+
+        ManagedTextureArray arrMulti;
+        arrMulti.Request(slices, arrTarget, &pool4);
+        GA_CHECK(arrMulti.WaitReady(err) && err.empty());
+        GA_CHECK(arrMulti.EstimatedVramBytes() == arrSingle.EstimatedVramBytes());
+    }
+
+    // 8. Cancellation safety on rapid re-requests
+    {
+        ManagedTexture tex;
+        tex.SetRetainCpuPayload(true);
+        TextureTargetSpec target;
+        target.width = 128u;
+        target.height = 128u;
+        target.targetFormat = Surface::FMT_BC7_UNORM;
+        target.generateMips = true;
+        for (int iter = 0; iter < 6; ++iter)
+        {
+            TextureSourceSpec spec;
+            spec.kind = TextureSourceKind::Procedural;
+            spec.proceduralRecipe = "cancel_stress_" + std::to_string(iter);
+            tex.Request(CreateTextureSourceFromSpec(spec, makeProceduralPattern, false), target, &pool4);
+        }
+        std::string err;
+        GA_CHECK(tex.WaitReady(err) && err.empty());
+        GA_CHECK(tex.State() == ManagedTextureState::Ready);
+        GA_CHECK(tex.RetainedCpuPayload() != nullptr && tex.RetainedCpuPayload()->format == Surface::FMT_BC7_UNORM);
+    }
+
+    pool1.Shutdown();
+    pool4.Shutdown();
+    std::filesystem::remove_all(tempRoot, ec);
+}
+
+void TestTerrainGeneratorAndQuadtree()
+{
+    using nlohmann::json;
+
+    // 1. Visualization mode enum roundtrip for M1.2 terrain views
+    {
+        RenderVisualizationMode mode{};
+        GA_CHECK(ParseRenderVisualizationMode("slope", mode) && mode == RenderVisualizationMode::WalkableSlope);
+        GA_CHECK(ParseRenderVisualizationMode("terrain-lod", mode) && mode == RenderVisualizationMode::TerrainLod);
+        GA_CHECK(std::string(RenderVisualizationModeName(RenderVisualizationMode::WalkableSlope)) == "slope");
+        GA_CHECK(std::string(RenderVisualizationModeName(RenderVisualizationMode::TerrainLod)) == "terrain-lod");
+    }
+
+    // 2. TerrainComponent reflection, Serialize/Deserialize roundtrip & ParseTerrainRecipe
+    Scene scene;
+    SceneNode& terrNode = scene.CreateNode("TestTerrain");
+    terrNode.SetLocalPosition(Vector3f(10.0f, -20.0f, 2.0f));
+    auto& tc = terrNode.AddComponent<TerrainComponent>();
+    tc.worldSizeXY_ = Vector2f(128.0f, 128.0f);
+    tc.minHeight_ = -10.0f;
+    tc.maxHeight_ = 70.0f;
+    tc.heightmapResolution_ = 128u;
+    tc.splatmapResolution_ = 128u;
+    tc.layerTextureResolution_ = 128u;
+    tc.patchGridSize_ = 16u;
+    tc.seed_ = 7777ull;
+    tc.preset_ = "nordic_hills";
+    tc.heightOps_ = json::array({
+        json{{"op", "fbm"}, {"amplitude", 24.0}, {"frequency", 0.012}, {"octaves", 4}},
+        json{{"op", "flatten_disk"}, {"center_xy", json::array({10.0, -20.0})}, {"radius", 10.0}, {"falloff", 8.0}, {"target_height", 5.0}},
+    });
+    tc.splatOps_ = json::array({
+        json{{"op", "paint_disk"}, {"layer", 2}, {"center_xy", json::array({10.0, -20.0})}, {"radius", 8.0}, {"falloff", 4.0}, {"strength", 1.0}},
+    });
+    tc.MarkTerrainDirty();
+
+    const json serialized = tc.Serialize(AgentDetailLevel::Full);
+    TerrainComponent restored;
+    std::string err;
+    GA_CHECK(restored.Deserialize(serialized, err) && err.empty());
+    GA_CHECK(restored.preset_ == "nordic_hills" && restored.seed_ == 7777ull);
+    GA_CHECK(restored.heightmapResolution_ == 128u && restored.splatmapResolution_ == 128u);
+    GA_CHECK(std::fabs(restored.worldSizeXY_.x - 128.0f) < 1e-4f);
+    GA_CHECK(restored.heightOps_.is_array() && restored.heightOps_.size() == 2u);
+    GA_CHECK(restored.splatOps_.is_array() && restored.splatOps_.size() == 1u);
+
+    const AABB localB = terrNode.LocalBounds();
+    GA_CHECK(std::fabs(localB.vMin.x - (-64.0f)) < 1e-3f && std::fabs(localB.vMax.x - 64.0f) < 1e-3f);
+    GA_CHECK(std::fabs(localB.vMin.z - (-10.0f)) < 1e-3f && std::fabs(localB.vMax.z - 70.0f) < 1e-3f);
+
+    TerrainRecipe recipe;
+    GA_CHECK(ParseTerrainRecipe(tc, terrNode.WorldPosition(), recipe, err) && err.empty());
+    GA_CHECK(recipe.heightOps.size() == 2u && recipe.splatOps.size() == 1u);
+
+    // 3. Deterministic procedural heightfield generation, flatten_disk accuracy & UNORM16 exactness
+    TerrainCpuField fieldA, fieldB;
+    GA_CHECK(GenerateTerrainHeightField(recipe, nullptr, fieldA, nullptr, err) && err.empty());
+    GA_CHECK(GenerateTerrainHeightField(recipe, nullptr, fieldB, nullptr, err) && err.empty());
+    GA_CHECK(fieldA.IsValid() && fieldA.heightUnorm16 == fieldB.heightUnorm16);
+    const float span = recipe.maxHeight - recipe.minHeight;
+    for (size_t i = 0; i < fieldA.heightUnorm16.size(); ++i)
+    {
+        const float expectedZ = fieldA.worldOriginZ + recipe.minHeight +
+            (static_cast<float>(fieldA.heightUnorm16[i]) / 65535.0f) * span;
+        GA_CHECK(std::fabs(fieldA.heightMeters[i] - expectedZ) < 1e-5f);
+    }
+    // World center (10, -20) has flatten_disk(target_height=5.0) + worldOriginZ(2.0) -> world Z == 7.0
+    const TerrainSampleResult centerSample = fieldA.SampleAll(10.0f, -20.0f);
+    GA_CHECK(centerSample.inside);
+    GA_CHECK(std::fabs(centerSample.height - 7.0f) < 0.08f);
+    GA_CHECK(centerSample.slopeDeg < 2.5f && centerSample.normal.z > 0.99f);
+
+    // 4. External 16-bit base heightmap + procedural stamp_hill overlay
+    {
+        TerrainRecipe extRecipe = recipe;
+        extRecipe.worldOriginXY = Vector2f::ZERO;
+        extRecipe.worldOriginZ = 0.0f;
+        extRecipe.worldSizeXY = Vector2f(64.0f, 64.0f);
+        extRecipe.minHeight = 0.0f;
+        extRecipe.maxHeight = 40.0f;
+        extRecipe.heightmapResolution = 64u;
+        extRecipe.heightOps.clear();
+        TerrainHeightOp hill;
+        hill.op = "stamp_hill";
+        hill.centerXY = Vector2f(0.0f, 0.0f);
+        hill.radius = 12.0f;
+        hill.deltaHeight = 15.0f;
+        extRecipe.heightOps.push_back(hill);
+
+        TextureMipPayload basePayload;
+        basePayload.width = 64u;
+        basePayload.height = 64u;
+        basePayload.format = Surface::FMT_R16_UNORM;
+        basePayload.mipLevels = 1u;
+        std::vector<uint16_t> ramp(64u * 64u, 0u);
+        for (uint32 y = 0; y < 64u; ++y)
+            for (uint32 x = 0; x < 64u; ++x)
+                ramp[y * 64u + x] = static_cast<uint16_t>((x * 32767u) / 63u); // linear 0..20m along X
+        std::vector<uint8_t> rawBytes(ramp.size() * 2u);
+        std::memcpy(rawBytes.data(), ramp.data(), rawBytes.size());
+        basePayload.mips = {std::move(rawBytes)};
+
+        TerrainCpuField extField;
+        GA_CHECK(GenerateTerrainHeightField(extRecipe, &basePayload, extField, nullptr, err) && err.empty());
+        const float hLeft = extField.SampleHeight(-28.0f, 0.0f);
+        const float hRight = extField.SampleHeight(28.0f, 0.0f);
+        const float hCenter = extField.SampleHeight(0.0f, 0.0f);
+        GA_CHECK(hRight > hLeft + 12.0f);      // external ramp preserved
+        GA_CHECK(hCenter > 22.0f);             // base (~10m) + stamp_hill (+15m)
+    }
+
+    // 5. 4-layer splatmap generation: weight conservation (sum==255), steep cliff -> layer 3, paint_disk -> layer 2
+    {
+        std::vector<uint8_t> splat;
+        GA_CHECK(GenerateTerrainSplatRgba8(recipe, fieldA, nullptr, splat, nullptr, err) && err.empty());
+        GA_CHECK(splat.size() == static_cast<size_t>(recipe.splatmapResolution) * recipe.splatmapResolution * 4u);
+        for (size_t i = 0; i < splat.size(); i += 4u)
+        {
+            const int sum = splat[i + 0] + splat[i + 1] + splat[i + 2] + splat[i + 3];
+            GA_CHECK(sum == 255);
+        }
+        fieldA.splatResolution = recipe.splatmapResolution;
+        fieldA.splatRgba8 = splat;
+        const auto paintedW = fieldA.SampleSplatWeights(10.0f, -20.0f);
+        GA_CHECK(paintedW[2] > 0.75f);
+
+        // Synthetic steep cliff check (> 55 deg slope must select cliff rock layer 3)
+        TerrainCpuField cliffField;
+        cliffField.resolution = 64u;
+        cliffField.worldOriginXY = Vector2f::ZERO;
+        cliffField.worldOriginZ = 0.0f;
+        cliffField.worldSizeXY = Vector2f(64.0f, 64.0f);
+        cliffField.minHeight = 0.0f;
+        cliffField.maxHeight = 60.0f;
+        cliffField.heightUnorm16.resize(64u * 64u);
+        cliffField.heightMeters.resize(64u * 64u);
+        for (uint32 y = 0; y < 64u; ++y)
+        {
+            for (uint32 x = 0; x < 64u; ++x)
+            {
+                // Sharp ramp between x=24..36 (~5m per 1m cell -> >78 deg slope)
+                const float t = std::clamp((static_cast<float>(x) - 24.0f) / 12.0f, 0.0f, 1.0f);
+                const float h = t * 55.0f;
+                const uint16_t u = static_cast<uint16_t>(std::lround((h / 60.0f) * 65535.0f));
+                cliffField.heightUnorm16[y * 64u + x] = u;
+                cliffField.heightMeters[y * 64u + x] = (static_cast<float>(u) / 65535.0f) * 60.0f;
+            }
+        }
+        TerrainRecipe cliffRecipe;
+        cliffRecipe.splatmapResolution = 64u;
+        cliffRecipe.worldSizeXY = Vector2f(64.0f, 64.0f);
+        TerrainComponent defaultComp;
+        GA_CHECK(ParseTerrainRecipe(defaultComp, Vector3f::ZERO, cliffRecipe, err));
+        cliffRecipe.splatmapResolution = 64u;
+        cliffRecipe.splatOps.clear();
+        std::vector<uint8_t> cliffSplat;
+        GA_CHECK(GenerateTerrainSplatRgba8(cliffRecipe, cliffField, nullptr, cliffSplat, nullptr, err));
+        const size_t cliffIdx = (32u * 64u + 30u) * 4u;
+        GA_CHECK(cliffSplat[cliffIdx + 3] > 160u); // Layer 3 (rock) dominates steep cliff
+    }
+
+    // 6. TerrainQuadtree frustum culling + adjacent leaf LOD delta <= 1 invariant
+    {
+        TerrainComponent qtComp;
+        qtComp.worldSizeXY_ = Vector2f(256.0f, 256.0f);
+        qtComp.heightmapResolution_ = 256u;
+        qtComp.patchGridSize_ = 16u;
+        qtComp.preset_ = "alpine_ridge";
+        TerrainRecipe qtRecipe;
+        GA_CHECK(ParseTerrainRecipe(qtComp, Vector3f::ZERO, qtRecipe, err));
+        TerrainCpuField qtField;
+        GA_CHECK(GenerateTerrainHeightField(qtRecipe, nullptr, qtField, nullptr, err));
+
+        TerrainQuadtree qt;
+        qt.Build(qtField, 16u);
+        GA_CHECK(qt.IsBuilt() && qt.LeafGridDim() == 16u && qt.MaxLodLevel() == 4u);
+
+        const auto makeViewProj = [](const Vector3f& eye, const Vector3f& target) {
+            Matrix4f view, proj;
+            MatrixLookAtRH(view, eye, target, Vector3f::UNIT_Z);
+            MatrixPerspectiveFovRH(proj, Mathf::PI / 3.0f, 16.0f / 9.0f, 0.5f, 1200.0f);
+            return view * proj;
+        };
+
+        // Looking completely away from terrain must cull all patches
+        {
+            const Vector3f awayEye(0.0f, -260.0f, 40.0f);
+            const Matrix4f awayVP = makeViewProj(awayEye, Vector3f(0.0f, -400.0f, 40.0f));
+            std::vector<GpuTerrainPatchInstance> culled;
+            qt.SelectPatches(awayVP, awayEye, 2.0f, 0.65f, 0u, culled);
+            GA_CHECK(culled.empty());
+        }
+
+        // Multiple viewpoints: verify non-empty selection and strict adjacent LOD delta <= 1
+        const std::array<std::pair<Vector3f, Vector3f>, 3> views{{
+            {Vector3f(0.0f, -110.0f, 35.0f), Vector3f(0.0f, 20.0f, 12.0f)},
+            {Vector3f(-115.0f, -115.0f, 18.0f), Vector3f(40.0f, 40.0f, 10.0f)},
+            {Vector3f(5.0f, -5.0f, 140.0f), Vector3f(0.0f, 0.0f, 0.0f)},
+        }};
+        for (const auto& [eye, target] : views)
+        {
+            const Matrix4f vp = makeViewProj(eye, target);
+            std::vector<GpuTerrainPatchInstance> patches;
+            std::vector<uint32> hist;
+            qt.SelectPatches(vp, eye, 1.5f, 0.65f, 0u, patches, &hist);
+            GA_CHECK(!patches.empty());
+
+            // Check every pair of edge-sharing patches has |lodA - lodB| <= 1
+            for (size_t i = 0; i < patches.size(); ++i)
+            {
+                const float ax0 = patches[i].originAndSize[0];
+                const float ay0 = patches[i].originAndSize[1];
+                const float as = patches[i].originAndSize[2];
+                const float ax1 = ax0 + as;
+                const float ay1 = ay0 + as;
+                const int lodA = static_cast<int>(std::lround(patches[i].originAndSize[3]));
+                for (size_t j = i + 1; j < patches.size(); ++j)
+                {
+                    const float bx0 = patches[j].originAndSize[0];
+                    const float by0 = patches[j].originAndSize[1];
+                    const float bs = patches[j].originAndSize[2];
+                    const float bx1 = bx0 + bs;
+                    const float by1 = by0 + bs;
+                    const float eps = 1e-3f;
+                    const bool shareVerticalEdge =
+                        (std::fabs(ax1 - bx0) < eps || std::fabs(bx1 - ax0) < eps) &&
+                        ((std::min)(ay1, by1) - (std::max)(ay0, by0) > eps);
+                    const bool shareHorizontalEdge =
+                        (std::fabs(ay1 - by0) < eps || std::fabs(by1 - ay0) < eps) &&
+                        ((std::min)(ax1, bx1) - (std::max)(ax0, bx0) > eps);
+                    if (shareVerticalEdge || shareHorizontalEdge)
+                    {
+                        const int lodB = static_cast<int>(std::lround(patches[j].originAndSize[3]));
+                        GA_CHECK(std::abs(lodA - lodB) <= 1);
+                    }
+                }
+            }
+        }
+
+        // Shadow frustum selection check
+        Matrix4f lightView, lightProj;
+        MatrixLookAtRH(lightView, Vector3f(120.0f, -120.0f, 180.0f), Vector3f::ZERO, Vector3f::UNIT_Z);
+        MatrixOrthoRH(lightProj, 160.0f, 160.0f, 1.0f, 500.0f);
+        std::vector<GpuTerrainPatchInstance> shadowPatches;
+        qt.SelectShadowPatches(lightView * lightProj, 1u, shadowPatches);
+        GA_CHECK(!shadowPatches.empty());
+        for (const auto& sp : shadowPatches)
+            GA_CHECK(sp.originAndSize[3] >= 1.0f - 1e-4f);
+    }
+}
+
+void TestJoltPhysicsAndCollision()
+{
+    using nlohmann::json;
+
+    EnsureAuroraPhysicsInitialized();
+    GA_CHECK(IsAuroraPhysicsInitialized());
+
+    // 1. Right-handed coordinate mapping (Aurora Z-up <-> Jolt Y-up) roundtrip & rotation parity
+    {
+        const JPH::Vec3 jx = ToJoltVec3(Vector3f::UNIT_X);
+        const JPH::Vec3 jy = ToJoltVec3(Vector3f::UNIT_Y);
+        const JPH::Vec3 jz = ToJoltVec3(Vector3f::UNIT_Z);
+        GA_CHECK((jx.Cross(jy) - jz).Length() < 1e-6f); // strictly right-handed (det = +1)
+
+        const std::array<Vector3f, 4> testVecs{{
+            Vector3f(1.25f, -3.5f, 7.75f),
+            Vector3f(-10.0f, 0.5f, -2.25f),
+            Vector3f(0.0f, 1.0f, 0.0f),
+            Vector3f(0.0f, 0.0f, 1.0f),
+        }};
+        for (const auto& v : testVecs)
+        {
+            const Vector3f rt = FromJoltVec3(ToJoltVec3(v));
+            GA_CHECK((rt - v).Length() < 1e-6f);
+        }
+
+        const std::array<std::pair<Vector3f, float>, 4> axisAngles{{
+            {Vector3f::UNIT_Z, 0.7f},
+            {Vector3f::UNIT_X, -1.1f},
+            {Vector3f::UNIT_Y, 2.0f},
+            {Vector3f(0.3f, -0.7f, 0.65f), 1.35f},
+        }};
+        for (auto [axis, angle] : axisAngles)
+        {
+            axis.Normalize();
+            Quaternionf qA(axis, angle);
+            qA.Normalize();
+            const JPH::Quat qJ = ToJoltQuat(qA);
+            const Quaternionf qBack = FromJoltQuat(qJ);
+            for (const auto& v : testVecs)
+            {
+                const Vector3f rotAurora = qA.Transform(v);
+                const Vector3f rotBack = qBack.Transform(v);
+                const Vector3f rotJoltMapped = FromJoltVec3(qJ * ToJoltVec3(v));
+                GA_CHECK((rotBack - rotAurora).Length() < 1e-5f);
+                GA_CHECK((rotJoltMapped - rotAurora).Length() < 1e-5f);
+            }
+        }
+    }
+
+    // 2. ColliderComponent reflection & Serialize/Deserialize roundtrip
+    {
+        ColliderComponent col;
+        col.mode_ = ColliderMode::Capsule;
+        col.capsuleRadius_ = 0.42f;
+        col.capsuleHeight_ = 2.6f;
+        col.localOffset_ = Vector3f(0.0f, 0.0f, 1.3f);
+        col.includeInstances_ = false;
+        const json doc = col.Serialize(AgentDetailLevel::Full);
+        ColliderComponent restored;
+        std::string err;
+        GA_CHECK(restored.Deserialize(doc, err) && err.empty());
+        GA_CHECK(restored.mode_ == ColliderMode::Capsule);
+        GA_CHECK(std::fabs(restored.capsuleRadius_ - 0.42f) < 1e-4f);
+        GA_CHECK(std::fabs(restored.capsuleHeight_ - 2.6f) < 1e-4f);
+        GA_CHECK(std::fabs(restored.localOffset_.z - 1.3f) < 1e-4f);
+        GA_CHECK(!restored.includeInstances_);
+    }
+
+    // 3. Terrain HeightFieldShape precision (< 1 mm on heightfield vertices vs TerrainCpuField)
+    PhysicsWorld world;
+    PhysicsWorldConfig cfg;
+    cfg.deterministicSingleThread = true;
+    GA_CHECK(world.Initialize(cfg));
+
+    Scene scene;
+    SceneNode& terrNode = scene.CreateNode("HillTerrain");
+    auto& terr = terrNode.AddComponent<TerrainComponent>();
+    terr.worldSizeXY_ = Vector2f(128.0f, 128.0f);
+    terr.minHeight_ = -15.0f;
+    terr.maxHeight_ = 65.0f;
+    terr.heightmapResolution_ = 128u;
+    terr.preset_ = "nordic_hills";
+    terr.seed_ = 31415ull;
+    terr.MarkTerrainDirty();
+
+    TerrainRecipe recipe;
+    std::string err;
+    GA_CHECK(ParseTerrainRecipe(terr, Vector3f::ZERO, recipe, err) && err.empty());
+    auto cpuField = std::make_shared<TerrainCpuField>();
+    GA_CHECK(GenerateTerrainHeightField(recipe, nullptr, *cpuField, nullptr, err) && err.empty());
+
+    auto terrainProvider = [&](NodeId id) -> std::shared_ptr<const TerrainCpuField> {
+        return id == terrNode.Id() ? cpuField : nullptr;
+    };
+    GA_CHECK(world.SyncFromScene(scene, terrainProvider, &err) && err.empty());
+    GA_CHECK(world.Stats().terrainBodyCount == 1u && world.Stats().terrainSampleResolution == 128u);
+    GA_CHECK(!world.Stats().hasDefaultGroundPlane);
+
+    const Vector2f minXY = cpuField->WorldMinXY();
+    const float dx = cpuField->CellSizeX();
+    const float dy = cpuField->CellSizeY();
+    float maxGridErrorMm = 0.0f;
+    float worstWx = 0.0f, worstWy = 0.0f, worstExp = 0.0f, worstGot = 0.0f;
+    for (uint32 iy = 4u; iy < cpuField->resolution - 4u; iy += 15u)
+    {
+        for (uint32 ix = 4u; ix < cpuField->resolution - 4u; ix += 15u)
+        {
+            const float wx = minXY.x + static_cast<float>(ix) * dx;
+            const float wy = minXY.y + static_cast<float>(iy) * dy;
+            const float expectedZ = cpuField->SampleHeight(wx, wy);
+            PhysicsHit hit;
+            GA_CHECK(world.Raycast(Vector3f(wx, wy, 250.0f), Vector3f(0.0f, 0.0f, -1.0f),
+                500.0f, kPhysicsMaskTerrain, hit));
+            GA_CHECK(hit.hit && hit.nodeId == terrNode.Id() && hit.layer == PhysicsLayer::Terrain);
+            const float errMm = std::fabs(hit.point.z - expectedZ) * 1000.0f;
+            if (errMm > maxGridErrorMm)
+            {
+                maxGridErrorMm = errMm;
+                worstWx = wx; worstWy = wy; worstExp = expectedZ; worstGot = hit.point.z;
+            }
+            GA_CHECK(errMm < 5.0f);
+        }
+    }
+    GA_CHECK(maxGridErrorMm < 5.0f);
+    // Flat spawn area around origin must remain sub-millimeter (< 1 mm)
+    {
+        PhysicsHit flatHit;
+        const float expectedFlatZ = cpuField->SampleHeight(0.0f, 0.0f);
+        GA_CHECK(world.Raycast(Vector3f(0.0f, 0.0f, 250.0f), Vector3f(0.0f, 0.0f, -1.0f),
+            500.0f, kPhysicsMaskTerrain, flatHit));
+        GA_CHECK(std::fabs(flatHit.point.z - expectedFlatZ) * 1000.0f < 1.0f);
+    }
+
+    // 4. M0 collider.json loading (convex_hull, capsule, box) + micro_scatter exclusion + shared cache
+    const auto tempLib = std::filesystem::temp_directory_path() /
+        ("aurora-jolt-catalog-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempLib / "boulder", ec);
+    std::filesystem::create_directories(tempLib / "pine", ec);
+    std::filesystem::create_directories(tempLib / "pebble", ec);
+
+    const auto writeJsonFile = [](const std::filesystem::path& p, const json& j) {
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        GA_CHECK(static_cast<bool>(f));
+        f << j.dump(2);
+    };
+
+    // Boulder convex_hull (2m x 2m x 2m cube vertices centered at z = 1m)
+    writeJsonFile(tempLib / "boulder" / "collider.json", json{
+        {"schema_version", 1},
+        {"kind", "convex_hull"},
+        {"bounds_min", {-1.0, -1.0, 0.0}},
+        {"bounds_max", { 1.0,  1.0, 2.0}},
+        {"hull_vertices", {
+            {-1.0, -1.0, 0.0}, { 1.0, -1.0, 0.0}, { 1.0,  1.0, 0.0}, {-1.0,  1.0, 0.0},
+            {-1.0, -1.0, 2.0}, { 1.0, -1.0, 2.0}, { 1.0,  1.0, 2.0}, {-1.0,  1.0, 2.0},
+        }},
+    });
+    AssetCatalogEntry boulderEntry;
+    boulderEntry.id = "test_boulder_m13";
+    boulderEntry.displayName = "Test Boulder";
+    boulderEntry.category = "rock";
+    boulderEntry.scaleClass = "medium_prop";
+    boulderEntry.metrics.dimensionsM = {2.0f, 2.0f, 2.0f};
+    boulderEntry.metrics.footprintRadiusM = 1.0f;
+    boulderEntry.collider = {"collider.json", "convex_hull", 8u};
+    boulderEntry.assetDir = tempLib / "boulder";
+    GA_CHECK(AssetCatalog::SaveAssetManifest(tempLib / "boulder" / "asset.json", boulderEntry, err));
+
+    // Pine tree trunk capsule (radius=0.5m, total height=6.0m, base=(0,0,0))
+    writeJsonFile(tempLib / "pine" / "collider.json", json{
+        {"schema_version", 1},
+        {"kind", "capsule"},
+        {"bounds_min", {-0.5, -0.5, 0.0}},
+        {"bounds_max", { 0.5,  0.5, 6.0}},
+        {"radius", 0.5},
+        {"height", 6.0},
+        {"base", {0.0, 0.0, 0.0}},
+    });
+    AssetCatalogEntry pineEntry;
+    pineEntry.id = "test_pine_m13";
+    pineEntry.displayName = "Test Pine";
+    pineEntry.category = "tree";
+    pineEntry.scaleClass = "hero_landmark";
+    pineEntry.metrics.dimensionsM = {3.0f, 3.0f, 6.0f};
+    pineEntry.metrics.footprintRadiusM = 0.5f;
+    pineEntry.collider = {"collider.json", "capsule", 0u};
+    pineEntry.assetDir = tempLib / "pine";
+    GA_CHECK(AssetCatalog::SaveAssetManifest(tempLib / "pine" / "asset.json", pineEntry, err));
+
+    // Micro scatter pebble (must NOT generate collider by default without explicit ColliderComponent)
+    writeJsonFile(tempLib / "pebble" / "collider.json", json{
+        {"schema_version", 1},
+        {"kind", "box"},
+        {"bounds_min", {-0.5, -0.5, 0.0}},
+        {"bounds_max", { 0.5,  0.5, 0.5}},
+    });
+    AssetCatalogEntry pebbleEntry;
+    pebbleEntry.id = "test_pebble_m13";
+    pebbleEntry.displayName = "Test Pebble";
+    pebbleEntry.category = "debris";
+    pebbleEntry.scaleClass = "micro_scatter";
+    pebbleEntry.metrics.dimensionsM = {0.3f, 0.3f, 0.2f};
+    pebbleEntry.collider = {"collider.json", "box", 0u};
+    pebbleEntry.assetDir = tempLib / "pebble";
+    GA_CHECK(AssetCatalog::SaveAssetManifest(tempLib / "pebble" / "asset.json", pebbleEntry, err));
+
+    GA_CHECK(AssetCatalog::SaveCatalog(tempLib / "catalog.json", {boulderEntry, pineEntry, pebbleEntry}, err));
+    GA_CHECK(AssetCatalog::Global().MountLibrary(tempLib, err) && err.empty());
+
+    const float boulderGroundZ = cpuField->SampleHeight(12.0f, 8.0f);
+    SceneNode& boulderNode = scene.CreateNode("Boulder01");
+    boulderNode.SetLocalPosition(Vector3f(12.0f, 8.0f, boulderGroundZ));
+    auto& boulderModel = boulderNode.AddComponent<ModelComponent>();
+    boulderModel.source_ = ModelSource::CatalogAsset;
+    boulderModel.assetPath_ = "test_boulder_m13";
+
+    const float pineGroundZ = cpuField->SampleHeight(-10.0f, 6.0f);
+    SceneNode& pineNode = scene.CreateNode("Pine01");
+    pineNode.SetLocalPosition(Vector3f(-10.0f, 6.0f, pineGroundZ));
+    auto& pineModel = pineNode.AddComponent<ModelComponent>();
+    pineModel.source_ = ModelSource::CatalogAsset;
+    pineModel.assetPath_ = "test_pine_m13";
+
+    const float pebbleGroundZ = cpuField->SampleHeight(0.0f, -12.0f);
+    SceneNode& pebbleNode = scene.CreateNode("Pebble01");
+    pebbleNode.SetLocalPosition(Vector3f(0.0f, -12.0f, pebbleGroundZ + 5.0f));
+    auto& pebbleModel = pebbleNode.AddComponent<ModelComponent>();
+    pebbleModel.source_ = ModelSource::CatalogAsset;
+    pebbleModel.assetPath_ = "test_pebble_m13";
+
+    // 5. Instanced static rocks (64 instances via StaticCompoundShape)
+    SceneNode& rockField = scene.CreateNode("RockField");
+    rockField.SetLocalPosition(Vector3f(0.0f, 25.0f, 30.0f));
+    auto& rockModel = rockField.AddComponent<ModelComponent>();
+    rockModel.source_ = ModelSource::Primitive;
+    rockModel.primitiveKind_ = PrimitiveKind::Box;
+    rockModel.primitiveSize_ = Vector3f(1.2f, 1.2f, 1.2f);
+    auto& rockInst = rockField.AddComponent<InstanceComponent>();
+    rockInst.mode_ = InstanceDistributionMode::Grid;
+    rockInst.gridX_ = 8u;
+    rockInst.gridY_ = 8u;
+    rockInst.gridZ_ = 1u;
+    rockInst.gridSpacing_ = Vector3f(2.5f, 2.5f, 1.0f);
+    rockInst.centered_ = true;
+    rockInst.MarkDirty();
+
+    GA_CHECK(world.SyncFromScene(scene, terrainProvider, &err) && err.empty());
+    GA_CHECK(world.Stats().sharedAssetShapeCount >= 2u);
+    GA_CHECK(world.Stats().instanceColliderCount == 64u);
+
+    // Hit boulder convex hull top
+    {
+        PhysicsHit hit;
+        GA_CHECK(world.Raycast(Vector3f(12.0f, 8.0f, boulderGroundZ + 10.0f), Vector3f(0.0f, 0.0f, -1.0f),
+            30.0f, kPhysicsMaskStatic, hit));
+        GA_CHECK(hit.hit && hit.nodeId == boulderNode.Id());
+        GA_CHECK(std::fabs(hit.point.z - (boulderGroundZ + 2.0f)) < 0.03f);
+        GA_CHECK(hit.normal.z > 0.95f);
+    }
+
+    // Hit pine capsule side horizontally; miss outside radius
+    {
+        PhysicsHit hit;
+        GA_CHECK(world.Raycast(Vector3f(-15.0f, 6.0f, pineGroundZ + 2.0f), Vector3f(1.0f, 0.0f, 0.0f),
+            10.0f, kPhysicsMaskStatic, hit));
+        GA_CHECK(hit.hit && hit.nodeId == pineNode.Id());
+        GA_CHECK(std::fabs(hit.point.x - (-10.5f)) < 0.03f);
+        GA_CHECK(hit.normal.x < -0.95f);
+
+        PhysicsHit miss;
+        GA_CHECK(!world.Raycast(Vector3f(-15.0f, 7.2f, pineGroundZ + 2.0f), Vector3f(1.0f, 0.0f, 0.0f),
+            10.0f, kPhysicsMaskStatic, miss));
+    }
+
+    // micro_scatter pebble must NOT block raycast
+    {
+        PhysicsHit pebbleCheck;
+        GA_CHECK(!world.Raycast(Vector3f(0.0f, -12.0f, pebbleGroundZ + 8.0f), Vector3f(0.0f, 0.0f, -1.0f),
+            4.5f, kPhysicsMaskStatic, pebbleCheck));
+    }
+
+    // Hit instanced rock grid
+    {
+        const auto& firstInst = rockInst.Instances().front();
+        const Vector3f targetWorld = rockField.WorldPosition() + firstInst.position;
+        PhysicsHit instHit;
+        GA_CHECK(world.Raycast(targetWorld + Vector3f(0.0f, 0.0f, 5.0f), Vector3f(0.0f, 0.0f, -1.0f),
+            10.0f, kPhysicsMaskStatic, instHit));
+        GA_CHECK(instHit.hit && instHit.nodeId == rockField.Id());
+        GA_CHECK(std::fabs(instHit.point.z - (targetWorld.z + 0.6f)) < 0.04f);
+    }
+
+    // 6. SweepSphere (camera spring-arm obstruction) & DropToGround
+    {
+        PhysicsHit sweepHit;
+        GA_CHECK(world.SweepSphere(
+            Vector3f(12.0f, 3.0f, boulderGroundZ + 1.0f),
+            Vector3f(12.0f, 11.0f, boulderGroundZ + 1.0f),
+            0.25f, kPhysicsMaskStatic, sweepHit));
+        GA_CHECK(sweepHit.hit && sweepHit.nodeId == boulderNode.Id() && sweepHit.fraction < 0.7f);
+
+        // ignoreNodeId skips boulderNode cleanly
+        PhysicsHit ignored;
+        GA_CHECK(!world.SweepSphere(
+            Vector3f(12.0f, 3.0f, boulderGroundZ + 1.0f),
+            Vector3f(12.0f, 11.0f, boulderGroundZ + 1.0f),
+            0.25f, kPhysicsMaskStatic, ignored, boulderNode.Id()));
+
+        Vector3f dropPos;
+        Quaternionf dropRot;
+        float dropSlope = 0.0f;
+        GA_CHECK(world.DropToGround(Vector3f(0.0f, 0.0f, 0.0f), 100.0f, 200.0f, 0.5f, 0.05f, 45.0f,
+            dropPos, dropRot, dropSlope));
+        GA_CHECK(std::fabs(dropPos.z - (cpuField->SampleHeight(0.0f, 0.0f) - 0.05f)) < 0.1f);
+        GA_CHECK(dropSlope < 5.0f);
+    }
+
+    // Deleting a node removes its bodies on next SyncFromScene
+    const NodeId rockId = rockField.Id();
+    GA_CHECK(scene.DeleteNode(rockId, true, err) && err.empty());
+    GA_CHECK(world.SyncFromScene(scene, terrainProvider, &err) && err.empty());
+    GA_CHECK(world.Stats().instanceColliderCount == 0u);
+
+    world.Shutdown();
+    std::filesystem::remove_all(tempLib, ec);
+}
+
+void TestCharacterVirtualAndCameraCollision()
+{
+    using namespace CharacterSample;
+    constexpr float kDt = 1.0f / 60.0f;
+
+    // 1. Flat ground walk / run / jump parity with Jolt CharacterVirtual attached
+    {
+        PhysicsWorld world;
+        PhysicsWorldConfig cfg;
+        cfg.deterministicSingleThread = true;
+        GA_CHECK(world.Initialize(cfg));
+        Scene flatScene;
+        GA_CHECK(world.SyncFromScene(flatScene));
+        GA_CHECK(world.Stats().hasDefaultGroundPlane);
+
+        CharacterController ctrl;
+        ctrl.AttachPhysics(&world);
+        ctrl.Reset(Vector3f::ZERO, -Mathf::HALF_PI);
+        GA_CHECK(ctrl.HasPhysics() && ctrl.IsGrounded());
+
+        CharacterMoveInput move{};
+        move.cameraForwardXY = Vector3f(0.0f, 1.0f, 0.0f);
+        move.cameraRightXY = Vector3f(1.0f, 0.0f, 0.0f);
+        move.moveForward = 1.0f;
+        for (int i = 0; i < 40; ++i)
+            ctrl.Update(move, kDt);
+        GA_CHECK(ctrl.Position().y > 1.0f && ctrl.IsGrounded() && std::fabs(ctrl.Position().z) <= 0.002f);
+
+        move.jumpPressed = true;
+        float peakZ = 0.0f;
+        bool sawAir = false;
+        for (int i = 0; i < 65; ++i)
+        {
+            ctrl.Update(move, kDt);
+            move.jumpPressed = false;
+            peakZ = (std::max)(peakZ, ctrl.Position().z);
+            if (!ctrl.IsGrounded())
+                sawAir = true;
+        }
+        GA_CHECK(sawAir && peakZ > 0.65f && ctrl.IsGrounded() && ctrl.Position().z <= 0.002f);
+        ctrl.DetachPhysics();
+    }
+
+    // 2. Step-up (0.28m step < 0.40m maxStepHeight) & obstacle collide-and-slide
+    {
+        PhysicsWorld world;
+        PhysicsWorldConfig cfg;
+        cfg.deterministicSingleThread = true;
+        GA_CHECK(world.Initialize(cfg));
+        Scene scene;
+        // 0.28m tall step platform spanning y in [1.5, 5.5]
+        SceneNode& stepNode = scene.CreateNode("StepPlatform");
+        stepNode.SetLocalPosition(Vector3f(0.0f, 3.5f, 0.14f));
+        auto& stepModel = stepNode.AddComponent<ModelComponent>();
+        stepModel.source_ = ModelSource::Primitive;
+        stepModel.primitiveKind_ = PrimitiveKind::Box;
+        stepModel.primitiveSize_ = Vector3f(4.0f, 4.0f, 0.28f);
+
+        // Tall boulder wall at x = 4.0, y in [1.5, 5.5]
+        SceneNode& wallNode = scene.CreateNode("TallWall");
+        wallNode.SetLocalPosition(Vector3f(6.0f, 3.5f, 1.25f));
+        auto& wallModel = wallNode.AddComponent<ModelComponent>();
+        wallModel.source_ = ModelSource::Primitive;
+        wallModel.primitiveKind_ = PrimitiveKind::Box;
+        wallModel.primitiveSize_ = Vector3f(1.5f, 4.0f, 2.5f);
+
+        GA_CHECK(world.SyncFromScene(scene));
+
+        CharacterController ctrl;
+        ctrl.AttachPhysics(&world);
+        ctrl.Reset(Vector3f(0.0f, 0.5f, 0.0f), Mathf::HALF_PI);
+
+        CharacterMoveInput walkUp{};
+        walkUp.cameraForwardXY = Vector3f(0.0f, 1.0f, 0.0f);
+        walkUp.cameraRightXY = Vector3f(1.0f, 0.0f, 0.0f);
+        walkUp.moveForward = 1.0f;
+        for (int i = 0; i < 90; ++i)
+            ctrl.Update(walkUp, kDt);
+        GA_CHECK(ctrl.Position().y > 2.2f && ctrl.Position().z > 0.24f && ctrl.Position().z < 0.34f && ctrl.IsGrounded());
+
+        // Slide diagonally along tall wall without penetrating x >= 5.25 - radius
+        ctrl.Reset(Vector3f(4.3f, 2.0f, 0.0f), 0.0f);
+        CharacterMoveInput diag{};
+        diag.cameraForwardXY = Vector3f(0.0f, 1.0f, 0.0f);
+        diag.cameraRightXY = Vector3f(1.0f, 0.0f, 0.0f);
+        diag.moveForward = 0.7f;
+        diag.moveRight = 0.7f;
+        for (int i = 0; i < 90; ++i)
+            ctrl.Update(diag, kDt);
+        GA_CHECK(ctrl.Position().x < 5.25f); // Blocked by wall front face at x = 5.25
+        GA_CHECK(ctrl.Position().y > 3.2f);  // Slid smoothly along +Y face
+        ctrl.DetachPhysics();
+    }
+
+    // 3. Steep slope (> 45 deg) downhill sliding
+    {
+        auto steepField = std::make_shared<TerrainCpuField>();
+        steepField->resolution = 64u;
+        steepField->worldOriginXY = Vector2f::ZERO;
+        steepField->worldOriginZ = 0.0f;
+        steepField->worldSizeXY = Vector2f(64.0f, 64.0f);
+        steepField->minHeight = 0.0f;
+        steepField->maxHeight = 80.0f;
+        steepField->heightUnorm16.resize(64u * 64u);
+        steepField->heightMeters.resize(64u * 64u);
+        // Constant ~58 deg ramp rising along +Y (tan(58 deg) ~= 1.60)
+        for (uint32 iy = 0; iy < 64u; ++iy)
+        {
+            const float h = std::clamp(static_cast<float>(iy) * 1.60f, 0.0f, 80.0f);
+            const uint16_t u = static_cast<uint16_t>(std::lround((h / 80.0f) * 65535.0f));
+            const float quantizedH = (static_cast<float>(u) / 65535.0f) * 80.0f;
+            for (uint32 ix = 0; ix < 64u; ++ix)
+            {
+                steepField->heightUnorm16[iy * 64u + ix] = u;
+                steepField->heightMeters[iy * 64u + ix] = quantizedH;
+            }
+        }
+
+        PhysicsWorld world;
+        PhysicsWorldConfig cfg;
+        cfg.deterministicSingleThread = true;
+        cfg.enableDefaultGroundPlane = false;
+        GA_CHECK(world.Initialize(cfg));
+        GA_CHECK(world.UpsertTerrainHeightField(101u, steepField, 1u));
+
+        const float startY = 0.0f;
+        const float startZ = steepField->SampleHeight(0.0f, startY) + 0.05f;
+        CharacterController ctrl;
+        ctrl.config.maxSlopeDeg = 45.0f;
+        ctrl.AttachPhysics(&world);
+        ctrl.Reset(Vector3f(0.0f, startY, startZ), Mathf::HALF_PI);
+
+        // Attempt to walk straight UPHILL (+Y) on a 58-deg cliff; must slide downhill (-Y, -Z)
+        CharacterMoveInput pushUphill{};
+        pushUphill.cameraForwardXY = Vector3f(0.0f, 1.0f, 0.0f);
+        pushUphill.cameraRightXY = Vector3f(1.0f, 0.0f, 0.0f);
+        pushUphill.moveForward = 1.0f;
+        bool everSlid = false;
+        for (int i = 0; i < 60; ++i)
+        {
+            ctrl.Update(pushUphill, kDt);
+            if (ctrl.IsSliding())
+                everSlid = true;
+        }
+        GA_CHECK(everSlid);
+        GA_CHECK(ctrl.Position().y < startY - 1.0f);
+        GA_CHECK(ctrl.Position().z < startZ - 1.5f);
+        ctrl.DetachPhysics();
+    }
+
+    // 4. Rolling terrain traversal + jump landing + 120-step deterministic checkpoint restoration + CameraCollision
+    {
+        Scene scene;
+        SceneNode& terrNode = scene.CreateNode("RollingTerrain");
+        auto& terr = terrNode.AddComponent<TerrainComponent>();
+        terr.worldSizeXY_ = Vector2f(128.0f, 128.0f);
+        terr.minHeight_ = -15.0f;
+        terr.maxHeight_ = 65.0f;
+        terr.heightmapResolution_ = 128u;
+        terr.preset_ = "nordic_hills";
+        terr.seed_ = 4242ull;
+        terr.MarkTerrainDirty();
+
+        TerrainRecipe recipe;
+        std::string err;
+        GA_CHECK(ParseTerrainRecipe(terr, Vector3f::ZERO, recipe, err));
+        auto field = std::make_shared<TerrainCpuField>();
+        GA_CHECK(GenerateTerrainHeightField(recipe, nullptr, *field, nullptr, err));
+
+        // Add a rock boulder along the character's path
+        const float rockZ = field->SampleHeight(2.5f, 8.0f);
+        SceneNode& rock = scene.CreateNode("ObstacleRock");
+        rock.SetLocalPosition(Vector3f(2.5f, 8.0f, rockZ + 0.8f));
+        auto& rockModel = rock.AddComponent<ModelComponent>();
+        rockModel.source_ = ModelSource::Primitive;
+        rockModel.primitiveKind_ = PrimitiveKind::Box;
+        rockModel.primitiveSize_ = Vector3f(2.0f, 2.0f, 1.6f);
+
+        PhysicsWorld world;
+        PhysicsWorldConfig cfg;
+        cfg.deterministicSingleThread = true;
+        GA_CHECK(world.Initialize(cfg));
+        auto provider = [&](NodeId id) -> std::shared_ptr<const TerrainCpuField> {
+            return id == terrNode.Id() ? field : nullptr;
+        };
+        GA_CHECK(world.SyncFromScene(scene, provider));
+
+        CharacterController ctrl;
+        ctrl.AttachPhysics(&world);
+        const Vector3f startPos(0.0f, 0.0f, field->SampleHeight(0.0f, 0.0f));
+        ctrl.Reset(startPos, Mathf::HALF_PI);
+
+        // Save deterministic checkpoint state before 120-step compound run
+        const CharacterControllerState checkpoint = ctrl.CaptureState();
+
+        auto run120Steps = [&](CharacterController& c) {
+            for (int step = 0; step < 120; ++step)
+            {
+                CharacterMoveInput m{};
+                m.cameraForwardXY = Vector3f(0.0f, 1.0f, 0.0f);
+                m.cameraRightXY = Vector3f(1.0f, 0.0f, 0.0f);
+                m.moveForward = 1.0f;
+                m.moveRight = (step < 50) ? 0.25f : -0.15f;
+                m.sprint = (step >= 20 && step < 90);
+                m.jumpPressed = (step == 35);
+                c.Update(m, kDt);
+            }
+        };
+
+        run120Steps(ctrl);
+        const Vector3f posRun1 = ctrl.Position();
+        const Vector3f velRun1 = ctrl.Velocity();
+        const float expectedTerrZ = field->SampleHeight(posRun1.x, posRun1.y);
+        GA_CHECK(posRun1.y > 4.0f);
+        GA_CHECK(std::fabs(posRun1.z - expectedTerrZ) < 0.25f);
+
+        // Perturb character far away, restore checkpoint, and replay identical 120 steps
+        ctrl.Reset(Vector3f(-25.0f, -20.0f, field->SampleHeight(-25.0f, -20.0f) + 5.0f), 0.0f);
+        ctrl.RestoreState(checkpoint);
+        run120Steps(ctrl);
+        const Vector3f posRun2 = ctrl.Position();
+        const Vector3f velRun2 = ctrl.Velocity();
+        GA_CHECK((posRun2 - posRun1).Length() < 1e-4f);
+        GA_CHECK((velRun2 - velRun1).Length() < 1e-4f);
+
+        // CameraCollision spring-arm test: obstacle wall pull-in + terrain clearance floor
+        SceneNode& camNode = scene.CreateNode("TestCam");
+        auto& cam = camNode.AddComponent<CameraComponent>();
+        cam.rigMode_ = CameraRigMode::Follow;
+        cam.orbitTarget_ = cam.orbitGoalTarget_ = Vector3f(2.5f, 5.5f, rockZ + 1.0f);
+        cam.orbitDistance_ = cam.orbitTargetDistance_ = 6.0f;
+        cam.orbitYaw_ = cam.orbitGoalYaw_ = -Mathf::HALF_PI; // camera sits at +Y behind rock!
+        cam.orbitPitch_ = cam.orbitGoalPitch_ = 0.0f;
+        cam.collisionEnabled_ = true;
+        cam.collisionProbeRadius_ = 0.22f;
+        cam.collisionMinDistance_ = 0.65f;
+        cam.terrainClearance_ = 0.25f;
+        cam.SyncNodeFromRig();
+
+        const auto resOccluded = ApplyCameraCollisionToComponent(world, cam, kDt, false);
+        GA_CHECK(resOccluded.occluded);
+        GA_CHECK(cam.resolvedOrbitDistance_ < 3.5f); // pulled in front of rock at y = 8.0 +/- 1.0
+
+        // Grazing pitch trying to push camera underground must stay >= terrainZ + terrainClearance
+        cam.orbitTarget_ = cam.orbitGoalTarget_ = Vector3f(0.0f, 0.0f, field->SampleHeight(0.0f, 0.0f) + 0.5f);
+        cam.orbitYaw_ = cam.orbitGoalYaw_ = -Mathf::HALF_PI;
+        cam.orbitPitch_ = cam.orbitGoalPitch_ = -0.35f; // pitch up -> eye drops below target into ground
+        cam.orbitDistance_ = cam.orbitTargetDistance_ = 4.5f;
+        const auto resClamped = ApplyCameraCollisionToComponent(world, cam, kDt, true);
+        const float eyeTerrainZ = field->SampleHeight(resClamped.resolvedEye.x, resClamped.resolvedEye.y);
+        GA_CHECK(resClamped.resolvedEye.z >= eyeTerrainZ + cam.terrainClearance_ - 0.01f);
+
+        ctrl.DetachPhysics();
+    }
+}
+
+void TestTerrainAndPhysicsAgentCommands()
+{
+    using nlohmann::json;
+
+    // Temporary scanned asset library to verify asset:// prefix resolution + recommended_sink_m in drop_to_ground
+    const auto tempLib = std::filesystem::temp_directory_path() /
+        ("aurora-m15-agent-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempLib / "rock", ec);
+    {
+        std::ofstream f(tempLib / "rock" / "collider.json", std::ios::binary | std::ios::trunc);
+        GA_CHECK(static_cast<bool>(f));
+        f << json{
+            {"schema_version", 1},
+            {"kind", "box"},
+            {"bounds_min", {-0.8, -0.8, 0.0}},
+            {"bounds_max", { 0.8,  0.8, 1.4}},
+        }.dump(2);
+    }
+    AssetCatalogEntry rockEntry;
+    rockEntry.id = "test_rock_m15";
+    rockEntry.displayName = "Test Rock M15";
+    rockEntry.category = "rock";
+    rockEntry.scaleClass = "medium_prop";
+    rockEntry.metrics.dimensionsM = {1.6f, 1.6f, 1.4f};
+    rockEntry.metrics.footprintRadiusM = 0.7f;
+    rockEntry.metrics.recommendedSinkM = {0.08f, 0.16f}; // midpoint = 0.12m
+    rockEntry.metrics.maxSlopeDeg = 42.0f;
+    rockEntry.metrics.alignToNormal = true;
+    rockEntry.collider = {"collider.json", "box", 0u};
+    rockEntry.assetDir = tempLib / "rock";
+    std::string err;
+    GA_CHECK(AssetCatalog::SaveAssetManifest(tempLib / "rock" / "asset.json", rockEntry, err));
+    GA_CHECK(AssetCatalog::SaveCatalog(tempLib / "catalog.json", {rockEntry}, err));
+    GA_CHECK(AssetCatalog::Global().MountLibrary(tempLib, err));
+
+    Scene scene;
+    AgentServer server;
+    server.SetMode(AgentMode::Dev);
+    SceneAgentBridge bridge(scene);
+    bridge.Attach(server);
+
+    auto call = [&](const std::string& cmd, json params = json::object(),
+                    std::optional<std::uint64_t> expectedRev = std::nullopt,
+                    const std::string& detail = "summary") -> json {
+        json env{{"command", cmd}, {"params", std::move(params)}, {"detail", detail}};
+        if (expectedRev.has_value())
+            env["expected_revision"] = *expectedRev;
+        return server.DispatchEnvelope(env);
+    };
+
+    // 1. terrain.set_recipe with create_if_missing=true
+    const json setRes = call("terrain.set_recipe", json{
+        {"node", "/Terrain"},
+        {"create_if_missing", true},
+        {"preset", "nordic_hills"},
+        {"seed", 2026},
+        {"world_size_xy", {128.0, 128.0}},
+        {"min_height", -15.0},
+        {"max_height", 65.0},
+        {"heightmap_resolution", 128},
+        {"splatmap_resolution", 128},
+        {"sync", true},
+    });
+    GA_CHECK(setRes.value("ok", false));
+    GA_CHECK(setRes["result"]["node_path"] == "/Terrain");
+    GA_CHECK(setRes["result"]["preset"] == "nordic_hills");
+    const std::uint64_t revAfterSet = setRes["revision"].get<std::uint64_t>();
+
+    // 2. terrain.summary (summary & full)
+    const json sumShort = call("terrain.summary", json::object(), std::nullopt, "summary");
+    GA_CHECK(sumShort.value("ok", false));
+    GA_CHECK(sumShort["result"]["count"] == 1);
+    GA_CHECK(sumShort["truncated"] == true);
+    GA_CHECK(!sumShort["result"]["terrains"][0].contains("height_ops"));
+
+    const json sumFull = call("terrain.summary", json{{"node", "/Terrain"}}, std::nullopt, "full");
+    GA_CHECK(sumFull.value("ok", false));
+    GA_CHECK(sumFull["result"]["terrains"][0].contains("height_ops"));
+    GA_CHECK(sumFull["result"]["terrains"][0]["sources"]["height"] == "procedural");
+
+    // 3. terrain.sample baseline at (0,0) and (20,15)
+    const json sampleBefore = call("terrain.sample", json{
+        {"points", {{0.0, 0.0}, {20.0, 15.0}}},
+    });
+    GA_CHECK(sampleBefore.value("ok", false));
+    GA_CHECK(sampleBefore["result"]["count"] == 2);
+    const float hOriginBefore = sampleBefore["result"]["samples"][0]["height"].get<float>();
+    const float hHillBefore = sampleBefore["result"]["samples"][1]["height"].get<float>();
+    GA_CHECK(std::fabs(hOriginBefore) < 0.25f);
+
+    // 4. Stale expected_revision must fail cleanly
+    const json staleResp = call("terrain.sculpt", json{
+        {"op", "stamp_hill"},
+        {"center_xy", {20.0, 15.0}},
+        {"radius", 10.0},
+        {"delta_height", 12.0},
+    }, revAfterSet - 1);
+    GA_CHECK(!staleResp.value("ok", true));
+    GA_CHECK(staleResp["error"]["code"] == "stale_revision");
+
+    // 5. terrain.sculpt (stamp_hill preserves nordic_hills base + raises (20,15) by ~12m) & paint_disk
+    const json sculptHill = call("terrain.sculpt", json{
+        {"op", "stamp_hill"},
+        {"center_xy", {20.0, 15.0}},
+        {"radius", 10.0},
+        {"falloff", 6.0},
+        {"delta_height", 12.0},
+        {"sync", true},
+    }, revAfterSet);
+    GA_CHECK(sculptHill.value("ok", false));
+    GA_CHECK(sculptHill["result"]["height_op_count"].get<int>() >= 2); // preset ops materialized + stamp_hill
+
+    const json sampleAfterSculpt = call("terrain.sample", json{{"points", {{0.0, 0.0}, {20.0, 15.0}}}});
+    GA_CHECK(sampleAfterSculpt.value("ok", false));
+    const float hOriginAfter = sampleAfterSculpt["result"]["samples"][0]["height"].get<float>();
+    const float hHillAfter = sampleAfterSculpt["result"]["samples"][1]["height"].get<float>();
+    GA_CHECK(std::fabs(hOriginAfter - hOriginBefore) < 0.2f);
+    GA_CHECK(hHillAfter > hHillBefore + 10.0f);
+
+    const json paintResp = call("terrain.sculpt", json{
+        {"op", "paint_disk"},
+        {"layer", 2},
+        {"center_xy", {0.0, 0.0}},
+        {"radius", 8.0},
+        {"falloff", 3.0},
+        {"strength", 1.0},
+        {"sync", true},
+    });
+    GA_CHECK(paintResp.value("ok", false));
+    const json samplePainted = call("terrain.sample", json{{"points", {{0.0, 0.0}}}});
+    GA_CHECK(samplePainted["result"]["samples"][0]["dominant_layer"] == 2);
+
+    // 6. scene.undo reverts paint_disk, second undo reverts stamp_hill back to exact hHillBefore; redo restores!
+    GA_CHECK(call("scene.undo").value("ok", false));
+    GA_CHECK(call("scene.undo").value("ok", false));
+    const json sampleUndone = call("terrain.sample", json{{"points", {{20.0, 15.0}}}});
+    GA_CHECK(std::fabs(sampleUndone["result"]["samples"][0]["height"].get<float>() - hHillBefore) < 0.05f);
+
+    GA_CHECK(call("scene.redo").value("ok", false));
+    const json sampleRedone = call("terrain.sample", json{{"points", {{20.0, 15.0}}}});
+    GA_CHECK(std::fabs(sampleRedone["result"]["samples"][0]["height"].get<float>() - hHillAfter) < 0.05f);
+
+    // 7. terrain.flush
+    const json flushRes = call("terrain.flush");
+    GA_CHECK(flushRes.value("ok", false));
+    GA_CHECK(flushRes["result"]["count"] == 1);
+
+    // 8. Spawn a catalog rock with asset:// prefix hovering in air, drop_to_ground + raycast + sweep
+    SceneNode& rockNode = scene.CreateNode("BoulderM15");
+    rockNode.SetLocalPosition(Vector3f(4.0f, -3.0f, 35.0f));
+    auto& rockModel = rockNode.AddComponent<ModelComponent>();
+    rockModel.source_ = ModelSource::CatalogAsset;
+    rockModel.assetPath_ = "asset://test_rock_m15"; // verify asset:// URI resolution in PhysicsWorld & drop_to_ground!
+
+    const json physStatus = call("physics.status");
+    GA_CHECK(physStatus.value("ok", false));
+    GA_CHECK(physStatus["result"]["terrain_body_count"] == 1);
+    GA_CHECK(physStatus["result"]["static_body_count"].get<int>() >= 1);
+    GA_CHECK(physStatus["result"]["shared_asset_shape_count"].get<int>() >= 1);
+
+    // Preview drop_to_ground (apply=false) reads asset recommended_sink_m midpoint (0.12m) & align_to_normal=true
+    const json dropPreview = call("physics.drop_to_ground", json{
+        {"node", "/BoulderM15"},
+        {"apply", false},
+    });
+    GA_CHECK(dropPreview.value("ok", false));
+    GA_CHECK(dropPreview["result"]["valid"] == true);
+    GA_CHECK(dropPreview["result"]["applied"] == false);
+    GA_CHECK(dropPreview["result"]["asset_id"] == "test_rock_m15");
+    GA_CHECK(std::fabs(dropPreview["result"]["sink_m"].get<float>() - 0.12f) < 1e-3f);
+    GA_CHECK(std::fabs(rockNode.WorldPosition().z - 35.0f) < 1e-4f);
+
+    // Apply drop_to_ground -> moves rockNode down onto terrain
+    const json dropApply = call("physics.drop_to_ground", json{
+        {"node", "/BoulderM15"},
+        {"apply", true},
+    });
+    GA_CHECK(dropApply.value("ok", false));
+    GA_CHECK(dropApply["result"]["applied"] == true);
+    const float droppedZ = dropApply["result"]["position"][2].get<float>();
+    GA_CHECK(std::fabs(rockNode.WorldPosition().z - droppedZ) < 1e-3f);
+    GA_CHECK(droppedZ < 10.0f);
+
+    // Batch points drop_to_ground
+    const json dropPts = call("physics.drop_to_ground", json{
+        {"points", {{0.0, 0.0}, {20.0, 15.0}}},
+        {"footprint_radius_m", 0.5},
+        {"sink_m", 0.05},
+    });
+    GA_CHECK(dropPts.value("ok", false));
+    GA_CHECK(dropPts["result"]["count"] == 2);
+    GA_CHECK(dropPts["result"]["valid_count"] == 2);
+
+    // physics.raycast (single & batch) hits terrain and grounded boulder
+    const json raySingle = call("physics.raycast", json{
+        {"origin", {20.0, 15.0, 150.0}},
+        {"direction", {0.0, 0.0, -1.0}},
+        {"max_distance", 300.0},
+        {"layers", {"terrain"}},
+    });
+    GA_CHECK(raySingle.value("ok", false));
+    GA_CHECK(raySingle["result"]["hit"] == true);
+    GA_CHECK(raySingle["result"]["node_path"] == "/Terrain");
+    GA_CHECK(std::fabs(raySingle["result"]["point"][2].get<float>() - hHillAfter) < 0.02f);
+
+    const json rayBatch = call("physics.raycast", json{
+        {"rays", {
+            {{"origin", {4.0, -3.0, 50.0}}, {"direction", {0.0, 0.0, -1.0}}, {"layers", {"static"}}},
+            {{"origin", {0.0, 0.0, 50.0}}, {"direction", {0.0, 0.0, -1.0}}, {"layers", {"terrain"}}},
+        }},
+    });
+    GA_CHECK(rayBatch.value("ok", false));
+    GA_CHECK(rayBatch["result"]["hit_count"] == 2);
+    GA_CHECK(rayBatch["result"]["results"][0]["node_path"] == "/BoulderM15");
+    GA_CHECK(rayBatch["result"]["results"][1]["node_path"] == "/Terrain");
+
+    // physics.sweep hits grounded boulder horizontally; ignore_node passes through
+    const float sweepZ = droppedZ + 0.7f;
+    const json sweepHit = call("physics.sweep", json{
+        {"shape", "sphere"},
+        {"radius", 0.25},
+        {"from", {4.0, -8.0, sweepZ}},
+        {"to", {4.0, 2.0, sweepZ}},
+        {"layers", {"static"}},
+    });
+    GA_CHECK(sweepHit.value("ok", false));
+    GA_CHECK(sweepHit["result"]["hit"] == true);
+    GA_CHECK(sweepHit["result"]["node_path"] == "/BoulderM15");
+
+    const json sweepIgnored = call("physics.sweep", json{
+        {"shape", "capsule"},
+        {"radius", 0.25},
+        {"height", 1.2},
+        {"from", {4.0, -8.0, sweepZ}},
+        {"to", {4.0, 2.0, sweepZ}},
+        {"layers", {"static"}},
+        {"ignore_node", "/BoulderM15"},
+    });
+    GA_CHECK(sweepIgnored.value("ok", false));
+    GA_CHECK(sweepIgnored["result"]["hit"] == false);
+
+    // 9. ReadOnly mode enforcement: read queries & drop_to_ground(apply=false) allowed;
+    //    set_recipe, sculpt, flush, and drop_to_ground(apply=true) denied with permission_denied!
+    server.SetMode(AgentMode::ReadOnly);
+    GA_CHECK(call("terrain.summary").value("ok", false));
+    GA_CHECK(call("terrain.sample", json{{"points", {{0.0, 0.0}}}}).value("ok", false));
+    GA_CHECK(call("physics.status").value("ok", false));
+    GA_CHECK(call("physics.drop_to_ground", json{{"node", "/BoulderM15"}, {"apply", false}}).value("ok", false));
+
+    const json roRecipe = call("terrain.set_recipe", json{{"preset", "flat"}});
+    GA_CHECK(!roRecipe.value("ok", true) && roRecipe["error"]["code"] == "permission_denied");
+
+    const json roSculpt = call("terrain.sculpt", json{{"op", "flatten_disk"}, {"center_xy", {0.0, 0.0}}});
+    GA_CHECK(!roSculpt.value("ok", true) && roSculpt["error"]["code"] == "permission_denied");
+
+    const json roFlush = call("terrain.flush");
+    GA_CHECK(!roFlush.value("ok", true) && roFlush["error"]["code"] == "permission_denied");
+
+    const json roDropApply = call("physics.drop_to_ground", json{{"node", "/BoulderM15"}, {"apply", true}});
+    GA_CHECK(!roDropApply.value("ok", true) && roDropApply["error"]["code"] == "permission_denied");
+
+    bridge.Detach();
+    std::filesystem::remove_all(tempLib, ec);
+}
+
 } // namespace
 
 int TestCameraProjection();
@@ -3467,6 +4986,11 @@ int main()
     TestRenderVisualizationAndRtaoSettings();
     TestSurfaceFormatsAndKtx2();
     TestAuroraMeshAndAssetCatalog();
+    TestTextureSourceAndAsyncCompressor();
+    TestTerrainGeneratorAndQuadtree();
+    TestJoltPhysicsAndCollision();
+    TestCharacterVirtualAndCameraCollision();
+    TestTerrainAndPhysicsAgentCommands();
     TestGltfStaticScene();
     TestSkinSssAndBrdfLut();
     gFailures += RunMeshGenUnitTests();

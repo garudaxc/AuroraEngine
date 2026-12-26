@@ -3,6 +3,8 @@
 #include "Shader/ShaderProgram.h"
 #include "Render/ShadowRender.h"
 
+#include <functional>
+
 namespace Aurora
 {
 
@@ -34,7 +36,8 @@ public:
     DirectionalShadowFrame Render(const std::shared_ptr<const ShaderAsset>& casterShader,
         const AABB& sceneBounds, const Vector3f& directionToLight, const ShadowCasterDraw* casters,
         size_t count, std::string& error, bool snapToTexels = true,
-        const std::shared_ptr<const ShaderAsset>& instancedCasterShader = nullptr);
+        const std::shared_ptr<const ShaderAsset>& instancedCasterShader = nullptr,
+        const std::function<bool(const Matrix4f& lightWorldToClip)>& extraCasters = {});
     void Reset();
 
 private:

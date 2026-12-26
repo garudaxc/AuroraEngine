@@ -135,7 +135,7 @@ bool RenderDeviceVulkan::DispatchTextures(const TextureDispatch* passes, size_t 
                     image = {VK_NULL_HANDLE, step.output->view, VK_IMAGE_LAYOUT_GENERAL};
                 else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLER && binding.slot == 0)
                     image.sampler = GetSampler(pass.sampler);
-                else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE && binding.slot < 3 && !binding.isCube)
+                else if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE && binding.slot < 3 && binding.textureType == Texture::TP_2D)
                 {
                     const auto* input = pass.inputs[binding.slot];
                     if (!input || input == target || input->GetType() != Texture::TP_2D)
@@ -670,9 +670,13 @@ void RenderDeviceVulkan::BindDrawDescriptors(const Pipeline& pipeline)
             else if (resource.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
             {
                 const auto found = bound.textures.find(resource.slot);
-                const auto* fallback = resource.isCube ? fallbackCubeTexture_.get() : fallbackTexture_.get();
+                const Texture* fallback = fallbackTexture_.get();
+                if (resource.textureType == Texture::TP_CUBE)
+                    fallback = fallbackCubeTexture_.get();
+                else if (resource.textureType == Texture::TP_2D_ARRAY)
+                    fallback = fallbackTextureArray_.get();
                 const auto* texture = found != bound.textures.end() && found->second ? found->second : fallback;
-                if (texture->GetType() != (resource.isCube ? Texture::TP_CUBE : Texture::TP_2D))
+                if (texture->GetType() != resource.textureType)
                     throw std::runtime_error("Vulkan texture dimension mismatch");
                 const ImageStorage* image = nullptr;
                 if (const auto* uploaded = dynamic_cast<const TextureVulkan*>(texture))

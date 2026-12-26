@@ -4,6 +4,7 @@
 # 改为接入 Vulkan 1.1 RHI（RendererVulkan.cpp / VulkanShaderAssets.cpp）。原 GLES 源码仍保留在仓库中作为参考。
 
 include("${CMAKE_CURRENT_LIST_DIR}/EngineCoreSources.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/JoltPhysics.cmake")
 
 message(STATUS "GaEngine AndroidEngine.cmake: GAENGINE_SOURCE_DIR=${GAENGINE_SOURCE_DIR}")
 
@@ -60,11 +61,13 @@ else()
     target_compile_definitions(ga_android_build_config INTERFACE GA_ENABLE_AGENT_RUNTIME=0)
 endif()
 
-# Android third-party libraries (stb_image, ufbx, ImGui + Vulkan, ImGuizmo, SPIRV-Reflect)
+# Android third-party libraries (stb_image, ufbx, bc7enc_rdo, ImGui + Vulkan, ImGuizmo, SPIRV-Reflect)
 add_library(ga_android_thirdparty STATIC
     ${GAENGINE_SOURCE_DIR}/ThirdParty/stb/stb_image.c
     ${GAENGINE_SOURCE_DIR}/ThirdParty/pcg/pcg_basic.c
     ${GAENGINE_SOURCE_DIR}/ThirdParty/ufbx/ufbx.c
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/bc7enc_rdo/bc7enc.cpp
+    ${GAENGINE_SOURCE_DIR}/ThirdParty/bc7enc_rdo/rgbcx.cpp
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui.cpp
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui_draw.cpp
     ${GAENGINE_SOURCE_DIR}/ThirdParty/imgui/imgui_widgets.cpp
@@ -74,6 +77,7 @@ add_library(ga_android_thirdparty STATIC
 )
 set_target_properties(ga_android_thirdparty PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(ga_android_thirdparty PRIVATE "${ga_spirv_reflect}")
+target_compile_definitions(ga_android_thirdparty PRIVATE RGBCX_USE_SMALLER_TABLES=1)
 target_compile_options(ga_android_thirdparty PRIVATE -w)
 target_link_libraries(ga_android_thirdparty PUBLIC ga_android_build_config)
 
@@ -122,6 +126,7 @@ target_link_libraries(gaengine_core PUBLIC
     ga_android_thirdparty
     ga_platform_android
     ga_vulkan
+    ga_jolt
 )
 
 # Cross-platform FBXViewer core

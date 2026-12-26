@@ -11,18 +11,26 @@
 #include "DX11/SkinningPassDX11.h"
 #endif
 #include "PlatformWin.h"
+#include "Render/AsyncBlockCompressor.h"
 #include "Render/BloomPass.h"
 #include "Render/DiffuseSphericalHarmonics.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/FrameReadback.h"
 #include "Render/HdrScene.h"
+#include "Render/ManagedTexture.h"
 #include "Render/PostProcess.h"
 #include "Render/RayTracing.h"
 #include "Render/RtaoPass.h"
 #include "Render/SkinningPass.h"
 #include "Render/StudioEnvironment.h"
+#include "Render/SceneRenderExtractor.h"
+#include "Render/TerrainRenderer.h"
 #include "Resource/FileSystem.h"
 #include "Resource/PakFile.h"
+#include "Resource/TextureSource.h"
+#include "Scene/Scene.h"
+#include "Scene/SceneComponents.h"
+#include "Scene/TerrainComponent.h"
 #include "Shader/Shader.h"
 #include "Shader/ShaderAsset.h"
 #include "Shader/ShaderProgram.h"
@@ -38,6 +46,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -1124,6 +1133,208 @@ std::unique_ptr<Aurora::CGPUGeometryBuffer> CreateUnlitTestTriangle(Aurora::CVer
     return GRenderDevice->CreateGeometryBuffer(&triangle, &factory, GeometryBufferDesc{true, false});
 }
 
+bool CheckTextureArrayAndR16Rhi(const std::filesystem::path& shaderDir)
+{
+    using namespace Aurora;
+    auto& device = *GRenderDevice;
+    if (!device.SupportsTextureFormat(Surface::FMT_R16_UNORM))
+    {
+        std::cerr << "error: active render device does not support Surface::FMT_R16_UNORM\n";
+        return false;
+    }
+
+    std::string error;
+    const auto library = OpenShaderAssets(shaderDir, {}, error);
+    const auto shaderAsset = library ? library->Load("rhi-texarray", error) : nullptr;
+    if (!shaderAsset)
+    {
+        std::cerr << "error: failed to load rhi-texarray shader: " << error << '\n';
+        return false;
+    }
+
+    CVertexFactory factory;
+    const auto geometry = CreateUnlitTestTriangle(factory, true);
+    ShaderProgram program;
+    if (!geometry || !program.Create(shaderAsset, error) || !program.Prepare(factory))
+    {
+        std::cerr << "error: failed to create rhi-texarray program: " << error << '\n';
+        return false;
+    }
+
+    const auto pHeightTex = program.FindShaderResource(ShaderValueType::Texture2D, "HeightTex");
+    const auto pLayerArray = program.FindShaderResource(ShaderValueType::Texture2DArray, "LayerArray");
+    const auto pClampSamp = program.FindShaderResource(ShaderValueType::Sampler, "LinearClamp");
+    const auto pWrapSamp = program.FindShaderResource(ShaderValueType::Sampler, "LinearWrap");
+    const auto pSliceIdx = program.Find(ShaderScope::Material, "SliceIndex");
+    if (!pHeightTex || !pLayerArray || !pClampSamp || !pWrapSamp || !pSliceIdx)
+    {
+        std::cerr << "error: rhi-texarray shader resource reflection missing expected parameters\n";
+        return false;
+    }
+
+    AsyncBlockCompressor pool(4, 16);
+
+    // 1. ManagedTexture dynamic R16_UNORM heightmap + in-place UpdateTexture2D
+    ManagedTexture heightTex;
+    heightTex.SetDynamicGpuUpdate(true);
+    heightTex.SetRetainCpuPayload(true);
+    TextureTargetSpec hTarget;
+    hTarget.width = 16;
+    hTarget.height = 16;
+    hTarget.targetFormat = Surface::FMT_R16_UNORM;
+    hTarget.generateMips = false;
+
+    heightTex.Request(std::make_shared<ConstantTextureSource>(std::array<float, 4>{0.25f, 0.0f, 0.0f, 1.0f}), hTarget, &pool);
+    if (!heightTex.WaitReady(error) || !heightTex.ActiveTexture() ||
+        heightTex.ActiveTexture()->GetDesc().nFormat != Surface::FMT_R16_UNORM)
+    {
+        std::cerr << "error: ManagedTexture R16_UNORM initial upload failed: " << error << '\n';
+        return false;
+    }
+    Texture* initialHeightPtr = heightTex.OwnedTexture();
+
+    // 2. ManagedTextureArray with 4 heterogeneous slices compressed on background workers to BC7_SRGB
+    auto makeSolidProcedural = [](uint8_t r, uint8_t g, uint8_t b) -> ProceduralTexturePayloadFn {
+        return [r, g, b](const TextureSourceSpec&, const TextureTargetSpec& target,
+            TextureMipPayload& out, std::atomic<bool>& cancelled, std::string&) -> bool {
+            if (cancelled.load(std::memory_order_relaxed))
+                return false;
+            const uint32 w = target.width > 0 ? target.width : 32u;
+            const uint32 h = target.height > 0 ? target.height : 32u;
+            std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u);
+            for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i)
+            {
+                rgba[i * 4 + 0] = r;
+                rgba[i * 4 + 1] = g;
+                rgba[i * 4 + 2] = b;
+                rgba[i * 4 + 3] = 255;
+            }
+            out.width = w;
+            out.height = h;
+            out.format = Surface::FMT_R8G8B8A8_SRGB;
+            BuildRgba8MipChain(std::move(rgba), w, h, true, false, false, out.mips);
+            out.mipLevels = static_cast<uint32>(out.mips.size());
+            return true;
+        };
+    };
+
+    TextureSourceSpec procGreenSpec;
+    procGreenSpec.kind = TextureSourceKind::Procedural;
+    procGreenSpec.proceduralRecipe = "rhi_test_green";
+    TextureSourceSpec procYellowSpec;
+    procYellowSpec.kind = TextureSourceKind::Procedural;
+    procYellowSpec.proceduralRecipe = "rhi_test_yellow";
+
+    std::vector<std::shared_ptr<ITextureSource>> slices = {
+        std::make_shared<ConstantTextureSource>(std::array<float, 4>{1.0f, 0.0f, 0.0f, 1.0f}), // slice 0: red
+        CreateTextureSourceFromSpec(procGreenSpec, makeSolidProcedural(0, 255, 0), false),      // slice 1: green
+        std::make_shared<ConstantTextureSource>(std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}), // slice 2: dark (R=0,G=0)
+        CreateTextureSourceFromSpec(procYellowSpec, makeSolidProcedural(255, 255, 0), false),   // slice 3: yellow
+    };
+
+    TextureTargetSpec arrTarget;
+    arrTarget.width = 32;
+    arrTarget.height = 32;
+    arrTarget.targetFormat = device.SupportsTextureFormat(Surface::FMT_BC7_SRGB)
+        ? Surface::FMT_BC7_SRGB : Surface::FMT_R8G8B8A8_SRGB;
+    arrTarget.generateMips = true;
+    arrTarget.isSrgb = true;
+
+    ManagedTextureArray layerArray;
+    layerArray.Request(slices, arrTarget, &pool);
+    if (!layerArray.WaitReady(error) || !layerArray.ActiveTexture() ||
+        layerArray.ActiveTexture()->GetType() != Texture::TP_2D_ARRAY)
+    {
+        std::cerr << "error: ManagedTextureArray GPU upload failed: " << error << '\n';
+        return false;
+    }
+
+    const auto targetRt = device.CreateColorTarget(32, 32, Surface::FMT_R8G8B8A8);
+    if (!targetRt)
+    {
+        std::cerr << "error: failed to create color target for Texture2DArray test\n";
+        return false;
+    }
+
+    auto view = program.MakeParameters(ShaderScope::View);
+    auto object = program.MakeParameters(ShaderScope::Draw);
+    auto material = program.MakeParameters(ShaderScope::Material);
+    constexpr SamplerDesc clampSamp{TextureFilter::Linear, TextureAddress::Clamp};
+    constexpr SamplerDesc wrapSamp{TextureFilter::Linear, TextureAddress::Wrap};
+    if (!material.SetTexture(pHeightTex, heightTex.ActiveTexture()) ||
+        !material.SetTexture(pLayerArray, layerArray.ActiveTexture()) ||
+        !material.SetSampler(pClampSamp, &clampSamp) ||
+        !material.SetSampler(pWrapSamp, &wrapSamp))
+    {
+        std::cerr << "error: failed to bind Texture2DArray / R16_UNORM resources to ShaderProgram\n";
+        return false;
+    }
+    // Type mismatch check: binding a 2D texture to Texture2DArray parameter must fail.
+    if (material.SetTexture(pLayerArray, heightTex.ActiveTexture()) ||
+        material.SetTexture(pHeightTex, layerArray.ActiveTexture()))
+    {
+        std::cerr << "error: ShaderProgram::SetTexture failed to reject mismatched Texture2D/Texture2DArray types\n";
+        return false;
+    }
+
+    const RenderOperator draw(geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0, 3, &factory);
+    const auto renderAndVerify = [&](float sliceIndex, uint8_t expR, uint8_t expG, uint8_t expB) -> bool {
+        if (!material.Set(pSliceIdx, sliceIndex))
+            return false;
+        RenderPassDesc pass{};
+        pass.colorTarget = targetRt.get();
+        pass.clearColor = true;
+        pass.clearColorValue = Color::BLACK;
+        pass.viewportWidth = 32;
+        pass.viewportHeight = 32;
+        pass.resetBlendState = true;
+        {
+            ScopedRenderPass scope(device, pass);
+            if (!scope)
+                return false;
+            device.SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
+            if (!program.Draw(draw, view, material, object))
+                return false;
+        }
+        std::vector<uint8_t> rgba(32u * 32u * 4u, 0u);
+        if (!device.ReadTexture2D(*targetRt, rgba.data(), rgba.size()))
+            return false;
+        const size_t center = (16u * 32u + 16u) * 4u;
+        const int dr = std::abs(int(rgba[center + 0]) - int(expR));
+        const int dg = std::abs(int(rgba[center + 1]) - int(expG));
+        const int db = std::abs(int(rgba[center + 2]) - int(expB));
+        if (dr > 8 || dg > 8 || db > 6)
+        {
+            std::cerr << "error: rhi-texarray slice " << sliceIndex << " readback ("
+                      << int(rgba[center + 0]) << "," << int(rgba[center + 1]) << "," << int(rgba[center + 2])
+                      << ") expected (" << int(expR) << "," << int(expG) << "," << int(expB) << ")\n";
+            return false;
+        }
+        return true;
+    };
+
+    // Initial height 0.25 -> B ~= 64 across all 4 slices
+    if (!renderAndVerify(0.0f, 255, 0, 64) ||
+        !renderAndVerify(1.0f, 0, 255, 64) ||
+        !renderAndVerify(2.0f, 0, 0, 64) ||
+        !renderAndVerify(3.0f, 255, 255, 64))
+        return false;
+
+    // Now update R16_UNORM heightmap in-place to 0.75 -> must reuse the same GPU texture object and yield B ~= 191
+    heightTex.Request(std::make_shared<ConstantTextureSource>(std::array<float, 4>{0.75f, 0.0f, 0.0f, 1.0f}), hTarget, &pool);
+    if (!heightTex.WaitReady(error) || heightTex.OwnedTexture() != initialHeightPtr)
+    {
+        std::cerr << "error: ManagedTexture dynamic R16_UNORM did not update GPU texture in-place: " << error << '\n';
+        return false;
+    }
+    if (!renderAndVerify(0.0f, 255, 0, 191) ||
+        !renderAndVerify(1.0f, 0, 255, 191))
+        return false;
+
+    pool.Shutdown();
+    return true;
+}
+
 #if defined(USE_DX11)
 bool CheckAssetMaterials(const std::shared_ptr<const Aurora::ShaderAssetDX11>& asset)
 {
@@ -1257,6 +1468,351 @@ bool CheckCompressedTextureMipsUpload(Aurora::IRenderDevice& device)
         std::cerr << "error: CreateTexture2DMips auto-gen failed for RGBA8_SRGB 16x16\n";
         return false;
     }
+    return true;
+}
+
+bool CheckTerrainCdlodRendering(const std::filesystem::path& shaderRoot)
+{
+    using namespace Aurora;
+    using nlohmann::json;
+
+    if (!GRenderDevice)
+        return false;
+
+    std::string error;
+    const auto assets = OpenShaderAssets(shaderRoot, {}, error);
+    StudioEnvironment environment;
+    HdrScene hdrScene;
+    TerrainRenderer terrainRenderer;
+    DirectionalShadowPass shadowPass(512u);
+    if (!assets || !environment.Create(error) || !environment.Radiance() ||
+        !hdrScene.Create(*assets, *environment.Radiance(), error) ||
+        !terrainRenderer.Initialize(*assets, error))
+    {
+        std::cerr << "error: terrain GPU test setup failed: " << error << '\n';
+        return false;
+    }
+    const auto shadowCasterShader = assets->Load(DirectionalShadowPass::CasterShaderId, error);
+    if (!shadowCasterShader)
+    {
+        std::cerr << "error: terrain GPU test missing shadow caster shader: " << error << '\n';
+        return false;
+    }
+
+    // Prepare heterogeneous external texture files (32-bit TGA + pre-compressed BC7_SRGB KTX2)
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        ("aurora-terrain-gpu-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempRoot, ec);
+    struct TempGuard
+    {
+        std::filesystem::path dir;
+        ~TempGuard()
+        {
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } guard{tempRoot};
+
+    const auto tgaPath = tempRoot / "ext_soil_albedo.tga";
+    {
+        constexpr uint16_t w = 64u, h = 64u;
+        std::vector<uint8_t> tga(18u + size_t(w) * h * 4u, 0u);
+        tga[2] = 2u; // uncompressed true-color
+        tga[12] = static_cast<uint8_t>(w & 0xFF);
+        tga[13] = static_cast<uint8_t>((w >> 8) & 0xFF);
+        tga[14] = static_cast<uint8_t>(h & 0xFF);
+        tga[15] = static_cast<uint8_t>((h >> 8) & 0xFF);
+        tga[16] = 32u;
+        tga[17] = 0x28u; // top-left origin, 8-bit alpha
+        for (uint32 y = 0; y < h; ++y)
+        {
+            for (uint32 x = 0; x < w; ++x)
+            {
+                const size_t o = 18u + (size_t(y) * w + x) * 4u;
+                const uint8_t n = static_cast<uint8_t>(((x ^ y) & 15u) * 3u);
+                tga[o + 0] = static_cast<uint8_t>(52u + n / 2u); // B
+                tga[o + 1] = static_cast<uint8_t>(84u + n / 2u); // G
+                tga[o + 2] = static_cast<uint8_t>(118u + n);     // R
+                tga[o + 3] = 255u;                               // A
+            }
+        }
+        std::ofstream f(tgaPath, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(tga.data()), static_cast<std::streamsize>(tga.size()));
+    }
+
+    const auto ktx2Path = tempRoot / "ext_gravel_bc7.ktx2";
+    {
+        TextureMipPayload raw;
+        raw.width = 64u;
+        raw.height = 64u;
+        raw.format = Surface::FMT_R8G8B8A8_SRGB;
+        std::vector<uint8_t> rgba(64u * 64u * 4u);
+        for (uint32 y = 0; y < 64u; ++y)
+        {
+            for (uint32 x = 0; x < 64u; ++x)
+            {
+                const size_t o = (size_t(y) * 64u + x) * 4u;
+                const uint8_t v = static_cast<uint8_t>(110u + (((x * 13u + y * 29u) & 31u)));
+                rgba[o + 0] = v;
+                rgba[o + 1] = static_cast<uint8_t>(v - 6u);
+                rgba[o + 2] = static_cast<uint8_t>(v - 14u);
+                rgba[o + 3] = 255u;
+            }
+        }
+        BuildRgba8MipChain(std::move(rgba), 64u, 64u, true, false, false, raw.mips);
+        raw.mipLevels = static_cast<uint32>(raw.mips.size());
+
+        TextureMipPayload bc7;
+        std::string compErr;
+        if (!AsyncBlockCompressor::CompressPayloadSync(raw, Surface::FMT_BC7_SRGB, bc7, nullptr, compErr))
+        {
+            std::cerr << "error: BC7 KTX2 fixture compression failed: " << compErr << '\n';
+            return false;
+        }
+        std::vector<uint8_t> out(80u + size_t(bc7.mipLevels) * 24u, 0u);
+        const uint8_t id[12]{0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+        std::memcpy(out.data(), id, 12u);
+        const auto put32 = [&](size_t off, uint32_t v) { std::memcpy(out.data() + off, &v, 4u); };
+        const auto put64 = [&](size_t off, uint64_t v) { std::memcpy(out.data() + off, &v, 8u); };
+        put32(12, 146u); // VK_FORMAT_BC7_SRGB_BLOCK
+        put32(16, 1u);
+        put32(20, bc7.width);
+        put32(24, bc7.height);
+        put32(28, 0u);
+        put32(32, 0u);
+        put32(36, 1u);
+        put32(40, bc7.mipLevels);
+        put32(44, 0u);
+        std::vector<uint64_t> offsets(bc7.mipLevels, 0u);
+        for (int m = static_cast<int>(bc7.mipLevels) - 1; m >= 0; --m)
+        {
+            while ((out.size() & 15u) != 0u)
+                out.push_back(0u);
+            offsets[static_cast<size_t>(m)] = static_cast<uint64_t>(out.size());
+            const auto& bytes = bc7.mips[static_cast<size_t>(m)];
+            out.insert(out.end(), bytes.begin(), bytes.end());
+        }
+        for (uint32 m = 0; m < bc7.mipLevels; ++m)
+        {
+            const size_t idxOff = 80u + size_t(m) * 24u;
+            const uint64_t sz = static_cast<uint64_t>(bc7.mips[m].size());
+            put64(idxOff + 0, offsets[m]);
+            put64(idxOff + 8, sz);
+            put64(idxOff + 16, sz);
+        }
+        std::ofstream f(ktx2Path, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
+    }
+
+    Scene scene;
+    SceneNode& camNode = scene.CreateNode("MainCamera");
+    auto& cam = camNode.AddComponent<CameraComponent>();
+    cam.isPrimary_ = true;
+    cam.fovDeg_ = 60.0f;
+    cam.nearPlane_ = 0.5f;
+    cam.farPlane_ = 1200.0f;
+    cam.rigMode_ = CameraRigMode::Orbit;
+    cam.orbitTarget_ = cam.orbitGoalTarget_ = Vector3f(0.0f, 15.0f, 12.0f);
+    cam.orbitDistance_ = cam.orbitTargetDistance_ = 115.0f;
+    cam.orbitYaw_ = cam.orbitGoalYaw_ = -Mathf::HALF_PI;
+    cam.orbitPitch_ = cam.orbitGoalPitch_ = 0.36f;
+    cam.SyncNodeFromRig();
+
+    SceneNode& sunNode = scene.CreateNode("SunLight");
+    auto& sun = sunNode.AddComponent<LightComponent>();
+    sun.lightType_ = LightType::Directional;
+    sun.intensity_ = 2.8f;
+    sun.color_ = Vector3f(1.0f, 0.96f, 0.90f);
+    sun.castShadows_ = true;
+    sun.SetDirectionToLight(Vector3f(0.55f, -0.45f, 0.70f), error);
+
+    SceneNode& envNode = scene.CreateNode("Environment");
+    auto& env = envNode.AddComponent<EnvironmentComponent>();
+    env.showSky_ = true;
+    env.infiniteGroundEnabled_ = false;
+
+    SceneNode& terrNode = scene.CreateNode("NordicTerrain");
+    auto& terr = terrNode.AddComponent<TerrainComponent>();
+    terr.worldSizeXY_ = Vector2f(256.0f, 256.0f);
+    terr.minHeight_ = -15.0f;
+    terr.maxHeight_ = 75.0f;
+    terr.heightmapResolution_ = 256u;
+    terr.splatmapResolution_ = 256u;
+    terr.layerTextureResolution_ = 64u;
+    terr.patchGridSize_ = 16u;
+    terr.preset_ = "nordic_hills";
+    terr.seed_ = 9001ull;
+    // Heterogeneous 4 layers: procedural grass, external TGA soil, pre-compressed KTX2 gravel, procedural triplanar cliff
+    terr.layers_ = TerrainComponent::MakeDefaultLayers();
+    terr.layers_[1]["textures"] = json{{"albedo", json{{"kind", "file"}, {"path", tgaPath.u8string()}}}};
+    terr.layers_[2]["textures"] = json{{"albedo", json{{"kind", "file"}, {"path", ktx2Path.u8string()}}}};
+    terr.MarkTerrainDirty();
+
+    auto& device = *GRenderDevice;
+    uint fbW = 0, fbH = 0;
+    device.GetFrameBufferSize(fbW, fbH);
+    const float aspect = fbH ? static_cast<float>(fbW) / static_cast<float>(fbH) : 1.333f;
+
+    ExtractedRenderScene extracted = ExtractRenderScene(scene, aspect);
+    if (extracted.terrains.size() != 1u)
+    {
+        std::cerr << "error: ExtractRenderScene did not collect TerrainComponent\n";
+        return false;
+    }
+    if (!terrainRenderer.Prepare(extracted, true, error))
+    {
+        std::cerr << "error: TerrainRenderer::Prepare failed: " << error << '\n';
+        return false;
+    }
+    const auto prepStats = terrainRenderer.GetLastFrameStats();
+    if (prepStats.buildState != "ready" || prepStats.buildProgress < 0.99f)
+    {
+        std::cerr << "error: TerrainRenderer did not reach ready state: " << prepStats.buildState << '\n';
+        return false;
+    }
+    if (prepStats.vramBytes == 0 || prepStats.vramBytes * 10u > prepStats.uncompressedEquivalentBytes * 3u)
+    {
+        std::cerr << "error: Terrain VRAM compression ratio below 70% target (vram="
+                  << prepStats.vramBytes << ", raw=" << prepStats.uncompressedEquivalentBytes << ")\n";
+        return false;
+    }
+
+    // 1. DirectionalShadowPass with terrain extraCasters
+    AABB shadowBounds(Vector3f(-80.0f, -80.0f, -20.0f), Vector3f(80.0f, 80.0f, 80.0f));
+    std::string extraShadowErr;
+    const DirectionalShadowFrame shadowFrame = shadowPass.Render(shadowCasterShader, shadowBounds,
+        extracted.primaryLight.directionToLight, nullptr, 0, error, true, nullptr,
+        [&](const Matrix4f& lightWorldToClip) {
+            return terrainRenderer.DrawShadow(extracted, lightWorldToClip, extraShadowErr);
+        });
+    if (!shadowFrame || !extracted.terrains[0].shadowCaster)
+    {
+        std::cerr << "error: Terrain directional shadow pass failed: hasFrame=" << bool(shadowFrame)
+                  << " shadowCaster=" << extracted.terrains[0].shadowCaster
+                  << " err='" << error << "' extraErr='" << extraShadowErr << "'\n";
+        return false;
+    }
+    std::vector<float> shadowDepth;
+    if (!ReadShadowDepth(*shadowFrame.depth, shadowDepth) || shadowDepth.empty())
+    {
+        std::cerr << "error: Failed to read terrain shadow depth map\n";
+        return false;
+    }
+    bool hasShadowOccluder = false;
+    for (float d : shadowDepth)
+    {
+        if (d < 0.999f)
+        {
+            hasShadowOccluder = true;
+            break;
+        }
+    }
+    if (!hasShadowOccluder)
+    {
+        std::cerr << "error: Terrain shadow map appears completely empty (all 1.0)\n";
+        return false;
+    }
+
+    // 2. Render Lit, WalkableSlope and TerrainLod views and verify distinct non-blank pixels
+    const auto renderMode = [&](RenderVisualizationMode vizMode, FramePixels& outFrame) -> bool {
+        device.SetViewport(0, 0, fbW, fbH);
+        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, Color::BLACK);
+        BloomSettings bloom{};
+        bloom.enabled = false;
+        FogSettings fog{};
+        std::string drawErr;
+        const bool ok = hdrScene.Draw(fbW, fbH, &extracted.camera.clipToSky, -0.2f, bloom, vizMode, [&] {
+            if (!terrainRenderer.DrawOpaque(extracted, environment, &shadowFrame, &fog,
+                    nullptr, nullptr, vizMode, drawErr))
+            {
+                error = drawErr;
+            }
+        }, drawErr);
+        if (!ok || !error.empty())
+        {
+            std::cerr << "error: Terrain DrawOpaque failed (mode=" << int(vizMode) << "): "
+                      << (error.empty() ? drawErr : error) << '\n';
+            return false;
+        }
+        return ReadRenderFrame(outFrame) && !outFrame.rgba.empty();
+    };
+
+    FramePixels litFrame, slopeFrame, lodFrame;
+    if (!renderMode(RenderVisualizationMode::Lit, litFrame) ||
+        !renderMode(RenderVisualizationMode::WalkableSlope, slopeFrame) ||
+        !renderMode(RenderVisualizationMode::TerrainLod, lodFrame))
+    {
+        return false;
+    }
+
+    const auto drawStats = terrainRenderer.GetLastFrameStats();
+    if (drawStats.visiblePatches == 0 || drawStats.renderedTriangles == 0)
+    {
+        std::cerr << "error: TerrainRenderer reported zero visible patches/triangles\n";
+        return false;
+    }
+
+    // Focus on lower 60% of the viewport where terrain sits
+    const uint32 yStart = (litFrame.height * 4u) / 10u;
+    size_t nonBlack = 0;
+    uint8_t minLuma = 255u, maxLuma = 0u;
+    size_t greenSlopePixels = 0;
+    size_t diffLitVsSlope = 0;
+    size_t diffLitVsLod = 0;
+    for (uint32 y = yStart; y < litFrame.height; ++y)
+    {
+        for (uint32 x = 0; x < litFrame.width; ++x)
+        {
+            const size_t o = (size_t(y) * litFrame.width + x) * 4u;
+            const uint8_t r = litFrame.rgba[o + 0];
+            const uint8_t g = litFrame.rgba[o + 1];
+            const uint8_t b = litFrame.rgba[o + 2];
+            const uint8_t luma = static_cast<uint8_t>((int(r) * 77 + int(g) * 150 + int(b) * 29) >> 8);
+            if (luma > 8u)
+                ++nonBlack;
+            minLuma = (std::min)(minLuma, luma);
+            maxLuma = (std::max)(maxLuma, luma);
+
+            const uint8_t sr = slopeFrame.rgba[o + 0];
+            const uint8_t sg = slopeFrame.rgba[o + 1];
+            const uint8_t sb = slopeFrame.rgba[o + 2];
+            if (sg > 110u && sg > sr + 25u && sg > sb + 25u)
+                ++greenSlopePixels;
+            if (std::abs(int(r) - int(sr)) + std::abs(int(g) - int(sg)) + std::abs(int(b) - int(sb)) > 24)
+                ++diffLitVsSlope;
+
+            const uint8_t lr = lodFrame.rgba[o + 0];
+            const uint8_t lg = lodFrame.rgba[o + 1];
+            const uint8_t lb = lodFrame.rgba[o + 2];
+            if (std::abs(int(r) - int(lr)) + std::abs(int(g) - int(lg)) + std::abs(int(b) - int(lb)) > 24)
+                ++diffLitVsLod;
+        }
+    }
+    const size_t terrainRegionPixels = size_t(litFrame.height - yStart) * litFrame.width;
+    if (nonBlack < terrainRegionPixels / 3u || maxLuma <= minLuma + 12u)
+    {
+        std::cerr << "error: Lit terrain frame is blank or flat (nonBlack=" << nonBlack
+                  << ", minLuma=" << int(minLuma) << ", maxLuma=" << int(maxLuma) << ")\n";
+        return false;
+    }
+    if (greenSlopePixels < terrainRegionPixels / 20u || diffLitVsSlope < terrainRegionPixels / 5u)
+    {
+        std::cerr << "error: WalkableSlope visualization did not render expected green slopes (green="
+                  << greenSlopePixels << ", diff=" << diffLitVsSlope << ")\n";
+        return false;
+    }
+    if (diffLitVsLod < terrainRegionPixels / 5u)
+    {
+        std::cerr << "error: TerrainLod visualization did not differ from Lit view (diff="
+                  << diffLitVsLod << ")\n";
+        return false;
+    }
+
+    terrainRenderer.Reset();
+    shadowPass.Reset();
+    hdrScene.Reset();
+    environment.Reset();
     return true;
 }
 
@@ -2501,7 +3057,8 @@ int wmain(int argc, wchar_t* argv[])
         return 0;
     }
     if ((argc == 3 && (arg1 == L"--vulkan-unlit" || arg1 == L"--vulkan-targets" ||
-            arg1 == L"--vulkan-compute" || arg1 == L"--vulkan-hdr" || arg1 == L"--vulkan-raytracing")) ||
+            arg1 == L"--vulkan-compute" || arg1 == L"--vulkan-texarray" || arg1 == L"--vulkan-terrain" ||
+            arg1 == L"--vulkan-hdr" || arg1 == L"--vulkan-raytracing")) ||
         (argc == 5 && (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning")))
     {
         using namespace Aurora;
@@ -2513,12 +3070,16 @@ int wmain(int argc, wchar_t* argv[])
             RendererType GetPreferredRendererType() const override { return RendererType::Vulkan; }
         } app;
         WindowsApplicationOptions options;
-        options.width = (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning") ? 256 : 128;
-        options.height = (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning") ? 256 : 96;
+        options.width = (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning" || arg1 == L"--vulkan-terrain") ? 256 : 128;
+        options.height = (arg1 == L"--vulkan-shadows" || arg1 == L"--vulkan-skinning" || arg1 == L"--vulkan-terrain") ? 256 : 96;
         options.captureFrame = [&]() {
             bool passed = false;
             if (arg1 == L"--vulkan-compute")
                 passed = CheckVulkanCompute(argv[2]);
+            else if (arg1 == L"--vulkan-texarray")
+                passed = CheckTextureArrayAndR16Rhi(argv[2]);
+            else if (arg1 == L"--vulkan-terrain")
+                passed = CheckTerrainCdlodRendering(argv[2]);
             else if (arg1 == L"--vulkan-hdr")
                 passed = CheckVulkanHdrAndFxaa(argv[2]);
             else if (arg1 == L"--vulkan-shadows")
@@ -2602,6 +3163,40 @@ int wmain(int argc, wchar_t* argv[])
                 return false;
             }
             std::cout << "FBXViewerSwitchTest: FXAA viewport edges, output state and resize passed\n";
+            return true;
+        };
+        return Aurora::RunWindowsApplication("", options);
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--dx11-texarray")
+    {
+        TestApp app;
+        Aurora::WindowsApplicationOptions options;
+        options.captureFrame = [&]()
+        {
+            if (!CheckTextureArrayAndR16Rhi(argv[2]))
+            {
+                std::cerr << "error: DX11 Texture2DArray + R16_UNORM RHI validation failed\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: DX11 Texture2DArray + R16_UNORM + async BC7 upload passed\n";
+            return true;
+        };
+        return Aurora::RunWindowsApplication("", options);
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--dx11-terrain")
+    {
+        TestApp app;
+        Aurora::WindowsApplicationOptions options;
+        options.width = 256;
+        options.height = 256;
+        options.captureFrame = [&]()
+        {
+            if (!CheckTerrainCdlodRendering(argv[2]))
+            {
+                std::cerr << "error: DX11 Terrain CDLOD rendering validation failed\n";
+                return false;
+            }
+            std::cout << "FBXViewerSwitchTest: DX11 Terrain CDLOD, heterogeneous PBR textures, shadow & viz modes passed\n";
             return true;
         };
         return Aurora::RunWindowsApplication("", options);

@@ -7,6 +7,7 @@
 #include "Scene/InstanceComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
+#include "Scene/TerrainComponent.h"
 
 #include <memory>
 #include <vector>
@@ -53,6 +54,20 @@ struct ExtractedModelDraw
     std::shared_ptr<const MaterialTextureStatus> textureStatus;
 };
 
+struct ExtractedTerrainDraw
+{
+    NodeId nodeId = InvalidNodeId;
+    const SceneNode* node = nullptr;
+    const TerrainComponent* terrain = nullptr;
+    TerrainComponent* mutableTerrain = nullptr;
+    AABB worldBounds;
+    mutable bool ready = false;
+    mutable bool shadowCaster = false;
+    mutable std::uint32_t submittedDraws = 0;
+    mutable std::uint32_t visiblePatches = 0;
+    mutable std::uint64_t renderedTriangles = 0;
+};
+
 struct ExtractedRenderScene
 {
     ExtractedCamera camera;
@@ -76,6 +91,7 @@ struct ExtractedRenderScene
 
     std::vector<ExtractedModelDraw> dynamicModels;  // Primitive, GltfStatic & Procedural
     std::vector<ExtractedModelDraw> externalModels; // External & GltfSkinned
+    std::vector<ExtractedTerrainDraw> terrains;
     AABB sceneBounds;
 };
 

@@ -395,6 +395,19 @@ template <> struct FieldTraits<AABB>
     }
 };
 
+template <> struct FieldTraits<nlohmann::json>
+{
+    static constexpr bool Supported = true;
+    static constexpr FieldType Type = FieldType::Json;
+    static nlohmann::json ToJson(const nlohmann::json& v) { return v; }
+    static bool FromJson(const nlohmann::json& j, nlohmann::json& out,
+        std::optional<double>, std::optional<double>, std::string&)
+    {
+        out = j;
+        return true;
+    }
+};
+
 } // namespace ReflectionDetail
 
 template <typename T>

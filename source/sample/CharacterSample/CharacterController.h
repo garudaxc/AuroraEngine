@@ -3,6 +3,12 @@
 #include "Math/Vector.h"
 #include "Math/Matrix.h"
 #include "Math/MathFunction.h"
+#include "Physics/CharacterPhysics.h"
+
+namespace Aurora
+{
+class PhysicsWorld;
+}
 
 namespace CharacterSample
 {
@@ -30,6 +36,13 @@ struct CharacterMotorConfig
     float coyoteTime = 0.10f;
     float jumpBufferTime = 0.12f;
     float landingDuration = 0.14f;
+
+    // Jolt CharacterVirtual physical dimensions & slope/stair parameters (M1.4)
+    float capsuleRadius = 0.32f;
+    float capsuleHeight = 1.75f;
+    float maxSlopeDeg = 45.0f;
+    float maxStepHeight = 0.40f;
+    float stickToFloorStepDown = 0.50f;
 };
 
 struct CharacterControllerState
@@ -44,12 +57,20 @@ struct CharacterControllerState
     float coyoteTimer = 0.0f;
     float jumpBufferTimer = 0.0f;
     float landingTimer = 0.0f;
+    Aurora::Vector3f groundNormal{0.0f, 0.0f, 1.0f};
+    float slopeAngleDeg = 0.0f;
+    bool sliding = false;
 };
 
 class CharacterController
 {
 public:
     CharacterMotorConfig config;
+
+    // Attaches/detaches a Jolt PhysicsWorld. When nullptr, falls back to analytic z=0 plane mode.
+    void AttachPhysics(Aurora::PhysicsWorld* world);
+    void DetachPhysics();
+    bool HasPhysics() const { return physics_.IsInitialized(); }
 
     void Reset(const Aurora::Vector3f& pos = Aurora::Vector3f::ZERO, float yaw = -Aurora::Mathf::HALF_PI);
     void Update(const CharacterMoveInput& input, float dt);
@@ -59,6 +80,9 @@ public:
 
     const Aurora::Vector3f& Position() const { return position_; }
     const Aurora::Vector3f& Velocity() const { return velocity_; }
+    const Aurora::Vector3f& GroundNormal() const { return groundNormal_; }
+    float SlopeAngleDeg() const { return slopeAngleDeg_; }
+    bool IsSliding() const { return sliding_; }
     float FacingYaw() const { return facingYaw_; }
     float HorizontalSpeed() const;
     bool IsGrounded() const { return grounded_; }
@@ -68,8 +92,16 @@ public:
     bool WantsSprint() const { return wantsSprint_; }
 
 private:
+    Aurora::CharacterPhysicsConfig BuildPhysicsConfig() const;
+
+    Aurora::PhysicsWorld* world_ = nullptr;
+    Aurora::CharacterPhysics physics_;
+
     Aurora::Vector3f position_{0.0f, 0.0f, 0.0f};
     Aurora::Vector3f velocity_{0.0f, 0.0f, 0.0f};
+    Aurora::Vector3f groundNormal_{0.0f, 0.0f, 1.0f};
+    float slopeAngleDeg_ = 0.0f;
+    bool sliding_ = false;
     float facingYaw_ = -Aurora::Mathf::HALF_PI;
     bool grounded_ = true;
     bool justJumped_ = false;

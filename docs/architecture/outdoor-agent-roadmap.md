@@ -41,14 +41,18 @@
 
 ### 3.1 可碰撞地形系统与空间物理底座（Terrain & Collision World）
 
-- **`TerrainComponent` 地形渲染**：
-  - 以 `R16_UNORM` / `R32_FLOAT` Heightmap 为核心数据源，采用 GPU Clipmap 或四叉树 CDLOD 网格管理 `1km ~ 8km` 室外尺度，支持 Chunk 级剔除与接缝 Skirt / Morph 防裂缝。
-  - **多层 PBR Splatting**：使用 `Texture2DArray` 承载多层扫描地面材质（草地、泥土、碎石、岩壁），采用 **Height-Based Splat Blending**（基于高度图的自然穿插混合）、陡坡自动切换 **Triplanar 三平面投影**以及远近双尺度 Macro Variation（消除远距离平铺纹理重复感）。
-- **物理与碰撞层**：
-  - 在阶段详细设计中评估：集成纯 C++17 轻量物理库（如 Jolt Physics）或构建引擎内统一的 `Heightfield + Static BVH` 碰撞查询层。
-  - 优先支持 `HeightFieldCollider`（直接共享地形高度场数据，避免三角网膨胀）、扫描资产的 `ConvexHull` / 简化 `MeshCollider` 以及树木主干 `CapsuleCollider`。
-  - 重构 [CharacterController.cpp](../../source/sample/CharacterSample/CharacterController.cpp) 支持胶囊体 Sweep、贴地行走、最大爬坡角滑落与台阶 Step-up；为 `CameraComponent` 增加防穿地/穿墙射线约束（SpringArm）。
-  - 面向 Agent 规划 `physics.raycast`、`physics.sweep`、`physics.drop_to_ground` 等只读/落位查询接口。
+> 详细设计已落盘：[m1-terrain-and-physics.md](m1-terrain-and-physics.md)。
+
+- **`TerrainComponent` 地形渲染与统一纹理抽象**：
+  - 建立 **`ITextureSource` + `ManagedTexture` / `ManagedTextureArray`** 统一纹理对象抽象层，使高度图、权重图与 4 层地表材质均同时支持**外部纹理文件加载（`.ktx2`/`.png`/`.jpg`/`.tga`/`.r16`）、M0 扫描资产与运行时程序化生成**；默认以**声明式程序化参数**持久化于场景 JSON，采用 **2 的幂分辨率** `R16_UNORM` Heightmap 与 `BC7_UNORM` SplatMap。
+  - **后台异步 Worker 线程块压缩**：将 CPU 端文件解码、Mip 生成与硬件块压缩（`AsyncBlockCompressor`，复用轻量 `bc7enc` + `rgbcx`）全部下沉至**后台异步 Worker 线程池**按 Band 并行执行，主线程仅按帧限额上传至 GPU（并保留同步 `WaitReady` 供 Headless / Agent 单帧确定性使用）。
+  - 采用**四叉树 CDLOD + 硬件实例化 Patch + 连续顶点 Morph**，整片公里级地形仅需 1 次 Instanced Draw，支持精确 3D 视锥剔除、零 T-Junction 裂缝并直接复用定向阴影 Pass。
+  - **4 层 PBR Splatting**：补齐双后端 RHI `Texture2DArray`，支持外部纹理文件、M0 扫描 `.ktx2` 与运行时 `TextureGen` 材质无缝混搭进同一压缩数组，像素端采用 **Height-Based Splat Blending**、陡坡自动切换 **Triplanar 三平面投影**以及远近双尺度 Macro Variation。
+- **物理与碰撞层（裁剪版 `Jolt Physics`）**：
+  - 集成纯 C++17 **裁剪版 `Jolt Physics`**（通过关闭 `JPH_OBJECT_STREAM` / `JPH_DEBUG_RENDERER`、CMake 目录白名单剔除 `Vehicle`/`SoftBody`/`Ragdoll`/`Skeleton`、最小化类型注册与链接期 LTCG/`--gc-sections` 严控三端体积），并在边界统一执行右手系 `Z-up ↔ Y-up` 精确正交映射。
+  - 直接共享地形高度场构建 `HeightFieldShape`，加载 M0 离线生成的 `collider.json`（`ConvexHull` / `Capsule` / `Box`）并支持 `InstanceComponent` 批量静态碰撞体同步。
+  - 基于 Jolt `CharacterVirtual` 重构 [CharacterController.cpp](../../source/sample/CharacterSample/CharacterController.cpp) 支持贴地行走、最大爬坡角滑落、台阶 Step-up 与 Checkpoint 确定性恢复；为 `CameraComponent` 增加基于 SphereCast 的防穿地/穿墙 SpringArm 约束。
+  - 面向 Agent 提供 `terrain.*`（`summary`/`sample`/`set_recipe`/`sculpt`/`flush`）与 `physics.*`（`status`/`raycast`/`sweep`/`drop_to_ground`）协议。
 
 ### 3.2 扫描资源标准化管线与 AI Agent 资源发现（Asset Pipeline & `asset.*`）
 
@@ -151,7 +155,7 @@
 - **`scene.audit_outdoor` 自动巡检**：检测并返回浮空或露底资产、异常倾斜的树木、刚性建筑构件严重穿模以及阻塞道路的障碍物。
 - **室外专项诊断视图**：在 `RenderVisualizationMode` 中按需补充 `AlbedoCheck`、`LODHeatmap`、`ShadowCascades`、`LightClusterHeatmap`、`WalkableSlope`。
 - **`verify.traverse_path` 自动漫游验收**：驱动真实带碰撞的 `CharacterController` 沿道路样条从起点行进至终点，自动校验可通行性、相机防穿模、帧耗时分布与零渲染错误。
-- **混合分块持久化**：针对公里级地形与大量实例化数据，评估“可读 JSON 修饰栈/场景描述 + 二进制高度/权重图块（`.r16` / `.ktx2`）+ 分块实例缓存”结构，突破单次巨型 JSON 对序列化与协议体积的压力。
+- **程序化参数与分块混合持久化**：M1 起地形高度图与权重图默认以轻量确定性程序化参数（算子栈 JSON）保存（并兼容外部纹理文件输入），由后台异步 Worker 线程生成与块压缩，天然规避巨型 JSON 与协议体积上限；面向后续十万级实例缓存，再按需评估二进制实例分块持久化。
 
 ---
 
@@ -175,7 +179,7 @@ flowchart LR
 | 阶段 | 阶段目标 | 核心交付方向 | 关键分层验证口径 | 开工前需决策的设计议题（Open Questions） |
 | :--- | :--- | :--- | :--- | :--- |
 | **M0** | 打通高规格扫描资源摄入与 Agent 检索能力 | 补齐 DX11 `CreateTexture2DMips` 与双后端 `BC1`/`BC4`/`BC5`、全引擎统一 4 槽 PBR 重构、`GpuTextureCache`、`AssetIngest`（`meshoptimizer` + `bc7enc_rdo`）、`.mesh` 多 LOD 几何 + 简化碰撞体 + 无超压缩 `KTX2`、4 视角缩略图烘焙、`asset.*` 分级检索协议 | 显存较原始 `RGBA8` 下降 `>= 70%`；CPU 单测与双后端回归通过且 Vulkan 零错误；Agent 可通过 CLI 检索并读取缩略图 | **已定案**（详见 [m0-scanned-assets-and-discovery.md](m0-scanned-assets-and-discovery.md)：内置离线编码、聚焦 `.glb/.gltf` 与 `.fbx`+贴图、`KTX2`+`.mesh`、暂不做纹理 Streaming、统一 4 槽 PBR） |
-| **M1** | 建立三维起伏可碰撞地形与角色/相机防穿模 | `TerrainComponent`（CDLOD/Clipmap、Height-Based Splatting、Triplanar、Macro Variation）、二进制高度/权重图读写、物理碰撞层、升级 `CharacterController` 与相机防穿地、`physics.*` 查询 | 百米级起伏山坡与扫描巨石上角色行走/跳跃/滑坡正常，Checkpoint 确定性恢复；双后端渲染一致 | 碰撞后端选型（集成 Jolt Physics 还是自研轻量 `Heightfield + BVH`）；CDLOD 四叉树 vs GPU Clipmap；地形分块存档格式 |
+| **M1** | 建立三维起伏可碰撞地形与角色/相机防穿模 | 双后端 `FMT_R16_UNORM` + `Texture2DArray`、统一纹理抽象（`ITextureSource`/`ManagedTexture`/`ManagedTextureArray`，同时支持外部文件与程序化生成）、后台异步 Worker 块压缩池 `AsyncBlockCompressor`、`TerrainComponent`（四叉树 CDLOD 实例化 Patch + 连续 Morph、4 层 Height-Based Splatting / Triplanar / Macro Variation）、裁剪版 `Jolt Physics` 碰撞底座、基于 `CharacterVirtual` 升级 `CharacterController` 与相机 SphereCast 防穿模、`terrain.*` & `physics.*` 协议 | 百米级起伏山坡与扫描巨石上角色行走/跳跃/台阶/滑坡正常，相机零穿地，Checkpoint 确定性恢复；外部/扫描/程序化异构源混搭正确，异步压缩不阻塞主线程且显存降 `>= 70%`；双后端渲染一致且 Vulkan 零错误 | **已定案**（详见 [m1-terrain-and-physics.md](m1-terrain-and-physics.md)：裁剪版 Jolt Physics、四叉树 CDLOD、4 层 `Texture2DArray`、统一纹理对象抽象 + 后台异步 Worker 压缩） |
 | **M2** | 支撑十万至百万级室外多 LOD 实例高效渲染 | `Scene` 增量 BVH/Loose Grid 与脏标记、`LODGroup` 组件、`GPUBuffer` Indirect 标志、双后端 `DrawIndexedInstancedIndirect`、Depth Pre-pass + Hi-Z Compute Culling、诊断统计回接 | 大规模扫描岩石/树木实例下山体遮挡剔除生效，CPU 提交开销稳定；`render stats` 与 DX11/Vulkan 画面一致 | DX11 与 Vulkan 的 Shader 参数与材质批处理差异（Bindless vs `Texture2DArray`/Batch）；Hi-Z 单帧重投影或双阶段遮挡取舍 |
 | **M3** | 拉升室外大尺度光影、多光源与反射质感 | 3~4 级 CSM + Contact Shadows + 远景 Heightfield 阴影、3D Clustered Forward+ 与局部 Shadow Atlas、物理大气散射 + Time-of-Day 动态 IBL + Froxel 体积雾、SSR（空间双边滤波）+ 局部反射探针/天空遮蔽、基础水体、Specular AA / GTAO / 自动曝光 | `rhi.capture_frame` 验证各通道健全；昼夜切换、远近阴影、多点光源营地与水面反射正常；Vulkan 零 Validation Error | 级联阴影级数/分辨率与更新频率预算；Clustered 分片粒度（如 `16×9×24`）；动态 IBL 分帧重卷积与反射探针烘焙时机 |
 | **M4** | 消除室外拼接感与死寂感，落地自然生态 | 乔木/灌木双面透射着色、Impostor 远景 LOD、层次风场与角色交互弯曲、GPU Compute 动态环形草丛与微碎石、地形高度图接触混合、世界空间顶部风化层与投射贴花 | 扫描岩石与树根接缝自然无硬边；远近植被过渡平滑；无历史帧抗锯齿方案下远景枝叶与高光稳定度可接受 | Impostor 烘焙工具流（离线 vs 引擎内 Headless）；风场顶点动画与阴影通道的一致性；接触混合采样频率与 Shader 开销 |

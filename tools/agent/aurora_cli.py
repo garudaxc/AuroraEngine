@@ -68,6 +68,8 @@ def _help_tree() -> Dict[str, Any]:
             "diff-png": "Compare two PNG images (MAE/PSNR/changed_ratio).",
             "rhi": "Capture RHI frame model, inspect draws/dispatches, dump pass targets, or pick pixels.",
             "asset": "Ingest scanned assets offline or query/inspect/recommend/reload/validate/patch catalog assets.",
+            "terrain": "Inspect, sample, configure recipe, sculpt, or flush CDLOD terrain nodes.",
+            "physics": "Inspect Jolt physics status, raycast, shape sweep, or multi-point drop-to-ground placement.",
             "mesh": "Schema, validate, define, list, inspect, delete, export GLB, sample-field, sample-surface, preview PNG, scatter-instances.",
             "texture": "Schema, list-recipes, validate graph/materials, preview PNG or UV samples.",
             "instance": "Query a node's instances with --node, --offset and --limit.",
@@ -78,6 +80,48 @@ def _help_tree() -> Dict[str, Any]:
             "smoke-fbx": "Run end-to-end Phase 0 verification against FBXViewer.",
         },
     }
+
+
+def _parse_float_vec(raw: str, dims: int, label: str) -> List[float]:
+    text = raw.strip()
+    if text.startswith("["):
+        vals = json.loads(text)
+    else:
+        vals = [float(part.strip()) for part in text.split(",") if part.strip()]
+    if not isinstance(vals, list) or len(vals) != dims or not all(isinstance(v, (int, float)) for v in vals):
+        raise ValueError(f"{label} must have {dims} numeric components (e.g. {'0,0' if dims == 2 else '0,0,0'})")
+    return [float(v) for v in vals]
+
+
+def _parse_points_arg(raw: str, dims: int, label: str) -> List[List[float]]:
+    text = raw.strip()
+    if text.startswith("["):
+        pts = json.loads(text)
+        if not isinstance(pts, list) or not pts:
+            raise ValueError(f"{label} must be a non-empty list of points")
+        out: List[List[float]] = []
+        for p in pts:
+            if not isinstance(p, list) or len(p) < dims:
+                raise ValueError(f"Each point in {label} must have at least {dims} numbers")
+            out.append([float(v) for v in p[:dims]])
+        return out
+    parts = [seg.strip() for seg in text.split(";") if seg.strip()]
+    if not parts:
+        raise ValueError(f"{label} must contain at least one point")
+    return [_parse_float_vec(seg, dims, label) for seg in parts]
+
+
+def _load_optional_json_object(payload_str: Optional[str], file_path: Optional[str]) -> Dict[str, Any]:
+    if payload_str is not None:
+        obj = json.loads(payload_str)
+    elif file_path is not None:
+        text = sys.stdin.read() if file_path == "-" else Path(file_path).read_text(encoding="utf-8")
+        obj = json.loads(text)
+    else:
+        return {}
+    if not isinstance(obj, dict):
+        raise ValueError("JSON payload must be an object")
+    return obj
 
 
 def _assert(cond: bool, message: str) -> None:
@@ -851,6 +895,62 @@ def build_parser() -> argparse.ArgumentParser:
     _add_procedural_parser(sub, "texture", "TextureGen schema, recipes, validation and preview")
     _add_procedural_parser(sub, "instance", "Page through the instances of a scene Model")
 
+    p_terr = sub.add_parser("terrain", help="CDLOD terrain summary, sampling, recipe updates, sculpting and async flush")
+    _add_target_args(p_terr)
+    p_terr.add_argument("action", choices=["summary", "sample", "set-recipe", "sculpt", "flush"])
+    p_terr.add_argument("--node", help="Target terrain node ID, path or name")
+    p_terr.add_argument("--detail", choices=["summary", "full"], default="summary")
+    terr_src = p_terr.add_mutually_exclusive_group()
+    terr_src.add_argument("--json", dest="payload", help="JSON payload for recipe or sculpt parameters")
+    terr_src.add_argument("--file", help="UTF-8 JSON recipe file, or - for stdin")
+    p_terr.add_argument("--points", help="Semicolon-separated XY points '0,0;15,20' or JSON [[x,y],...]")
+    p_terr.add_argument("--preset", help="Terrain preset (flat|nordic_hills|alpine_ridge|canyon|plateau|custom)")
+    p_terr.add_argument("--seed", type=int, help="Deterministic terrain seed")
+    p_terr.add_argument("--world-size", help="World size XY in meters, e.g. '256,256'")
+    p_terr.add_argument("--min-height", type=float, help="Minimum terrain height in meters")
+    p_terr.add_argument("--max-height", type=float, help="Maximum terrain height in meters")
+    p_terr.add_argument("--resolution", type=int, help="Heightmap power-of-two resolution (64..2048)")
+    p_terr.add_argument("--create-if-missing", action="store_true", help="Create Terrain node if missing during set-recipe")
+    p_terr.add_argument("--op", help="Sculpt op (flatten_disk|stamp_hill|flatten_path|paint_disk|paint_path|...)")
+    p_terr.add_argument("--center", help="Sculpt center XY, e.g. '0,0'")
+    p_terr.add_argument("--radius", type=float, help="Sculpt brush radius in meters")
+    p_terr.add_argument("--falloff", type=float, help="Sculpt falloff distance in meters")
+    p_terr.add_argument("--target-height", type=float, help="Target height for flatten_disk / flatten_path")
+    p_terr.add_argument("--delta-height", type=float, help="Height delta for stamp_hill")
+    p_terr.add_argument("--width", type=float, help="Path width in meters for flatten_path / paint_path")
+    p_terr.add_argument("--layer", type=int, help="Splat layer index [0..3] for paint_disk / paint_path")
+    p_terr.add_argument("--strength", type=float, help="Sculpt or paint strength")
+    p_terr.add_argument("--sync", dest="sync", action="store_true", default=True, help="Wait for terrain rebuild (default)")
+    p_terr.add_argument("--async", dest="sync", action="store_false", help="Queue rebuild asynchronously")
+    p_terr.add_argument("--expected-revision", type=int, help="Optimistic concurrency guard")
+
+    p_phys = sub.add_parser("physics", help="Jolt physics status, raycast, shape sweep and multi-point drop-to-ground")
+    _add_target_args(p_phys)
+    p_phys.add_argument("action", choices=["status", "raycast", "sweep", "drop-to-ground"])
+    phys_src = p_phys.add_mutually_exclusive_group()
+    phys_src.add_argument("--json", dest="payload", help="JSON parameters (e.g. batch rays)")
+    phys_src.add_argument("--file", help="UTF-8 JSON parameters file, or - for stdin")
+    p_phys.add_argument("--origin", help="Ray origin XYZ, e.g. '0,0,100'")
+    p_phys.add_argument("--dir", dest="direction", help="Ray direction XYZ, e.g. '0,0,-1'")
+    p_phys.add_argument("--max-dist", type=float, help="Maximum raycast/drop distance in meters")
+    p_phys.add_argument("--layers", help="Comma-separated layers (terrain,static,character,world,all)")
+    p_phys.add_argument("--ignore-node", help="Node ID or path to ignore in raycast/sweep")
+    p_phys.add_argument("--shape", choices=["sphere", "capsule", "box"], default="sphere")
+    p_phys.add_argument("--radius", type=float, help="Sphere/capsule sweep radius in meters")
+    p_phys.add_argument("--height", type=float, help="Capsule sweep total height in meters")
+    p_phys.add_argument("--half-extents", help="Box sweep half extents XYZ, e.g. '0.5,0.5,0.5'")
+    p_phys.add_argument("--from", dest="from_pos", help="Sweep start XYZ")
+    p_phys.add_argument("--to", dest="to_pos", help="Sweep end XYZ")
+    p_phys.add_argument("--node", help="Target node ID or path for drop-to-ground")
+    p_phys.add_argument("--points", help="Semicolon-separated XY points '0,0;10,12' or JSON for drop-to-ground")
+    p_phys.add_argument("--footprint-radius", type=float, help="Footprint probe radius in meters")
+    p_phys.add_argument("--sink", type=float, help="Vertical embed sink offset in meters")
+    p_phys.add_argument("--max-slope", type=float, help="Maximum allowed slope in degrees")
+    p_phys.add_argument("--start-z", type=float, help="Explicit downward ray start Z")
+    p_phys.add_argument("--align-normal", action="store_true", help="Align node up axis to surface normal")
+    p_phys.add_argument("--apply", action="store_true", help="Write drop-to-ground transform to node (requires dev mode)")
+    p_phys.add_argument("--expected-revision", type=int, help="Optimistic concurrency guard for --apply")
+
     p_ver = sub.add_parser("verify", help="Run automated verification suite")
     p_ver.add_argument(
         "--suite",
@@ -959,6 +1059,124 @@ def main() -> int:
             if args.subcommand in ("mesh", "texture", "instance"):
                 # Both command segments are constrained by argparse and _PROCEDURAL_FIELDS.
                 _print_json(getattr(client, command.replace(".", "_"))(**payload))
+                return 0
+            if args.subcommand == "terrain":
+                node_tok = _parse_node_token(args.node) if args.node is not None else None
+                base_payload = _load_optional_json_object(args.payload, args.file)
+                if args.action == "summary":
+                    _print_json(client.terrain_summary(node=node_tok, detail=args.detail))
+                elif args.action == "sample":
+                    pts = _parse_points_arg(args.points, 2, "--points") if args.points else base_payload.get("points")
+                    _assert(bool(pts), "--points or JSON 'points' is required for terrain sample")
+                    _print_json(client.terrain_sample(pts, node=node_tok if node_tok is not None else base_payload.get("node")))
+                elif args.action == "set-recipe":
+                    fields = dict(base_payload)
+                    if args.preset is not None:
+                        fields["preset"] = args.preset
+                    if args.seed is not None:
+                        fields["seed"] = args.seed
+                    if args.world_size is not None:
+                        fields["world_size_xy"] = _parse_float_vec(args.world_size, 2, "--world-size")
+                    if args.min_height is not None:
+                        fields["min_height"] = args.min_height
+                    if args.max_height is not None:
+                        fields["max_height"] = args.max_height
+                    if args.resolution is not None:
+                        fields["heightmap_resolution"] = args.resolution
+                    target_node = node_tok if node_tok is not None else fields.pop("node", None)
+                    recipe_obj = fields.pop("recipe", None)
+                    _print_json(client.terrain_set_recipe(
+                        recipe_obj,
+                        node=target_node,
+                        sync=args.sync,
+                        create_if_missing=args.create_if_missing or bool(fields.pop("create_if_missing", False)),
+                        expected_revision=args.expected_revision,
+                        **fields,
+                    ))
+                elif args.action == "sculpt":
+                    fields = dict(base_payload)
+                    op_name = args.op or fields.pop("op", None)
+                    _assert(bool(op_name), "--op or JSON 'op' is required for terrain sculpt")
+                    if args.center is not None:
+                        fields["center_xy"] = _parse_float_vec(args.center, 2, "--center")
+                    if args.points is not None:
+                        fields["points_xy"] = _parse_points_arg(args.points, 2, "--points")
+                    for arg_val, key in (
+                        (args.radius, "radius"),
+                        (args.falloff, "falloff"),
+                        (args.target_height, "target_height"),
+                        (args.delta_height, "delta_height"),
+                        (args.width, "width"),
+                        (args.layer, "layer"),
+                        (args.strength, "strength"),
+                    ):
+                        if arg_val is not None:
+                            fields[key] = arg_val
+                    target_node = node_tok if node_tok is not None else fields.pop("node", None)
+                    _print_json(client.terrain_sculpt(
+                        op_name,
+                        node=target_node,
+                        sync=args.sync,
+                        expected_revision=args.expected_revision,
+                        **fields,
+                    ))
+                else:
+                    _print_json(client.terrain_flush(node=node_tok))
+                return 0
+            if args.subcommand == "physics":
+                base_payload = _load_optional_json_object(args.payload, args.file)
+                layers = [s.strip() for s in args.layers.split(",") if s.strip()] if args.layers else base_payload.get("layers")
+                ignore_tok = _parse_node_token(args.ignore_node) if args.ignore_node is not None else base_payload.get("ignore_node")
+                if args.action == "status":
+                    _print_json(client.physics_status())
+                elif args.action == "raycast":
+                    if "rays" in base_payload:
+                        _print_json(client.physics_raycast(
+                            rays=base_payload["rays"],
+                            layers=layers,
+                            ignore_node=ignore_tok,
+                        ))
+                    else:
+                        origin = _parse_float_vec(args.origin, 3, "--origin") if args.origin else base_payload.get("origin")
+                        direction = _parse_float_vec(args.direction, 3, "--dir") if args.direction else base_payload.get("direction")
+                        _assert(origin is not None and direction is not None, "--origin and --dir (or JSON rays) are required")
+                        _print_json(client.physics_raycast(
+                            origin,
+                            direction,
+                            max_distance=args.max_dist if args.max_dist is not None else base_payload.get("max_distance"),
+                            layers=layers,
+                            ignore_node=ignore_tok,
+                        ))
+                elif args.action == "sweep":
+                    from_pos = _parse_float_vec(args.from_pos, 3, "--from") if args.from_pos else base_payload.get("from")
+                    to_pos = _parse_float_vec(args.to_pos, 3, "--to") if args.to_pos else base_payload.get("to")
+                    _assert(from_pos is not None and to_pos is not None, "--from and --to are required for physics sweep")
+                    he = _parse_float_vec(args.half_extents, 3, "--half-extents") if args.half_extents else base_payload.get("half_extents")
+                    _print_json(client.physics_sweep(
+                        from_pos,
+                        to_pos,
+                        shape=base_payload.get("shape", args.shape),
+                        radius=args.radius if args.radius is not None else base_payload.get("radius"),
+                        height=args.height if args.height is not None else base_payload.get("height"),
+                        half_extents=he,
+                        layers=layers,
+                        ignore_node=ignore_tok,
+                    ))
+                else:
+                    node_tok = _parse_node_token(args.node) if args.node is not None else base_payload.get("node")
+                    pts = _parse_points_arg(args.points, 2, "--points") if args.points else base_payload.get("points")
+                    _print_json(client.physics_drop_to_ground(
+                        node=node_tok,
+                        points=pts,
+                        footprint_radius_m=args.footprint_radius if args.footprint_radius is not None else base_payload.get("footprint_radius_m"),
+                        sink_m=args.sink if args.sink is not None else base_payload.get("sink_m"),
+                        align_to_normal=True if args.align_normal else base_payload.get("align_to_normal"),
+                        max_slope_deg=args.max_slope if args.max_slope is not None else base_payload.get("max_slope_deg"),
+                        start_z=args.start_z if args.start_z is not None else base_payload.get("start_z"),
+                        max_distance=args.max_dist if args.max_dist is not None else base_payload.get("max_distance"),
+                        apply=args.apply or bool(base_payload.get("apply", False)),
+                        expected_revision=args.expected_revision,
+                    ))
                 return 0
             if args.subcommand in ("render", "camera"):
                 command = args.subcommand + "." + args.action.replace("-", "_")

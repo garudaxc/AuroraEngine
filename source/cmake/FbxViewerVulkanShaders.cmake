@@ -116,6 +116,7 @@ endfunction()
 
 function(ga_add_vulkan_rhi_test_shader output_dir)
     set(source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/vulkan")
+    set(texarray_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets/rhi-texarray")
     set(dxc "${ga_vulkan_sdk}/Bin/dxc.exe")
     set(validator "${ga_vulkan_sdk}/Bin/spirv-val.exe")
     set(source "${source_dir}/rhi-compute.cs.hlsl")
@@ -133,5 +134,29 @@ function(ga_add_vulkan_rhi_test_shader output_dir)
         DEPENDS "${source}" "${manifest}" "${dxc}" "${validator}"
         COMMENT "Compiling the Vulkan RHI compute test shader"
         VERBATIM)
-    add_custom_target(VulkanRhiTestShaders DEPENDS "${spirv}" "${output_manifest}")
+
+    set(ta_vs_src "${texarray_dir}/rhi-texarray.vs.hlsl")
+    set(ta_ps_src "${texarray_dir}/rhi-texarray.ps.hlsl")
+    set(ta_manifest "${texarray_dir}/rhi-texarray.shader")
+    set(ta_vs_spv "${output_dir}/rhi-texarray.vs.spv")
+    set(ta_ps_spv "${output_dir}/rhi-texarray.ps.spv")
+    set(ta_out_manifest "${output_dir}/rhi-texarray.shader")
+    add_custom_command(OUTPUT "${ta_vs_spv}" "${ta_ps_spv}" "${ta_out_manifest}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}"
+        COMMAND "${dxc}" -spirv -fspv-target-env=vulkan1.1 -T vs_6_0 -E Main
+            -fvk-b-shift 0 0 -fvk-t-shift 32 0 -fvk-s-shift 160 0
+            -Fo "${ta_vs_spv}.tmp" "${ta_vs_src}"
+        COMMAND "${validator}" --target-env vulkan1.1 "${ta_vs_spv}.tmp"
+        COMMAND ${CMAKE_COMMAND} -E rename "${ta_vs_spv}.tmp" "${ta_vs_spv}"
+        COMMAND "${dxc}" -spirv -fspv-target-env=vulkan1.1 -T ps_6_0 -E Main
+            -fvk-b-shift 256 0 -fvk-t-shift 288 0 -fvk-s-shift 416 0
+            -Fo "${ta_ps_spv}.tmp" "${ta_ps_src}"
+        COMMAND "${validator}" --target-env vulkan1.1 "${ta_ps_spv}.tmp"
+        COMMAND ${CMAKE_COMMAND} -E rename "${ta_ps_spv}.tmp" "${ta_ps_spv}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ta_manifest}" "${ta_out_manifest}"
+        DEPENDS "${ta_vs_src}" "${ta_ps_src}" "${ta_manifest}" "${dxc}" "${validator}"
+        COMMENT "Compiling the Vulkan RHI Texture2DArray + R16_UNORM test shader"
+        VERBATIM)
+    add_custom_target(VulkanRhiTestShaders DEPENDS "${spirv}" "${output_manifest}"
+        "${ta_vs_spv}" "${ta_ps_spv}" "${ta_out_manifest}")
 endfunction()

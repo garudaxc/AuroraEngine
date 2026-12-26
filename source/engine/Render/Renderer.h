@@ -257,6 +257,11 @@ namespace Aurora
         virtual bool SupportsTextureFormat(Surface::Format) const { return false; }
         // Uploads an immutable cubemap texture (6 * nMipLevels subresources in mip-major face order).
         virtual std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc&, const Texture::InitialData*, size_t) { return {}; }
+        // Uploads an immutable 2D texture array (nDepth * nMipLevels subresources in layer-major mip order:
+        // subresource[layer * nMipLevels + mip]). Supports uncompressed and block-compressed formats.
+        virtual std::unique_ptr<Texture> CreateTexture2DArray(const Texture::Desc&, const Texture::InitialData*, size_t) { return {}; }
+        // Updates a single mip level of a single-layer 2D texture created with bDynamic == 1.
+        virtual bool UpdateTexture2D(Texture&, uint /*mipLevel*/, const Texture::InitialData&) { return false; }
 
         virtual RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) = 0;
         virtual std::unique_ptr<RenderTarget> CreateColorTarget(uint /*width*/, uint /*height*/, Surface::Format /*format*/) { return {}; }

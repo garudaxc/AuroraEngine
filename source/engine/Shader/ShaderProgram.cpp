@@ -161,7 +161,7 @@ ShaderProgram::Parameter ShaderProgram::Find(Scope scope, std::string_view name)
 ShaderProgram::Parameter ShaderProgram::FindShaderResource(ShaderValueType type, std::string_view name) const
 {
     if (!program_ || (type != ShaderValueType::Texture2D && type != ShaderValueType::TextureCube &&
-        type != ShaderValueType::Sampler))
+        type != ShaderValueType::Texture2DArray && type != ShaderValueType::Sampler))
         return {};
     const bool sampler = type == ShaderValueType::Sampler;
     const auto& names = sampler ? program_->samplerNames : program_->textureNames;
@@ -169,8 +169,14 @@ ShaderProgram::Parameter ShaderProgram::FindShaderResource(ShaderValueType type,
     if (found == names.end())
         return {};
     const auto index = static_cast<size_t>(found - names.begin());
-    if (!sampler && program_->textureKinds[index] != (type == ShaderValueType::TextureCube ? Kind::TextureCube : Kind::Texture))
-        return {};
+    if (!sampler)
+    {
+        const Kind expectedKind = type == ShaderValueType::TextureCube
+            ? Kind::TextureCube
+            : (type == ShaderValueType::Texture2DArray ? Kind::Texture2DArray : Kind::Texture);
+        if (program_->textureKinds[index] != expectedKind)
+            return {};
+    }
     return Parameter(program_->asset, Scope::Material, type, index);
 }
 
@@ -236,9 +242,19 @@ bool ShaderProgram::Parameters::Set(const Parameter& parameter, const Matrix4f& 
 
 bool ShaderProgram::Parameters::SetTexture(const Parameter& parameter, Texture* texture)
 {
-    const bool cube = parameter.type_ == ShaderValueType::TextureCube;
-    if (!Matches(parameter, cube ? ShaderValueType::TextureCube : ShaderValueType::Texture2D) ||
-        (texture && texture->GetType() != (cube ? Texture::TP_CUBE : Texture::TP_2D)))
+    Texture::Type expectedType = Texture::TP_2D;
+    ShaderValueType expectedValue = ShaderValueType::Texture2D;
+    if (parameter.type_ == ShaderValueType::TextureCube)
+    {
+        expectedType = Texture::TP_CUBE;
+        expectedValue = ShaderValueType::TextureCube;
+    }
+    else if (parameter.type_ == ShaderValueType::Texture2DArray)
+    {
+        expectedType = Texture::TP_2D_ARRAY;
+        expectedValue = ShaderValueType::Texture2DArray;
+    }
+    if (!Matches(parameter, expectedValue) || (texture && texture->GetType() != expectedType))
         return false;
     textures_[parameter.index_] = texture;
     return true;

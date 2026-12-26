@@ -1,8 +1,10 @@
 #include "Scene/SceneComponent.h"
+#include "Scene/ColliderComponent.h"
 #include "Scene/InstanceComponent.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 #include "Scene/SceneNode.h"
+#include "Scene/TerrainComponent.h"
 
 namespace Aurora
 {
@@ -176,6 +178,8 @@ void RegisterBuiltinSceneComponents(SceneComponentRegistry* registry)
         RegisterSceneComponent<PostProcessComponent>(&target);
         RegisterSceneComponent<ParticleSystemComponent>(&target);
         RegisterSceneComponent<InstanceComponent>(&target);
+        RegisterSceneComponent<TerrainComponent>(&target);
+        RegisterSceneComponent<ColliderComponent>(&target);
     });
 }
 

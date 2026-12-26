@@ -61,6 +61,7 @@ inline VkFormat MapVulkanFormat(Surface::Format format)
     case Surface::FMT_BC1_SRGB: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
     case Surface::FMT_BC4_UNORM: return VK_FORMAT_BC4_UNORM_BLOCK;
     case Surface::FMT_BC5_UNORM: return VK_FORMAT_BC5_UNORM_BLOCK;
+    case Surface::FMT_R16_UNORM: return VK_FORMAT_R16_UNORM;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -79,6 +80,7 @@ inline uint32 BytesPerPixelVulkan(VkFormat format)
     case VK_FORMAT_D32_SFLOAT:
     case VK_FORMAT_D24_UNORM_S8_UINT: return 4;
     case VK_FORMAT_R16_SFLOAT:
+    case VK_FORMAT_R16_UNORM:
     case VK_FORMAT_D16_UNORM: return 2;
     default: return 0;
     }
@@ -541,6 +543,8 @@ public:
         size_t mipCount, bool generateMips = false) override;
     bool SupportsTextureFormat(Surface::Format) const override;
     std::unique_ptr<Texture> CreateTextureCube(const Texture::Desc&, const Texture::InitialData*, size_t) override;
+    std::unique_ptr<Texture> CreateTexture2DArray(const Texture::Desc&, const Texture::InitialData*, size_t) override;
+    bool UpdateTexture2D(Texture&, uint mipLevel, const Texture::InitialData&) override;
     bool ReadTexture2D(const Texture&, void*, size_t) override;
     std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void*) override;
     bool UpdateBuffer(GPUBuffer&, const void*, size_t) override;
@@ -727,6 +731,7 @@ private:
     std::vector<std::pair<SamplerDesc, VkSampler>> samplers_;
     std::unique_ptr<Texture> fallbackTexture_;
     std::unique_ptr<Texture> fallbackCubeTexture_;
+    std::unique_ptr<Texture> fallbackTextureArray_;
     VkDescriptorPool guiPool_ = VK_NULL_HANDLE;
     ImGuiContext* gui_ = nullptr;
     bool guiRendererReady_ = false;
