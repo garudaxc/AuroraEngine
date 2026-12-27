@@ -8,11 +8,12 @@
 - **图形后端**：`DX11` 与 `Vulkan 1.1`（含 Vulkan 1.2 硬件光追 RTAO/RTShadow）解耦独立构建；另含 OpenGL/Android/HarmonyOS 平台代码。
 - **关键目录**：
   - `source/engine/Core/`：`Engine`、`CmdSystem`/`CVar`、`Log`（含环形缓冲）、`Profiler`、`SimulationControl`、`InspectHub`、`CheckpointRegistry`、`AgentServer`、`Reflection`、`Serialization`。
+  - `source/engine/Motion/` 和 `source/engine/Audio/` 提供关节驱动、四足步态、角色 IK、空间音效和混音。接入流程见[动作与音频指南](docs/architecture/p4-runtime.md)。
   - `source/engine/Scene/`：`Scene`、`SceneNode`、`SceneComponent`、`SceneComponents`（`Camera`/`Light`/`Model`/`Environment`/`PostProcess`/`ParticleSystem`）、`SceneAgentBridge`、`Transform`、`AABB`、`EventDispatcher`、`InputState`、`InputInjector`。
   - `source/engine/Render/`：渲染通道、`SceneRenderer`、`FrameComposer`、`SceneRenderExtractor`、`SceneDynamicRenderer`、`SceneParticlePass`、`SceneSkinnedPass`、`SceneInspectorUi`、`ProceduralMesh`、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`MeshGen/`、`TextureGen/`。程序化 Agent 命令见 `source/engine/Scene/ProceduralAgent.cpp` 和 `SceneAgentBridge.cpp`。
   - `source/platform/windows/`：`entry.cpp`（主循环、Headless、AgentServer 挂载）、`NamedPipe.cpp`、`FrameReadbackWin.cpp`。
   - `source/sample/`：`CharacterSample`（主验收 Demo）、`FBXViewer`、`DigitalHuman`、`ScenePlayer`。
-  - `tests/`：`GaUnitTests.cpp`、`MeshGenTests.cpp`、`TextureGenTest.cpp` 与测试资产。
+  - `tests/`：`GaUnitTests.cpp`、`MeshGenTests.cpp`、`TextureGenTest.cpp`、`P4Tests.cpp` 与测试资产。
   - `tools/agent/`：零依赖 Python SDK（`aurora_client.py`）、CLI（`aurora_cli.py`）、Windows 命名会话（`agent_sessions.py`）与双应用自动试玩套件（`playthrough_suite.py`）。
   - [tools/agent/examples/](tools/agent/examples/) 存放场景与模板示例，[tools/agent/tests/](tools/agent/tests/) 存放 Python 回归测试。
 
@@ -30,7 +31,7 @@ ctest --test-dir intermediate\windows\Vulkan\Debug -L cpu --output-on-failure
 # SDK 与 CLI 测试。运行实景用例时按构建和测试指南设置 AURORA_AGENT_TEST_EXE、AURORA_AGENT_TEST_FBX 和 AURORA_AGENT_TEST_RENDERER
 python -B -m unittest discover -s tools/agent/tests -p "test_*.py" -v
 
-# 主验收只需 CharacterSample 发布包。可加 --scenario ridge、depot 或 rt-flat 跑专项
+# 主验收只需 CharacterSample 发布包。可加 --scenario inspection、ridge、depot 或 rt-flat 跑专项
 python .\tools\agent\aurora_cli.py verify --suite demo --renderer vulkan --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\demo_vk
 python .\tools\agent\aurora_cli.py verify --suite demo --renderer dx11 --character-sample .\Binaries\Character-dx11-release\CharacterSample.exe --out-dir .\tools\out\demo_dx11
 
@@ -58,6 +59,7 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - **权限隔离**：支持 `--agent-mode readonly|dev`。`readonly` 仅允许 `read_only` 命令，写操作返回 `permission_denied`。
 - **上下文预算**：所有支持 `detail` 的命令默认返回 `summary`（包含 `truncated` 和 `omitted`），按需传入 `detail: "full"`。
 - **跨命令会话**：Windows 先用 `session start` 或 `session attach`，后续传 `--session <名称>`。用 `session stop` 关闭本次启动的 dev 实例，借用已有进程时用 `session detach` 解除关联。
+- **巡检场景**用 `CharacterSample.exe --demo inspection` 启动，命名会话将 `--extra-args --demo inspection` 放在末尾。用 `motion status` 查实例，`capabilities --prefix audio.` 检查音频能力。场景切换、操控与检查点示例见[运行时指南](docs/agent/skills/runtime-inspect-and-play.md#巡检场景)。
 - **按需查询**：优先 `scene query --component Light --fields id,path,components.Light.intensity --limit 10`，只需数量时用 `--count-only`。单值用 `inspect scene.by_name.<节点>.<字段>`。
 - **程序化建模与纹理**：生成地形、岩石或植被前，先读[建模指南](docs/agent/skills/procedural-modeling.md)和[纹理指南](docs/agent/skills/assets-and-texturegen.md)。在目标进程用 `mesh schema --op heightfield_to_mesh`、`texture schema --recipe rock` 查签名与示例，优先复用引擎图，Python 负责外部编排。可从 [nordic_slope.json](tools/agent/examples/nordic_slope.json) 开始，先校验和预览中间节点，再定义资产、创建节点和检查实帧。
 - **扫描资产与目录发现**：离线摄入外部 `.glb`/`.gltf`、`.fbx`+贴图或地表材质目录用 `asset ingest --src <源> --library <库>`；运行期通过 `--asset-library` 挂载并用 `asset summary/search/inspect/recommend/reload` 发现资产、读取 `preview_sheet.png` 与 `recommended_sink_m`，场景中用 `"asset": "<id>"` 简写实例化，详见[扫描资产指南](docs/agent/skills/scanned-assets-and-catalog.md)。
@@ -75,6 +77,7 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 ## 4. 分层验证纪律
 
 - 新的通用场景与渲染能力优先接入引擎，配套 [CharacterSample 场景](dev/data/sample/character/demos) 与 [demo 实景断言](tools/agent/verify_demo.py)。普通交互进入 `station`，无界面和 Agent 默认 `baseline`。公共渲染路径改动用双后端复测，按影响面补专项。
+- 动作与音频的 CPU 用例是 `P4Tests`，实景专项用 `verify --suite demo --scenario inspection`。日常套件只跑 `baseline`、`station` 和 `particles`。
 
 - **编译通过 ≠ 单测通过 ≠ 运行正常 ≠ 画面正确**：涉及渲染、输入或状态机的修改，必须在修改后同时跑对应构建、CPU 单测以及 `smoke` / `playthrough` 实景运行验证。
 - Vulkan 验证必须确认 `logs.query(min_severity="error")` 为 0，且 stderr/stdout 无 `Validation Error`。

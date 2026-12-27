@@ -1,6 +1,7 @@
 #include "DemoSession.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <stdexcept>
 
@@ -21,15 +22,33 @@ json Read(const std::filesystem::path& file)
 Vector3f Point(const json& value)
 {
     const auto a = value.get<std::array<float, 3>>();
+    if (value.size() != 3 || !std::isfinite(a[0]) || !std::isfinite(a[1]) || !std::isfinite(a[2]))
+        throw std::runtime_error("Invalid demo position.");
     return {a[0], a[1], a[2]};
 }
 
+void ReadViews(DemoSession& demo, const json& views, const json& index)
+{
+    if (!views.is_array() || !index.is_number_integer() || index < 0 || index > views.size())
+        throw std::runtime_error("Invalid demo camera index.");
+    for (const auto& view : views)
+    {
+        const float fov = view.at("fov").get<float>();
+        if (!(fov > 0 && fov < 180))
+            throw std::runtime_error("Invalid demo field of view.");
+        demo.views.push_back({view.at("name").get<std::string>(), Point(view.at("eye")), Point(view.at("target")), fov});
+    }
+    demo.view = index.get<size_t>();
+}
+
 // Load only the procedural library for the active scene. The original SDK
-// example files remain the source of the P1 assembly and P2 surface definitions.
+// example files remain the source of the assembly, surface and motion definitions.
 void AddLibrary(json& scene, const json& source)
 {
     for (const char* key : {"materials", "meshes", "prefabs"})
         scene["procedural_assets"][key].update(source.at(key));
+    if (source.contains("motions"))
+        scene["motions"].update(source.at("motions"));
 }
 
 json PrefabNode(json source)
@@ -124,12 +143,7 @@ bool DemoSession::Load(const std::filesystem::path& directory, const std::string
             const auto recipe = Read(directory / (name + ".json"));
             next.spawn = Point(recipe.at("spawn"));
             next.yaw = recipe.value("yaw_deg", -90.0f) * (Mathf::PI / 180);
-            for (const auto& view : recipe.at("views"))
-                next.views.push_back({view.at("name").get<std::string>(), Point(view.at("eye")),
-                    Point(view.at("target")), view.at("fov").get<float>()});
-            next.view = recipe.value("initial_view", 0u);
-            if (next.view > next.views.size())
-                throw std::runtime_error("Invalid initial camera index.");
+            ReadViews(next, recipe.at("views"), recipe.value("initial_view", 0u));
             // Allow only presentation settings to override the five locked host nodes.
             for (auto& child : children)
                 for (const char* key : {"Light", "Environment", "PostProcess"})
@@ -140,26 +154,31 @@ bool DemoSession::Load(const std::filesystem::path& directory, const std::string
                 for (auto& child : children)
                     if (child.at("name") == "Character")
                         child.at("components").at("Model")["visible"] = false;
-            if (name == "station" || name == "depot")
+            if (name == "station" || name == "depot" || name == "inspection")
             {
                 auto cargo = Read(directory / "p2_cargo.json");
                 auto props = Read(directory / "p2_depot.json");
-                if (name == "station")
-                {
-                    props.at("prefabs")["inspection_pad"] = recipe.at("inspection_pad");
-                    auto terrain = Read(directory / "nordic_terrain.json");
-                    terrain.merge_patch(recipe.at("terrain"));
-                    children.push_back({{"name", "Terrain"}, {"components", {{"Terrain", std::move(terrain)}}}});
-                    for (auto* library : {&cargo, &props})
-                        for (auto& material : library->at("materials"))
-                            if (material.contains("surface_graph"))
-                                material["surface_graph"]["resolution"] = 128;
-                }
-                else
+                if (name == "depot")
                 {
                     children.push_back(DepotYard(cargo.at("ops").at(0)));
                     for (const auto& op : props.at("ops"))
                         children.push_back(PrefabNode(op));
+                }
+                else
+                {
+                    props.at("prefabs")["inspection_pad"] = recipe.at("inspection_pad");
+                    for (auto* library : {&cargo, &props})
+                        for (auto& material : library->at("materials"))
+                            if (material.contains("surface_graph"))
+                                material["surface_graph"]["resolution"] = 128;
+                    if (name == "station")
+                    {
+                        auto terrain = Read(directory / "nordic_terrain.json");
+                        terrain.merge_patch(recipe.at("terrain"));
+                        children.push_back({{"name", "Terrain"}, {"components", {{"Terrain", std::move(terrain)}}}});
+                    }
+                    else
+                        AddLibrary(doc, Read(directory / "p4_motion.json"));
                 }
                 AddLibrary(doc, cargo);
                 AddLibrary(doc, props);
@@ -185,6 +204,37 @@ bool DemoSession::Load(const std::filesystem::path& directory, const std::string
     catch (const std::exception& e)
     {
         error = "Demo " + name + ": " + e.what();
+        return false;
+    }
+}
+
+json DemoSession::Capture() const
+{
+    auto xyz = [](const Vector3f& p) { return json::array({p.x, p.y, p.z}); };
+    auto presets = json::array();
+    for (const auto& v : views)
+        presets.push_back({{"name", v.name}, {"eye", xyz(v.eye)}, {"target", xyz(v.target)}, {"fov", v.fov}});
+    return {{"id", id}, {"spawn", xyz(spawn)}, {"yaw", yaw}, {"views", std::move(presets)}, {"view", view}};
+}
+
+bool DemoSession::Restore(const json& data, std::string& error)
+{
+    // The scene checkpoint owns the live camera transform and the loaded assets.
+    try
+    {
+        DemoSession next;
+        next.id = data.at("id").get<std::string>();
+        next.spawn = Point(data.at("spawn"));
+        next.yaw = data.at("yaw").get<float>();
+        if (!IsKnown(next.id) || !std::isfinite(next.yaw))
+            throw std::runtime_error("Invalid demo id or heading.");
+        ReadViews(next, data.at("views"), data.at("view"));
+        *this = std::move(next);
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        error = std::string("Demo checkpoint: ") + e.what();
         return false;
     }
 }

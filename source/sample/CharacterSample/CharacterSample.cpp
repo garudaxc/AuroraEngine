@@ -1,6 +1,7 @@
 #include "Physics/CharacterController.h"
 #include "CharacterLocomotion.h"
 #include "DemoSession.h"
+#include "InspectionSession.h"
 
 #include "Core/AgentServer.h"
 #include "Core/Application.h"
@@ -237,6 +238,16 @@ public:
                 pp.shadowMode_ = rtAvailable ? SceneShadowMode::RayTraced : SceneShadowMode::ShadowMap;
 
             TryInitProceduralGround(exeDir);
+            if (options_.Offscreen() && options_.demo == "inspection")
+            {
+                // A single-frame capture has no later frame to publish pending surfaces.
+                if (auto* baker = renderer_.Dynamic().ResolveSurfaceBaker())
+                {
+                    auto settings = baker->Settings();
+                    settings.progressive = false;
+                    baker->Configure(settings, false, false);
+                }
+            }
 
             PhysicsWorldConfig physCfg;
             physCfg.deterministicSingleThread = options_.Offscreen() || options_.headless;
@@ -267,8 +278,10 @@ public:
 
     void OnShutdownApp() override
     {
+        inspection_.reset();
         if (agentServer_)
         {
+            agentServer_->UnregisterCommand("demo.status");
             agentServer_->UnregisterCommand("demo.select");
             agentServer_->UnregisterCommand("demo.view");
             agentServer_ = nullptr;
@@ -303,7 +316,7 @@ public:
             (180.0f / Mathf::PI);
         if (cam.rigMode_ == CameraRigMode::Follow)
             cam.fovDeg_ += (targetFovDeg - cam.fovDeg_) * (1.0f - std::exp(-8.0f * clampedDt));
-        StepCharacterAndCamera(clampedDt, move);
+        StepCharacterAndCamera(inspection_ ? dt : clampedDt, move);
         input_.BeginNextFrame();
     }
 
@@ -395,6 +408,14 @@ public:
         agentBridge_->Attach(server);
         agentServer_ = &server;
         using json = nlohmann::json;
+        server.RegisterCommand({"demo.status", "demo", "Current demo, view and controlled actor.",
+            {{"type", "object"}}, AgentPermission::ReadOnly, false},
+            [this](const json&, const AgentRequestContext&) {
+                json result = {{"id", demo_.id}, {"views", demo_.views.size()}, {"view", demo_.view}, {"controlled", "human"}};
+                if (inspection_)
+                    result.update(inspection_->Status());
+                return AgentResponse::Ok(result);
+            });
         server.RegisterCommand({"demo.select", "demo", "Load or reset a packaged CharacterSample scene.",
             {{"type", "object"}, {"required", {"id"}}, {"properties", {{"id", {{"type", "string"}}}}}},
             AgentPermission::RuntimeMutate, false},
@@ -421,7 +442,11 @@ public:
             CheckpointProvider{
                 [this]() -> nlohmann::json {
                     const auto cs = controller_.CaptureState();
-                    return nlohmann::json{
+                    json state = {
+                        {"demo", demo_.Capture()},
+                        {"animation", locomotion_.Capture()},
+                        {"orbit_goals", {CameraComp().orbitGoalYaw_, CameraComp().orbitGoalPitch_,
+                                         CameraComp().orbitTargetDistance_}},
                         {"position", {cs.position.x, cs.position.y, cs.position.z}},
                         {"velocity", {cs.velocity.x, cs.velocity.y, cs.velocity.z}},
                         {"facing_yaw", cs.facingYaw},
@@ -437,11 +462,22 @@ public:
                         {"sliding", cs.sliding},
                         {"resolved_orbit_distance", CameraComp().resolvedOrbitDistance_},
                     };
+                    if (inspection_)
+                        state["inspection"] = inspection_->Capture();
+                    return state;
                 },
                 [this](const nlohmann::json& data, std::string& error) -> bool {
                     if (!data.is_object())
                         return true;
+                    if (data.contains("demo") && !demo_.Restore(data.at("demo"), error))
+                        return false;
                     if (!runtime_.SyncPhysics(error))
+                        return false;
+                    // Reuse the live runtime so restoring a checkpoint advances
+                    // its event epoch and invalidates previously issued cursors.
+                    if ((demo_.id == "inspection") != bool(inspection_) && !ConfigureInspection(error))
+                        return false;
+                    if (inspection_ && !inspection_->RestoreMotion(data.at("inspection"), error))
                         return false;
                     CharacterControllerState cs = controller_.CaptureState();
                     if (data.contains("position") && data["position"].is_array() && data["position"].size() >= 3)
@@ -462,7 +498,18 @@ public:
                     cs.sliding = data.value("sliding", cs.sliding);
                     PullComponentOverrides();
                     controller_.RestoreState(cs);
+                    if (data.contains("animation") && !locomotion_.Restore(data.at("animation"), error))
+                        return false;
+                    if (inspection_ && !inspection_->RestorePoseAndAudio(data.at("inspection"), error))
+                        return false;
                     auto& cam = CameraComp();
+                    if (data.contains("orbit_goals"))
+                    {
+                        const auto& goals = data.at("orbit_goals");
+                        cam.orbitGoalYaw_ = goals.at(0);
+                        cam.orbitGoalPitch_ = goals.at(1);
+                        cam.orbitTargetDistance_ = goals.at(2);
+                    }
                     cam.resolvedOrbitDistance_ = data.value("resolved_orbit_distance", cam.orbitDistance_);
                     ApplyCameraCollisionToComponent(runtime_.Physics(), cam, 0.0f, false);
                     PushCharacterToScene();
@@ -491,21 +538,46 @@ private:
         EnvComp().MarkEnvironmentDirty();
         ResetCharacterState();
         demo_.ApplyView(CameraComp(), demo_.view);
+        if (!ConfigureInspection(error))
+            return false;
         if (agentBridge_)
             agentBridge_->ResetForNewScene();
         inspector_.SelectNode(scene_.FindByPath("/Character")->Id());
         return true;
     }
 
+    bool ConfigureInspection(std::string& error)
+    {
+        inspection_.reset();
+        if (demo_.id != "inspection")
+            return true;
+        auto session = std::make_unique<InspectionSession>(scene_, runtime_.Physics(), controller_, locomotion_);
+        session->publish = [this](float dt) {
+            if (dt > 0)
+                PublishCharacterAndCamera(dt);
+            return CharacterWorldMatrix();
+        };
+        if (!session->Initialize(*model_.Skeleton(), demoDir_ / "catalog.json", agentServer_,
+                options_.headless || options_.Offscreen(), error))
+            return false;
+        inspection_ = std::move(session);
+        return true;
+    }
+
+    Vector3f FollowTarget()
+    {
+        const auto* cc = CharComp();
+        float anchor = cc ? cc->targetAnchorHeight_ : 1.25f;
+        return inspection_ ? inspection_->FollowTarget(anchor) : controller_.Position() + Vector3f(0, 0, anchor);
+    }
+
     void SelectView(size_t index)
     {
         auto& camera = CameraComp();
+        if (inspection_)
+            inspection_->ResetListener();
         if (index == 0)
-        {
-            const auto* cc = CharComp();
-            camera.orbitTarget_ = camera.orbitGoalTarget_ = controller_.Position() +
-                Vector3f(0, 0, cc ? cc->targetAnchorHeight_ : 1.25f);
-        }
+            camera.orbitTarget_ = camera.orbitGoalTarget_ = FollowTarget();
         demo_.ApplyView(camera, index);
         if (index == 0 && runtime_.Physics().IsInitialized())
             ApplyCameraCollisionToComponent(runtime_.Physics(), camera, 0, true);
@@ -850,8 +922,16 @@ private:
             showHud_ = !showHud_;
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_R))
         {
-            ResetCharacterState();
-            demo_.ApplyView(CameraComp(), demo_.view);
+            if (inspection_)
+            {
+                demoError_.clear();
+                LoadDemo(demo_.id, demoError_);
+            }
+            else
+            {
+                ResetCharacterState();
+                demo_.ApplyView(CameraComp(), demo_.view);
+            }
         }
 
         const bool imguiWantsMouse = ImGui::GetCurrentContext() &&
@@ -891,6 +971,13 @@ private:
                 move.moveRight += 1.0f;
             if (input_.IsKeyDown(KeyEvent::KEYCODE_A) || input_.IsKeyDown(KeyEvent::KEYCODE_LEFT))
                 move.moveRight -= 1.0f;
+            if (inspection_)
+            {
+                if (input_.WasKeyPressed(KeyEvent::KEYCODE_TAB))
+                    inspection_->SwitchActor();
+                if (input_.WasKeyPressed(KeyEvent::KEYCODE_E))
+                    inspection_->ToggleDoor(demoError_);
+            }
             move.sprint = input_.IsKeyDown(KeyEvent::KEYCODE_SHIFT);
             move.jumpPressed = input_.WasKeyPressed(KeyEvent::KEYCODE_SPACE);
         }
@@ -900,18 +987,32 @@ private:
     void StepCharacterAndCamera(float dt, const CharacterMoveInput& move)
     {
         GA_PROFILE_SCOPE_CAT("StepCharacterAndCamera", ProfileCategory::Update);
+        if (inspection_)
+        {
+            std::string error;
+            if (!inspection_->Advance(dt, move, error) && demoError_ != error)
+            {
+                demoError_ = error;
+                Fail(error);
+            }
+            return;
+        }
         // A failed deferred height source may leave the previous surface visible.
         // Do not integrate gravity or movement without its collision world.
         if (!runtime_.SyncPhysics())
             return;
         controller_.Update(move, dt);
         locomotion_.Update(controller_, dt);
+        PublishCharacterAndCamera(dt);
+    }
+
+    void PublishCharacterAndCamera(float dt)
+    {
         PushCharacterToScene();
         auto& cam = CameraComp();
         if (cam.rigMode_ == CameraRigMode::Follow)
         {
-            const float anchor = CharComp() ? CharComp()->targetAnchorHeight_ : 1.25f;
-            cam.orbitGoalTarget_ = controller_.Position() + Vector3f(0.0f, 0.0f, anchor);
+            cam.orbitGoalTarget_ = FollowTarget();
             cam.StepRig(dt);
             if (runtime_.Physics().IsInitialized())
                 ApplyCameraCollisionToComponent(runtime_.Physics(), cam, dt, false);
@@ -941,7 +1042,8 @@ private:
         view.exactGpuStats = view.synchronousTerrain = options_.Offscreen() || options_.headless;
         view.observer = agentBridge_ ? &agentBridge_->Diagnostics() : nullptr;
         const auto* actor = scene_.FindByPath("/Character");
-        const SceneSkin pose{actor ? actor->Id() : InvalidNodeId, model_, locomotion_.JointMatrices(),
+        const auto& bones = inspection_ ? inspection_->Matrices() : locomotion_.JointMatrices();
+        const SceneSkin pose{actor ? actor->Id() : InvalidNodeId, model_, bones,
             CharacterWorldMatrix(), controller_.Position(), "character_skinned"};
         lastFrame_ = renderer_.Render(scene_, view, &pose);
         if (lastFrame_.status == FrameStatus::Skipped && !options_.Offscreen())
@@ -998,13 +1100,31 @@ private:
             ImGui::TextWrapped("%s", lastFrame_.error.c_str());
         if (!demoError_.empty())
             ImGui::TextWrapped("%s", demoError_.c_str());
-        ImGui::Text("%s   %.1f m/s   |   %s%s%s",
-            LocomotionStateName(locomotion_.State()), controller_.HorizontalSpeed(),
+        const auto gait = inspection_ && inspection_->IsWalker() ? inspection_->WalkerState() : nlohmann::json{};
+        const bool walkingBot = gait.is_object();
+        const char* movement = LocomotionStateName(locomotion_.State());
+        float speed = controller_.HorizontalSpeed();
+        if (walkingBot)
+        {
+            speed = std::abs(gait.at("velocity").get<float>());
+            const auto reason = gait.value("reason", "");
+            if (reason == "no_ground" || reason == "foot_gap")
+                movement = "Edge stop";
+            else if (!reason.empty())
+                movement = "Blocked";
+            else
+                movement = gait.at("stopped").get<bool>() ? "Standing" : "Patrol";
+        }
+        ImGui::Text("%s   %.1f m/s   |   %s%s%s", movement, speed,
             lastFrame_.rtShadow ? "RT shadows" : lastFrame_.shadowMap ? "Shadows" : "Unshadowed",
             lastFrame_.rtao ? " + RTAO" : "", lastFrame_.hiZ ? " + Hi-Z" : "");
         if (const auto& p = renderer_.Particles().Stats(); p.count)
             ImGui::Text("Particles   %u    %.2f s    %u steps", p.count, p.time, p.steps);
-        ImGui::TextDisabled("WASD move   Shift run   Space jump   R reset");
+        if (inspection_)
+            ImGui::TextColored(ImVec4(.98f, .78f, .35f, 1), "%s   |   Tab switch   E door   R reload",
+                inspection_->IsWalker() ? "Walker" : "Human");
+        ImGui::TextDisabled(walkingBot ? "W / S forward / back   A / D steer" :
+            inspection_ ? "WASD move   Shift run   Space jump" : "WASD move   Shift run   Space jump   R reset");
         ImGui::TextDisabled(IsRelativeMouseMode() ? "Esc / Alt release mouse   F1 hide" :
             "RMB look   Wheel zoom   F1 hide");
         ImGui::Separator();
@@ -1013,10 +1133,19 @@ private:
         ImGui::Checkbox("Telemetry", &showDetails_);
         if (showDetails_)
         {
-            const auto& pos = controller_.Position();
+            auto pos = controller_.Position();
+            if (walkingBot)
+            {
+                const auto& root = gait.at("position");
+                pos = Vector3f(root.at(0), root.at(1), root.at(2));
+            }
             ImGui::Text("Position     %.2f   %.2f   %.2f", pos.x, pos.y, pos.z);
-            ImGui::Text("Slope        %.1f deg    %s", controller_.SlopeAngleDeg(),
-                controller_.IsSliding() ? "Sliding" : controller_.IsGrounded() ? "Grounded" : "Airborne");
+            if (walkingBot)
+                ImGui::Text("Support      %d / 4 feet    Yaw %.1f deg", gait.at("support").get<int>(),
+                    gait.at("yaw_deg").get<float>());
+            else
+                ImGui::Text("Slope        %.1f deg    %s", controller_.SlopeAngleDeg(),
+                    controller_.IsSliding() ? "Sliding" : controller_.IsGrounded() ? "Grounded" : "Airborne");
             ImGui::Text("Camera       %.2f m   |   Frame %.2f ms", CameraComp().resolvedOrbitDistance_, smoothedMs_);
             ImGui::Text("Post         %s   %s", lastFrame_.hdr ? "HDR" : "Direct", lastFrame_.fxaa ? "FXAA" : "");
             if (!lastFrame_.shadowFallback.empty())
@@ -1087,6 +1216,30 @@ private:
 
     bool RunSmokeChecks()
     {
+        if (!inspection_)
+            return CheckLocomotion();
+
+        // The baseline sprint and jump course crosses the wall of the cargo box here.
+        std::string error;
+        inspection_->ToggleDoor(error);
+        if (!error.empty())
+            return Fail(error);
+        inspection_->SwitchActor();
+        CharacterMoveInput move{};
+        move.moveForward = 1;
+        for (int i = 0; i < 40; ++i)
+            StepCharacterAndCamera(FixedDt, move);
+        const auto gait = inspection_->WalkerState();
+        if (!gait.is_object() || !gait.value("grounded", false) || gait.value("velocity", 0.f) < .1f)
+            return Fail("Smoke failed: patrol unit did not walk.");
+        if (!CheckSmokeFrame())
+            return false;
+        std::cout << options_.BackendName() << " CharacterSample inspection smoke passed\n";
+        return true;
+    }
+
+    bool CheckLocomotion()
+    {
         ResetCharacterState();
         auto& cam = CameraComp();
 
@@ -1127,7 +1280,17 @@ private:
         if (!sawAirborne || maxZ < 0.6f || !controller_.IsGrounded() || controller_.Position().z > 0.001f)
             return Fail("Smoke failed: jump trajectory or landing invalid.");
 
-        for (const auto& mat : locomotion_.JointMatrices())
+        if (!CheckSmokeFrame())
+            return false;
+        std::cout << options_.BackendName() << " CharacterSample smoke passed: walkDist="
+                  << walkDist << "m, runDist=" << runDist << "m, maxJumpZ=" << maxZ
+                  << "m, clips=" << allClips_.size() << '\n';
+        return true;
+    }
+
+    bool CheckSmokeFrame()
+    {
+        for (const auto& mat : inspection_ ? inspection_->Matrices() : locomotion_.JointMatrices())
         {
             for (float v : mat.m)
             {
@@ -1153,9 +1316,6 @@ private:
         if (nonBlack < pixels.rgba.size() / 16)
             return Fail("Smoke failed: rendered image appears blank.");
 
-        std::cout << options_.BackendName() << " CharacterSample smoke passed: walkDist="
-                  << walkDist << "m, runDist=" << runDist << "m, maxJumpZ=" << maxZ
-                  << "m, clips=" << allClips_.size() << '\n';
         return true;
     }
 
@@ -1175,6 +1335,7 @@ private:
     SceneRuntime runtime_{scene_, renderer_};
     CharacterController controller_;
     CharacterLocomotion locomotion_;
+    std::unique_ptr<InspectionSession> inspection_;
 
     std::unique_ptr<IShaderAssetLibrary> assets_;
     FrameResult lastFrame_;
@@ -1285,7 +1446,7 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--help")
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
-                             "  [--demo baseline|station|particles|ridge|depot|rt-flat]\n"
+                             "  [--demo baseline|station|particles|ridge|depot|rt-flat|inspection]\n"
                              "  Default: station for interactive use, baseline for automation and custom rigs.\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
                              "  [--terrain-preset flat|nordic_hills|alpine_ridge|canyon|plateau]\n"

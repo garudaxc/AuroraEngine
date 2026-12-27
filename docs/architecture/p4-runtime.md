@@ -2,15 +2,22 @@
 
 [技术选择](p4-design-review.md) · [动作接口](../../source/engine/Motion/Motion.h) · [音频接口](../../source/engine/Audio/Audio.h) · [综合用例](../../tests/P4Tests.cpp)
 
-本阶段在 `d9c9b3c` 的独立工作树开发。引擎提供按场景创建的运行时、角色姿态适配器和独立的混音器。临时巡检程序已在验收后移除。`CharacterSample`、`ScenePlayer` 和 `FBXViewer` 没有新增模式，也不会自动挂载这些系统。
+P4 从 `d9c9b3c` 独立开发，在临时程序完成验收后移除了该程序。合入主线后，使用综合 Demo 的 [inspection 场景](../../dev/data/sample/character/demos/inspection.json) 体验功能。只有该场景挂载 [InspectionSession](../../source/sample/CharacterSample/InspectionSession.cpp)，由它共用宿主物理世界，驱动动作、角色、相机和声音。离开场景时注销命令、释放设备和运行时。
+
+## 在 CharacterSample 试玩
+
+在左上角场景菜单选择 `inspection`，也可启动时指定 `--demo inspection`，或在 dev 会话调用 `demo.select`。从人形开始，靠近箱门按 **E** 开关门，移动中可反向。按 **Tab** 切换到四足，**W / S** 前进或后退，**A / D** 转向。沿初始方向可走过金属坡道并在断沿停下。**R** 重载本场景。相机下拉菜单包含跟随视角、全景、箱门、巡检机和坡道机位。
+
+`demo.status` 可查询当前操控对象、模拟 tick 以及人形右手和左脚 IK 权重。检查点同时保存演示场景及机位、角色运动与动画混合、巡检运行时、IK 和音频游标。原有交互默认场景仍为 `station`，Agent 和无界面默认场景仍为 `baseline`。
 
 ## 先运行基本验收
 
 Windows 上从仓库根目录构建，DX11 将后端改为 `DX11`，构建路径去掉 `Vulkan\`。
 
 ```powershell
-.\build.bat -Modules "Tests,AudioProbe" -Config Debug -Backend Vulkan
+.\build.bat -Modules "CharacterSample,Tests,AudioProbe" -Config Debug -Backend Vulkan
 ctest --test-dir intermediate\windows\Vulkan\Debug -R '^P4Tests$' --output-on-failure
+python -B tools\agent\aurora_cli.py verify --suite demo --scenario inspection --renderer vulkan --character-sample .\Binaries\Character-vk-debug\CharacterSample.exe --out-dir tools\out\inspection_vk
 python -B tools\agent\aurora_cli.py scene expand --file tools\agent\examples\p4_motion.json --output tools\out\p4.batch.json
 ```
 

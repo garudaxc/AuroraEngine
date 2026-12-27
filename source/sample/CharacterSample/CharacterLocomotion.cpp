@@ -112,6 +112,32 @@ void CharacterLocomotion::BindClips(const std::vector<Aurora::Animation::NamedAn
     Reset();
 }
 
+static Aurora::Animation::ClipTable ClipKeys(const LocomotionClips& c)
+{
+    return {{"idle", c.idle}, {"walk", c.walk}, {"run", c.run},
+        {"start", c.jumpStart}, {"jump", c.jumpLoop}, {"land", c.jumpLand}};
+}
+
+nlohmann::json CharacterLocomotion::Capture() const
+{
+    return {{"state", static_cast<int>(state_)},
+        {"blend", Aurora::Animation::BlendCheckpoint::Save(blender_, ClipKeys(clips_))}};
+}
+
+bool CharacterLocomotion::Restore(const nlohmann::json& data, std::string& error)
+{
+    int state = data.value("state", -1);
+    if (state < 0 || state > static_cast<int>(LocomotionState::JumpLand))
+    {
+        error = "Invalid locomotion state";
+        return false;
+    }
+    if (!Aurora::Animation::BlendCheckpoint::Restore(blender_, ClipKeys(clips_), data.at("blend"), error))
+        return false;
+    state_ = static_cast<LocomotionState>(state);
+    return true;
+}
+
 void CharacterLocomotion::Reset()
 {
     state_ = LocomotionState::Idle;

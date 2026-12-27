@@ -1,0 +1,183 @@
+{
+  "spawn": [0, 0, 0],
+  "yaw_deg": 90,
+  "views": [
+    {
+      "name": "Inspection bay",
+      "eye": [4.8, -5.6, 3.65],
+      "target": [0.24, 2.05, 0.93],
+      "fov": 38
+    },
+    {
+      "name": "Door and latch",
+      "eye": [0.68, 0.2, 1.55],
+      "target": [-1.1, 2.45, 1.22],
+      "fov": 53
+    },
+    {
+      "name": "Patrol unit",
+      "eye": [3.18, 1.65, 1.05],
+      "target": [1.6, 0.1, 0.55],
+      "fov": 36
+    },
+    {
+      "name": "Ramp and gap",
+      "eye": [7, -0.5, 4.25],
+      "target": [1.6, 3.1, 0.64],
+      "fov": 39
+    }
+  ],
+  "Light": {
+    "intensity": 6.1,
+    "color": [1, 0.9, 0.76],
+    "direction_to_light": [0.51, -0.63, 0.59],
+    "shadow_bounds_radius": 13,
+    "shadow_focus_distance": 7,
+    "shadow_normal_bias": 0.88,
+    "shadow_bias": 0.00016
+  },
+  "Environment": {
+    "infinite_ground_enabled": false,
+    "settings": {
+      "ground_color": [0.065, 0.078, 0.11],
+      "horizon_color": [0.65, 0.73, 0.8],
+      "horizon_glow": 0.06,
+      "zenith_color": [0.085, 0.28, 0.57],
+      "sun_radiance": [1.12, 0.97, 0.78],
+      "sun_falloff": 160
+    },
+    "fog": {
+      "enabled": true,
+      "density": 0.022,
+      "color": [0.63, 0.73, 0.82],
+      "start_distance": 8,
+      "height_falloff": 0.038
+    }
+  },
+  "PostProcess": {
+    "exposure_ev": -0.51,
+    "fxaa_enabled": true,
+    "shadow_mode": "shadowmap"
+  },
+  "nodes": [
+    {
+      "name": "Cargo",
+      "transform": {"position": [-0.93, 3.75, 0]},
+      "components": {
+        "PrefabInstance": {
+          "asset": "cargo_box", "params": {"paint": "#138EC4"},
+          "seed": 37, "serial_start": 1072, "variant": "medium"
+        },
+        "Motion": {"asset": "cargo_motion", "controls": {"open": 0}}
+      }
+    },
+    {
+      "name": "Walker",
+      "transform": {"position": [1.6, 0.1, 0]},
+      "components": {
+        "PrefabInstance": {"asset": "patrol_unit"},
+        "Motion": {"asset": "patrol_motion", "controls": {"extend": 1, "look": 0.3}}
+      }
+    }
+  ],
+  "prefabs": [
+    {"asset": "inspection_pad", "name": "Dock"},
+    {"asset": "curb", "name": "BayMarker", "position": [1.6, 8.2, 0]},
+    {"asset": "bollard", "name": "West", "position": [-3.8, 5.3, 0]},
+    {"asset": "bollard", "name": "East", "position": [3.4, 5.3, 0]},
+    {"asset": "rigging", "name": "Rigging", "position": [-4.65, 2.9, 0]},
+    {"asset": "timber", "name": "Timber", "position": [5.4, 4.4, 0]},
+    {"asset": "gantry", "name": "Portal", "position": [0, 17, 0]},
+    {"asset": "shed", "name": "Warehouse", "position": [15, 15, 0]},
+    {"asset": "cargo_box", "name": "WestStack", "position": [-4.7, 10, 0],
+      "params": {"paint": "#E08C31"}, "seed": 41, "serial_start": 1073, "variant": "heavy"},
+    {"asset": "cargo_box", "name": "Upper", "position": [-4.7, 10, 2.42],
+      "params": {"paint": "#ADB7B4"}, "seed": 42, "serial_start": 1074, "variant": "light"},
+    {"asset": "cargo_box", "name": "EastStack", "position": [6, 10, 0],
+      "params": {"paint": "#286774"}, "seed": 78, "serial_start": 1075, "variant": "medium"}
+  ],
+  "inspection_pad": {
+    "schema_version": 1,
+    "parts": [
+      {
+        "id": "apron", "mesh": "module", "material": "granite",
+        "position": [0, -0.2, -0.55], "params": {"size": [16, 12, 1.1], "bevel": 0.02, "repeat": 3.8},
+        "collider": {"mode": "box", "box_half_extents": [8, 6, 0.55], "surface_id": "stone"}
+      },
+      {
+        "id": "far_bank", "mesh": "module", "material": "granite",
+        "position": [0, 19.6, -0.55], "params": {"size": [40, 24, 1.1], "bevel": 0.02, "repeat": 3.8},
+        "collider": {"mode": "box", "box_half_extents": [20, 12, 0.55], "surface_id": "stone"}
+      },
+      {
+        "id": "joint_x", "mesh": "module", "material": "rubber", "repeat": 7,
+        "position": [{"add": [-6, {"mul": [{"$index": true}, 2]}]}, -0.2, 0.001],
+        "params": {"size": [0.014, 11.95, 0.003], "bevel": 0.0005}
+      },
+      {
+        "id": "joint_y", "mesh": "module", "material": "rubber", "repeat": 5,
+        "position": [0, {"add": [-4.2, {"mul": [{"$index": true}, 2]}]}, 0.0012],
+        "params": {"size": [15.95, 0.014, 0.003], "bevel": 0.0005}
+      },
+      {
+        "id": "bay_lines", "mesh": "module", "material": "ivory", "repeat": 2,
+        "position": [{"add": [-2.5, {"mul": [{"$index": true}, 3]}]}, 2.35, 0.003],
+        "params": {"size": [0.055, 5.75, 0.005], "bevel": 0.0005}
+      },
+      {
+        "id": "keep_clear", "mesh": "module", "material": "stripe", "repeat": 12,
+        "position": [{"add": [-2.36, {"mul": [{"$index": true}, 0.245]}]}, -0.41, 0.005],
+        "rotation_euler_deg": [0, 0, -30], "params": {"size": [0.12, 0.26, 0.006], "bevel": 0.001}
+      },
+      {
+        "id": "approach", "mesh": "module", "material": "stripe", "repeat": 2,
+        "position": [{"add": [0.82, {"mul": [{"$index": true}, 1.56]}]}, -0.25, 0.003],
+        "params": {"size": [0.065, 3.4, 0.005], "bevel": 0.0005}
+      },
+      {
+        "id": "ramp", "mesh": "module", "material": "hardware",
+        "position": [1.6, 2, 0.084], "rotation_euler_deg": [15, 0, 0],
+        "params": {"size": [1.7, 1.1, 0.12], "bevel": 0.006},
+        "collider": {"mode": "box", "box_half_extents": [0.85, 0.55, 0.06], "surface_id": "metal"}
+      },
+      {
+        "id": "ramp_edges", "mesh": "module", "material": "signal", "repeat": 2,
+        "position": [{"add": [0.82, {"mul": [{"$index": true}, 1.56]}]}, 1.983, 0.145],
+        "rotation_euler_deg": [15, 0, 0], "params": {"size": [0.065, 1.08, 0.006], "bevel": 0.001}
+      },
+      {
+        "id": "treads", "mesh": "module", "material": "dark", "repeat": 8,
+        "position": [1.6, {"add": [1.56, {"mul": [{"$index": true}, 0.12]}]}, {"add": [0.033, {"mul": [{"$index": true}, 0.03215]}]}],
+        "rotation_euler_deg": [15, 0, 0], "params": {"size": [1.41, 0.027, 0.008], "bevel": 0.001}
+      },
+      {
+        "id": "runway", "mesh": "module", "material": "hardware",
+        "position": [1.6, 4.15, 0.142], "params": {"size": [1.7, 3.3, 0.284], "bevel": 0.006},
+        "collider": {"mode": "box", "box_half_extents": [0.85, 1.65, 0.142], "surface_id": "metal"}
+      },
+      {
+        "id": "runway_edges", "mesh": "module", "material": "signal", "repeat": 2,
+        "position": [{"add": [0.82, {"mul": [{"$index": true}, 1.56]}]}, 4.01, 0.287],
+        "params": {"size": [0.065, 3.02, 0.006], "bevel": 0.001}
+      },
+      {
+        "id": "runway_joints", "mesh": "module", "material": "rubber", "repeat": 4,
+        "position": [1.6, {"add": [2.55, {"mul": [{"$index": true}, 0.75]}]}, 0.285],
+        "params": {"size": [1.48, 0.012, 0.004], "bevel": 0.0005}
+      },
+      {
+        "id": "stop", "mesh": "module", "material": "rubber",
+        "position": [1.6, 5.655, 0.287], "params": {"size": [1.69, 0.27, 0.006], "bevel": 0.001}
+      },
+      {
+        "id": "stop_stripes", "mesh": "module", "material": "signal", "repeat": 8,
+        "position": [{"add": [0.9, {"mul": [{"$index": true}, 0.2]}]}, 5.655, 0.292],
+        "rotation_euler_deg": [0, 0, -27], "params": {"size": [0.094, 0.245, 0.005], "bevel": 0.0005}
+      },
+      {
+        "id": "far_edge", "mesh": "module", "material": "stripe",
+        "position": [0, 7.76, 0.004], "params": {"size": [16, 0.125, 0.007], "bevel": 0.001}
+      }
+    ]
+  }
+}

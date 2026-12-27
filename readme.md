@@ -10,11 +10,12 @@
 |---|---|---|---|
 | E | Engine | Engine | 引擎静态库及其依赖库 |
 | F | FBXViewer | FBX | FBX 查看器和对应后端的着色器包 |
-| C | CharacterSample | Character | 综合验收 Demo，含第三人称角色、货场、地形、实例、材质和粒子 |
+| C | CharacterSample | Character | 综合验收 Demo，含第三人称角色、四足巡检机、货场、地形、实例、材质和粒子 |
 | D | DigitalHuman | DigitalHuman | Vulkan 数字人专项 |
 | I | AssetIngest | AssetIngest | 离线资产摄入工具 |
 | T | TextureGen | TexGen | 程序化纹理着色器包 |
 | S | ShaderTools | Shader | 对应后端的着色器打包工具 |
+| O | AudioProbe | Audio | 离线音频摄入与打包所用的解码检查工具 |
 | U | Tests | Tests | 单元测试和 GPU 验证程序 |
 
 自动化构建可直接传入模块名，使用 `-Modules All` 可以构建全部模块。此模式完成后直接返回退出码。
@@ -264,16 +265,23 @@ $publish = '.\Binaries\FBXViewer\Publish'
 | 场景 | 主要验收点 |
 |---|---|
 | `station` | 角色穿行货场、地形碰撞、货箱换色、信标粒子与遮挡 |
+| [`inspection`](dev/data/sample/character/demos/inspection.json) | 切换角色与四足巡检机、开关货箱门、脚步与伺服音效、运动中恢复检查点 |
 | `baseline` | 原始角色、相机、输入和检查点 |
 | `particles` | 20 万 GPU 粒子，固定步、暂停、重置及重放 |
 | `ridge` | 10.2 万实例，Hi-Z、LOD 与 CPU/GPU 切换 |
 | `depot` | 1,000 组货箱布置、材质烘焙与几何复用 |
 | `rt-flat` | 支持时使用 RTAO 和光追阴影，其他设备回退到阴影贴图 |
 
+从左上角选择 `inspection` 或用下面的启动命令进入巡检场景。开场控制人物，在货箱旁按 E 开关箱门。按 Tab 切换到巡检机，用 W/S 前进或后退，A/D 转向，再按 Tab 切回人物。相机会跟随当前操控对象。也可选 `Door and latch` 近看门锁，或选 `Ramp and gap` 观察巡检机上坡和临边停步。
+
+CharacterSample 发布包自带[动作配方](tools/agent/examples/p4_motion.json)和[程序化音效目录](dev/data/audio/catalog.json)。播放内置音效无需另装音频工具。导入外部声音或制作音频包时可构建 AudioProbe，详见[动作与音频接入](docs/architecture/p4-runtime.md)。
+
 ```powershell
 .\Binaries\Character-vk-release\CharacterSample.exe --renderer vulkan
+.\Binaries\Character-vk-release\CharacterSample.exe --renderer vulkan --demo inspection
 .\Binaries\Character-vk-release\CharacterSample.exe --renderer vulkan --demo particles
 python .\tools\agent\aurora_cli.py verify --suite demo --renderer vulkan --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\demo_vk
+python .\tools\agent\aurora_cli.py verify --suite demo --renderer vulkan --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --scenario inspection --out-dir .\tools\out\demo_vk_inspection
 python .\tools\agent\aurora_cli.py verify --suite demo --renderer dx11 --character-sample .\Binaries\Character-dx11-release\CharacterSample.exe --scenario ridge --out-dir .\tools\out\demo_dx11_ridge
 ```
 

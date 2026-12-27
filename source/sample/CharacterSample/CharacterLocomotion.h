@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Animation/SkeletalAnimation.h"
+#include "Animation/BlendCheckpoint.h"
 #include "Physics/CharacterController.h"
 #include "Resource/FbxAnimationLoader.h"
 
@@ -46,6 +46,8 @@ public:
     void BindClips(const std::vector<Aurora::Animation::NamedAnimationClip>& clips,
         const std::shared_ptr<const Aurora::Animation::Skeleton>& fallbackSkeleton);
     void Reset();
+    nlohmann::json Capture() const;
+    bool Restore(const nlohmann::json& data, std::string& error);
     void Update(const Aurora::CharacterController& controller, float dt);
 
     LocomotionState State() const { return state_; }

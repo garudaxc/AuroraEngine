@@ -5,7 +5,7 @@
 使用仓库根目录的 `build.bat`（支持单后端解耦构建）：
 
 ```powershell
-# 查看/选择所有模块：Engine, FBXViewer, CharacterSample, DigitalHuman (Vulkan), TextureGen, ShaderTools, AssetIngest, Tests
+# 可选模块包括 Engine, FBXViewer, CharacterSample, DigitalHuman (Vulkan), TextureGen, ShaderTools, AudioProbe, AssetIngest, Tests
 .\build.bat -Modules "Engine,FBXViewer,CharacterSample,Tests" -Config Debug -Backend Vulkan
 .\build.bat -Modules "FBXViewer,CharacterSample" -Config Release -Backend Vulkan
 .\build.bat -Modules "FBXViewer,CharacterSample" -Config Release -Backend DX11
@@ -40,7 +40,7 @@ ctest --test-dir intermediate\windows\Vulkan\Debug -L gpu --output-on-failure
 
 ### 综合 Demo
 
-普通窗口默认 `station`。无界面、Agent、截图和自定义模型默认 `baseline`。单独发布 CharacterSample 即可运行主套件。日常验收覆盖 `baseline`、`station`、`particles`。压力、材质和光追专项用 `--scenario ridge`、`--scenario depot`、`--scenario rt-flat`，独立输出目录便于比较。CLI 的 `--suite all` 还需要 FBXViewer。
+普通窗口默认 `station`。无界面、Agent、截图和自定义模型默认 `baseline`。单独发布 CharacterSample 即可运行主套件。日常验收覆盖 `baseline`、`station`、`particles`。用 `--scenario` 单跑巡检交互（`inspection`）、实例压力（`ridge`）、材质（`depot`）或光追（`rt-flat`）专项，独立输出目录便于比较。CLI 的 `--suite all` 还需要 FBXViewer。
 
 ```powershell
 $env:GA_TEST_VK_VALIDATION = '1'
@@ -49,6 +49,20 @@ python .\tools\agent\aurora_cli.py verify --suite demo --renderer dx11 --charact
 ```
 
 `GaUnitTests` 只链接引擎。FBX 脚本、贴图路由与载入测试独立为 `FBXViewerCoreTests`。GPU 组包含独立的 `ParticleGpuTests` 和 `SceneRendererGpuTests`。运行整个 Vulkan GPU 组时需构建 DigitalHuman。完整测试可用 `-Modules All` 分后端构建。
+
+### 巡检专项
+
+`Tests` 模块中的 [P4Tests](../../../tests/P4Tests.cpp) 属于 CPU 组，覆盖关节驱动、箱门阻挡、四足步态、姿态与检查点，开启音频时还检查混音恢复。以下命令沿用上面的 Vulkan Debug 和 DX11 Release 构建。
+
+```powershell
+ctest --test-dir intermediate\windows\Vulkan\Debug -R '^P4Tests$' --output-on-failure
+python .\tools\agent\aurora_cli.py verify --suite demo --scenario inspection --renderer vulkan --character-sample .\Binaries\Character-vk-debug\CharacterSample.exe --out-dir .\tools\out\demo_vk_inspection
+python .\tools\agent\aurora_cli.py verify --suite demo --scenario inspection --renderer dx11 --character-sample .\Binaries\Character-dx11-release\CharacterSample.exe --out-dir .\tools\out\demo_dx11_inspection
+```
+
+专项从空工作目录加载发布包，检查 E 开门、Tab 切换、巡检机行走与转向、落脚事件和运动中恢复。查看 `report.json` 中的 `cases.inspection`，对照 `inspection/follow.png` 和 `inspection/overview.png`。`audio_enabled` 为真时还检查混音时钟与恢复位置。Headless 验收不检查扬声器听感。手动排查见[巡检场景](runtime-inspect-and-play.md#巡检场景)。
+
+CMake 默认开启 `GA_ENABLE_AUDIO`。关闭后仍可验证动作和逻辑事件。摄入外部音频时，使用启用音频的构建单独运行 `.\build.bat -Modules AudioProbe -Config Release -Backend Vulkan`，发布到 `Binaries\Audio-vk-release`，详见[音频接入](../../architecture/p4-runtime.md)。
 
 ### Windows Agent 验证
 

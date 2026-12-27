@@ -15,11 +15,13 @@ struct DemoView
 
 struct DemoSession
 {
-    static constexpr const char* Names[] = {"baseline", "station", "particles", "ridge", "depot", "rt-flat"};
+    static constexpr const char* Names[] = {"baseline", "station", "particles", "ridge", "depot", "rt-flat", "inspection"};
     static bool IsKnown(std::string_view name);
     static bool Load(const std::filesystem::path& directory, const std::string& name,
         const nlohmann::json& baseline, Aurora::Scene& scene, DemoSession& result, std::string& error);
 
+    nlohmann::json Capture() const;
+    bool Restore(const nlohmann::json& data, std::string& error);
     void ApplyView(Aurora::CameraComponent& camera, size_t index);
     std::string id = "baseline";
     Aurora::Vector3f spawn = Aurora::Vector3f::ZERO;

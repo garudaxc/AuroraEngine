@@ -89,6 +89,38 @@ with AuroraSession(
     shot = client.screenshot(r".\tools\out\shot.png", include_ui=False)
 ```
 
+### 巡检场景
+
+命名会话可在 `session start` 末尾加 `--extra-args --demo inspection`。已有 CharacterSample 开发会话用 `client.request("demo.select", {"id": "inspection"})` 切换。重新选择会重载场景，先保存需要保留的编辑。用 `client.request("demo.view", {"index": 0})` 回到跟随机位。
+
+下面的示例沿用上面的 Python SDK 环境，启动独立的无窗口实例。开场按 E 开箱门，Tab 从人物（`human`）切到四足巡检机（`walker`）。在门旋转途中保存检查点，行走后恢复。
+
+```python
+from aurora_client import AuroraSession
+
+exe = r".\Binaries\Character-vk-release\CharacterSample.exe"
+with AuroraSession(exe, renderer="vulkan", extra_args=["--demo", "inspection"]) as client:
+    client.pause()
+    client.step(3, 1 / 60)
+    ids = {i["asset"]: i["instance_id"] for i in client.motion_status()["result"]["instances"]}
+    client.key_tap("E")
+    client.step(12, 1 / 60)
+    client.key_tap("Tab")
+    client.step(2, 1 / 60)
+    assert client.request("demo.status")["result"]["controlled"] == "walker"
+    client.checkpoint_save("mid-swing")
+    client.key_hold("W", frames=40)
+    client.step(41, 1 / 60)
+    print(client.motion_inspect(ids["patrol_motion"])["result"]["gait"])
+    print(client.motion_events(instance_id=ids["patrol_motion"])["result"]["events"])
+    if client.capabilities(prefix="audio.")["result"]["count"]:
+        print(client.audio_status()["result"])
+    client.checkpoint_restore("mid-swing")
+    print(client.motion_inspect(ids["cargo_motion"])["result"]["drivers"]["swing"])
+```
+
+`motion.status` 返回的 `instance_id` 用于动作查询和控制。查看 `gait` 判断巡检机的位置与支撑，`drivers.swing` 中的 `position`、`target` 和 `blocked` 分别表示门角、目标和阻挡状态。恢复后重新读取 `epoch` 再提交带代次的输入。使用 `motion.input` 驱动时，`motion.release` 可提前取消该实例的排队输入。实景断言和截图见[巡检专项](build-and-test.md#巡检专项)。
+
 ## 2. 核心命令分组
 
 搭建重复物件时先阅读[模板与阵列](scene-templates.md)。需要确认某盏灯、材质或画面位置时，参考[实帧诊断和坐标工具](scene-diagnostics.md)。
@@ -102,6 +134,9 @@ with AuroraSession(
 | `sim` | `sim.pause`, `sim.resume`, `sim.step`, `sim.wait_until`, `sim.set_fixed_dt`, `sim.set_seed`, `sim.quit` | RuntimeMutate / ProcessControl | 确定性步进与按自省路径条件等待 |
 | `inspect` | `inspect.list`, `inspect.get` | ReadOnly | 支持 `.` 或 `/` 分隔的多级路径及数组下标（如 `scene.by_name.Character.world_position.2`） |
 | `checkpoint` | `sim.checkpoint_save`, `sim.checkpoint_restore`, `sim.checkpoint_list` | RuntimeMutate / ReadOnly | 跨已注册域（`simulation` / `scene`）快照与回滚 |
+| `demo` | `demo.status`、`demo.select`、`demo.view` | ReadOnly / RuntimeMutate | CharacterSample 查询状态、选择场景和切换机位 |
+| `motion` | `motion.status`、`motion.inspect`、`motion.events`、`motion.preview`、`motion.input`、`motion.release` | ReadOnly / RuntimeMutate | 巡检场景的动作、事件和定时输入 |
+| `audio` | `audio.status`、`audio.voices`、`audio.preview`、`audio.play`、`audio.export` | ReadOnly / RuntimeMutate / AssetPersist | 开启音频的巡检场景可查询混音状态、预览电平、播放或导出 WAV |
 | `scene` | `scene.schema`, `scene.tree`, `scene.query`, `scene.overlaps`, `scene.get_node`, `scene.create_node`, `scene.delete_node`, `scene.duplicate_node`, `scene.reparent_node`, `scene.add_component`, `scene.remove_component`, `scene.set`, `scene.invoke`, `scene.batch`, `scene.spawn_primitive`, `scene.load_model`, `scene.undo`, `scene.redo`, `scene.export`, `scene.save`, `scene.load` | ReadOnly / RuntimeMutate / AssetPersist | 统一 3D 场景图与组件动态编辑（右手系 Z-up），支持 `set_where`/`delete_where`、`$ref` 原子事务回滚、3D AABB 重叠检测、64 步 Undo/Redo 与 JSON Schema 自描述 |
 | `input` | `input.key_tap`, `input.key_hold`, `input.mouse_move`, `input.mouse_button`, `input.mouse_drag`, `input.mouse_wheel`, `input.clear`, `input.record_start`, `input.record_stop`, `input.replay` | RuntimeMutate | 经 `EventDispatcher` 分发，与真实输入走同一路径 |
 | `capture` | `capture.screenshot` | ReadOnly | 输出 PNG 并返回 `mean_rgb`、`luma_stddev`、`non_black_ratio` |

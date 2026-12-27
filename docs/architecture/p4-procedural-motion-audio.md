@@ -1,6 +1,8 @@
 # P4　关节驱动、程序化步态与事件音频
 
-> 本文保留早期方案。当前范围见 [P4 详细设计与技术选择](p4-design-review.md)，实际接口和基本验收见 [P4 运行时](p4-runtime.md)。本阶段用一次性程序验证，现有样例保持独立。
+> 本文保留早期方案。当前范围见 [P4 详细设计与 12 项技术选择](p4-design-review.md)，实际接口、CharacterSample 巡检场景和基本验收见 [P4 运行时](p4-runtime.md)。首版采用静态地面与障碍，支持音频资产、本地和发布包流送、人形动画过渡及 IK 中途恢复。移动平台留待后续。
+>
+> 初稿基线 `1f7d042`。[总体规划](procedural-game-roadmap.md) · [P1 装配](p1-procedural-prefabs.md) · [P2 材质](p2-procedural-materials.md)。
 
 ## 1. 三个可单独验收的对象
 

@@ -12,7 +12,7 @@ import tempfile
 from aurora_client import AuroraSession, compare_png, decode_png_rgb
 from playthrough_suite import run_character_playthrough
 
-SCENARIOS = ("baseline", "station", "particles", "ridge", "depot", "rt-flat")
+SCENARIOS = ("baseline", "station", "particles", "ridge", "depot", "rt-flat", "inspection")
 DAILY = SCENARIOS[:3]
 DT = 1 / 60
 
@@ -161,6 +161,68 @@ def check_station(c, out, report):
     snapshot(c, out / "overview.png")
 
 
+def check_inspection(c, out, report):
+    instances = {i["asset"]: i["instance_id"] for i in c.motion_status()["result"]["instances"]}
+    require("cargo_motion" in instances and "patrol_motion" in instances, instances)
+    walker = instances["patrol_motion"]
+
+    def door():
+        return c.motion_inspect(instances["cargo_motion"])["result"]["drivers"]["swing"]
+
+    def gait():
+        return c.motion_inspect(walker)["result"]["gait"]
+
+    def controlled():
+        return c.request("demo.status")["result"]["controlled"]
+
+    human = c.request("demo.status")["result"]
+    require(human["controlled"] == "human", "Inspection should start with human controls")
+    require(human["right_hand_weight"] > 0 and human["left_foot_weight"] > 0, human)
+    c.key_tap("E")
+    c.step(12, DT)
+    opening = door()
+    report["door_deg"] = opening["position"]
+    require(opening["target"] < opening["position"] < -1 and not opening["blocked"], opening)
+    c.key_tap("Tab")
+    c.step(2, DT)
+    require(controlled() == "walker", "Tab did not switch to the walker")
+    snapshot(c, out / "follow.png")
+
+    # Save during the swing, before any walking input is queued.
+    saved_angle, start = door()["position"], gait()
+    report["audio_enabled"] = bool(c.capabilities(prefix="audio.")["result"]["count"])
+    if report["audio_enabled"]:
+        saved_frame = c.audio_status()["result"]["frame"]
+    c.checkpoint_save("inspection")
+    c.key_hold("W", frames=40)
+    c.step(41, DT)
+    walk = gait()
+    report["walk_m"] = math.dist(walk["position"], start["position"])
+    require(report["walk_m"] > .2 and walk["grounded"] and walk["support"] >= 3, walk)
+    events = c.motion_events(instance_id=walker)["result"]["events"]
+    report["footsteps"] = sum(e["event_id"] == "foot_down" and e["cue"] == "footstep" for e in events)
+    require(report["footsteps"], events)
+    c.motion_input(walker, turn=1, ticks=20)
+    c.step(21, DT)
+    report["turn_deg"] = gait()["yaw_deg"] - walk["yaw_deg"]
+    require(abs(report["turn_deg"]) > 5, report)
+    if report["audio_enabled"]:
+        audio = c.audio_status()["result"]
+        report["audio_frames"] = audio["frame"] - saved_frame
+        require(report["audio_frames"] > 0 and audio["voices"] + audio["completed"] > 0 and not audio["failed"], audio)
+    c.request("demo.view", {"index": 1})
+    snapshot(c, out / "overview.png")
+
+    c.request("demo.select", {"id": "baseline"})
+    require(not c.capabilities(prefix="motion.")["result"]["count"], "Motion commands survived scene switch")
+    c.checkpoint_restore("inspection")
+    require(controlled() == "walker", "Restoring the inspection scene lost walker controls")
+    require(abs(door()["position"] - saved_angle) < .01, "Door did not resume mid-swing")
+    require(math.dist(gait()["position"], start["position"]) < .01, "Walker did not return to saved position")
+    if report["audio_enabled"]:
+        require(c.audio_status()["result"]["frame"] == saved_frame, "Mixer cursor was not restored")
+
+
 def check_special(c, name, out, report):
     if name == "depot":
         report["target_slots"] = wait_materials(c)
@@ -220,6 +282,8 @@ def run_case(executable, renderer, name, out, report):
                 check_particles(c, out, report)
             elif name == "station":
                 check_station(c, out, report)
+            elif name == "inspection":
+                check_inspection(c, out, report)
             else:
                 check_special(c, name, out, report)
             errors = c.logs(since_seq=0, min_severity="error", limit=50)["result"]

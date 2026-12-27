@@ -2,6 +2,7 @@ if(WIN32 AND TARGET ViewerShaderPacks)
     add_executable(CharacterSample WIN32
         sample/CharacterSample/CharacterSample.cpp
         sample/CharacterSample/DemoSession.cpp
+        sample/CharacterSample/InspectionSession.cpp
         sample/CharacterSample/CharacterLocomotion.cpp
     )
     target_compile_options(CharacterSample PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
@@ -15,6 +16,8 @@ if(WIN32 AND TARGET ViewerShaderPacks)
     set(character_demo_resources
         "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/texturegen/clouds.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/p2_cargo.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/p4_motion.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/audio/catalog.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/p2_depot.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/nordic_terrain.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/nordic_boulder_field.json")
