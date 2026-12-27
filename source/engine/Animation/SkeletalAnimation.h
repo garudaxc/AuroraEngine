@@ -109,6 +109,7 @@ public:
     const std::vector<Matrix4f>& JointMatrices() const { return matrices_; }
 
 private:
+    friend struct BlendCheckpoint;
     void Evaluate();
     std::shared_ptr<const AnimationClip> clip_;
     PlaybackMode mode_ = PlaybackMode::Once;
@@ -136,6 +137,7 @@ public:
     const std::vector<Matrix4f>& JointMatrices() const { return matrices_; }
 
 private:
+    friend struct BlendCheckpoint;
     void Evaluate();
 
     AnimationPlayer current_;

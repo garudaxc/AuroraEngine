@@ -21,7 +21,7 @@ struct Glyph
 };
 struct Chunk
 {
-    std::string ink;
+    std::string ink, owner;
     std::shared_ptr<const MarkingPage> page;
     Transform local;
     std::vector<Glyph> glyphs;
@@ -272,7 +272,7 @@ try
                 auto& block=chunks[chunk+"_"+mark.color.substr(1)+"_"+std::to_string(glyph/MarkingPage::Capacity)];
                 block.ink=mark.color;
                 block.page=atlas.pages.at(glyph/MarkingPage::Capacity);
-                if (separate) block.local=Transform::FromMatrix(parent);
+                if (separate) { block.local=Transform::FromMatrix(parent); block.owner=mark.root; }
                 Check(++quads<=100000 && chunks.size()<=512,"Exceeded 100000 marking quads or 512 blocks");
                 std::array<float,4> visibility{};
                 if (!separate)
@@ -306,7 +306,7 @@ try
             (chunk.centers.vMin+chunk.centers.vMax)*.5f;
         const float radius=separate?sphere.w:chunk.radius+(chunk.centers.vMax-local).Length();
         plan.blocks.push_back({name,chunk.local,Geometry(chunk,plan,library),chunk.glyphs.size(),
-                               {local.x,local.y,local.z,radius}});
+                               {local.x,local.y,local.z,radius},chunk.owner});
     }
     return true;
 }

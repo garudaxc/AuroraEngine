@@ -543,6 +543,43 @@ class AuroraAgentClient(ABC):
             params["library"] = str(Path(library).resolve())
         return self.request("asset.reload_catalog", params)
 
+    # ---- Optional fixed-tick motion and audio runtimes ----
+
+    def motion_status(self) -> Dict[str, Any]:
+        return self.request("motion.status")
+
+    def motion_inspect(self, instance_id: str, *, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("motion.inspect", {"instance_id": instance_id}, detail=detail)
+
+    def motion_input(self, instance_id: str, *, forward: float = 0, turn: float = 0, ticks: int = 1,
+                     controls: Optional[dict] = None, tick: int = 0, epoch: Optional[int] = None) -> Dict[str, Any]:
+        params = dict(instance_id=instance_id, forward=forward, turn=turn, ticks=ticks,
+                      controls=controls or {}, tick=tick)
+        if epoch is not None:
+            params["epoch"] = epoch
+        return self.request("motion.input", params)
+
+    def motion_release(self, instance_id: str) -> Dict[str, Any]:
+        return self.request("motion.release", {"instance_id": instance_id})
+
+    def motion_events(self, *, epoch: int = 0, cursor: int = 0, limit: int = 64,
+                      instance_id: str = "") -> Dict[str, Any]:
+        return self.request("motion.events", dict(epoch=epoch, cursor=cursor, limit=limit, instance_id=instance_id))
+
+    def audio_status(self) -> Dict[str, Any]:
+        return self.request("audio.status")
+
+    def audio_play(self, cue: str, **parameters: Any) -> Dict[str, Any]:
+        return self.request("audio.play", dict(cue=cue, **parameters))
+
+    def audio_voices(self, *, streams: bool = False, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("audio.streams" if streams else "audio.voices", detail=detail)
+
+    def audio_control(self, action: str, handle: int, **parameters: Any) -> Dict[str, Any]:
+        if action not in ("pause", "resume", "stop", "seek", "crossfade"):
+            raise ValueError("Unknown audio transport operation")
+        return self.request("audio." + action, dict(handle=handle, **parameters))
+
     # ---- Terrain & Physics Control Plane API ----
 
     def terrain_summary(

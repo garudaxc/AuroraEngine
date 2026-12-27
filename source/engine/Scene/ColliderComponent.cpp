@@ -48,11 +48,16 @@ void ColliderComponent::MarkColliderDirty()
 
 const TypeDesc& ColliderComponent::StaticTypeDesc()
 {
+    static const EnumDesc motion{"ColliderMotion", {{"static", 0}, {"kinematic", 1}}};
     static const TypeDesc desc = TypeBuilder<ColliderComponent>(
-        "Collider", "Static collision shape configuration synchronized to Jolt Physics")
+        "Collider", "Collision shape configuration synchronized to Jolt Physics")
         .Field("enabled", &ColliderComponent::enabled_).Summary().Default(true)
             .OnChanged([](ColliderComponent& c) { c.MarkColliderDirty(); })
         .EnumField("mode", &ColliderComponent::mode_, &GetColliderModeEnum()).Summary().Default(std::string("auto"))
+            .OnChanged([](ColliderComponent& c) { c.MarkColliderDirty(); })
+        .EnumField("motion", &ColliderComponent::motion_, &motion).Summary().Default(std::string("static"))
+            .OnChanged([](ColliderComponent& c) { c.MarkColliderDirty(); })
+        .Field("surface_id", &ColliderComponent::surfaceId_).Default(std::string())
             .OnChanged([](ColliderComponent& c) { c.MarkColliderDirty(); })
         .Field("include_instances", &ColliderComponent::includeInstances_).Summary().Default(true)
             .OnChanged([](ColliderComponent& c) { c.MarkColliderDirty(); })

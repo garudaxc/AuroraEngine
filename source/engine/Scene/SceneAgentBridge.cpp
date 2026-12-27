@@ -1,4 +1,5 @@
 #include "Scene/ProceduralPrefab.h"
+#include "Motion/Motion.h"
 #include "Scene/ProceduralQuality.h"
 #include "Scene/InstanceComponent.h"
 #include "Scene/SceneAgentBridge.h"
@@ -1182,6 +1183,11 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         }
     }
 
+    if ((kind == "add_component" || kind == "remove_component") && op.value("type", "") == "Motion")
+    {
+        error = "Use bind_motion or unbind_motion.";
+        return false;
+    }
     if ((kind == "add_component" || kind == "remove_component") && op.value("type", "") == "PrefabInstance")
     {
         error = "Use spawn_prefab or delete the prefab root.";
@@ -1412,6 +1418,33 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         outOpResult = json{{"op", kind}, {"name", name}, {"kind", "mesh"}};
         return true;
     }
+    if (kind == "define_motion")
+    {
+        const auto name = op.at("name").get<std::string>();
+        if (!Motion::Define(scene_, name, op.at("definition"), error)) return false;
+        outOpResult = {{"op",kind},{"name",name}};
+        return true;
+    }
+    if (kind == "bind_motion" || kind == "set_motion_controls" || kind == "unbind_motion")
+    {
+        auto* root = ResolveNodeOrRef(op.at("node"), refs, error);
+        if (!root) return false;
+        if (kind == "bind_motion")
+        {
+            if (!Motion::Bind(*root, op.at("motion").get<std::string>(), op.value("values",json::object()),error))
+                return false;
+        }
+        else if (kind == "unbind_motion")
+        {
+            if (!root->RemoveComponent<Motion::Binding>()) {error="No motion binding";return false;}
+            if (auto* prefab = root->GetComponent<PrefabInstance>(); prefab && !prefab->Rebuild(error)) return false;
+        }
+        else if (!Motion::SetControls(*root,op.at("values"),error))
+            return false;
+        outOpResult={{"op",kind},{"id",root->Id()}};
+        if (auto* b=root->GetComponent<Motion::Binding>()) outOpResult["instance_id"]=b->identity;
+        return true;
+    }
     if (kind == "set_prefab_params" || kind == "extract_prefab")
     {
         auto* node = ResolveNodeOrRef(op.at("node"), refs, error);
@@ -1423,6 +1456,7 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
             error = "Expected a prefab root.";
             return false;
         }
+        if (Motion::Conflicts(*node,op,error)) return false;
         if (kind == "extract_prefab")
         {
             const auto& index = op.at("index");
@@ -1445,7 +1479,7 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
             return false;
         }
         auto next = component->Serialize(AgentDetailLevel::Full);
-        for (const auto* field : {"params", "angles"})
+        for (const auto* field : {"params", "angles", "offsets"})
         {
             if (!op.contains(field))
                 continue;
@@ -1460,6 +1494,8 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
             if (op.contains(field))
                 next[field] = op[field];
         if (!component->Deserialize(next, error) || !component->Rebuild(error))
+            return false;
+        if (node->GetComponent<Motion::Binding>() && !Motion::ValidateScene(scene_, error))
             return false;
         outOpResult = {{"op", kind}, {"id", node->Id()}};
         return true;
@@ -2069,7 +2105,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
         bool ok = false;
         try
         {
-            if (ExecuteBatchOp(op, refs, result, err))
+            if (ExecuteBatchOp(op, refs, result, err) && Motion::ValidateScene(scene_, err))
             {
                 const SceneNode* node = scene_.FindById(result.at("id").get<NodeId>());
                 if (node)
@@ -2210,6 +2246,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 return AgentResponse::Fail("invalid_params", "Edit the prefab root with set_prefab_params.");
             if (params.value("type", "") == "PrefabInstance")
                 return AgentResponse::Fail("invalid_params", "Use spawn_prefab or delete the prefab root.");
+            if (params.value("type", "") == "Motion")
+                return AgentResponse::Fail("invalid_params", "Use bind_motion or unbind_motion.");
             if (!node || !params.contains("type") || !params["type"].is_string())
                 return AgentResponse::Fail("invalid_params", err.empty() ? "Expected 'node' and string 'type'." : err);
             if (params.contains("props") && !params["props"].is_object())
@@ -2258,6 +2296,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 return AgentResponse::Fail("invalid_params", "Edit the prefab root with set_prefab_params.");
             if (params.value("type", "") == "PrefabInstance")
                 return AgentResponse::Fail("invalid_params", "Use spawn_prefab or delete the prefab root.");
+            if (params.value("type", "") == "Motion")
+                return AgentResponse::Fail("invalid_params", "Use bind_motion or unbind_motion.");
             if (!node || !params.contains("type") || !params["type"].is_string())
                 return AgentResponse::Fail("invalid_params", err.empty() ? "Expected 'node' and string 'type'." : err);
             json before = scene_.Serialize(AgentDetailLevel::Full);
@@ -2327,6 +2367,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 if (ok && params.contains("components") && !ApplyComponentsPatch(*node, params["components"], false, false, err))
                 {
                     failCode = "invalid_patch";
+                    ok = false;
+                }
+                if (ok && params.contains("transform") && !Motion::ValidateScene(scene_, err))
+                {
+                    failCode = "invalid_transform";
                     ok = false;
                 }
             }
@@ -2471,6 +2516,21 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 }
                 return AgentResponse::Fail("batch_failed", err,
                     "All operations in this batch were rolled back.", json{{"failed_index", i}});
+            }
+            // Hierarchy edits and prefab redefinitions can invalidate bindings
+            // even when no motion operation appears in the batch.
+            std::string bindingError;
+            if (!Motion::ValidateScene(scene_, bindingError))
+            {
+                std::string rbErr;
+                if (!rollback(before, rbErr))
+                {
+                    NotifyMutated("scene.batch.rollback_failed");
+                    return AgentResponse::Fail("rollback_failed", bindingError, "Refresh scene state before editing.",
+                        json{{"rollback_error", rbErr}});
+                }
+                return AgentResponse::Fail("batch_failed", bindingError,
+                    "All operations in this batch were rolled back.", json{{"phase", "motion_bindings"}});
             }
             PushUndoSnapshot(std::move(before));
             NotifyMutated("scene.batch");

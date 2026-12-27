@@ -2,6 +2,7 @@
 
 #include "Render/MeshGen/MeshGenTypes.h"
 #include "Scene/SceneComponent.h"
+#include "Scene/SceneTypes.h"
 #include "Scene/Transform.h"
 #include "Scene/SurfaceBinding.h"
 #include "Render/TextureGen/MarkingAtlas.h"
@@ -55,6 +56,7 @@ struct MarkingBlock
     std::shared_ptr<const PrefabGeometry> geometry;
     size_t glyphs = 0;
     Vector4f lodSphere;
+    std::string owner;
 };
 
 struct PrefabAssembly
@@ -67,13 +69,45 @@ struct PrefabAssembly
         std::shared_ptr<const PrefabGeometry> geometry;
         bool tintable = false;
         std::vector<std::string> parts;
+        std::string owner;
     };
     struct Proxy
     {
         std::string name;
         Transform transform;
         nlohmann::json collider;
+        std::string owner;
+        Transform offset;
     };
+
+    // Retained *before* flattening to draw groups. Index zero is the assembly root.
+    struct Joint
+    {
+        std::string path;
+        size_t parent;
+        Transform rest;
+        Vector3f axis;
+        float minimum, maximum, initial; // Degrees for hinges, meters for sliders.
+        bool slider;
+    };
+    struct Socket
+    {
+        size_t joint;
+        Transform offset;
+    };
+    struct Output
+    {
+        size_t joint;
+        NodeId node;
+        Transform offset;
+        bool proxy;
+    };
+    std::vector<Joint> rig{{"body", 0, {}, Vector3f::UNIT_Z, 0, 0, 0, false}};
+    std::map<std::string, size_t> jointIndices{{"body", 0}};
+    std::map<std::string, Socket> sockets;
+    std::vector<Output> outputs;
+    Transform placement;
+    bool single = false;
     Vector4f lodSphere{0, 0, 0, 0};
     std::vector<Group> groups;
     std::vector<Marking> markings;
@@ -105,6 +139,7 @@ public:
     std::string asset;
     nlohmann::json params = nlohmann::json::object();
     nlohmann::json angles = nlohmann::json::object();
+    nlohmann::json offsets = nlohmann::json::object();
     nlohmann::json instances;
     std::uint64_t seed = 0, sourceId = 0;
     uint32_t serialStart = 0;
@@ -117,6 +152,7 @@ public:
     bool Rebuild(std::string& error);
     bool PrepareAppearance(PrefabAssembly& plan, const std::vector<struct InstanceRecord>& records,
                            ProceduralAssetLibrary& library, std::string& error);
+    std::shared_ptr<const PrefabAssembly> SharedBuild() const { return lastBuild_; }
     const PrefabAssembly* LastBuild() const { return lastBuild_.get(); }
     std::uint64_t BuildCount() const { return buildCount_; }
 

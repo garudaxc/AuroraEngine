@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "recipes": {
+    "paw_grit": {
+      "seconds": 0.20,
+      "seed": 93,
+      "nodes": {
+        "contact": {"op":"noise"},
+        "gravel": {"op":"lowpass","input":"contact","hz":1480},
+        "thump": {"op":"sine","hz":137,"end_hz":48},
+        "shoe": {"op":"envelope","input":"thump","attack_s":0.002,"decay_s":0.028,"gain":0.46},
+        "scatter": {"op":"envelope","input":"gravel","attack_s":0.004,"decay_s":0.032,"gain":0.55},
+        "tail": {"op":"delay","input":"scatter","delay_s":0.022,"gain":0.46},
+        "out": {"op":"mix","inputs":["scatter","shoe","tail"]}
+      },
+      "output": "out"
+    },
+    "paw_steel": {
+      "seconds": 0.35,
+      "seed": 129,
+      "nodes": {
+        "contact": {"op":"noise"},
+        "boot": {"op":"lowpass","input":"contact","hz":2500},
+        "rubber": {"op":"envelope","input":"boot","attack_s":0.001,"decay_s":0.018,"gain":0.5},
+        "sheet": {"op":"sine","hz":274,"end_hz":252},
+        "case": {"op":"sine","hz":903,"gain":0.32},
+        "impact": {"op":"mix","inputs":["sheet","case"]},
+        "ring": {"op":"envelope","input":"impact","decay_s":0.059,"gain":0.27},
+        "out": {"op":"mix","inputs":["rubber","ring"]}
+      },
+      "output": "out"
+    },
+    "lock_bolt": {
+      "seconds": 0.55,
+      "seed": 1301,
+      "nodes": {
+        "hit": {"op":"noise"},
+        "edge": {"op":"envelope","input":"hit","attack_s":0.0004,"decay_s":0.013,"gain":0.47},
+        "clack": {"op":"delay","input":"edge","delay_s":0.043,"gain":0.67},
+        "hard": {"op":"sine","hz":1482,"gain":0.32},
+        "shell": {"op":"sine","hz":589,"end_hz":576,"gain":0.48},
+        "bolt": {"op":"sine","hz":213,"end_hz":75},
+        "steel": {"op":"mix","inputs":["shell","hard"]},
+        "ring": {"op":"envelope","input":"steel","attack_s":0.001,"decay_s":0.1,"gain":0.33},
+        "bang": {"op":"envelope","input":"bolt","decay_s":0.041,"gain":0.46},
+        "latch": {"op":"delay","input":"bang","delay_s":0.043},
+        "out": {"op":"mix","inputs":["edge","clack","ring","latch"]}
+      },
+      "output": "out"
+    },
+    "motor": {
+      "seconds": 0.5,
+      "nodes": {
+        "rotor": {"op":"sine","hz":94,"gain":0.21},
+        "case": {"op":"sine","hz":188,"gain":0.072},
+        "bearing": {"op":"sine","hz":844,"gain":0.036},
+        "brush": {"op":"sine","hz":858,"gain":0.016},
+        "out": {"op":"mix","inputs":["rotor","case","bearing","brush"]}
+      },
+      "output": "out"
+    }
+  },
+  "cues": {
+    "footstep": {
+      "variants": [{"recipe":"paw_grit"},{"recipe":"paw_grit","surface":"stone"},{"recipe":"paw_steel","surface":"metal"}],
+      "spatial": true, "max_m": 16, "variation": 0.06, "gain": 0.65
+    },
+    "metal_latch": {"recipe":"lock_bolt","spatial":true,"priority":95,"max_m":25,"variation":0.02},
+    "servo": {"recipe":"motor","spatial":true,"loop":true,"max_m":18,"gain":0.55,"priority":70}
+  }
+}

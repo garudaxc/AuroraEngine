@@ -1,4 +1,5 @@
 #include "Scene/Scene.h"
+#include "Motion/Motion.h"
 #include "Scene/ProceduralPrefab.h"
 #include "Scene/SceneComponents.h"
 
@@ -198,6 +199,8 @@ std::vector<NodeId>* Scene::FindComponentRegistryList(std::string_view typeName)
     if (typeName == "PostProcess") return &postProcessNodes_;
     if (typeName == "Terrain") return &terrainNodes_;
     if (typeName == "ParticleSystem") return &particleNodes_;
+    if (typeName == "Motion") return &motionNodes_;
+    if (typeName == "AudioSource") return &audioNodes_;
     return nullptr;
 }
 
@@ -214,6 +217,8 @@ void Scene::ClearComponentRegistries()
     postProcessNodes_.clear();
     terrainNodes_.clear();
     particleNodes_.clear();
+    motionNodes_.clear();
+    audioNodes_.clear();
 }
 
 const std::vector<NodeId>* Scene::ComponentNodes(std::string_view typeName) const
@@ -514,6 +519,7 @@ void Scene::Clear(bool keepLocked)
             root_->MarkTransformDirty();
         }
         proceduralAssets_.Clear();
+        motions_.clear();
         nextNodeId_ = 2;
         BumpRevision("scene.clear");
         return;
@@ -798,6 +804,7 @@ json Scene::Serialize(AgentDetailLevel detail, int maxDepth) const
         {"next_node_id", nextNodeId_},
         {"root", root_->SerializeNode(detail, true, maxDepth, true)},
     };
+    if (!motions_.empty()) out["motions"] = motions_;
     if (!proceduralAssets_.Empty())
         out["procedural_assets"] = proceduralAssets_.Serialize();
     return out;
@@ -993,6 +1000,7 @@ bool Scene::Deserialize(const json& doc, std::string& error)
         {
             proceduralAssets_.Clear();
         }
+        motions_ = sourceDoc.value("motions", json::object());
         if (const auto it = sourceDoc.find("next_node_id"); it != sourceDoc.end())
         {
             std::uint64_t savedNext = nextNodeId_;
@@ -1006,6 +1014,7 @@ bool Scene::Deserialize(const json& doc, std::string& error)
         for (auto* prefab : this->FindComponents<PrefabInstance>(false))
             if (!prefab->Rebuild(loadErr))
                 return false;
+        if (!Motion::ValidateScene(*this, loadErr)) return false;
         for (auto* model : this->FindComponents<ModelComponent>(false))
             if (!model->prefabGeometry_ && !CheckModelInputs(*model, proceduralAssets_, loadErr))
                 return false;

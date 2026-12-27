@@ -57,6 +57,15 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/PrefabMarkings.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/MarkingAtlas.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainPhysicsAgent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/AudioSource.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionAgent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionDefinition.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionDrive.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionRuntime.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionPose.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Motion/HumanoidPose.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Motion/Quadruped.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Animation/BlendCheckpoint.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp

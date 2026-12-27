@@ -53,6 +53,8 @@ public:
     // Local transform
     const Transform& LocalTransform() const { return localTransform_; }
     void SetLocalTransform(const Transform& transform);
+    // Simulation output: invalidate cached bounds and transforms, not authoring history.
+    void SetSimulatedLocalTransform(const Transform& transform);
     void SetLocalPosition(const Vector3f& position);
     void SetLocalRotation(const Quaternionf& rotation);
     void SetLocalEulerDegrees(const Vector3f& eulerDeg);

@@ -477,7 +477,7 @@ json BindCollider(Expressions& expr, const json& spec, const std::string& id)
 {
     auto desc = expr.Object(spec);
     Fields(desc, {"mode", "box_half_extents", "sphere_radius", "capsule_radius", "capsule_height", "local_offset",
-                  "is_trigger"});
+                  "is_trigger", "surface_id"});
     auto mode = desc.at("mode").get<std::string>();
     Check(mode == "box" || mode == "sphere" || mode == "capsule", id + ": unsupported collider");
     if (mode == "box")
@@ -588,7 +588,7 @@ struct AssemblyBuilder
                 if (spec.contains("joint"))
                 {
                     part.joint = spec.at("joint");
-                    Fields(part.joint, {"axis", "type", "limits_deg"});
+                    Fields(part.joint, {"axis", "type", "limits_deg", "limits_m"});
                 }
                 if (spec.contains("anchors"))
                 {
@@ -695,26 +695,34 @@ struct AssemblyBuilder
         {
             const auto& j = part.joint;
             auto axis = Vec(j.at("axis"));
-            const auto& range = j.at("limits_deg");
-            Check(j.at("type") == "hinge" && axis.Length() > 1e-5f && range.is_array() && range.size() == 2,
-                  id + ": invalid hinge");
-            double angle = src.angles.contains(id) ? Number(src.angles.at(id)) : 0;
-            Check(angle >= Number(range[0]) && angle <= Number(range[1]), id + ": angle out of range");
+            const bool slider = j.at("type") == "slider";
+            const auto& range = j.at(slider ? "limits_m" : "limits_deg");
+            Check((slider || j.at("type") == "hinge") && !j.contains(slider ? "limits_deg" : "limits_m") &&
+                  axis.Length() > 1e-5f && std::isfinite(axis.Length()) && range.is_array() && range.size() == 2,
+                  id + ": invalid joint");
+            const auto& values = slider ? src.offsets : src.angles;
+            const double angle = values.contains(id) ? Number(values.at(id)) : 0;
+            Check(angle >= Number(range[0]) && angle <= Number(range[1]), id + ": joint out of range");
             axis.Normalize();
-            Quaternionf rotation;
-            rotation.RotationAxis(axis, float(angle) * MeshGen::kDegToRad);
             Transform joint;
-            joint.SetRotation(rotation);
+            if (slider)
+                joint.SetTranslation(axis * float(angle));
+            else
+                joint.SetRotation(Quaternionf(axis, float(angle) * MeshGen::kDegToRad));
+            Check(result.jointIndices.emplace(id, result.rig.size()).second, id + ": duplicate joint");
+            result.rig.push_back({id, result.jointIndices.at(owner), Transform::FromMatrix(pose), axis,
+                                  float(Number(range[0])), float(Number(range[1])), float(angle), slider});
             roots[id] = Transform::FromMatrix(joint.GetMatrix() * pose * roots.at(owner).GetMatrix());
             owner = id;
             pose = Matrix4f::IDENTITY;
-            result.joints[id] = {{"angle_deg", angle}, {"definition", j}};
+            result.joints[id] = {{slider ? "offset_m" : "angle_deg", angle}, {"definition", j}};
         }
         for (const auto& [path, anchor] : part.anchors)
         {
             auto local = anchor.GetMatrix() * pose;
             mounts[path] = {local, owner, parent.depth + 1};
             const auto frame = local * roots.at(owner).GetMatrix();
+            result.sockets[path] = {result.jointIndices.at(owner), Transform::FromMatrix(local)};
             result.anchors[path] = {{"owner", owner}, {"position", {frame._41, frame._42, frame._43}}};
         }
         const int maxLod = (std::min)(inheritedLastLod, part.lastLod);
@@ -735,7 +743,7 @@ struct AssemblyBuilder
         auto matrix = part.offset.GetMatrix() * pose;
         if (!part.collider.is_null())
             result.proxies.push_back(
-                {NodeName(id), Transform::FromMatrix(matrix * roots.at(owner).GetMatrix()), part.collider});
+                {NodeName(id), Transform::FromMatrix(matrix * roots.at(owner).GetMatrix()), part.collider, owner, Transform::FromMatrix(matrix)});
         const auto* asset = library.FindMesh(part.mesh);
         Check(asset != nullptr, id + ": unknown mesh");
         auto& size = graphSizes[asset];
@@ -780,7 +788,7 @@ struct AssemblyBuilder
 
     PrefabAssembly Build()
     {
-        Check(src.angles.is_object(), "angles must be an object");
+        Check(src.angles.is_object() && src.offsets.is_object(), "angles/offsets must be objects");
         const auto* root = library.FindPrefab(src.asset);
         Check(root != nullptr, "unknown prefab: " + src.asset);
         lods = Levels(*root);
@@ -794,7 +802,11 @@ struct AssemblyBuilder
                                   : (kind == AssetDependencyKind::Mesh ? "meshes" : "materials")]
                 .push_back(name);
         for (auto it = src.angles.begin(); it != src.angles.end(); ++it)
-            Check(result.joints.contains(it.key()), "unknown joint: " + it.key());
+            Check(result.joints.contains(it.key()) && result.joints.at(it.key()).contains("angle_deg"),
+                  "unknown joint: " + it.key());
+        for (auto it = src.offsets.begin(); it != src.offsets.end(); ++it)
+            Check(result.joints.contains(it.key()) && result.joints.at(it.key()).contains("offset_m"),
+                  "unknown slider: " + it.key());
         Check(!groups.empty(), "empty prefab");
         size_t vertices = 0;
         std::map<std::string, int> suffix;
@@ -820,7 +832,7 @@ struct AssemblyBuilder
                                      g.tint.empty() ? Vector4f(1, 1, 1, 1) : Color(g.tint),
                                      std::move(geo),
                                      !g.tint.empty(),
-                                     {}});
+                                     {}, g.name});
             for (const auto& part : g.parts)
                 result.groups.back().parts.push_back(part.id);
         }

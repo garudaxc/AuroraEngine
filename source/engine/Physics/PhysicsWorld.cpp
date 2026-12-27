@@ -103,7 +103,7 @@ public:
         if (inLayer == PhysicsBroadPhaseLayers::NonMoving)
             return (mask_ & (kPhysicsMaskTerrain | kPhysicsMaskStatic)) != 0u;
         if (inLayer == PhysicsBroadPhaseLayers::Moving)
-            return (mask_ & (kPhysicsMaskCharacter | PhysicsLayerBit(PhysicsLayer::CameraQuery))) != 0u;
+            return (mask_ & (kPhysicsMaskKinematic | kPhysicsMaskCharacter | PhysicsLayerBit(PhysicsLayer::CameraQuery))) != 0u;
         return false;
     }
 
@@ -114,28 +114,30 @@ private:
 class IgnoreNodeBodyFilter final : public JPH::BodyFilter
 {
 public:
-    IgnoreNodeBodyFilter(const PhysicsWorld& world, NodeId ignoreId)
-        : world_(world), ignoreId_(ignoreId)
+    IgnoreNodeBodyFilter(const PhysicsWorld& world, NodeId ignoreId, bool solidsOnly = false,
+        const std::vector<NodeId>* others = nullptr)
+        : world_(world), ignoreId_(ignoreId), solidsOnly_(solidsOnly), others_(others)
     {
     }
 
     bool ShouldCollide(const JPH::BodyID& inBodyID) const override
     {
-        if (ignoreId_ == InvalidNodeId)
-            return true;
-        return world_.LookupNodeId(inBodyID) != ignoreId_;
+        const NodeId node = world_.LookupNodeId(inBodyID);
+        if (ignoreId_ != InvalidNodeId && node == ignoreId_)
+            return false;
+        return !others_ || std::find(others_->begin(), others_->end(), node) == others_->end();
     }
 
     bool ShouldCollideLocked(const JPH::Body& inBody) const override
     {
-        if (ignoreId_ == InvalidNodeId)
-            return true;
-        return world_.LookupNodeId(inBody.GetID()) != ignoreId_;
+        return (!solidsOnly_ || !inBody.IsSensor()) && ShouldCollide(inBody.GetID());
     }
 
 private:
     const PhysicsWorld& world_;
     NodeId ignoreId_;
+    bool solidsOnly_;
+    const std::vector<NodeId>* others_;
 };
 
 JPH::ShapeRefC CreateSweepJoltShape(const PhysicsSweepShape& spec)
@@ -626,13 +628,30 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
             return;
 
         const auto* inst = node.GetComponent<InstanceComponent>();
+        const bool moving = collider && collider->motion_ == ColliderMotion::Kinematic;
         const bool useInstances = inst && inst->IsEnabled() && (!collider || collider->includeInstances_);
+        if (moving && (useInstances || collider->mode_ != ColliderMode::Box))
+        {
+            if (outError && outError->empty())
+                *outError = node.Path() + ": kinematic colliders require a single box";
+            syncSucceeded = false;
+            return;
+        }
         if (useInstances && inst->InstanceCount() == 0)
             return;
 
         const Matrix4f worldMat = node.WorldMatrix();
         std::uint64_t sig = 0x2002ULL;
-        sig = HashCombine64(sig, HashMatrix(worldMat));
+        if (moving)
+        {
+            const auto scale = node.WorldScale();
+            // Exclude rigid motion (including scale decomposition round-off).
+            sig = HashCombine64(sig, 0x4b494eULL);
+            for (float s : {scale.x, scale.y, scale.z})
+                sig = HashCombine64(sig, HashFloatBits(std::round(s * 10000.f) * .0001f));
+        }
+        else
+            sig = HashCombine64(sig, HashMatrix(worldMat));
         if (collider)
         {
             sig = HashCombine64(sig, collider->colliderRevision_);
@@ -661,7 +680,11 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
         aliveNodes.insert(node.Id());
         const auto existingIt = trackedNodes_.find(node.Id());
         if (existingIt != trackedNodes_.end() && !existingIt->second.isTerrain && existingIt->second.signature == sig)
+        {
+            if (moving && !SetKinematicPose(node.Id(), node.WorldTransform()))
+                syncSucceeded = false;
             return;
+        }
 
         std::string shapeErr;
         JPH::ShapeRefC baseShape = BuildNodeBaseShape(scene, node, model, collider, shapeErr);
@@ -678,6 +701,7 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
 
         auto& tracked = trackedNodes_[node.Id()];
         DestroyTrackedNode(tracked);
+        tracked.isKinematic = moving;
         tracked.isTerrain = false;
         tracked.signature = sig;
         tracked.instanceCount = 0;
@@ -741,16 +765,23 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
                 JPH::BodyCreationSettings bcs(scaledShape.GetPtr(),
                     ToJoltRVec3(nodeWorldTf.GetTranslation()),
                     ToJoltQuat(nodeWorldTf.GetRotation()),
-                    JPH::EMotionType::Static,
-                    ToJoltLayer(PhysicsLayer::StaticProp));
+                    moving ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
+                    ToJoltLayer(moving ? PhysicsLayer::Kinematic : PhysicsLayer::StaticProp));
                 bcs.mIsSensor = isSensor;
                 const JPH::BodyID bodyId = bi.CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
                 if (!bodyId.IsInvalid())
                 {
                     tracked.bodyIds.push_back(bodyId);
-                    bodyMeta_[bodyId.GetIndexAndSequenceNumber()] = {node.Id(), PhysicsLayer::StaticProp, 0u};
+                    bodyMeta_[bodyId.GetIndexAndSequenceNumber()] = {node.Id(), moving ? PhysicsLayer::Kinematic : PhysicsLayer::StaticProp, 0u};
                 }
             }
+        }
+        if (moving && tracked.bodyIds.empty())
+        {
+            syncSucceeded = false;
+            if (outError && outError->empty())
+                *outError = node.Path() + ": kinematic body creation failed";
+            aliveNodes.erase(node.Id());
         }
         anyBodyMutated = true;
     });
@@ -811,7 +842,10 @@ void PhysicsWorld::RecomputeStats(double syncMs)
         }
         else
         {
-            stats_.staticBodyCount += static_cast<std::uint32_t>(tracked.bodyIds.size());
+            if (tracked.isKinematic)
+                stats_.kinematicBodyCount += static_cast<std::uint32_t>(tracked.bodyIds.size());
+            else
+                stats_.staticBodyCount += static_cast<std::uint32_t>(tracked.bodyIds.size());
             stats_.instanceColliderCount += tracked.instanceCount;
         }
     }
@@ -830,12 +864,69 @@ PhysicsLayer PhysicsWorld::LookupBodyLayer(JPH::BodyID bodyId) const
     return it != bodyMeta_.end() ? it->second.layer : PhysicsLayer::StaticProp;
 }
 
+bool PhysicsWorld::SetKinematicPose(NodeId node, const Transform& world)
+{
+    const auto it = trackedNodes_.find(node);
+    if (!initialized_ || it == trackedNodes_.end() || !it->second.isKinematic || it->second.bodyIds.empty())
+        return false;
+    physicsSystem_->GetBodyInterface().SetPositionAndRotationWhenChanged(it->second.bodyIds.front(),
+        ToJoltRVec3(world.GetTranslation()), ToJoltQuat(world.GetRotation()), JPH::EActivation::DontActivate);
+    return true;
+}
+
+std::uint32_t PhysicsWorld::KinematicBodyId(NodeId node) const
+{
+    const auto it = trackedNodes_.find(node);
+    if (it == trackedNodes_.end() || !it->second.isKinematic || it->second.bodyIds.empty())
+        return JPH::BodyID::cInvalidBodyID;
+    return it->second.bodyIds.front().GetIndexAndSequenceNumber();
+}
+
+std::string PhysicsWorld::SurfaceAt(const Scene& scene, const PhysicsHit& hit) const
+{
+    if (const auto* node = scene.FindById(hit.nodeId))
+        if (const auto* collider = node->GetComponent<ColliderComponent>(); collider && !collider->surfaceId_.empty())
+            return collider->surfaceId_;
+    if (hit.layer == PhysicsLayer::Terrain)
+    {
+        const auto it = trackedNodes_.find(hit.nodeId);
+        if (it != trackedNodes_.end() && it->second.terrainField)
+            return "terrain_" + std::to_string(it->second.terrainField->SampleAll(hit.point.x, hit.point.y).dominantLayer);
+    }
+    return "default";
+}
+
+bool PhysicsWorld::OverlapBox(const Vector3f& center, const Quaternionf& rotation, const Vector3f& extents,
+    const std::vector<NodeId>& ignored, PhysicsHit& hit) const
+{
+    hit = {};
+    if (!initialized_ || !(extents.x > 0 && extents.y > 0 && extents.z > 0))
+        return false;
+    JPH::BoxShape box(ToJoltScale(extents), 0.0f);
+    box.SetEmbedded();
+    JPH::CollideShapeSettings settings;
+    settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+    JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> collector;
+    physicsSystem_->GetNarrowPhaseQuery().CollideShape(&box, JPH::Vec3::sReplicate(1.0f),
+        JPH::RMat44::sRotationTranslation(ToJoltQuat(rotation), ToJoltRVec3(center)), settings, JPH::RVec3::sZero(),
+        collector, LayerMaskBroadPhaseFilter(kPhysicsMaskWorld), LayerMaskObjectFilter(kPhysicsMaskWorld),
+        IgnoreNodeBodyFilter(*this, InvalidNodeId, true, &ignored));
+    if (!collector.HadHit())
+        return false;
+    hit.hit = true;
+    hit.nodeId = LookupNodeId(collector.mHit.mBodyID2);
+    hit.layer = LookupBodyLayer(collector.mHit.mBodyID2);
+    hit.distance = collector.mHit.mPenetrationDepth;
+    hit.point = FromJoltVec3(collector.mHit.mContactPointOn2);
+    return true;
+}
+
 bool PhysicsWorld::Raycast(const Vector3f& origin,
     const Vector3f& direction,
     float maxDistance,
     std::uint32_t layerMask,
     PhysicsHit& outHit,
-    NodeId ignoreNodeId) const
+    NodeId ignoreNodeId, bool solidsOnly, const std::vector<NodeId>* ignored) const
 {
     outHit = {};
     if (!initialized_ || !physicsSystem_ || maxDistance <= 1e-5f || layerMask == 0u)
@@ -856,7 +947,7 @@ bool PhysicsWorld::Raycast(const Vector3f& origin,
     JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
     const LayerMaskBroadPhaseFilter bpFilter(layerMask);
     const LayerMaskObjectFilter objFilter(layerMask);
-    const IgnoreNodeBodyFilter bodyFilter(*this, ignoreNodeId);
+    const IgnoreNodeBodyFilter bodyFilter(*this, ignoreNodeId, solidsOnly, ignored);
 
     physicsSystem_->GetNarrowPhaseQuery().CastRay(ray, settings, collector, bpFilter, objFilter, bodyFilter);
     if (!collector.HadHit())

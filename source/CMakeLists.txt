@@ -230,6 +230,7 @@ source_group_by_dir(GA_ENGINE_RUNTIME_SOURCES)
 
 add_library(engine STATIC ${GA_ENGINE_RUNTIME_SOURCES})
 target_link_libraries(engine PUBLIC ga_core_common ga_thirdparty ga_opengl)
+include(cmake/Audio.cmake)
 if(USE_DX11)
     target_link_libraries(engine PUBLIC ga_dx11)
 endif()
@@ -362,6 +363,12 @@ if(TARGET ga_fbxviewer_core)
     add_test(NAME FBXViewerCoreTests COMMAND FBXViewerCoreTests)
     set_tests_properties(FBXViewerCoreTests PROPERTIES LABELS "cpu")
 endif()
+
+add_executable(P4Tests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/P4Tests.cpp)
+target_link_libraries(P4Tests PRIVATE engine)
+target_compile_definitions(P4Tests PRIVATE "GA_P4_ROOT=\"${CMAKE_CURRENT_SOURCE_DIR}/..\"")
+add_test(NAME P4Tests COMMAND P4Tests)
+set_tests_properties(P4Tests PROPERTIES LABELS "cpu")
 
 # CTest registrations
 add_test(NAME GaUnitTests COMMAND GaUnitTests)

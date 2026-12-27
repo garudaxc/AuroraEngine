@@ -134,13 +134,16 @@ public:
     void MarkSpatialRemoved(NodeId id) const { spatialIndex_.MarkNodeRemoved(id); }
 
     // Fast O(K) component-node registry for globally scarce components
-    // ("Camera", "Light", "Environment", "PostProcess", "Terrain", "ParticleSystem").
+    // ("Camera", "Light", "Environment", "PostProcess", "Terrain", "ParticleSystem", "Motion", "AudioSource").
     const std::vector<NodeId>* ComponentNodes(std::string_view typeName) const;
     void RegisterComponentNode(std::string_view typeName, NodeId id);
     void UnregisterComponentNode(std::string_view typeName, NodeId id);
 
     ProceduralAssetLibrary& ProceduralAssets() { return proceduralAssets_; }
     const ProceduralAssetLibrary& ProceduralAssets() const { return proceduralAssets_; }
+
+    nlohmann::json& Motions() { return motions_; }
+    const nlohmann::json& Motions() const { return motions_; }
 
     // Revision & change hooks
     std::uint64_t Revision() const { return revision_; }
@@ -176,7 +179,10 @@ private:
     std::vector<NodeId> postProcessNodes_;
     std::vector<NodeId> terrainNodes_;
     std::vector<NodeId> particleNodes_;
+    std::vector<NodeId> motionNodes_;
+    std::vector<NodeId> audioNodes_;
     ProceduralAssetLibrary proceduralAssets_;
+    nlohmann::json motions_ = nlohmann::json::object();
     NodeId nextNodeId_ = 2;
     std::uint64_t revision_ = 1;
     bool suppressNotify_ = false;
