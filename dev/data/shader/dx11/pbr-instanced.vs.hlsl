@@ -13,6 +13,7 @@ struct PbrInstancedVertexOutput
     float3 normal : NORMAL;
     float4 tangent : TANGENT;
     float2 uv0 : TEXCOORD1;
+    float4 surfaceMasks : COLOR1;
     float4 instanceColor : COLOR0;
 };
 
@@ -20,6 +21,9 @@ PbrInstancedVertexOutput Main(
     float4 position : POSITION0,
     float3 normal : NORMAL0,
     float4 tangent : TANGENT0,
+    #if defined(PROCEDURAL_MASKS)
+    float4 masks : BLENDWEIGHT0,
+#endif
     float2 uv0 : TEXCOORD0,
     float4 instRow0 : TEXCOORD1,
     float4 instRow1 : TEXCOORD2,
@@ -50,6 +54,11 @@ PbrInstancedVertexOutput Main(
     output.normal = mul(normal, cofactor) * detSign;
     output.tangent = float4(mul(tangent.xyz, fullLinear), tangent.w * detSign);
     output.uv0 = uv0;
+#if defined(PROCEDURAL_MASKS)
+    output.surfaceMasks = masks;
+#else
+    output.surfaceMasks = 0;
+#endif
     output.instanceColor = instColor;
     return output;
 }

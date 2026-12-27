@@ -655,6 +655,50 @@ bool RendererDx11::GetFrameStageTimes(std::array<double, 3>& times)
     return valid;
 }
 
+uint64 RendererDx11::BeginGpuInterval()
+{
+    if (!ImmediateContext || !D3D11Device || timingStage_) return 0;
+    auto& query=intervals_[(intervalSerial_+1)%intervals_.size()];
+    if (!query.frequency)
+    {
+        Interval init;
+        D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+        if (FAILED(D3D11Device->CreateQuery(&desc,init.frequency.GetAddressOf()))) return 0;
+        desc.Query=D3D11_QUERY_TIMESTAMP;
+        if (FAILED(D3D11Device->CreateQuery(&desc,init.begin.GetAddressOf())) ||
+            FAILED(D3D11Device->CreateQuery(&desc,init.end.GetAddressOf()))) return 0;
+        query=std::move(init);
+    }
+    ImmediateContext->Begin(query.frequency.Get());
+    ImmediateContext->End(query.begin.Get());
+    return ++intervalSerial_;
+}
+
+void RendererDx11::EndGpuInterval(uint64 id)
+{
+    if (!id || id!=intervalSerial_ || !ImmediateContext) return;
+    auto& query=intervals_[id%intervals_.size()];
+    ImmediateContext->End(query.end.Get());
+    ImmediateContext->End(query.frequency.Get());
+}
+
+bool RendererDx11::TryGpuInterval(uint64 id,double& ms)
+{
+    ms=-1;
+    if (!ImmediateContext || !id || intervalSerial_-id>=intervals_.size()) return true;
+    auto& query=intervals_[id%intervals_.size()];
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT frequency{};
+    UINT64 begin=0,end=0;
+    auto read=[&](ID3D11Query* q,auto& value) {
+        return ImmediateContext->GetData(q,&value,sizeof(value),D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    };
+    auto a=read(query.frequency.Get(),frequency),b=read(query.begin.Get(),begin),c=read(query.end.Get(),end);
+    if (a==S_FALSE || b==S_FALSE || c==S_FALSE) return false;
+    if (a==S_OK && b==S_OK && c==S_OK && !frequency.Disjoint && frequency.Frequency && end>=begin)
+        ms=double(end-begin)*1000./frequency.Frequency;
+    return true;
+}
+
 bool RendererDx11::FinishFrame()
 {
     if (!ImmediateContext || !D3D11Device)
@@ -940,6 +984,8 @@ void RendererDx11::Shutdown()
 {
     presentation_ = {};
     frameQueries_ = {};
+    intervals_ = {};
+    intervalSerial_=0;
     frameQuery_ = 0;
     timingStage_ = 0;
     frameEventQuery_.Reset();

@@ -10,6 +10,8 @@ cbuffer MaterialParams : register(b2)
     float NormalScale;
     float OcclusionStrength;
     float DrawLodLevel;
+    float4 PaintTint;
+    float4 GeometryEffects;
 };
 
 Texture2D BaseTexture : register(t0);

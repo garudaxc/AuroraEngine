@@ -1070,8 +1070,8 @@ void TestProceduralMaterialAndGlbRoundtrip()
     MG_CHECK(ValidateProceduralMaterials(matDoc, err, &dispatches));
     MG_CHECK(dispatches > 0);
     MG_CHECK(ParseProceduralMaterialSet(matDoc, matSet, err));
-    MG_CHECK(matSet.Find("stone") && matSet.Find("stone")->normalTex.has_value());
-    MG_CHECK(matSet.Find("stone")->normalTex->format == TextureOutput::RGBA8);
+    MG_CHECK(matSet.Find("stone") && matSet.Find("stone")->surface && matSet.Find("stone")->surface->Has("normal"));
+    MG_CHECK(matSet.Find("stone")->surface->maps[size_t(TextureGen::Map::Normal)].size.format == TextureOutput::RGBA8);
     MG_CHECK(matSet.Find("gold") && matSet.Find("gold")->metallic > 0.9f);
 
     // Export multi-material procedural model with embedded PNG textures and reload via LoadGltfStaticScene.

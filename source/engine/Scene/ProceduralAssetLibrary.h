@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tinygltf/json.hpp"
+#include "Scene/SurfaceBinding.h"
 
 #include <cstdint>
 #include <map>
@@ -12,12 +13,16 @@
 namespace Aurora
 {
 
+namespace MeshGen { struct ProceduralMaterialDesc; }
+
 struct ProceduralMeshAsset
 {
     std::string name;
     nlohmann::json meshGraph = nlohmann::json::object();
     nlohmann::json materials = nlohmann::json::object();
     std::uint64_t revision = 1;
+    uint64_t geometryHash = 0;
+    mutable std::map<std::string, std::vector<MaterialInput>> inputs;
 };
 
 struct ProceduralMaterialAsset
@@ -25,6 +30,7 @@ struct ProceduralMaterialAsset
     std::string name;
     nlohmann::json definition = nlohmann::json::object();
     std::uint64_t revision = 1;
+    std::shared_ptr<const MeshGen::ProceduralMaterialDesc> parsed;
 };
 
 struct PrefabGeometry;

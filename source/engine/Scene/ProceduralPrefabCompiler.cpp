@@ -14,6 +14,11 @@
 namespace Aurora
 {
 using nlohmann::json;
+uint64_t PrefabGeometry::NextToken()
+{
+    static std::atomic<uint64_t> next{1};
+    return next++;
+}
 
 // Cache immutable local-space meshes before per-part transforms and slot overrides.
 // Entries are shared across assemblies in this scene, bounded independently of live GPU groups.
@@ -82,6 +87,7 @@ struct BoundPrefab
         Transform pose, offset;
         std::map<std::string, Transform> anchors;
         json inputs, joint, collider;
+        std::vector<Marking> markings;
         int lastLod = 3;
     };
 
@@ -382,8 +388,6 @@ std::shared_ptr<const PrefabGeometry> CompileGroup(ProceduralAssetLibrary& libra
     }
 
     auto geometry = std::make_shared<PrefabGeometry>();
-    static std::atomic<std::uint64_t> nextToken{1};
-    geometry->token = nextToken++;
     geometry->materials = std::move(materials);
     MeshGen::MeshEvalBudget budget;
     for (size_t i = 0; i < lods.size(); ++i)
@@ -391,6 +395,7 @@ std::shared_ptr<const PrefabGeometry> CompileGroup(ProceduralAssetLibrary& libra
         std::vector<MeshGen::RawTriangleMesh> parts;
         std::string err;
         size_t vertices = 0, triangles = 0;
+        PrefabGeometry::Level level{lods[i].at("screen_size").get<float>(), {}, {}};
         for (const auto& part : group.parts)
         {
             if (int(i) > part.lastLod)
@@ -400,6 +405,7 @@ std::shared_ptr<const PrefabGeometry> CompileGroup(ProceduralAssetLibrary& libra
             triangles += raw->triangles.size();
             Check(vertices <= budget.maxVertices && triangles <= budget.maxTriangles,
                   part.id + ": group geometry budget exceeded");
+            RecordMaterialInputs(*raw, part.id, part.material, level.inputs);
             auto& mesh = parts.emplace_back(*raw);
             const auto t = Transform::FromMatrix(part.meshToGroup);
             for (auto& point : mesh.positions)
@@ -408,7 +414,6 @@ std::shared_ptr<const PrefabGeometry> CompileGroup(ProceduralAssetLibrary& libra
                 MeshGen::AssignMaterialRaw(mesh, part.material);
         }
         MeshGen::RawTriangleMesh merged;
-        PrefabGeometry::Level level{lods[i].at("screen_size").get<float>(), {}};
         // A whole decoration group may be absent at this distance. Keep the LOD range empty.
         if (parts.empty())
         {
@@ -541,7 +546,7 @@ struct AssemblyBuilder
         {
             Fields(spec, {"id", "mesh", "prefab", "params", "material", "tint", "anchors", "attach", "position",
                           "rotation_euler_deg", "mesh_offset", "mobility", "joint", "collider", "last_lod", "repeat",
-                          "when"});
+                          "when", "markings"});
             const auto id = spec.at("id").get<std::string>();
             Check(!id.empty() && id != "body" && id.size() <= 64 && id.find_first_of("./\\#") == std::string::npos &&
                       ordered.emplace(id, &spec).second,
@@ -596,6 +601,60 @@ struct AssemblyBuilder
                                   a.key().find_first_of("./\\#") == std::string::npos,
                               part.path + ": invalid anchor name");
                         part.anchors.emplace(part.path + "." + a.key(), expr.Pose(a.value()));
+                    }
+                }
+                if (spec.contains("markings"))
+                {
+                    const auto& markings=spec.at("markings");
+                    Check(markings.is_array() && markings.size()<=32,part.path+": expected up to 32 markings");
+                    std::set<std::string> ids;
+                    for (const auto& label:markings)
+                    {
+                        Fields(label,{"id","anchor","position","rotation_euler_deg","height","normal_offset",
+                                      "text","digits","icon","color","last_lod"});
+                        const auto name=label.at("id").get<std::string>();
+                        Check(!name.empty() && name.size()<=64 && name.find_first_of("./\\#")==std::string::npos &&
+                              ids.insert(name).second,part.path+": invalid or duplicate marking "+name);
+                        auto& mark=part.markings.emplace_back();
+                        mark.path=part.path+"."+name;
+                        auto mount=Matrix4f::IDENTITY;
+                        if (label.contains("anchor"))
+                        {
+                            const auto it=part.anchors.find(part.path+"."+label.at("anchor").get<std::string>());
+                            Check(it!=part.anchors.end(),mark.path+": unknown anchor");
+                            mount=it->second.GetMatrix();
+                        }
+                        const float offset=float(Number(expr.Eval(label.value("normal_offset",json(.003)))));
+                        mark.height=float(Number(expr.Eval(label.value("height",json(.15)))));
+                        Check(offset>0 && offset<=.5f && mark.height>=.001f && mark.height<=10,mark.path+": invalid marking dimensions");
+                        Transform bias;
+                        bias.SetTranslation({0,-offset,0});
+                        mark.local=Transform::FromMatrix(bias.GetMatrix()*expr.Pose(label).GetMatrix()*mount);
+                        mark.color=label.value("color","#ffffff");
+                        Color(mark.color);
+                        if (label.contains("last_lod"))
+                        {
+                            Check(label.at("last_lod").is_number_integer() && label.at("last_lod")>=0 &&
+                                  label.at("last_lod")<=3, mark.path+": invalid marking last_lod");
+                            mark.lastLod=label.at("last_lod").get<int>();
+                        }
+                        if (label.contains("icon"))
+                        {
+                            Check(!label.contains("text") && !label.contains("digits"),mark.path+": select either text or icon");
+                            mark.paths=label.at("icon");
+                            mark.icon=TextureGen::MarkingAtlas::Icon(mark.paths);
+                        }
+                        else
+                        {
+                            if (label.contains("digits"))
+                            {
+                                Check(label.at("digits").is_number_integer() && label.at("digits")>=1 &&
+                                      label.at("digits")<=9,mark.path+": invalid serial digits");
+                                mark.digits=label.at("digits").get<unsigned>();
+                            }
+                            mark.text=label.value("text","");
+                            TextureGen::MarkingAtlas::ValidateText(mark.text+std::string(mark.digits,'0'));
+                        }
                     }
                 }
                 if (spec.contains("prefab"))
@@ -659,6 +718,15 @@ struct AssemblyBuilder
             result.anchors[path] = {{"owner", owner}, {"position", {frame._41, frame._42, frame._43}}};
         }
         const int maxLod = (std::min)(inheritedLastLod, part.lastLod);
+        for (auto mark : part.markings)
+        {
+            Check(result.markings.size()<1024,"prefab exceeds 1024 markings");
+            mark.root=owner;
+            mark.parent=roots.at(owner);
+            mark.local=Transform::FromMatrix(mark.local.GetMatrix()*pose);
+            mark.lastLod=(std::min)(mark.lastLod,maxLod);
+            result.markings.push_back(std::move(mark));
+        }
         if (!part.child.empty())
         {
             Expand(part.child, id + "/", part.inputs, {pose, owner, parent.depth + 1}, maxLod);
@@ -736,6 +804,9 @@ struct AssemblyBuilder
         {
             auto& g = pair.second;
             auto geo = CompileGroup(library, g, lods, result);
+            std::string inputError;
+            if (!CheckGroupInputs(*geo, library, inputError))
+                throw std::invalid_argument(g.name + ": " + inputError);
             for (const auto& level : geo->levels)
                 vertices += level.mesh.vertices.size();
             Check(vertices <= 1000000, "prefab exceeds 1M vertices");

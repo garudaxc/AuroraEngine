@@ -32,6 +32,7 @@ struct SceneAgentHooks
     std::function<void(std::string_view reason)> onSceneMutated;
     std::function<void(Scene& scene)> onSceneRestored;
     std::function<bool(const nlohmann::json&, nlohmann::json&, std::string&)> onPreviewTexture;
+    std::function<bool(const nlohmann::json&, nlohmann::json&, std::string&)> onSurfaceTool;
 
     // Optional terrain & physics host hooks (CharacterSample / outdoor apps).
     // When omitted, TerrainPhysicsAgent falls back to on-demand CPU terrain & deterministic PhysicsWorld.

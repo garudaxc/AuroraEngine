@@ -334,6 +334,7 @@ void RenderDeviceVulkan::PrepareForShutdown() noexcept
         outputStack_.clear();
         framebuffers_.clear();
         sampledTargets_.clear();
+        streamingUploads_.clear();
     }
 }
 
@@ -348,6 +349,7 @@ RenderDeviceVulkan::~RenderDeviceVulkan()
         DestroySwapchain();
         framebuffers_.clear();
         sampledTargets_.clear();
+        streamingUploads_.clear();
         pipelines_.clear();
         computePipelines_.clear();
         computeUniforms_.clear();
@@ -363,6 +365,7 @@ RenderDeviceVulkan::~RenderDeviceVulkan()
         mainDepth_.reset();
         for (const auto& entry : renderPasses_) vkDestroyRenderPass(device_, entry.second, nullptr);
         renderPasses_.clear();
+        if (intervalPool_) vkDestroyQueryPool(device_,intervalPool_,nullptr);
         if (frameStamps_) vkDestroyQueryPool(device_, frameStamps_, nullptr);
         if (fence_) vkDestroyFence(device_, fence_, nullptr);
         if (commands_) vkDestroyCommandPool(device_, commands_, nullptr);
@@ -635,6 +638,7 @@ void RenderDeviceVulkan::CreateTargets(uint32 width, uint32 height)
     auto framebuffer = CreateFramebuffer(color.get(), depth.get());
     framebuffers_.clear();
     sampledTargets_.clear();
+    streamingUploads_.clear();
     mainFramebuffer_ = std::move(framebuffer);
     mainColor_ = std::move(color);
     mainDepth_ = std::move(depth);
@@ -815,6 +819,7 @@ void RenderDeviceVulkan::BeginFrame()
     Check(vkResetCommandBuffer(frame_, 0), "vkResetCommandBuffer");
     framebuffers_.clear();
     sampledTargets_.clear();
+    streamingUploads_.clear();
     for (const auto pool : drawPools_) Check(vkResetDescriptorPool(device_, pool, 0), "reset Vulkan descriptor pool");
     poolIndex_ = 0;
     for (auto& page : uniformPages_) page.used = 0;
@@ -931,8 +936,10 @@ void RenderDeviceVulkan::Submit(VkSemaphore wait, VkSemaphore signal)
     Check(vkQueueSubmit(queue_, 1, &submit, fence_), "vkQueueSubmit");
     // Viewer resources can be replaced on the next update. The first backend has one frame in flight.
     Check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "wait for Vulkan frame");
+    submittedInterval_=intervalSerial_;
     framebuffers_.clear();
     sampledTargets_.clear();
+    streamingUploads_.clear();
 }
 
 void RenderDeviceVulkan::MarkFrameStage(uint32 stage)
@@ -991,6 +998,43 @@ bool RenderDeviceVulkan::GetFrameStageTimes(std::array<double, 3>& times)
     const uint64 mask = timestampBits_ < 64 ? (uint64{1} << timestampBits_) - 1 : ~uint64{0};
     for (size_t i = 0; i < times.size(); ++i)
         times[i] = double((stamps[i + 1] - stamps[i]) & mask) * timestampPeriod_ / 1.0e6;
+    return true;
+}
+
+uint64 RenderDeviceVulkan::BeginGpuInterval()
+{
+    if (failed_ || !timestampBits_) return 0;
+    if (!intervalPool_)
+    {
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType=VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount=IntervalCount*2;
+        if (vkCreateQueryPool(device_,&info,nullptr,&intervalPool_)!=VK_SUCCESS) return 0;
+    }
+    BeginFrame();
+    EndOutputPass();
+    const auto index=uint32(++intervalSerial_%IntervalCount)*2;
+    vkCmdResetQueryPool(frame_,intervalPool_,index,2);
+    vkCmdWriteTimestamp(frame_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,intervalPool_,index);
+    return intervalSerial_;
+}
+void RenderDeviceVulkan::EndGpuInterval(uint64 id)
+{
+    if (!id || id!=intervalSerial_ || !recording_) return;
+    vkCmdWriteTimestamp(frame_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,intervalPool_,uint32(id%IntervalCount)*2+1);
+}
+bool RenderDeviceVulkan::TryGpuInterval(uint64 id,double& ms)
+{
+    ms=-1;
+    if (!id || !intervalPool_ || intervalSerial_-id>=IntervalCount) return true;
+    // A reset recorded but not submitted still exposes the previous timestamps.
+    if (id>submittedInterval_) return false;
+    uint64 ticks[2]{};
+    auto status=vkGetQueryPoolResults(device_,intervalPool_,uint32(id%IntervalCount)*2,2,
+        sizeof(ticks),ticks,sizeof(uint64),VK_QUERY_RESULT_64_BIT);
+    if (status==VK_NOT_READY) return false;
+    const uint64 mask=timestampBits_<64?(uint64{1}<<timestampBits_)-1:~uint64{0};
+    if (status==VK_SUCCESS) ms=double((ticks[1]-ticks[0])&mask)*timestampPeriod_/1.e6;
     return true;
 }
 

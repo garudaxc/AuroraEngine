@@ -369,7 +369,7 @@ def _read_json(args: argparse.Namespace) -> Any:
 
 _MESH_INPUT = {"mesh_graph", "asset", "node", "graph_node", "params"}
 _MESH_INSPECTION = _MESH_INPUT | {"group", "lod", "finalized", "require_closed", "intersections", "min_angle_deg", "max_edge"}
-_MATERIAL_FIELDS = {"textures", "shared_graph", "base_color", "metallic", "roughness", "emissive", "alpha_cutoff"}
+_MATERIAL_FIELDS = {"textures", "shared_graph", "surface_graph", "inputs", "variants", "paint_tint", "geometry_effects", "base_color", "metallic", "roughness", "emissive", "alpha_cutoff"}
 _PROCEDURAL_FIELDS = {
     "prefab.schema": set(),
     "prefab.inspect": {"node"},
@@ -392,7 +392,13 @@ _PROCEDURAL_FIELDS = {
     "texture.schema": {"op", "recipe"},
     "texture.list_recipes": set(),
     "texture.validate": {"recipe", "graph", "graph_node", "materials", "tileable"},
-    "texture.preview": {"recipe", "graph", "graph_node", "path", "resolution", "seed", "tileable", "uv",
+    "texture.configure": {"progressive", "preview_edge", "tile_edge", "max_dispatches", "budget_bytes",
+                          "idle_bytes", "retry", "clear_cache", "fail_after", "cache_dir", "library_dir",
+                          "cache_bytes", "max_upload_bytes", "gpu_target_ms"},
+    "texture.bake": {"material", "material_name", "variant", "output_dir"},
+    "texture.prewarm": {"material", "material_name", "variant"},
+    "texture.wait": {"quality", "generation", "node", "nodes", "timeout_ms", "max_frames", "scope"},
+    "texture.preview": {"material", "material_name", "variant", "output", "mip", "recipe", "graph", "graph_node", "path", "resolution", "seed", "tileable", "uv",
                         "width", "height", "channel", "measure_gpu"},
     "instance.query": {"node", "offset", "limit"},
 }
@@ -410,7 +416,7 @@ def _procedural_document(command: str, args: argparse.Namespace) -> dict:
         if data.keys() - {"command", "params", "detail", "expected_revision"}:
             raise ValueError("Unknown command envelope fields")
         data = {**data["params"], **{k: data[k] for k in ("detail", "expected_revision") if k in data}}
-    if "nodes" in data:
+    if "nodes" in data and command != "texture.wait":
         key = "mesh_graph" if args.subcommand == "mesh" else "graph"
         if key in data:
             raise ValueError(f"Provide a bare graph or '{key}', not both")
@@ -421,6 +427,8 @@ def _procedural_document(command: str, args: argparse.Namespace) -> dict:
         definition = {k: data.pop(k) for k in data.keys() & _MATERIAL_FIELDS}
         if definition:
             data["material"] = definition
+    if command in ("texture.preview", "texture.bake", "texture.prewarm") and "material" not in data and data.keys() & _MATERIAL_FIELDS:
+        data["material"] = {k: data.pop(k) for k in data.keys() & _MATERIAL_FIELDS}
     if command == "texture.validate" and "materials" not in data:
         if "material" in data:
             data["materials"] = {"default": data.pop("material")}
@@ -507,8 +515,15 @@ def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
         source("recipe", "graph", "materials")
         if "materials" in data and "graph_node" in data:
             raise ValueError("graph_node requires a recipe or graph")
+    elif command in ("texture.bake", "texture.prewarm"):
+        source("material", "material_name")
+        if command == "texture.bake":
+            require("output_dir")
+    elif command == "texture.wait":
+        if "node" in data and "nodes" in data:
+            raise ValueError("Use node or nodes")
     elif command == "texture.preview":
-        source("recipe", "graph")
+        source("recipe", "graph", "material", "material_name")
         if "path" not in data and "uv" not in data:
             raise ValueError("texture.preview requires 'path' or 'uv'")
     elif command == "instance.query":
@@ -517,7 +532,8 @@ def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
     for key in data.keys() & {"mesh_graph", "graph", "material", "materials", "params", "angles"}:
         if not isinstance(data[key], dict):
             raise ValueError(f"{key} must be a JSON object")
-    for key in data.keys() & {"name", "path", "file", "asset", "graph_node", "op", "recipe", "group"}:
+    for key in data.keys() & {"name", "path", "file", "asset", "graph_node", "op", "recipe", "group",
+                              "output_dir", "material_name", "variant"}:
         if not isinstance(data[key], str) or not data[key].strip():
             raise ValueError(f"{key} must be a non-empty string")
     for key in data.keys() & {"node", "target_node"}:
@@ -528,7 +544,7 @@ def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
         if not isinstance(data[key], list) or not data[key]:
             raise ValueError(f"{key} must be a non-empty array")
     for key in data.keys() & {"force", "evaluate", "bake_textures", "tileable", "align_normal", "measure_gpu",
-                              "require_closed", "intersections", "finalized"}:
+                              "require_closed", "intersections", "finalized", "progressive", "retry", "clear_cache"}:
         if type(data[key]) is not bool:
             raise ValueError(f"{key} must be a boolean")
     for key in data.keys() & {"offset", "expected_revision", "count", "limit"}:
@@ -723,6 +739,31 @@ def _add_procedural_parser(sub, domain: str, description: str) -> None:
     parser.add_argument("--resolution", type=int, help="Preview resolution")
     parser.add_argument("--seed", type=int)
     if domain == "texture":
+        parser.add_argument("--material-name")
+        parser.add_argument("--variant")
+        parser.add_argument("--output-dir")
+        parser.add_argument("--cache-dir")
+        parser.add_argument("--library-dir")
+        parser.add_argument("--cache-bytes", type=int)
+        parser.add_argument("--max-upload-bytes", type=int)
+        parser.add_argument("--gpu-target-ms", type=float)
+        parser.add_argument("--idle-bytes", type=int)
+        parser.add_argument("--preview-edge", type=int)
+        parser.add_argument("--tile-edge", type=int)
+        parser.add_argument("--progressive", action=argparse.BooleanOptionalAction, default=None)
+        parser.add_argument("--nodes", type=json.loads)
+        parser.add_argument("--output", help="Material plane or channel, such as orm or paint_contribution")
+        parser.add_argument("--mip", type=int)
+        parser.add_argument("--node", type=_parse_node_token)
+        parser.add_argument("--quality", choices=("target", "preview"))
+        parser.add_argument("--scope", choices=("visible", "all"))
+        parser.add_argument("--generation", type=int)
+        parser.add_argument("--max-frames", type=int)
+        parser.add_argument("--timeout-ms", type=int)
+        parser.add_argument("--budget-bytes", type=int)
+        parser.add_argument("--max-dispatches", type=int)
+        parser.add_argument("--retry", action="store_true", default=None)
+        parser.add_argument("--clear-cache", action="store_true", default=None)
         parser.add_argument("--recipe", help="Built-in recipe name for schema, validate or preview")
         tiling = parser.add_mutually_exclusive_group()
         tiling.add_argument("--tileable", action="store_true", default=None)

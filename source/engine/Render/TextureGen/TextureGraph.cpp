@@ -3,6 +3,7 @@
 #include "TextureGraphSchema.h"
 #include "tinygltf/json.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <fstream>
 #include <set>
@@ -290,6 +291,42 @@ void Decode(const Json& node, Step& step, const std::vector<Step>& steps, bool t
             throw std::invalid_argument("empty slot");
         step.scalar = false;
     }
+    else if (op == "Constant")
+    {
+        u.op = Op::Constant;
+        fields.insert("value");
+        if (parameters)
+            (*parameters)["value"] = {{"type", {"number", "array", "string"}}, {"required", true}};
+        const auto& v = node.at("value");
+        auto component = [](const Json& value) {
+            if (!value.is_number() || !std::isfinite(value.get<float>()) || std::abs(value.get<float>()) > 65504)
+                throw std::invalid_argument("invalid constant value");
+            return value.get<float>();
+        };
+        step.scalar = v.is_number();
+        if (step.scalar)
+        {
+            u.colors[0][0] = u.colors[0][1] = u.colors[0][2] = component(v);
+            u.colors[0][3] = 1;
+        }
+        else if (v.is_string())
+            ColorStop(v.get<std::string>(), u.colors[0]);
+        else if (v.is_array() && (v.size() == 3 || v.size() == 4))
+        {
+            u.colors[0][3] = 1;
+            for (size_t i = 0; i < v.size(); ++i)
+                u.colors[0][i] = component(v[i]);
+        }
+        else
+            throw std::invalid_argument("expected number, RGB(A), or sRGB hex");
+    }
+    else if (op == "Remap")
+    {
+        u.op = Op::Ramp;
+        ref("source");
+        p[0] = number("min", 0, -65504, 65504);
+        p[1] = number("max", 1, -65504, 65504);
+    }
     else if (op == "Noise" || op == "FBM" || op == "Voronoi" || op == "Scatter")
     {
         p[0] = number("frequency", 4, 1, 16384, true);
@@ -439,7 +476,7 @@ Json DescribeTextureOperators(bool full, const std::string& filter)
 {
     static constexpr const char* ops[] = {"Input", "Noise", "FBM", "Voronoi", "Gradient", "Stripes",
         "Tile", "Shape", "Scatter", "Warp", "Transform", "Levels", "GradientMap", "Invert", "Blend",
-        "Add", "Multiply", "Channel", "NormalFromHeight"};
+        "Add", "Multiply", "Channel", "NormalFromHeight", "Constant", "Remap"};
     if (filter.empty() && !full)
         return Json(ops);
     Json result = Json::object();
@@ -453,6 +490,8 @@ Json DescribeTextureOperators(bool full, const std::string& filter)
         std::vector<Step> dependencies;
         if (op == "Input")
             n["slot"] = "metal";
+        else if (op == "Constant")
+            n["value"] = .5;
         else if (op == "Blend" || op == "Add" || op == "Multiply")
         {
             n["base"] = "noise";
@@ -462,7 +501,7 @@ Json DescribeTextureOperators(bool full, const std::string& filter)
             nodes["stripes"] = {{"op", "Stripes"}};
         }
         else if (op == "Warp" || op == "Transform" || op == "Levels" || op == "GradientMap" ||
-                 op == "Invert" || op == "Channel" || op == "NormalFromHeight")
+                 op == "Invert" || op == "Channel" || op == "NormalFromHeight" || op == "Remap")
         {
             n["source"] = "noise";
             nodes["noise"] = {{"op", "Noise"}};
@@ -494,17 +533,14 @@ Json DescribeTextureOperators(bool full, const std::string& filter)
     return result;
 }
 
-const Plan& TextureGraph::Data::Compile(bool tileable) const
+Plan TextureGen::CompileGraph(const Json& nodes, const std::map<std::string, std::string>& roots, bool tileable,
+                               size_t limit,bool strictTypes)
 {
-    auto& cached = plans[tileable];
-    if (cached)
-        return *cached;
-    auto plan = std::make_shared<Plan>();
-    const auto& nodes = description->nodes;
-    if (nodes.empty() || nodes.size() > 512)
-        throw std::invalid_argument("expected 1 to 512 texture nodes");
+    Plan plan;
+    if (!nodes.is_object() || nodes.empty() || nodes.size() > limit || roots.empty())
+        throw std::invalid_argument("expected one or more outputs and 1 to " + std::to_string(limit) + " texture nodes");
     std::set<std::string> visiting, done;
-    auto& steps = plan->steps;
+    auto& steps = plan.steps;
     steps.reserve(nodes.size());
     auto visit = [&](auto&& self, const std::string& id) -> void
     {
@@ -514,6 +550,8 @@ const Plan& TextureGraph::Data::Compile(bool tileable) const
             throw std::invalid_argument("unknown texture node '" + id + "'");
         if (!visiting.insert(id).second)
             throw std::invalid_argument("cycle at texture node " + id);
+        if (visiting.size() > 192)
+            throw std::invalid_argument("texture dependency depth exceeds 192 at "+id);
         const auto& node = nodes.at(id);
         for (auto key : {"source", "field", "base", "layer", "mask"})
             if (node.contains(key) && node.at(key).is_string())
@@ -523,6 +561,8 @@ const Plan& TextureGraph::Data::Compile(bool tileable) const
         try
         {
             Decode(node, step, steps, tileable);
+            step.unresolved=step.params.op==Op::Input;
+            ResolveType(step,[&](size_t i) -> const Step& {return steps.at(i);},strictTypes);
         }
         catch (const std::exception& e)
         {
@@ -532,19 +572,42 @@ const Plan& TextureGraph::Data::Compile(bool tileable) const
         done.insert(id);
         steps.push_back(std::move(step));
     };
-    visit(visit, description->output);
+    for (const auto& [channel, id] : roots)
+    {
+        visit(visit, id);
+        const auto root = std::find_if(steps.begin(), steps.end(), [&](auto& step){return step.name == id;});
+        plan.roots.emplace(channel, size_t(root - steps.begin()));
+    }
     const size_t active = steps.size();
     // Check unused declarations for typos and cycles, but never schedule them.
     for (auto it = nodes.begin(); it != nodes.end(); ++it)
         visit(visit, it.key());
     steps.resize(active);
-    if (steps.back().params.op == Op::Input)
-        throw std::invalid_argument("output must be a generated texture");
+    Json used = Json::object();
     for (size_t i = 0; i < active; ++i)
+    {
+        used[steps[i].name] = nodes.at(steps[i].name);
         for (size_t input : steps[i].sources)
             steps[input].lastRead = i;
-    plan->key = Json{{"nodes", nodes}, {"output", description->output}}.dump();
-    cached = std::move(plan);
-    return *cached;
+    }
+    plan.key = Json{{"nodes", used}, {"outputs", roots}}.dump();
+    return plan;
+}
+
+const Plan& TextureGraph::Data::Compile(bool tileable) const
+{
+    // Shared, read-only graphs can be validated from independent scene jobs.
+    auto& slot = plans[tileable];
+    auto current = std::atomic_load(&slot);
+    if (!current)
+    {
+        std::shared_ptr<const Plan> built = std::make_shared<Plan>(
+            CompileGraph(description->nodes, {{"output", description->output}}, tileable));
+        if (built->steps.back().params.op == Op::Input)
+            throw std::invalid_argument("output must be a generated texture");
+        if (std::atomic_compare_exchange_strong(&slot, &current, built))
+            current = std::move(built);
+    }
+    return *current;
 }
 } // namespace Aurora

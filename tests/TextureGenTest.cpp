@@ -12,6 +12,9 @@
 #include <iostream>
 #include <limits>
 
+void CheckSurfacePlans();
+void CheckSurfaceGpu(Aurora::TextureGenerator&,const std::filesystem::path&);
+
 namespace
 {
 using namespace Aurora;
@@ -54,7 +57,7 @@ void CheckTextureRequests()
     using namespace Aurora::MeshGen;
     const auto names = DescribeTextureSchema(false).at("operators");
     const auto schema = DescribeTextureSchema(true);
-    Require(names.is_array() && names.size() == 19 && schema.at("operators").size() == names.size(), "operator count");
+    Require(names.is_array() && names.size() == 21 && schema.at("operators").size() == names.size(), "operator count");
     for (const auto& name : names)
     {
         const auto& entry = schema.at("operators").at(name.get<std::string>());
@@ -72,17 +75,19 @@ void CheckTextureRequests()
     Require(ValidateTextureGraphRequest({{"recipe", "rust"}}, true, count, error, &inputs) &&
         count == 4 && inputs == std::vector<std::string>{"metal"}, "external graph input dependency");
     json material = {{"textures", {{"base_color", "rust"}, {"roughness", "rust"}}}};
-    Require(ValidateProceduralMaterials(material, error, &count, &inputs) &&
-        count == 8 && inputs == std::vector<std::string>{"metal"}, "deduplicated material inputs");
+    json plans;
+    Require(ValidateProceduralMaterials(material, error, &count, &inputs, &plans) &&
+        plans.at("default").at("graph_dispatches") == 4 && inputs == std::vector<std::string>{"metal"},
+        "deduplicated material inputs");
     material["textures"]["base_color"] = {{"graph", rust.at("graph")}, {"output_node", "oxide"}};
     material["textures"]["roughness"] = {{"recipe", "rust"}, {"output_node", "mask"}};
-    Require(ValidateProceduralMaterials(material, error, &count, &inputs) &&
-        count == 3 && inputs.empty(), "material output dependency pruning");
+    Require(ValidateProceduralMaterials(material, error, &count, &inputs, &plans) &&
+        plans.at("default").at("graph_dispatches") == 2 && inputs.empty(), "material output dependency pruning");
     material["textures"]["resolution"] = 128.5;
     Require(!ValidateProceduralMaterials(material, error), "fractional texture resolution");
     material = {{"shared_graph", schema.at("material").at("shared_graph_example")}};
-    Require(ValidateProceduralMaterials(material, error, &count, &inputs) &&
-        count == 11 && inputs.empty(), "rock shared graph");
+    Require(ValidateProceduralMaterials(material, error, &count, &inputs, &plans) &&
+        plans.at("default").at("graph_dispatches") == 6 && inputs.empty(), "rock shared graph");
     material["shared_graph"]["resolution"] = 2049;
     Require(!ValidateProceduralMaterials(material, error), "shared graph resolution budget");
     Reject([] { DescribeTextureSchema(false, "../rock"); });
@@ -152,6 +157,7 @@ void CheckTexturePreview(TextureGenerator& gen, const fs::path& dir)
 void CheckGraph(const fs::path& dir)
 {
     CheckTextureRequests();
+    CheckSurfacePlans();
     for (const auto* name : Recipes)
     {
         auto g = TextureGraph::Load(dir / (std::string(name) + ".json"));
@@ -586,6 +592,7 @@ int wmain(int argc, wchar_t** argv)
                 CheckNormalFromHeight(gen);
                 CheckCache(gen);
                 CheckTexturePreview(gen, argv[5]);
+                CheckSurfaceGpu(gen,argv[5]);
                 Examples(gen, argv[2], argv[5]);
                 TextureGraph graph;
                 graph.Output(graph.Stripes(7));

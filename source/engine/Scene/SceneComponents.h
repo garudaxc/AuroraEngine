@@ -122,6 +122,7 @@ public:
     float shadowBias_ = 0.00025f;
     float shadowNormalBias_ = 1.5f;
     float shadowBoundsRadius_ = 4.5f;
+    float shadowFocusDistance_ = 0.0f;
     bool shadowTexelSnapping_ = true;
     int priority_ = 0;
 
@@ -186,6 +187,7 @@ public:
     std::string externalKey_;
     std::string proceduralAsset_;
     std::shared_ptr<const PrefabGeometry> prefabGeometry_;
+    std::string prefabMaterialVariant_;
     // Assembly sphere in group-local coordinates. The same geometry may have different siblings or poses.
     Vector4f prefabLodSphere_{0, 0, 0, 0};
     nlohmann::json proceduralParams_ = nlohmann::json::object();

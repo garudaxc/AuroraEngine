@@ -423,6 +423,9 @@ public:
         hooks.onSceneMutated = [this](std::string_view) {
             SetRenderVisualizationCVar(PostProcessComp().visualizationMode_);
         };
+        hooks.onSurfaceTool = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
+            return dynamicRenderer_.SurfaceTool(request, result, error);
+        };
         hooks.onPreviewTexture = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
             return dynamicRenderer_.PreviewTexture(request, result, error);
         };
@@ -1328,10 +1331,10 @@ private:
             const Vector3f shadowCenter(p.x, p.y, hasTerrains ? p.z : 0.0f);
             const float zBelow = hasTerrains ? (std::max)(8.0f, extracted.shadowBoundsRadius) : 0.5f;
             const float zAbove = hasTerrains ? (std::max)(12.0f, extracted.shadowBoundsRadius) : 4.5f;
-            AABB shadowBounds(
+            const AABB characterBounds(
                 shadowCenter + Vector3f(-extracted.shadowBoundsRadius, -extracted.shadowBoundsRadius, -zBelow),
                 shadowCenter + Vector3f(extracted.shadowBoundsRadius, extracted.shadowBoundsRadius, zAbove));
-            shadowBounds.Merge(extracted.sceneBounds);
+            const AABB shadowBounds = extracted.DirectionalShadowBounds(characterBounds);
 
             std::vector<ShadowCasterDraw> casters = model_.BuildShadowCasters(charWorld);
             if (dynamicRenderer_.IsInitialized())
@@ -1497,6 +1500,7 @@ private:
         if (agentBridge_ && drawOk)
         {
             SceneFrameInfo info;
+            info.surfaceStats = dynamicRenderer_.SurfaceStats();
             info.width = static_cast<int>(width);
             info.height = static_cast<int>(height);
             info.hdr = true;

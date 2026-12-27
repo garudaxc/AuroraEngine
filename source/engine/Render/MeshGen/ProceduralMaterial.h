@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Math/Vector.h"
-#include "Render/TextureGen/TextureGraph.h"
+#include "Render/TextureGen/SurfacePlan.h"
 #include "tinygltf/json.hpp"
 
 #include <cstdint>
@@ -14,20 +14,10 @@
 namespace Aurora::MeshGen
 {
 
-struct ProceduralTextureChannel
-{
-    TextureGraph graph;
-    std::uint32_t width = 512;
-    std::uint32_t height = 512;
-    std::uint32_t seed = 42;
-    bool tileable = true;
-    TextureOutput format = TextureOutput::RGBA8;
-    std::string sourceLabel; // Recipe name or "inline"/"shared_graph" for diagnostics
-};
-
 struct ProceduralMaterialDesc
 {
     std::string name = "default";
+    std::string variant;
     // sRGB [0..1] RGBA factor
     Vector4f baseColor{0.8f, 0.8f, 0.8f, 1.0f};
     float metallic = 0.0f;
@@ -36,18 +26,12 @@ struct ProceduralMaterialDesc
     Vector3f emissive = Vector3f::ZERO;
     float alphaCutoff = 0.0f;
 
-    std::optional<ProceduralTextureChannel> baseColorTex;
-    std::optional<ProceduralTextureChannel> normalTex;
-    std::optional<ProceduralTextureChannel> roughnessTex;
-    std::optional<ProceduralTextureChannel> metallicTex;
-    std::optional<ProceduralTextureChannel> aoTex;
-    std::optional<ProceduralTextureChannel> emissiveTex;
-    std::optional<ProceduralTextureChannel> opacityTex;
-
-    bool HasAnyTexture() const
-    {
-        return baseColorTex || normalTex || roughnessTex || metallicTex || aoTex || emissiveTex || opacityTex;
-    }
+    Vector4f paintTint{1,1,1,1}; // Linear; alpha selects paint mode.
+    Vector4f effects{0,0,0,0}; // axis, convex, concave, occlusion
+    unsigned requiredMasks = 0;
+    std::shared_ptr<const TextureGen::SurfacePlan> surface;
+    std::map<std::string,std::shared_ptr<const ProceduralMaterialDesc>> variants;
+    bool HasAnyTexture() const { return surface && !surface->channels.empty(); }
 };
 
 struct ProceduralMaterialSet
@@ -80,6 +64,9 @@ nlohmann::json DescribeTextureSchema(bool full, const std::string& recipe = {}, 
 struct TexturePreviewRequest
 {
     TextureGraph graph;
+    std::shared_ptr<const TextureGen::SurfacePlan> surface;
+    TextureGen::Map output = TextureGen::Map::Base;
+    uint32_t mip = 0;
     TextureGenParams params;
     std::string channel;
     std::filesystem::path path;
@@ -87,7 +74,10 @@ struct TexturePreviewRequest
 };
 TexturePreviewRequest ParseTexturePreview(const nlohmann::json& doc);
 
-// Resolves a single material object JSON (scalar factors + textures/shared_graph) into ProceduralMaterialDesc.
+nlohmann::json BuiltinTextureRecipe(const std::string& name);
+// The same asset parser is used by scene transactions, serialization and the renderer.
+bool LooksLikeSingleMaterial(const nlohmann::json& doc);
+
 bool ParseProceduralMaterial(const std::string& slotName,
     const nlohmann::json& doc,
     ProceduralMaterialDesc& outDesc,
@@ -100,7 +90,8 @@ bool ParseProceduralMaterialSet(const nlohmann::json& doc,
 
 // Pure CPU validation of all referenced TextureGraphs (no GPU device needed).
 bool ValidateProceduralMaterials(const nlohmann::json& doc, std::string& error,
-    std::size_t* outTotalDispatches = nullptr, std::vector<std::string>* requiredInputs = nullptr);
+    std::size_t* outTotalDispatches = nullptr, std::vector<std::string>* requiredInputs = nullptr, nlohmann::json* plans = nullptr, bool full = false,
+    std::vector<std::string>* missingInputs = nullptr);
 
 // Validates a standalone TextureGraph JSON or recipe reference.
 bool ValidateTextureGraphRequest(const nlohmann::json& doc, bool tileable,

@@ -1,5 +1,6 @@
 #include "Render/MeshGen/ProceduralMaterial.h"
 #include "Render/TextureGen/TextureGraphSchema.h"
+#include "SurfaceGraph.h"
 #include "Core/DeterministicRandom.h"
 
 #if defined(_WIN32)
@@ -97,26 +98,6 @@ json ReadBuiltinRecipe(const std::string& recipe)
     return json::parse(text);
 }
 
-fs::path ResolveRecipePath(const std::string& recipe)
-{
-    if (recipe.empty())
-        return {};
-    fs::path direct = fs::u8path(recipe);
-    if (fs::exists(direct) && fs::is_regular_file(direct))
-        return direct;
-    const fs::path dir = FindTextureRecipeDirectory();
-    if (!dir.empty())
-    {
-        fs::path c1 = dir / (recipe + ".json");
-        if (fs::exists(c1) && fs::is_regular_file(c1))
-            return c1;
-        fs::path c2 = dir / recipe;
-        if (fs::exists(c2) && fs::is_regular_file(c2))
-            return c2;
-    }
-    return {};
-}
-
 // Keep only nodes reachable from `output` so shared_graph outputs compile to minimal subgraphs.
 bool PruneGraphJson(const json& allNodes, const std::string& output, json& outDoc, std::string& error)
 {
@@ -152,156 +133,14 @@ bool PruneGraphJson(const json& allNodes, const std::string& output, json& outDo
     return true;
 }
 
-bool LoadChannelJson(const json& rawDoc, const std::string& channelName,
-    std::uint32_t defaultRes, std::uint32_t defaultSeed, bool defaultTileable,
-    TextureOutput format, bool isNormalChannel,
-    ProceduralTextureChannel& outChannel, std::string& error)
-{
-    try
-    {
-        json spec = rawDoc;
-        if (spec.is_string())
-            spec = json{{"recipe", spec.get<std::string>()}};
-        if (!spec.is_object())
-        {
-            error = "Texture channel '" + channelName + "' must be an object or recipe name string.";
-            return false;
-        }
-
-        const auto size = UnsignedField(spec, "resolution", defaultRes, 16, 2048);
-        const auto width = UnsignedField(spec, "width", size, 16, 2048);
-        const auto height = UnsignedField(spec, "height", size, 16, 2048);
-        const auto seed = UnsignedField(spec, "seed", defaultSeed, 0, UINT32_MAX);
-        const bool tileable = spec.value("tileable", defaultTileable);
-
-        json graphDoc;
-        std::string label;
-        if (isNormalChannel && spec.contains("from_height"))
-        {
-            const json& fh = spec["from_height"];
-            if (!fh.is_object())
-            {
-                error = "normal.from_height must be an object.";
-                return false;
-            }
-            json srcNodes;
-            std::string srcOutput;
-            if (fh.contains("recipe") && fh["recipe"].is_string())
-            {
-                const std::string rName = fh["recipe"].get<std::string>();
-                const fs::path p = ResolveRecipePath(rName);
-                if (p.empty())
-                {
-                    error = "Unknown texture recipe in normal.from_height: " + rName;
-                    return false;
-                }
-                std::string text;
-                if (!ReadFileText(p, text, error))
-                    return false;
-                const json parsed = json::parse(text);
-                srcNodes = parsed.at("nodes");
-                srcOutput = fh.value("output_node", parsed.at("output").get<std::string>());
-                label = "normal(" + rName + ":" + srcOutput + ")";
-            }
-            else if (fh.contains("graph") && fh["graph"].is_object())
-            {
-                srcNodes = fh["graph"].at("nodes");
-                srcOutput = fh.value("output_node", fh["graph"].at("output").get<std::string>());
-                label = "normal(inline:" + srcOutput + ")";
-            }
-            else
-            {
-                error = "normal.from_height requires 'recipe' or 'graph'.";
-                return false;
-            }
-            if (!PruneGraphJson(srcNodes, srcOutput, graphDoc, error))
-                return false;
-            const std::string nrmId = "__normal_from_height__";
-            graphDoc["nodes"][nrmId] = json{
-                {"op", "NormalFromHeight"},
-                {"source", srcOutput},
-                {"strength", spec.value("strength", 2.5)},
-                {"mode", spec.value("mode", std::string("tangent_unorm"))},
-                {"flip_y", spec.value("flip_y", false)},
-            };
-            graphDoc["output"] = nrmId;
-        }
-        else if (spec.contains("recipe") && spec["recipe"].is_string())
-        {
-            const std::string rName = spec["recipe"].get<std::string>();
-            const fs::path p = ResolveRecipePath(rName);
-            if (p.empty())
-            {
-                error = "Unknown texture recipe for channel '" + channelName + "': " + rName;
-                return false;
-            }
-            std::string text;
-            if (!ReadFileText(p, text, error))
-                return false;
-            graphDoc = json::parse(text);
-            if (spec.contains("output_node") && spec["output_node"].is_string())
-            {
-                if (!PruneGraphJson(graphDoc.at("nodes"), spec["output_node"].get<std::string>(), graphDoc, error))
-                    return false;
-            }
-            label = rName;
-        }
-        else if (spec.contains("graph") && spec["graph"].is_object())
-        {
-            graphDoc = spec["graph"];
-            if (spec.contains("output_node") &&
-                !PruneGraphJson(graphDoc.at("nodes"), spec.at("output_node").get<std::string>(), graphDoc, error))
-                return false;
-            label = "inline";
-        }
-        else if (spec.contains("nodes") && spec.contains("output"))
-        {
-            graphDoc = json{{"nodes", spec["nodes"]}, {"output", spec["output"]}};
-            label = "inline";
-        }
-        else
-        {
-            error = "Texture channel '" + channelName + "' requires 'recipe', 'graph', or nodes+output.";
-            return false;
-        }
-
-        // Optional remap [low, high] via Levels for scalar channels like roughness/ao/metallic.
-        if (spec.contains("range") && spec["range"].is_array() && spec["range"].size() == 2 &&
-            IsFiniteNumber(spec["range"][0]) && IsFiniteNumber(spec["range"][1]))
-        {
-            const double lo = spec["range"][0].get<double>();
-            const double hi = spec["range"][1].get<double>();
-            const std::string curOut = graphDoc.at("output").get<std::string>();
-            // Map input [0,1] into [lo,hi] via Levels inverted clamp trick? No: Levels maps [low,high]->[0,1].
-            // For narrowing roughness directly, store target range via material factor when hi > lo.
-            // Here support contrast shaping when "levels" is given instead of range.
-            (void)lo; (void)hi; (void)curOut;
-        }
-
-        TextureGraph graph = TextureGraph::FromJson(graphDoc.dump());
-        (void)graph.Validate(tileable);
-        outChannel.graph = std::move(graph);
-        outChannel.width = width;
-        outChannel.height = height;
-        outChannel.seed = seed;
-        outChannel.tileable = tileable;
-        outChannel.format = format;
-        outChannel.sourceLabel = std::move(label);
-        return true;
-    }
-    catch (const std::exception& e)
-    {
-        error = "Texture channel '" + channelName + "': " + e.what();
-        return false;
-    }
-}
+} // namespace
 
 bool LooksLikeSingleMaterial(const json& doc)
 {
     if (!doc.is_object())
         return false;
     for (const char* k : {"base_color", "metallic", "roughness", "emissive", "alpha_cutoff",
-                          "textures", "shared_graph"})
+                          "textures", "shared_graph", "surface_graph", "paint_tint", "geometry_effects"})
     {
         if (doc.contains(k))
             return true;
@@ -309,7 +148,8 @@ bool LooksLikeSingleMaterial(const json& doc)
     return false;
 }
 
-} // namespace
+
+json BuiltinTextureRecipe(const std::string& name) { return ReadBuiltinRecipe(name); }
 
 fs::path FindTextureRecipeDirectory()
 {
@@ -331,6 +171,8 @@ fs::path FindTextureRecipeDirectory()
 #endif
     if (!exeDir.empty())
     {
+        if (fs::is_regular_file(exeDir / "scene-package.json",ec))
+            return exeDir / "texturegen";
         candidates.push_back(exeDir / "texturegen");
         candidates.push_back(exeDir / "assets" / "texturegen");
         candidates.push_back(exeDir / ".." / ".." / "dev" / "data" / "texturegen");
@@ -383,7 +225,8 @@ std::vector<TextureRecipeInfo> ListBuiltinTextureRecipes()
 json DescribeTextureSchema(bool full, const std::string& recipe, const std::string& op)
 {
     json result = {{"operators", DescribeTextureOperators(full && recipe.empty(), op)},
-        {"max_nodes", 512}, {"external_inputs_supported", false},
+        {"max_nodes", 512}, {"external_inputs_supported", true},
+        {"surface_graph",SurfaceSchema()},
         {"material_channels", {"base_color", "normal", "metallic", "roughness", "ao", "opacity", "emissive"}},
         {"preview", {{"default_resolution", 256}, {"min_resolution", 1}, {"max_resolution", 2048},
             {"seed", 42}, {"tileable", false}, {"channels", {"auto", "rgba", "rgb", "r", "g", "b", "a"}},
@@ -412,8 +255,8 @@ json DescribeTextureSchema(bool full, const std::string& recipe, const std::stri
 
 TexturePreviewRequest ParseTexturePreview(const json& doc)
 {
-    if (!doc.is_object() || doc.contains("graph") == doc.contains("recipe"))
-        throw std::invalid_argument("Specify exactly one of graph or recipe.");
+    if (!doc.is_object() || doc.contains("graph")+doc.contains("recipe")+doc.contains("material")!=1)
+        throw std::invalid_argument("Specify exactly one graph, recipe or material.");
     for (const auto* key : {"tileable", "measure_gpu"})
         if (doc.contains(key) && !doc.at(key).is_boolean())
             throw std::invalid_argument(std::string(key) + " must be a boolean.");
@@ -461,6 +304,43 @@ TexturePreviewRequest ParseTexturePreview(const json& doc)
     }
     if (request.path.empty() && request.uv.empty())
         throw std::invalid_argument("Texture preview requires path or uv.");
+    if (doc.contains("material"))
+    {
+        using namespace TextureGen;
+        for (const auto* field : {"resolution","width","height","seed","tileable","measure_gpu"})
+            if (doc.contains(field)) throw std::invalid_argument(std::string("Material defines its own ")+field);
+        ProceduralMaterialDesc desc;
+        std::string error;
+        if (!ParseProceduralMaterial("preview",doc.at("material"),desc,error)) throw std::invalid_argument(error);
+        if (!desc.surface) throw std::invalid_argument("Material has no texture outputs");
+        request.surface = desc.surface;
+        if (doc.contains("graph_node"))
+        {
+            auto branch = desc.surface->Branch(doc.at("graph_node").get<std::string>());
+            request.surface = std::make_shared<SurfacePlan>(std::move(branch));
+        }
+        auto name = doc.value("output",request.surface->Has("base_color") ? "base" :
+                             request.surface->Has("normal") ? "normal" :
+                             request.surface->maps[size_t(Map::Orm)].Active() ? "orm" : "emissive");
+        const std::map<std::string,std::pair<Map,const char*>> names{
+            {"base",{Map::Base,"auto"}},{"base_color",{Map::Base,"auto"}},{"opacity",{Map::Base,"a"}},
+            {"normal",{Map::Normal,"rgb"}},{"orm",{Map::Orm,"rgb"}},{"ao",{Map::Orm,"r"}},
+            {"roughness",{Map::Orm,"g"}},{"metallic",{Map::Orm,"b"}},{"paint_contribution",{Map::Orm,"a"}},
+            {"emissive",{Map::Emissive,"auto"}}};
+        auto found = names.find(name);
+        if (found==names.end()) throw std::invalid_argument("Unknown physical output "+name);
+        request.output = found->second.first;
+        if (request.channel=="auto") request.channel = found->second.second;
+        const auto& map = request.surface->maps[size_t(request.output)];
+        if (!map.Active()) throw std::invalid_argument("Unbound physical output "+name);
+        request.mip = UnsignedField(doc,"mip",0,0,map.size.Levels()-1);
+        p.width = (std::max)(1u,map.size.width>>request.mip);
+        p.height = (std::max)(1u,map.size.height>>request.mip);
+        p.format = map.size.format;
+        return request;
+    }
+    if (doc.contains("output") || doc.contains("mip"))
+        throw std::invalid_argument("output and mip require a material");
     const json source = doc.contains("graph") ? doc.at("graph") : ReadBuiltinRecipe(doc.at("recipe").get<std::string>());
     const auto& nodes = source.at("nodes");
     if (!nodes.is_object() || nodes.empty() || nodes.size() > 512)
@@ -494,169 +374,22 @@ try
     outDesc.name = slotName.empty() ? std::string("default") : slotName;
 
     const bool hasBaseColorFactor = doc.contains("base_color");
-    const bool hasMetallicFactor = doc.contains("metallic");
-    const bool hasRoughnessFactor = doc.contains("roughness");
     const bool hasEmissiveFactor = doc.contains("emissive");
     if (hasBaseColorFactor && !ReadVec4Or3(doc["base_color"], outDesc.baseColor, error, "base_color"))
         return false;
-    if (hasMetallicFactor)
+    if (hasBaseColorFactor)
+        for (const auto& value:doc.at("base_color"))
+            if (value<0 || value>1) throw std::invalid_argument("base_color outside [0,1]");
+    outDesc.metallic=SurfaceNumber(doc,"metallic",outDesc.metallic);
+    outDesc.roughness=(std::max)(.04f,SurfaceNumber(doc,"roughness",outDesc.roughness));
+    outDesc.alphaCutoff=SurfaceNumber(doc,"alpha_cutoff",outDesc.alphaCutoff);
+    if (hasEmissiveFactor)
     {
-        if (!IsFiniteNumber(doc["metallic"])) { error = "metallic must be a number."; return false; }
-        outDesc.metallic = std::clamp(doc["metallic"].get<float>(), 0.0f, 1.0f);
+        if (!ReadVec3(doc["emissive"],outDesc.emissive,error,"emissive")) return false;
+        for (const auto& value:doc.at("emissive"))
+            if (value<0 || value>65504) throw std::invalid_argument("emissive outside [0,65504]");
     }
-    if (hasRoughnessFactor)
-    {
-        if (!IsFiniteNumber(doc["roughness"])) { error = "roughness must be a number."; return false; }
-        outDesc.roughness = std::clamp(doc["roughness"].get<float>(), 0.04f, 1.0f);
-    }
-    if (hasEmissiveFactor && !ReadVec3(doc["emissive"], outDesc.emissive, error, "emissive"))
-        return false;
-    if (doc.contains("alpha_cutoff"))
-    {
-        if (!IsFiniteNumber(doc["alpha_cutoff"])) { error = "alpha_cutoff must be a number."; return false; }
-        outDesc.alphaCutoff = std::clamp(doc["alpha_cutoff"].get<float>(), 0.0f, 1.0f);
-    }
-
-    // 1. Explicit per-channel textures block
-    if (doc.contains("textures"))
-    {
-        const json& tex = doc["textures"];
-        if (!tex.is_object())
-        {
-            error = "Material '" + slotName + "': 'textures' must be an object.";
-            return false;
-        }
-        const auto defRes = UnsignedField(tex, "resolution", 512, 16, 2048);
-        const auto defSeed = UnsignedField(tex, "seed", 42, 0, UINT32_MAX);
-        const bool defTile = tex.value("tileable", true);
-
-        auto loadOpt = [&](const char* key, TextureOutput fmt, bool isNrm,
-            std::optional<ProceduralTextureChannel>& dst) -> bool {
-            if (!tex.contains(key))
-                return true;
-            ProceduralTextureChannel ch;
-            if (!LoadChannelJson(tex[key], key, defRes, defSeed, defTile, fmt, isNrm, ch, error))
-                return false;
-            dst = std::move(ch);
-            return true;
-        };
-
-        if (!loadOpt("base_color", TextureOutput::RGBA8, false, outDesc.baseColorTex)) return false;
-        if (!loadOpt("normal", TextureOutput::RGBA8, true, outDesc.normalTex)) return false;
-        if (!loadOpt("roughness", TextureOutput::RGBA8, false, outDesc.roughnessTex)) return false;
-        if (!loadOpt("metallic", TextureOutput::RGBA8, false, outDesc.metallicTex)) return false;
-        if (!loadOpt("ao", TextureOutput::RGBA8, false, outDesc.aoTex)) return false;
-        if (!loadOpt("emissive", TextureOutput::RGBA16F, false, outDesc.emissiveTex)) return false;
-        if (!loadOpt("opacity", TextureOutput::RGBA8, false, outDesc.opacityTex)) return false;
-    }
-
-    // 2. Shared single-graph multi-channel sugar (pixel-exact alignment across PBR channels).
-    if (doc.contains("shared_graph"))
-    {
-        const json& sg = doc["shared_graph"];
-        if (!sg.is_object() || !sg.contains("outputs") || !sg["outputs"].is_object())
-        {
-            error = "Material '" + slotName + "': shared_graph requires 'outputs' object.";
-            return false;
-        }
-        json srcNodes;
-        std::string recipeLabel = "shared_graph";
-        if (sg.contains("recipe") && sg["recipe"].is_string())
-        {
-            const std::string rName = sg["recipe"].get<std::string>();
-            const fs::path p = ResolveRecipePath(rName);
-            if (p.empty())
-            {
-                error = "Unknown recipe in shared_graph: " + rName;
-                return false;
-            }
-            std::string text;
-            if (!ReadFileText(p, text, error))
-                return false;
-            const json parsed = json::parse(text);
-            srcNodes = parsed.at("nodes");
-            recipeLabel = "shared(" + rName + ")";
-        }
-        else if (sg.contains("nodes") && sg["nodes"].is_object())
-        {
-            srcNodes = sg["nodes"];
-        }
-        else
-        {
-            error = "shared_graph requires 'nodes' or 'recipe'.";
-            return false;
-        }
-
-        const auto res = UnsignedField(sg, "resolution", 512, 16, 2048);
-        const auto seed = UnsignedField(sg, "seed", 42, 0, UINT32_MAX);
-        const bool tileable = sg.value("tileable", true);
-        const double normalStrength = sg.value("normal_strength", 2.5);
-        const bool flipY = sg.value("flip_y", false);
-        const json& outputs = sg["outputs"];
-
-        auto compileOut = [&](const char* key, TextureOutput fmt, bool makeNormal,
-            std::optional<ProceduralTextureChannel>& dst) -> bool {
-            if (!outputs.contains(key) || !outputs[key].is_string())
-                return true;
-            const std::string nodeName = outputs[key].get<std::string>();
-            json pruned;
-            if (!PruneGraphJson(srcNodes, nodeName, pruned, error))
-                return false;
-            if (makeNormal)
-            {
-                const std::string nrmId = "__normal_from_height__";
-                pruned["nodes"][nrmId] = json{
-                    {"op", "NormalFromHeight"},
-                    {"source", nodeName},
-                    {"strength", normalStrength},
-                    {"mode", "tangent_unorm"},
-                    {"flip_y", flipY},
-                };
-                pruned["output"] = nrmId;
-            }
-            try
-            {
-                TextureGraph g = TextureGraph::FromJson(pruned.dump());
-                (void)g.Validate(tileable);
-                ProceduralTextureChannel ch;
-                ch.graph = std::move(g);
-                ch.width = res;
-                ch.height = res;
-                ch.seed = seed;
-                ch.tileable = tileable;
-                ch.format = fmt;
-                ch.sourceLabel = recipeLabel + ":" + nodeName;
-                dst = std::move(ch);
-                return true;
-            }
-            catch (const std::exception& e)
-            {
-                error = std::string("shared_graph.") + key + ": " + e.what();
-                return false;
-            }
-        };
-
-        if (!compileOut("base_color", TextureOutput::RGBA8, false, outDesc.baseColorTex)) return false;
-        if (!compileOut("height", TextureOutput::RGBA8, true, outDesc.normalTex)) return false;
-        if (!compileOut("normal", TextureOutput::RGBA8, false, outDesc.normalTex)) return false;
-        if (!compileOut("roughness", TextureOutput::RGBA8, false, outDesc.roughnessTex)) return false;
-        if (!compileOut("metallic", TextureOutput::RGBA8, false, outDesc.metallicTex)) return false;
-        if (!compileOut("ao", TextureOutput::RGBA8, false, outDesc.aoTex)) return false;
-        if (!compileOut("emissive", TextureOutput::RGBA16F, false, outDesc.emissiveTex)) return false;
-        if (!compileOut("opacity", TextureOutput::RGBA8, false, outDesc.opacityTex)) return false;
-    }
-
-    // When a PBR texture channel is bound without an explicit scalar multiplier, default to 1.0
-    // so textures are never darkened to 0.8 / 0.0 / 0.5 by default factors.
-    if (outDesc.baseColorTex && !hasBaseColorFactor)
-        outDesc.baseColor = Vector4f(1.0f, 1.0f, 1.0f, 1.0f);
-    if (outDesc.metallicTex && !hasMetallicFactor)
-        outDesc.metallic = 1.0f;
-    if (outDesc.roughnessTex && !hasRoughnessFactor)
-        outDesc.roughness = 1.0f;
-    if (outDesc.emissiveTex && !hasEmissiveFactor)
-        outDesc.emissive = Vector3f::ONE;
-
+    CompileSurface(doc,outDesc);
     return true;
 }
 catch (const std::exception& e)
@@ -697,38 +430,35 @@ bool ParseProceduralMaterialSet(const json& doc, ProceduralMaterialSet& outSet, 
 }
 
 bool ValidateProceduralMaterials(const json& doc, std::string& error, std::size_t* outTotalDispatches,
-    std::vector<std::string>* requiredInputs)
+    std::vector<std::string>* requiredInputs, json* plans, bool full, std::vector<std::string>* missingInputs)
 {
-    if (requiredInputs)
-        requiredInputs->clear();
     ProceduralMaterialSet set;
-    if (!ParseProceduralMaterialSet(doc, set, error))
-        return false;
-    std::size_t total = 0;
-    std::set<std::string> slots;
-    auto countOpt = [&](const std::optional<ProceduralTextureChannel>& ch) {
-        if (ch)
-        {
-            total += ch->graph.Validate(ch->tileable);
-            if (requiredInputs)
-                for (const auto& name : ch->graph.RequiredInputs())
-                    slots.insert(name);
-        }
-    };
-    for (const auto& [_, mat] : set.slots)
+    if (!ParseProceduralMaterialSet(doc, set, error)) return false;
+    size_t total=0;
+    std::set<std::string> required,missing;
+    if(plans) *plans=json::object();
+    for (const auto& [slot, mat] : set.slots)
     {
-        countOpt(mat.baseColorTex);
-        countOpt(mat.normalTex);
-        countOpt(mat.roughnessTex);
-        countOpt(mat.metallicTex);
-        countOpt(mat.aoTex);
-        countOpt(mat.emissiveTex);
-        countOpt(mat.opacityTex);
+        if(!mat.surface) continue;
+        const auto& plan=*mat.surface;
+        total+=plan.Work();
+        required.insert(plan.required.begin(),plan.required.end());
+        missing.insert(plan.missing.begin(),plan.missing.end());
+        if(plans)
+        {
+            auto& entry=(*plans)[slot]=plan.Describe(full);
+            for (const auto& [name,variant]:mat.variants)
+                if (variant->surface) entry["variants"][name]=variant->surface->Describe(full);
+        }
     }
-    if (outTotalDispatches)
-        *outTotalDispatches = total;
-    if (requiredInputs)
-        requiredInputs->assign(slots.begin(), slots.end());
+    if(outTotalDispatches) *outTotalDispatches=total;
+    if(requiredInputs) requiredInputs->assign(required.begin(),required.end());
+    if(missingInputs) missingInputs->assign(missing.begin(),missing.end());
+    if(!missingInputs && !requiredInputs && !missing.empty())
+    {
+        error="missing material inputs: "+json(missing).dump();
+        return false;
+    }
     return true;
 }
 
@@ -744,16 +474,7 @@ bool ValidateTextureGraphRequest(const json& doc, bool tileable, std::size_t& ou
         if (doc.contains("recipe") && doc["recipe"].is_string())
         {
             const std::string rName = doc["recipe"].get<std::string>();
-            const fs::path p = ResolveRecipePath(rName);
-            if (p.empty())
-            {
-                error = "Unknown texture recipe: " + rName;
-                return false;
-            }
-            std::string text;
-            if (!ReadFileText(p, text, error))
-                return false;
-            graphDoc = json::parse(text);
+            graphDoc = ReadBuiltinRecipe(rName);
         }
         else if (doc.contains("graph") && doc["graph"].is_object())
         {

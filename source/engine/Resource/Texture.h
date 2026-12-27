@@ -36,6 +36,7 @@ struct Surface
 		FMT_BC4_UNORM,
 		FMT_BC5_UNORM,
 		FMT_R16_UNORM,
+		FMT_R8_UNORM,
 	};
 
 	enum Usage

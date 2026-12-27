@@ -18,6 +18,16 @@ namespace Aurora
 {
 struct MaterialTextureStatus;
 
+// Explicit diagnostic waits can request active off-camera surfaces as well.
+// This scope never changes camera or scene state.
+struct ScopedSurfacePreparation
+{
+    inline static thread_local bool all = false;
+    const bool previous = all;
+    explicit ScopedSurfacePreparation(bool enable) { all = enable; }
+    ~ScopedSurfacePreparation() { all = previous; }
+};
+
 struct ExtractedCamera
 {
     NodeId nodeId = InvalidNodeId;
@@ -82,6 +92,7 @@ struct ExtractedRenderScene
     bool hasPrimaryLight = false;
     bool primaryLightCastsShadow = false;
     float shadowBoundsRadius = 4.5f;
+    float shadowFocusDistance = 0.0f;
     float shadowNormalBias = 1.5f;
     float shadowDepthBias = 0.00025f;
     bool shadowTexelSnapping = true;
@@ -98,6 +109,10 @@ struct ExtractedRenderScene
     std::vector<ExtractedTerrainDraw> terrains;
     AABB sceneBounds;
     SpatialIndexStats spatialStats;
+
+    // A positive focus distance fits the shadow map around the camera's subject.
+    // Zero keeps the stable whole-scene fit including external casters.
+    AABB DirectionalShadowBounds(const AABB& external = {}) const;
 };
 
 struct ExtractRenderOptions

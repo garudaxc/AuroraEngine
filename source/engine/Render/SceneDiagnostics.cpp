@@ -11,6 +11,8 @@
 #include <optional>
 #include <cctype>
 #include <charconv>
+#include <set>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -96,7 +98,16 @@ struct NodeRecord
             auto& summary = row["texture_summary"];
             summary = {{"slots", status.slots.size()}, {"channels", status.channels}, {"failed", status.failed},
                 {"cache_hits", status.cacheHits}, {"dispatches", status.dispatches},
-                {"bound", draws > solidDraws ? status.channels - status.failed : 0}};
+                {"bound", draws > solidDraws ? status.bound : 0}};
+            for (const auto& slot : status.slots)
+                if (slot.contains("surface"))
+                {
+                    const auto& surface=slot.at("surface");
+                    summary["surfaces"].push_back({{"slot",slot.at("slot")},{"state",surface.at("state")},
+                        {"generation",surface.at("generation")},{"visible",surface.at("visible")},
+                        {"target",surface.at("target")},{"edge",surface.at("edge")},
+                        {"target_edge",surface.at("target_edge")},{"quality",surface.at("quality")}});
+                }
             if (!status.firstError.empty())
             {
                 warnings.push_back(status.failed ? "texture_generation_failed" : "procedural_material_failed");
@@ -252,7 +263,7 @@ struct SceneDiagnostics::Snapshot
             {"emissive_clamped", clamped}, {"draw_calls", draws}, {"triangles", triangles},
             {"instanced_instances", instances}, {"texture_count", info.textureCount},
             {"compressed_texture_count", info.compressedTextureCount},
-            {"texture_vram_bytes", info.textureVramBytes},
+            {"texture_vram_bytes", info.textureVramBytes},{"procedural_surfaces",info.surfaceStats},
             {"terrain", {{"count", info.terrainCount}, {"visible_patches", info.terrainVisiblePatches},
                 {"triangles", info.terrainTriangles}, {"vram_bytes", info.terrainVramBytes},
                 {"uncompressed_equivalent_bytes", info.terrainUncompressedEquivalentBytes},
@@ -823,6 +834,7 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
                 if (response.ok)
                 {
                     auto& r = response.result;
+                    if (name=="render.material_status") r["resources"]=frame_->info.surfaceStats;
                     r["render_frame"] = frame_->frame;
                     r["render_serial"] = frame_->serial;
                     r["scene_revision"] = frame_->sceneRevision;
@@ -833,6 +845,124 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
                 return response;
             });
     }
+
+    registered.push_back("texture.wait");
+    server.RegisterCommand({"texture.wait", "texture",
+        "Advance render resources without simulation. Wait for visible or selected material sets at target quality.",
+        {{"type","object"},{"properties",{
+            {"node",json::object()},{"nodes",{{"type","array"}}},{"scope",{{"enum",{"visible","all"}}}},
+            {"quality",{{"enum",{"target","preview"}}}},{"generation",{{"type","integer"}}},
+            {"timeout_ms",{{"type","integer"}}},{"max_frames",{{"type","integer"}}}}}},
+        AgentPermission::ReadOnly,false},
+        [this](const json& p,const AgentRequestContext& ctx) -> AgentResponse {
+            using Clock = std::chrono::steady_clock;
+            if (!server_.HasRenderDiagnosticFrame()) return AgentResponse::Fail("unavailable","No resource frame hook");
+            const auto quality=p.value("quality","target");
+            const auto scope=p.value("scope",p.contains("node") || p.contains("nodes") ? "all" : "visible");
+            const int timeout=p.value("timeout_ms",15000), frames=p.value("max_frames",4096);
+            if ((quality!="target" && quality!="preview") || (scope!="visible" && scope!="all") ||
+                timeout<1 || timeout>120000 || frames<1 || frames>4096 ||
+                (p.contains("node") && p.contains("nodes")))
+                return AgentResponse::Fail("invalid_params","Invalid texture wait parameters");
+            std::string error;
+            std::set<NodeId> roots;
+            if (p.contains("node") || p.contains("nodes"))
+            {
+                auto tokens=p.contains("nodes")?p.at("nodes"):json::array({p.at("node")});
+                if (!tokens.is_array() || tokens.empty() || tokens.size()>4096)
+                    return AgentResponse::Fail("invalid_params","Expected 1..4096 nodes");
+                for (auto& token:tokens)
+                {
+                    auto* node=scene_.ResolveNode(token,error);
+                    if (!node) return AgentResponse::Fail("node_not_found",error);
+                    roots.insert(node->Id());
+                }
+            }
+            const auto start=Clock::now();
+            const auto sceneRevision=scene_.Revision();
+            std::set<uint64_t> target;
+            for (int frame=1; frame<=frames; ++frame)
+            {
+                {
+                    ScopedSurfacePreparation all(scope=="all");
+                    if (!server_.RenderDiagnosticFrame(error) || !frame_)
+                        return AgentResponse::Fail("refresh_failed",error);
+                }
+                if (frame_->sceneRevision!=sceneRevision || frame_->agentRevision!=ctx.currentRevision)
+                    return AgentResponse::Fail("stale_revision","Scene changed during texture wait");
+                size_t count=0, ready=0, previews=0;
+                std::set<uint64_t> current;
+                std::set<NodeId> found;
+                for (size_t i=0; i<frame_->nodes.size(); ++i)
+                {
+                    const auto& item=frame_->nodes[i];
+                    if (!item.textureStatus) continue;
+                    std::set<NodeId> selection;
+                    if (!roots.empty())
+                    {
+                        for (size_t a=i;;a=frame_->nodes[a].parent)
+                        {
+                            if (roots.count(frame_->nodes[a].id)) selection.insert(frame_->nodes[a].id);
+                            if (!a) break;
+                        }
+                        if (selection.empty()) continue;
+                    }
+                    if (!item.textureStatus->firstError.empty())
+                    {
+                        const auto path = frame_->Path(i);
+                        json details = {{"committed",true},{"stage","surface"},{"path",path},
+                            {"scene_revision",sceneRevision},{"render_serial",frame_->serial}};
+                        bool matched = false;
+                        for (const auto& slot : item.textureStatus->slots)
+                        {
+                            if (!slot.contains("error")) continue;
+                            if (p.contains("generation") && (!slot.contains("surface") ||
+                                slot.at("surface").at("generation") != p.at("generation"))) continue;
+                            details["slot"] = slot.value("slot","");
+                            details["material"] = slot.value("material","");
+                            details["variant"] = slot.value("variant","");
+                            if (slot.contains("surface")) details["surface"] = slot.at("surface");
+                            details["message"] = slot.at("error");
+                            matched = true;
+                            break;
+                        }
+                        if (matched || !p.contains("generation"))
+                        {
+                            const auto reason = details.value("message",item.textureStatus->firstError);
+                            return AgentResponse::Fail("texture_failed", path + ": " + reason,
+                                "The scene edit is committed. Resolve the resource error and retry only failed materials.",
+                                std::move(details));
+                        }
+                    }
+                    for (const auto& row:item.textureStatus->slots)
+                    {
+                        if (!row.contains("surface")) continue;
+                        const auto& info=row.at("surface");
+                        const auto generation=info.at("generation").get<uint64_t>();
+                        if (p.contains("generation") && p.at("generation")!=generation) continue;
+                        if (item.overrideMaterial)
+                            return AgentResponse::Fail("material_overridden",frame_->Path(i));
+                        found.insert(selection.begin(),selection.end());
+                        current.insert(generation);
+                        ++count;
+                        if (info.at("quality")=="target") ++ready;
+                        if (info.at("quality")=="preview") ++previews;
+                    }
+                }
+                if (!count || found.size()!=roots.size())
+                    return AgentResponse::Fail("missing_surface","A requested set has no active matching material generation");
+                if (frame==1) target=current;
+                if (target!=current) return AgentResponse::Fail("stale_generation","Material generation was superseded");
+                double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                const bool done=ready+(quality=="preview"?previews:0)==count;
+                if (elapsed>timeout) return AgentResponse::Fail("timeout","Texture wait exceeded its time limit");
+                if (done || (frame==frames && p.contains("max_frames")))
+                    return AgentResponse::Ok({{"ready",done},{"frames",frame},{"elapsed_ms",elapsed},
+                        {"render_serial",frame_->serial},{"generations",target},{"slots",count},{"target",ready},
+                        {"preview",previews},{"quality",quality},{"resources",frame_->info.surfaceStats}});
+            }
+            return AgentResponse::Fail("timeout","Texture wait exceeded its frame limit");
+        });
 
     registered.push_back("render.refresh");
     server.RegisterCommand({"render.refresh", "render",

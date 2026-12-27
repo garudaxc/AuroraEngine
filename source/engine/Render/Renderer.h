@@ -340,6 +340,10 @@ namespace Aurora
         virtual std::unique_ptr<Texture> CreateTexture2DArray(const Texture::Desc&, const Texture::InitialData*, size_t) { return {}; }
         // Updates a single mip level of a single-layer 2D texture created with bDynamic == 1.
         virtual bool UpdateTexture2D(Texture&, uint /*mipLevel*/, const Texture::InitialData&) { return false; }
+        // Create an uninitialized sampled texture. Upload complete, tightly packed
+        // row ranges on the current frame before publishing the texture.
+        virtual std::unique_ptr<Texture> CreateUploadTexture(const Texture::Desc&) { return {}; }
+        virtual bool UploadTextureRows(Texture&,uint32,uint32,uint32,const Texture::InitialData&) { return false; }
         // Creates a 2D compute storage texture (SRV + UAV, supports 1 or multiple mip levels).
         virtual std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) { return {}; }
         virtual std::unique_ptr<RenderTarget> CreateColorTarget(uint /*width*/, uint /*height*/, Surface::Format /*format*/) { return {}; }
@@ -350,7 +354,11 @@ namespace Aurora
         virtual std::unique_ptr<GPUBuffer> CreateBuffer(const GPUBufferDesc&, const void* /*initialData*/ = nullptr) { return {}; }
         virtual bool UpdateBuffer(GPUBuffer&, const void*, size_t) { return false; }
         virtual bool ReadBuffer(const GPUBuffer&, void*, size_t) { return false; }
-        virtual bool ReadTexture2D(const Texture&, void*, size_t) { return false; }
+        virtual bool ReadTextureMip(const Texture&, uint32, void*, size_t) { return false; }
+        virtual bool ReadTexture2D(const Texture& texture, void* dst, size_t size)
+        {
+            return ReadTextureMip(texture, 0, dst, size);
+        }
 
         // Ray tracing acceleration structures
         virtual std::unique_ptr<RayTracingBLAS> CreateRayTracingBLAS(const RayTracingGeometryDesc&) { return {}; }
@@ -364,6 +372,12 @@ namespace Aurora
         virtual PresentationStats GetPresentationStats() const { return {}; }
         virtual void MarkFrameStage(uint32) {}
         virtual bool GetFrameStageTimes(std::array<double, 3>&) { return false; }
+        // Non-overlapping, frame-recorded timings. 0 means unavailable.
+        // Try never flushes. It returns false while pending, or a negative
+        // duration for a discarded/invalid interval.
+        virtual uint64 BeginGpuInterval() { return 0; }
+        virtual void EndGpuInterval(uint64) {}
+        virtual bool TryGpuInterval(uint64,double& ms) { ms=-1; return true; }
         virtual bool FinishFrame() { return false; }
         virtual bool ResizeFrameBuffer(uint /*width*/, uint /*height*/) { return false; }
         virtual void PrepareForShutdown() noexcept {}

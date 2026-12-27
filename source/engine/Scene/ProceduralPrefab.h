@@ -3,6 +3,8 @@
 #include "Render/MeshGen/MeshGenTypes.h"
 #include "Scene/SceneComponent.h"
 #include "Scene/Transform.h"
+#include "Scene/SurfaceBinding.h"
+#include "Render/TextureGen/MarkingAtlas.h"
 #include <map>
 #include <set>
 
@@ -17,14 +19,43 @@ struct PrefabGeometry
     {
         float threshold;
         MeshGen::ProceduralModelData mesh;
+        std::vector<MaterialInput> inputs;
+        // Marking levels can draw the leading quads from level zero.
+        uint32_t sharedIndexCount = 0;
     };
-    std::uint64_t token = 0;
+    static uint64_t NextToken();
+    std::uint64_t token = NextToken();
+    std::shared_ptr<const TextureGen::MarkingPage> markingPage;
+    Vector4f ink{1,1,1,1};
     std::vector<Level> levels;
     nlohmann::json materials = nlohmann::json::object();
     AABB bounds;
 };
 
 struct BoundPrefab;
+struct Marking
+{
+    std::string path, root, text, icon, color;
+    Transform local, parent;
+    nlohmann::json paths;
+    float height = .15f;
+    int lastLod = 1;
+    unsigned digits = 0;
+};
+struct PrefabPlacement
+{
+    uint32_t index = 0, serial = 0;
+    std::string id, variant;
+    std::map<std::string,std::string> labels;
+};
+struct MarkingBlock
+{
+    std::string name;
+    Transform local;
+    std::shared_ptr<const PrefabGeometry> geometry;
+    size_t glyphs = 0;
+    Vector4f lodSphere;
+};
 
 struct PrefabAssembly
 {
@@ -45,6 +76,11 @@ struct PrefabAssembly
     };
     Vector4f lodSphere{0, 0, 0, 0};
     std::vector<Group> groups;
+    std::vector<Marking> markings;
+    std::vector<MarkingBlock> blocks;
+    std::vector<PrefabPlacement> placements;
+    std::map<std::string,size_t> variants;
+    uint64_t sourceId = 0;
     std::vector<Proxy> proxies;
     nlohmann::json joints = nlohmann::json::object();
     nlohmann::json anchors = nlohmann::json::object();
@@ -70,13 +106,17 @@ public:
     nlohmann::json params = nlohmann::json::object();
     nlohmann::json angles = nlohmann::json::object();
     nlohmann::json instances;
-    std::uint64_t seed = 0;
+    std::uint64_t seed = 0, sourceId = 0;
+    uint32_t serialStart = 0;
+    std::string materialVariant;
     int forcedLod = -1;
     std::set<std::uint32_t> excluded;
     SceneNode* Extract(std::uint32_t index, const std::string& name, std::string& error);
 
     bool Compile(ProceduralAssetLibrary& library, PrefabAssembly& out, std::string& error) const;
     bool Rebuild(std::string& error);
+    bool PrepareAppearance(PrefabAssembly& plan, const std::vector<struct InstanceRecord>& records,
+                           ProceduralAssetLibrary& library, std::string& error);
     const PrefabAssembly* LastBuild() const { return lastBuild_.get(); }
     std::uint64_t BuildCount() const { return buildCount_; }
 

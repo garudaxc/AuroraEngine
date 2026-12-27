@@ -1,5 +1,6 @@
 #include "Scene/ProceduralPrefab.h"
 #include "Scene/ProceduralQuality.h"
+#include "Scene/ProceduralAssetLibrary.h"
 #include "Scene/ColliderComponent.h"
 #include "Scene/InstanceComponent.h"
 #include "Scene/Scene.h"
@@ -20,11 +21,24 @@ const TypeDesc& PrefabInstance::StaticTypeDesc()
     return desc;
 }
 
-std::unique_ptr<SceneComponent> PrefabInstance::Clone() const { return std::make_unique<PrefabInstance>(*this); }
+std::unique_ptr<SceneComponent> PrefabInstance::Clone() const
+{
+    auto copy=std::make_unique<PrefabInstance>(*this);
+    copy->sourceId=0;
+    copy->serialStart=0;
+    copy->lastBuild_.reset();
+    copy->buildCount_=0;
+    if (copy->instances.contains("explicit_instances"))
+        for (auto& row:copy->instances["explicit_instances"]) row.erase("serial");
+    return copy;
+}
 
 json PrefabInstance::Serialize(AgentDetailLevel detail) const
 {
     json obj = {{"asset", asset}, {"seed", seed}, {"angles", angles}, {"params", params}};
+    if (sourceId) obj["source_id"]=sourceId;
+    if (serialStart) obj["serial_start"]=serialStart;
+    if (!materialVariant.empty()) obj["variant"]=materialVariant;
     if (forcedLod >= 0)
         obj["forced_lod"] = forcedLod;
     if (!instances.is_null() && detail == AgentDetailLevel::Full)
@@ -49,6 +63,18 @@ bool PrefabInstance::Deserialize(const json& data, std::string& error)
         return false;
     }
     seed = data.value("seed", std::uint64_t{0});
+    auto positive=[&](const char* key,uint64_t maxValue) {
+        return !data.contains(key) || (data.at(key).is_number_integer() && data.at(key)>0 && data.at(key)<=maxValue);
+    };
+    if (!positive("source_id",UINT64_MAX) || !positive("serial_start",999999999) ||
+        (data.contains("variant") && !data.at("variant").is_string()))
+    {
+        error="Invalid prefab source_id, serial_start or variant";
+        return false;
+    }
+    sourceId=data.value("source_id",uint64_t{0});
+    serialStart=data.value("serial_start",0u);
+    materialVariant=data.value("variant","");
     if (data.contains("forced_lod") &&
         (!data["forced_lod"].is_number_integer() || data["forced_lod"] < -1 || data["forced_lod"] > 3))
     {
@@ -89,7 +115,7 @@ json PrefabAssembly::Describe(AgentDetailLevel detail) const
     for (const auto& g : groups)
         if (counted.insert(g.geometry->token).second)
             for (const auto& level : g.geometry->levels)
-                geometryBytes += level.mesh.vertices.size() * sizeof(GltfStaticVertex) +
+                geometryBytes += level.mesh.vertices.size() * sizeof(GltfStaticVertex) + level.mesh.masks.size()*4 +
                                  level.mesh.indices.size() * sizeof(std::uint32_t);
     for (const auto& g : groups)
     {
@@ -100,8 +126,13 @@ json PrefabAssembly::Describe(AgentDetailLevel detail) const
         {
             levels.push_back({{"screen_size", l.threshold},
                               {"triangles", l.mesh.indices.size() / 3},
-                              {"slots", l.mesh.subMeshes.size()}});
+                              {"slots", l.mesh.subMeshes.size()},
+                              {"vertex_stride",l.mesh.masks.empty()?48:52},
+                              {"mask_bytes",l.mesh.masks.size()*4}});
             ProceduralQuality::DescribeProcessing(l.mesh.processing, levels.back());
+            if (detail == AgentDetailLevel::Full)
+                for (const auto& input : l.inputs)
+                    levels.back()["material_inputs"].push_back(input.Describe());
         }
         list.push_back({{"name", g.name},
                         {"geometry_token", g.geometry->token},
@@ -125,7 +156,35 @@ json PrefabAssembly::Describe(AgentDetailLevel detail) const
         refs[it.key()] = json(it.value().begin(), it.value().begin() + count);
         omitted += it.value().size() - count;
     }
-    return {{"lod_sphere", {lodSphere.x, lodSphere.y, lodSphere.z, lodSphere.w}},
+    json appearance={{"source_id",sourceId},{"placement_count",placements.size()},{"variants",variants},
+                     {"marking_count",markings.size()},{"blocks",blocks.size()}};
+    size_t quads=0,atlasBytes=0,bufferBytes=0;
+    std::set<std::string> pages;
+    for (const auto& block:blocks)
+    {
+        quads+=block.glyphs;
+        const auto& page=*block.geometry->markingPage;
+        if (pages.insert(page.key).second) atlasBytes+=page.Bytes();
+        for (auto& level:block.geometry->levels)
+            bufferBytes+=level.mesh.vertices.size()*sizeof(GltfStaticVertex)+level.mesh.indices.size()*4;
+        if (detail==AgentDetailLevel::Full)
+            appearance["draws"].push_back({{"name",block.name},{"glyphs",block.glyphs},
+                                           {"geometry_token",block.geometry->token},{"page",page.key}});
+    }
+    appearance["glyphs"]=quads;
+    appearance["atlas_bytes"]=atlasBytes;
+    appearance["atlas_pages"]=pages.size();
+    appearance["geometry_bytes"]=bufferBytes;
+    const size_t placementLimit=detail==AgentDetailLevel::Full?4096:4;
+    for (size_t i=0;i<(std::min)(placements.size(),placementLimit);++i)
+    {
+        const auto& p=placements[i];
+        appearance["placements"].push_back({{"index",p.index},{"id",p.id},{"serial",p.serial},
+                                             {"variant",p.variant},{"labels",p.labels}});
+    }
+    if (placements.size()>placementLimit) omitted+=placements.size()-placementLimit;
+    return {{"appearance",std::move(appearance)},
+            {"lod_sphere", {lodSphere.x, lodSphere.y, lodSphere.z, lodSphere.w}},
             {"geometry_buffer_bytes", geometryBytes},
             {"anchors", std::move(visibleAnchors)},
             {"dependencies", std::move(refs)},
@@ -195,8 +254,25 @@ SceneNode* PrefabInstance::Extract(std::uint32_t index, const std::string& name,
     detached.instances = {
         {"mode", "explicit"},
         {"explicit_instances", json::array({{{"position", {0, 0, 0}}, {"color_tint", {c.x, c.y, c.z, c.w}}}})}};
+    if (lastBuild_ && !lastBuild_->placements.empty())
+    {
+        auto& item=detached.instances.at("explicit_instances").at(0);
+        if (instances.contains("explicit_instances"))
+        {
+            const auto& original=instances.at("explicit_instances").at(index);
+            if (original.contains("labels")) item["labels"]=original.at("labels");
+        }
+        for (const auto& p:lastBuild_->placements)
+            if (p.index==index)
+            {
+                detached.sourceId=sourceId;
+                item["placement_id"]=p.id;
+                if (p.serial) item["serial"]=p.serial;
+                if (!p.variant.empty()) item["variant"]=p.variant;
+            }
+    }
     excluded.insert(index);
-    if (!detached.Rebuild(error) || !Rebuild(error))
+    if (!Rebuild(error) || !detached.Rebuild(error))
         return nullptr;
     return &root;
 }
@@ -213,10 +289,10 @@ bool PrefabInstance::Rebuild(std::string& error)
     if (!Compile(scene->ProceduralAssets(), plan, error))
         return false;
     std::vector<InstanceRecord> records(1);
+    if (!instances.is_null() && !Placements(instances, records, error)) return false;
+    if (!PrepareAppearance(plan, records, scene->ProceduralAssets(), error)) return false;
     if (!instances.is_null())
     {
-        if (!Placements(instances, records, error))
-            return false;
         if (!excluded.empty())
         {
             if (*excluded.rbegin() >= records.size() || excluded.size() >= records.size())
@@ -245,10 +321,36 @@ bool PrefabInstance::Rebuild(std::string& error)
         else
             occupied.insert(child->Name());
     }
-    for (const auto& g : plan.groups)
-        if (!occupied.insert(g.name).second)
+    struct DrawGroup
+    {
+        const PrefabAssembly::Group* group;
+        std::string name,variant;
+    };
+    std::vector<DrawGroup> draws;
+    const auto& library=scene->ProceduralAssets();
+    for (const auto& g:plan.groups)
+    {
+        bool variants=false;
+        for (const auto& ref:g.geometry->materials)
         {
-            error = "Prefab group name conflict: " + g.name;
+            const auto* named=ref.is_string()?library.FindMaterial(ref.get<std::string>()):nullptr;
+            variants|=(named?named->definition:ref).contains("variants");
+        }
+        if (!variants || plan.variants.empty()) draws.push_back({&g,g.name,{}});
+        else
+            for (const auto& item:plan.variants)
+                draws.push_back({&g,g.name+(item.first.empty()?"":"#"+item.first),item.first});
+    }
+    for (const auto& draw:draws)
+        if (!occupied.insert(draw.name).second)
+        {
+            error="Prefab group name conflict: "+draw.name;
+            return false;
+        }
+    for (const auto& block:plan.blocks)
+        if (!occupied.insert(block.name).second)
+        {
+            error="Marking name conflict: "+block.name;
             return false;
         }
     for (const auto& p : plan.proxies)
@@ -272,7 +374,7 @@ bool PrefabInstance::Rebuild(std::string& error)
     };
 
     // Instance matrices are local to their own model, so precompose the joint before each placement.
-    auto place = [&](SceneNode& child, const Transform& local, Vector4f tint, bool tintable)
+    auto place = [&](SceneNode& child, const Transform& local, Vector4f tint, bool tintable, const std::string* variant=nullptr)
     {
         const Transform wanted = instances.is_null() ? local : Transform{};
         auto current = child.LocalTransform().GetMatrix();
@@ -285,7 +387,17 @@ bool PrefabInstance::Rebuild(std::string& error)
                 child.RemoveComponent<InstanceComponent>();
             return;
         }
-        auto placed = records;
+        std::vector<InstanceRecord> placed;
+        if (!variant) placed=records;
+        else
+            for (size_t i=0;i<records.size();++i)
+                if (plan.placements[i].variant==*variant) placed.push_back(records[i]);
+        auto multiply=[](float a,float b) {
+            if (a==1 || b==1) return a*b;
+            auto linear=[](float c) {return c<=.04045f?c/12.92f:std::pow((c+.055f)/1.055f,2.4f);};
+            const auto v=linear(a)*linear(b);
+            return v<=.0031308f?12.92f*v:1.055f*std::pow(v,1.f/2.4f)-.055f;
+        };
         for (auto& r : placed)
         {
             if (!instances.is_null())
@@ -297,9 +409,9 @@ bool PrefabInstance::Rebuild(std::string& error)
             }
             if (!tintable)
                 r.colorTint = Vector4f(1, 1, 1, 1);
-            r.colorTint.x *= tint.x;
-            r.colorTint.y *= tint.y;
-            r.colorTint.z *= tint.z;
+            r.colorTint.x = multiply(r.colorTint.x,tint.x);
+            r.colorTint.y = multiply(r.colorTint.y,tint.y);
+            r.colorTint.z = multiply(r.colorTint.z,tint.z);
         }
         auto& inst = child.AddComponent<InstanceComponent>();
         const auto same = [](const InstanceRecord& a, const InstanceRecord& b)
@@ -312,9 +424,10 @@ bool PrefabInstance::Rebuild(std::string& error)
                         same))
             inst.SetExplicitInstances(std::move(placed));
     };
-    for (const auto& g : plan.groups)
+    for (const auto& draw : draws)
     {
-        auto& child = acquire(g.name);
+        const auto& g=*draw.group;
+        auto& child = acquire(draw.name);
         auto& model = child.AddComponent<ModelComponent>();
         if (model.prefabGeometry_ != g.geometry)
         {
@@ -328,7 +441,28 @@ bool PrefabInstance::Rebuild(std::string& error)
         const auto center = g.transform.Inverse().TransformPoint(Vector3f(sphere.x, sphere.y, sphere.z));
         model.prefabLodSphere_ = Vector4f(center.x, center.y, center.z, sphere.w);
         model.forcedLod_ = forcedLod;
-        place(child, g.transform, g.tint, g.tintable);
+        model.prefabMaterialVariant_=draw.variant;
+        const bool partition=plan.variants.size()>1 &&
+            (draw.name!=g.name || std::any_of(draws.begin(),draws.end(),[&](auto& d){return d.group==&g && d.name!=g.name;}));
+        place(child,g.transform,g.tint,g.tintable,partition?&draw.variant:nullptr);
+    }
+    for (const auto& block:plan.blocks)
+    {
+        auto& child=acquire(block.name);
+        child.SetLocalTransform(block.local);
+        auto& model=child.AddComponent<ModelComponent>();
+        if (model.prefabGeometry_!=block.geometry)
+        {
+            model.source_=ModelSource::Procedural;
+            model.prefabGeometry_=block.geometry;
+            model.proceduralAsset_="@prefab/"+std::to_string(block.geometry->token);
+            model.localBounds_=block.geometry->bounds;
+            model.MarkGeometryDirty();
+        }
+        model.prefabLodSphere_=block.lodSphere;
+        model.overrideMaterial_=false;
+        model.castShadow_=false;
+        model.forcedLod_=forcedLod;
     }
     for (const auto& p : plan.proxies)
     {

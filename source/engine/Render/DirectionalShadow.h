@@ -10,6 +10,26 @@ namespace Aurora
 
 void RegisterDirectionalShadowCVars();
 
+// Shared by the depth prepass and regular, instanced and indirect shadow draws.
+class ShadowDepthProgram
+{
+public:
+    bool Bind(const std::shared_ptr<const ShaderAsset>& asset, const CVertexFactory* factory, std::string& error);
+    void Reset() { *this = ShadowDepthProgram{}; }
+    explicit operator bool() const { return program_ != nullptr; }
+    bool Draw(const RenderOperator& op, const Matrix4f& vp, const Matrix4f& world,
+        Texture* texture = nullptr, float cutoff = 0, float opacityScale = 1);
+    bool DrawIndirect(const IndirectDrawDesc& op, const Matrix4f& vp,
+        Texture* texture = nullptr, float cutoff = 0, float opacityScale = 1);
+
+private:
+    bool Set(const Matrix4f& vp, const Matrix4f& world, Texture* texture, float cutoff, float opacityScale);
+
+    std::unique_ptr<ShaderProgram> program_;
+    ShaderProgram::Parameters view_, material_, object_;
+    ShaderProgram::Parameter viewProj_, world_, opacity_, cutoff_, factors_, baseColor_;
+};
+
 // The texture belongs to the pass. Consume it before the next Render or Reset.
 struct DirectionalShadowFrame
 {

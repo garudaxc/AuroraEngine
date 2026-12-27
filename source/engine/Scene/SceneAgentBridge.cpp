@@ -955,6 +955,8 @@ bool SceneAgentBridge::ApplyComponentsPatch(SceneNode& node, const json& compsJs
         }
         if (!comp->ApplyPatch(it.value(), false, error))
             return false;
+        if (it.key() == "Model" && !CheckModelInputs(*node.GetComponent<ModelComponent>(), scene_.ProceduralAssets(), error))
+            return false;
     }
     return true;
 }
@@ -1299,20 +1301,29 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
             return false;
         }
         name = op["name"].get<std::string>();
-        const json matDef = op.contains("material") ? op["material"] : json::object();
-        MeshGen::ProceduralMaterialDesc parsed;
-        if (!MeshGen::ParseProceduralMaterial(name, matDef, parsed, error))
+        if (!op.contains("material") || !op["material"].is_object())
+        {
+            error = "define_material requires object 'material'.";
             return false;
+        }
         auto& library = scene_.ProceduralAssets();
         const auto before = library.Revision();
-        if (!library.DefineMaterial(name, matDef, error))
+        if (!library.DefineMaterial(name, op["material"], error))
             return false;
         if (before != library.Revision())
-            scene_.VisitPreOrder([&](SceneNode& n) {
-                auto* m = n.GetComponent<ModelComponent>();
-                if (m && !m->prefabGeometry_ && (m->source_ == ModelSource::Procedural || m->proceduralMaterial_ == name))
-                    m->MarkGeometryDirty();
-            });
+        {
+            for (const auto* model : scene_.FindComponents<ModelComponent>(false))
+                if (!CheckModelInputs(*model, library, error))
+                    return false;
+            for (const auto& root : library.AffectedPrefabs({AssetDependencyKind::Material, name}))
+            {
+                PrefabInstance defaults;
+                defaults.asset = root;
+                PrefabAssembly plan;
+                if (!defaults.Compile(library, plan, error))
+                    return false;
+            }
+        }
         outOpResult = json{{"op", kind}, {"name", name}, {"kind", "material"}};
         return true;
     }
@@ -1352,34 +1363,6 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         MeshGen::MeshGraph graph;
         if (!MeshGen::MeshGraph::FromJson(graphDoc, graph, error))
             return false;
-        if (!matsDoc.is_null() && !matsDoc.is_object())
-        {
-            error = "define_mesh 'materials' must be an object.";
-            return false;
-        }
-        json resolvedMats = json::object();
-        if (matsDoc.is_object())
-        {
-            for (auto it = matsDoc.begin(); it != matsDoc.end(); ++it)
-            {
-                if (it.value().is_string())
-                {
-                    if (const auto* namedMat = scene_.ProceduralAssets().FindMaterial(it.value().get<std::string>()))
-                        resolvedMats[it.key()] = namedMat->definition;
-                    else
-                    {
-                        error = "define_mesh references unknown material '" + it.value().get<std::string>() + "'.";
-                        return false;
-                    }
-                }
-                else
-                {
-                    resolvedMats[it.key()] = it.value();
-                }
-            }
-        }
-        if (!MeshGen::ValidateProceduralMaterials(resolvedMats, error))
-            return false;
         auto& library = scene_.ProceduralAssets();
         const auto before = library.Revision();
         if (!library.DefineMesh(name, graphDoc, matsDoc, error))
@@ -1388,11 +1371,14 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         {
             if (!RelinkPrefabs(scene_, library.AffectedPrefabs({AssetDependencyKind::Mesh, name}), error))
                 return false;
-            scene_.VisitPreOrder([&](SceneNode& n) {
-                auto* m = n.GetComponent<ModelComponent>();
-                if (m && !m->prefabGeometry_ && m->source_ == ModelSource::Procedural && m->proceduralAsset_ == name)
-                    m->MarkGeometryDirty();
-            });
+            for (auto* model : scene_.FindComponents<ModelComponent>(false))
+            {
+                if (model->prefabGeometry_ || model->source_ != ModelSource::Procedural || model->proceduralAsset_ != name)
+                    continue;
+                if (!CheckModelInputs(*model, library, error))
+                    return false;
+                model->MarkGeometryDirty();
+            }
         }
         outOpResult = json{{"op", kind}, {"name", name}, {"kind", "mesh"}};
         return true;
@@ -1441,7 +1427,7 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
             }
             next[field].update(op[field]);
         }
-        for (const auto* field : {"seed", "instances", "forced_lod"})
+        for (const auto* field : {"seed", "instances", "forced_lod", "variant"})
             if (op.contains(field))
                 next[field] = op[field];
         if (!component->Deserialize(next, error) || !component->Rebuild(error))
@@ -1484,6 +1470,8 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
                 model.proceduralMaterial_ = op["material"].get<std::string>();
             if (op.contains("material_overrides") && op["material_overrides"].is_object())
                 model.proceduralMaterialOverrides_ = op["material_overrides"];
+            if (!CheckModelInputs(model, scene_.ProceduralAssets(), error))
+                return false;
             model.MarkGeometryDirty();
         }
 
@@ -1566,6 +1554,9 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         if (!comp)
             return false;
         if (op.contains("props") && !comp->ApplyPatch(op["props"], false, error))
+            return false;
+        if (comp->TypeName() == std::string_view("Model") &&
+            !CheckModelInputs(*node->GetComponent<ModelComponent>(), scene_.ProceduralAssets(), error))
             return false;
         outOpResult = json{{"op", kind}, {"id", node->Id()}, {"type", std::string(comp->TypeName())}};
         return true;
@@ -2207,7 +2198,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
             SceneComponent* comp = node->AddComponentByType(typeName, err);
             if (!comp)
                 return AgentResponse::Fail("unknown_component", err);
-            if (params.contains("props") && !comp->ApplyPatch(params["props"], false, err))
+            if ((params.contains("props") && !comp->ApplyPatch(params["props"], false, err)) ||
+                (typeName == "Model" && !CheckModelInputs(*node->GetComponent<ModelComponent>(), scene_.ProceduralAssets(), err)))
             {
                 std::string rbErr;
                 if (!rollback(before, rbErr))
@@ -2587,6 +2579,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
             err = "'materials' must be a JSON object.";
             return false;
         }
+        if (MeshGen::LooksLikeSingleMaterial(matsDoc))
+        {
+            outResolved = matsDoc;
+            return true;
+        }
         for (auto it = matsDoc.begin(); it != matsDoc.end(); ++it)
         {
             if (it.value().is_string())
@@ -2683,7 +2680,10 @@ void SceneAgentBridge::Attach(AgentServer& server)
                              {"parts",
                               {"id", "mesh", "prefab", "params", "material", "tint", "anchors", "attach", "position",
                                "rotation_euler_deg", "mesh_offset", "mobility", "joint", "collider", "repeat", "when",
-                               "last_lod"}}},
+                               "last_lod","markings"}},
+                          {"placement_fields",{"placement_id","serial","variant","labels"}},
+                          {"markings",{{"glyphs","0-9 A-Z -./:+#_ space"},{"icons",{"arrow","warning","up"}},
+                                       {"max_characters",32},{"max_segments",256},{"page_size",1024},{"max_pages",4}}}},
                         ctx.detail);
                 std::string error;
                 PrefabInstance local;
@@ -3065,13 +3065,12 @@ void SceneAgentBridge::Attach(AgentServer& server)
             const bool bakeTex = params.value("bake_textures", false);
             bool texturesBaked = false;
             std::unordered_map<std::string, MeshGen::BakedMaterialImages> bakedImages;
-            if (bakeTex && hooks_.onBakeProceduralTextures)
+            if (bakeTex)
             {
                 std::string bakeErr;
-                if (hooks_.onBakeProceduralTextures(matSet, bakedImages, bakeErr))
-                    texturesBaked = !bakedImages.empty();
-                else if (GLog)
-                    GLog->Warning("mesh.export: texture baking skipped (%s)", bakeErr.c_str());
+                if (!hooks_.onBakeProceduralTextures || !hooks_.onBakeProceduralTextures(matSet, bakedImages, bakeErr))
+                    return AgentResponse::Fail("bake_failed", bakeErr.empty() ? "No material baker available" : bakeErr);
+                texturesBaked = !bakedImages.empty();
             }
 
             const std::string outPath = params["path"].get<std::string>();
@@ -3118,10 +3117,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {"tileable", json{{"type", "boolean"}}},
             }}},
             AgentPermission::ReadOnly, false},
-        [resolveMatsForValidation](const json& params, const AgentRequestContext&) -> AgentResponse {
+        [resolveMatsForValidation](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             std::string err;
             std::size_t dispatches = 0;
-            std::vector<std::string> requiredInputs;
+            std::vector<std::string> requiredInputs, missingInputs;
+            json plans;
             if (params.contains("materials") + params.contains("recipe") + params.contains("graph") != 1 ||
                 (params.contains("graph_node") && (params.contains("materials") || !params["graph_node"].is_string())) ||
                 (params.contains("tileable") && !params["tileable"].is_boolean()))
@@ -3131,7 +3131,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
             {
                 json resolved;
                 if (!resolveMatsForValidation(params["materials"], resolved, err) ||
-                    !MeshGen::ValidateProceduralMaterials(resolved, err, &dispatches, &requiredInputs))
+                    !MeshGen::ValidateProceduralMaterials(resolved, err, &dispatches, &requiredInputs, &plans,
+                        ctx.detail == AgentDetailLevel::Full, &missingInputs))
                 {
                     return AgentResponse::Fail("validation_failed", err);
                 }
@@ -3139,10 +3140,12 @@ void SceneAgentBridge::Attach(AgentServer& server)
             else if (!MeshGen::ValidateTextureGraphRequest(params, tileable, dispatches, err, &requiredInputs))
                 return AgentResponse::Fail("validation_failed", err);
             json result = {{"valid", true}, {"dispatches", dispatches}, {"required_inputs", requiredInputs},
-                {"missing_inputs", requiredInputs}};
+                {"missing_inputs", params.contains("materials") ? missingInputs : requiredInputs}};
             if (!params.contains("materials"))
                 result["tileable"] = tileable;
-            return AgentResponse::Ok(std::move(result));
+            else
+                result["plans"] = std::move(plans);
+            return AgentResponse::Ok(std::move(result), ctx.detail);
         });
 
     inspectNode_ = ScopedInspectNode(InspectHub::Get(), "scene",

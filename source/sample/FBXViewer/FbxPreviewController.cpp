@@ -101,6 +101,9 @@ void PreviewController::AttachAgent(AgentServer& server)
         BindModelCallbacks();
         agentMutatedScene_ = true;
     };
+    hooks.onSurfaceTool = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
+        return renderer_.DynamicRenderer().SurfaceTool(request, result, error);
+    };
     hooks.onPreviewTexture = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
         return renderer_.DynamicRenderer().PreviewTexture(request, result, error);
     };
@@ -468,6 +471,7 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
     if (agentBridge_ && result.rendered)
     {
         SceneFrameInfo info;
+        info.surfaceStats = renderer_.DynamicRenderer().SurfaceStats();
         info.left = static_cast<int>(sidebar);
         info.width = static_cast<int>(width - sidebar);
         info.height = static_cast<int>(viewHeight);

@@ -146,40 +146,35 @@ std::filesystem::path DetectDefaultTexturePack()
     return {};
 }
 
-nlohmann::json ResolveMaterialEntryJson(const nlohmann::json& entry, const ProceduralAssetLibrary* assets)
-{
-    if (entry.is_string() && assets)
-    {
-        if (const auto* named = assets->FindMaterial(entry.get<std::string>()))
-            return named->definition;
-    }
-    return entry;
-}
-
 bool MergeProceduralMaterialDefs(const nlohmann::json& assetMaterials,
-    const std::string& nodeMaterial,
-    const nlohmann::json& nodeOverrides,
-    const ProceduralAssetLibrary* assets,
-    MeshGen::ProceduralMaterialSet& outSet,
-    std::string& error)
+    const std::string& nodeMaterial, const nlohmann::json& nodeOverrides,
+    const ProceduralAssetLibrary* assets, MeshGen::ProceduralMaterialSet& outSet,
+    std::string& error, const std::string& variant = {})
 {
-    nlohmann::json merged = nlohmann::json::object();
-    if (assetMaterials.is_object())
+    using nlohmann::json;
+    json slots=assetMaterials.is_object()?assetMaterials:json::object();
+    if (!nodeMaterial.empty()) slots["default"]=nodeMaterial;
+    if (nodeOverrides.is_object()) slots.update(nodeOverrides);
+    for (const auto& item:slots.items())
     {
-        for (auto it = assetMaterials.begin(); it != assetMaterials.end(); ++it)
-            merged[it.key()] = ResolveMaterialEntryJson(it.value(), assets);
+        const auto& input=item.value();
+        const auto* named=input.is_string() && assets ? assets->FindMaterial(input.get<std::string>()) : nullptr;
+        MeshGen::ProceduralMaterialDesc inlineMaterial;
+        auto* desc=named?named->parsed.get():nullptr;
+        if (!desc)
+        {
+            if (!MeshGen::ParseProceduralMaterial(item.key(),input,inlineMaterial,error)) return false;
+            desc=&inlineMaterial;
+        }
+        if (!variant.empty() && !desc->variants.empty())
+        {
+            auto it=desc->variants.find(variant);
+            if (it==desc->variants.end()) {error="Unknown variant "+variant;return false;}
+            desc=it->second.get();
+        }
+        outSet.slots.emplace(item.key(),*desc);
     }
-    if (!nodeMaterial.empty() && assets)
-    {
-        if (const auto* named = assets->FindMaterial(nodeMaterial))
-            merged["default"] = named->definition;
-    }
-    if (nodeOverrides.is_object())
-    {
-        for (auto it = nodeOverrides.begin(); it != nodeOverrides.end(); ++it)
-            merged[it.key()] = ResolveMaterialEntryJson(it.value(), assets);
-    }
-    return MeshGen::ParseProceduralMaterialSet(merged, outSet, error);
+    return true;
 }
 
 float SrgbToLinearHdr(float c)
@@ -269,7 +264,8 @@ std::string LowerExtension(const std::filesystem::path& path)
 }
 
 std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticVertex>& vertices,
-    const std::vector<std::uint32_t>& indices, CVertexFactory& factory)
+    const std::vector<std::uint32_t>& indices, CVertexFactory& factory,
+    const std::vector<MeshGen::VertexMasks>& masks = {})
 {
     if (vertices.empty() || indices.empty())
         return nullptr;
@@ -280,6 +276,14 @@ std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticV
     auto* tan = geometry.AddStream(Vertex::USAGE_TANGENT, Vertex::TYPE_FLOAT4);
     auto* uv0 = geometry.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2);
     auto* idx = geometry.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT);
+    if (!masks.empty())
+    {
+        if (masks.size()!=vertices.size()) return nullptr;
+        auto* stream = geometry.AddStream(Vertex::USAGE_BLENDWEIGHT, Vertex::TYPE_UBYTE4_UNORM);
+        for (size_t i=0;i<masks.size();++i)
+            for (size_t k=0;k<MeshGen::MaskCount;++k)
+                stream[4*i+k] = uint8_t(std::lround(std::clamp(masks[i][k],0.f,1.f)*255));
+    }
     for (std::size_t i = 0; i < vertices.size(); ++i)
     {
         const auto& v = vertices[i];
@@ -323,6 +327,7 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
     camPos = program->Find(ShaderScope::View, "CameraPosition");
     world = program->Find(ShaderScope::Draw, "World");
     normalTransform = program->Find(ShaderScope::Draw, "NormalTransform");
+    markingLodScale = program->Find(ShaderScope::Draw, "MarkingLodScale");
 
     baseTexture = program->FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
     normalMap = program->FindShaderResource(ShaderValueType::Texture2D, "NormalMap");
@@ -337,6 +342,8 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
     disableShadowReceive = program->Find(ShaderScope::Material, "DisableShadowReceive");
     normalScale = program->Find(ShaderScope::Material, "NormalScale");
     occlusionStrength = program->Find(ShaderScope::Material, "OcclusionStrength");
+    paintTint = program->Find(ShaderScope::Material, "PaintTint");
+    geometryEffects = program->Find(ShaderScope::Material, "GeometryEffects");
     drawLodLevel = program->Find(ShaderScope::Material, "DrawLodLevel");
     baseSampler = program->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
     return true;
@@ -347,56 +354,37 @@ void SceneDynamicRenderer::PbrProgramState::Reset()
     program.reset();
 }
 
-bool SceneDynamicRenderer::DepthProgramState::Bind(const std::shared_ptr<const ShaderAsset>& asset,
-    CVertexFactory& factory, std::string& error)
-{
-    Reset();
-    if (!asset)
-        return false;
-    auto prog = std::make_unique<ShaderProgram>();
-    if (!prog->Create(asset, error) || !prog->Prepare(factory))
-    {
-        if (error.empty())
-            error = "Failed to prepare depth shader program.";
-        return false;
-    }
-    view = prog->MakeParameters(ShaderScope::View);
-    material = prog->MakeParameters(ShaderScope::Material);
-    object = prog->MakeParameters(ShaderScope::Draw);
-    viewProj = prog->Find(ShaderScope::View, "ShadowWorldToClip");
-    world = prog->Find(ShaderScope::Draw, "World");
-    program = std::move(prog);
-    return static_cast<bool>(viewProj) && static_cast<bool>(world);
-}
-
-void SceneDynamicRenderer::DepthProgramState::Reset()
-{
-    program.reset();
-}
-
 bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
 {
     if (!standard_.Bind(shaderAsset_, error))
         return false;
 
-    vertexFactory_ = {};
-    vertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
-    vertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
-    vertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0});
-    vertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
-    vertexFactory_.mStride = sizeof(GltfStaticVertex);
-
-    instancedVertexFactory_ = {};
-    instancedVertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0, 0, 0});
-    instancedVertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0, 0, 0});
-    instancedVertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0, 0, 0});
-    instancedVertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0, 0, 0});
-    instancedVertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TEXCOORD, 1, 1, 1});
-    instancedVertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TEXCOORD, 2, 1, 1});
-    instancedVertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TEXCOORD, 3, 1, 1});
-    instancedVertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_COLOR, 0, 1, 1});
-    instancedVertexFactory_.mStride = sizeof(GltfStaticVertex);
-    instancedVertexFactory_.mInstanceStride = sizeof(GpuInstanceData);
+    static_assert(sizeof(GltfStaticVertex)==48 && sizeof(GpuInstanceData)==64);
+    auto setup = [](CVertexFactory& factory, bool instanced, bool masks)
+    {
+        factory = {};
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT3,Vertex::USAGE_POSITION,0});
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT3,Vertex::USAGE_NORMAL,0});
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT4,Vertex::USAGE_TANGENT,0});
+        factory.AddVertexLayout({Vertex::TYPE_FLOAT2,Vertex::USAGE_TEXCOORD,0});
+        if (masks)
+            factory.AddVertexLayout({Vertex::TYPE_UBYTE4_UNORM,Vertex::USAGE_BLENDWEIGHT,0});
+        factory.mStride = sizeof(GltfStaticVertex)+(masks?4:0);
+        if (instanced)
+        {
+            factory.AddVertexLayout({Vertex::TYPE_FLOAT4,Vertex::USAGE_TEXCOORD,1,1,1});
+            factory.AddVertexLayout({Vertex::TYPE_FLOAT4,Vertex::USAGE_TEXCOORD,2,1,1});
+            factory.AddVertexLayout({Vertex::TYPE_FLOAT4,Vertex::USAGE_TEXCOORD,3,1,1});
+            factory.AddVertexLayout({Vertex::TYPE_FLOAT4,Vertex::USAGE_COLOR,0,1,1});
+            factory.mInstanceStride = sizeof(GpuInstanceData);
+        }
+    };
+    setup(vertexFactory_,false,false);
+    setup(instancedVertexFactory_,true,false);
+    setup(maskedFactory_,false,true);
+    setup(maskedInstancedFactory_,true,true);
+    if (!masked_.Bind(maskedShaderAsset_,error) || !maskedInstanced_.Bind(maskedInstancedShaderAsset_,error))
+        return false;
 
     if (instancedShaderAsset_)
     {
@@ -412,7 +400,7 @@ bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
     if (depthShaderAsset_)
     {
         std::string depErr;
-        if (!depthStandard_.Bind(depthShaderAsset_, vertexFactory_, depErr) && GLog)
+        if (!depthStandard_.Bind(depthShaderAsset_, &vertexFactory_, depErr) && GLog)
             GLog->Warning("SceneDynamicRenderer: depth shader bind failed: %s", depErr.c_str());
     }
     else
@@ -423,13 +411,17 @@ bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
     if (depthInstancedShaderAsset_)
     {
         std::string depInstErr;
-        if (!depthInstanced_.Bind(depthInstancedShaderAsset_, instancedVertexFactory_, depInstErr) && GLog)
+        if (!depthInstanced_.Bind(depthInstancedShaderAsset_, &instancedVertexFactory_, depInstErr) && GLog)
             GLog->Warning("SceneDynamicRenderer: instanced depth shader bind failed: %s", depInstErr.c_str());
     }
     else
     {
         depthInstanced_.Reset();
     }
+
+    if (!cutout_.Bind(cutoutShaderAsset_, &vertexFactory_, error) ||
+        !cutoutInstanced_.Bind(cutoutInstancedShaderAsset_, &instancedVertexFactory_, error))
+        return false;
 
     deviceGeneration_ = GRenderDevice ? GRenderDevice->GetDeviceGeneration() : 0;
     return true;
@@ -448,6 +440,10 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
         return false;
     }
     shaderAsset_ = std::move(shader);
+    maskedShaderAsset_ = assets.Load("forward-pbr-masked",error);
+    if (!maskedShaderAsset_) return false;
+    maskedInstancedShaderAsset_ = assets.Load("forward-pbr-masked-instanced",error);
+    if (!maskedInstancedShaderAsset_) return false;
 
     std::string instErr;
     instancedShaderAsset_ = assets.Load("forward-pbr-instanced", instErr);
@@ -459,12 +455,12 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
     std::string depthInstErr;
     depthInstancedShaderAsset_ = assets.Load(DirectionalShadowPass::InstancedCasterShaderId, depthInstErr);
 
-    if (!BindProgramHandles(error))
+    cutoutShaderAsset_ = assets.Load("directional-shadow-caster-mask", error);
+    if (!cutoutShaderAsset_) return false;
+    cutoutInstancedShaderAsset_ = assets.Load("directional-shadow-caster-mask-instanced", error);
+    if (!cutoutInstancedShaderAsset_ || !BindProgramHandles(error))
     {
-        shaderAsset_.reset();
-        instancedShaderAsset_.reset();
-        depthShaderAsset_.reset();
-        depthInstancedShaderAsset_.reset();
+        Reset();
         return false;
     }
 
@@ -491,10 +487,18 @@ void SceneDynamicRenderer::Reset()
     blackTex_.reset();
     flatNormalTex_.reset();
     textureCache_.Clear();
+    masked_.Reset();
+    maskedInstanced_.Reset();
+    maskedShaderAsset_.reset();
+    maskedInstancedShaderAsset_.reset();
     standard_.Reset();
     instanced_.Reset();
     depthStandard_.Reset();
     depthInstanced_.Reset();
+    cutout_.Reset();
+    cutoutInstanced_.Reset();
+    cutoutShaderAsset_.reset();
+    cutoutInstancedShaderAsset_.reset();
     shaderAsset_.reset();
     instancedShaderAsset_.reset();
     depthShaderAsset_.reset();
@@ -505,6 +509,7 @@ void SceneDynamicRenderer::Reset()
 
 void SceneDynamicRenderer::ResetOwnedTextureGenerator()
 {
+    surfaceBaker_.reset();
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
     ownedTextureGen_.reset();
 #endif
@@ -512,6 +517,7 @@ void SceneDynamicRenderer::ResetOwnedTextureGenerator()
 
 void SceneDynamicRenderer::SetTextureGenerator(TextureGenerator* external)
 {
+    if (externalTextureGen_!=external) surfaceBaker_.reset();
     externalTextureGen_ = external;
     textureGenWarned_ = false;
 }
@@ -681,15 +687,8 @@ std::string SceneDynamicRenderer::BuildPrimitiveKey(const ModelComponent& model,
     ss << "prim:" << static_cast<int>(model.primitiveKind_) << ':'
        << model.primitiveSize_.x << ',' << model.primitiveSize_.y << ',' << model.primitiveSize_.z
        << ':' << model.primitiveSegments_;
-    if (!model.proceduralMaterial_.empty())
-    {
-        ss << ":pm=" << model.proceduralMaterial_;
-        if (assets)
-        {
-            if (const auto* mat = assets->FindMaterial(model.proceduralMaterial_))
-                ss << '@' << mat->revision;
-        }
-    }
+    if (!model.proceduralMaterial_.empty() || !model.proceduralMaterialOverrides_.empty())
+        ss << ":pm=" << model.proceduralMaterial_ << ":" << HashString64(model.proceduralMaterialOverrides_.dump());
     return ss.str();
 }
 
@@ -697,14 +696,13 @@ std::string SceneDynamicRenderer::BuildProceduralKey(const ModelComponent& model
     const ProceduralAssetLibrary* assets) const
 {
     if (model.prefabGeometry_)
-        return model.proceduralAsset_;
+        return model.proceduralAsset_+":pm="+model.prefabMaterialVariant_;
     std::ostringstream ss;
     ss << "proc:" << model.proceduralAsset_;
     if (assets)
     {
         if (const auto* meshAsset = assets->FindMesh(model.proceduralAsset_))
-            ss << "@a" << meshAsset->revision;
-        ss << "@l" << assets->Revision();
+            ss << "@a" << meshAsset->geometryHash;
     }
     if (!model.proceduralAsset_.empty())
     {
@@ -718,8 +716,82 @@ std::string SceneDynamicRenderer::BuildProceduralKey(const ModelComponent& model
     }
     const std::string pStr = model.proceduralParams_.dump();
     const std::string oStr = model.proceduralMaterialOverrides_.dump();
-    ss << ':' << HashString64(pStr) << ':' << model.proceduralMaterial_ << ':' << HashString64(oStr);
+    ss << ':' << HashString64(pStr) << ":pm=" << model.proceduralMaterial_ << ':' << HashString64(oStr);
     return ss.str();
+}
+
+TextureGen::SurfaceBaker* SceneDynamicRenderer::ResolveSurfaceBaker()
+{
+#if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
+    if (!surfaceBaker_ && GRenderDevice)
+    {
+        // Archive uploads and R8 markings do not require a compute pipeline.
+        const auto pack = externalTextureGen_ ? externalTextureGen_->PackPath() :
+            !texturePackPath_.empty() ? texturePackPath_ : DetectDefaultTexturePack();
+        surfaceBaker_ = std::make_unique<TextureGen::SurfaceBaker>(pack);
+    }
+#endif
+    return surfaceBaker_.get();
+}
+
+nlohmann::json SceneDynamicRenderer::SurfaceStats() const
+{
+    auto result = surfaceBaker_ ? surfaceBaker_->Stats() : nlohmann::json::object();
+    result["geometry_builds"] = geometryBuilds_;
+    result["vertex_upload_bytes"] = vertexUploadBytes_;
+    return result;
+}
+
+bool SceneDynamicRenderer::SurfaceTool(const nlohmann::json& request, nlohmann::json& result, std::string& error)
+try
+{
+    auto* baker = ResolveSurfaceBaker();
+    if (!baker) throw std::runtime_error("No surface baker available");
+    const auto action=request.value("operation","configure");
+    if (action=="bake" || action=="prewarm")
+    {
+        MeshGen::ProceduralMaterialDesc material;
+        if (!MeshGen::ParseProceduralMaterial(request.value("material_name","default"),request.at("material"),material,error))
+            return false;
+        if (!material.surface) throw std::invalid_argument("Expected a material with physical texture outputs");
+        auto path=std::filesystem::u8path(request.value("output_dir",""));
+        result=baker->Save(material.surface,path,action=="prewarm");
+        return true;
+    }
+    auto settings = baker->Settings();
+    auto number = [&](const char* field, uint64_t fallback, uint64_t maximum) {
+        if (!request.contains(field)) return fallback;
+        const auto& n = request.at(field);
+        if (!n.is_number_integer() || n<0 || n>maximum)
+            throw std::invalid_argument(std::string("Out of range: ")+field);
+        return n.get<uint64_t>();
+    };
+    settings.maxBytes = number("budget_bytes",settings.maxBytes,1ull<<40);
+    settings.idleBytes = number("idle_bytes",settings.idleBytes,1ull<<40);
+    settings.maxUploadBytes=number("max_upload_bytes",settings.maxUploadBytes,1ull<<30);
+    settings.storage.cacheBytes=number("cache_bytes",settings.storage.cacheBytes,1ull<<40);
+    if (request.contains("cache_dir"))
+        settings.storage.cache=std::filesystem::u8path(request.at("cache_dir").get<std::string>());
+    if (request.contains("library_dir"))
+        settings.storage.library=std::filesystem::u8path(request.at("library_dir").get<std::string>());
+    settings.tileEdge = uint32_t(number("tile_edge",settings.tileEdge,2048));
+    settings.previewEdge = uint32_t(number("preview_edge",settings.previewEdge,2048));
+    settings.maxDispatches = uint32_t(number("max_dispatches",settings.maxDispatches,4096));
+    settings.targetMs = request.value("gpu_target_ms",settings.targetMs);
+    settings.progressive = request.value("progressive",settings.progressive);
+    settings.failAfter = request.value("fail_after",-1);
+    baker->Configure(settings,request.value("retry",false),request.value("clear_cache",false));
+    if (request.value("retry",false))
+        for (auto& [key,entry]:meshCache_)
+            if (entry.textureStatus && !entry.textureStatus->firstError.empty() && entry.bindings.empty())
+                entry.materialRevision=0;
+    result = SurfaceStats();
+    return true;
+}
+catch (const std::exception& e)
+{
+    error=e.what();
+    return false;
 }
 
 bool SceneDynamicRenderer::BuildProceduralGpuMaterials(GpuMeshEntry& entry,
@@ -727,219 +799,139 @@ bool SceneDynamicRenderer::BuildProceduralGpuMaterials(GpuMeshEntry& entry,
     const MeshGen::ProceduralMaterialSet& matSet,
     std::string& error)
 {
-    using nlohmann::json;
-    auto status = std::make_shared<MaterialTextureStatus>();
-    auto generateChannel = [&](json& slotInfo, const char* channel, const char* fallback,
-        const std::optional<MeshGen::ProceduralTextureChannel>& ch) -> Texture* {
-        if (!ch)
-            return nullptr;
-        auto& info = slotInfo["channels"][channel];
-        info = {{"source", ch->sourceLabel}, {"graph_node", ch->graph.OutputName()},
-            {"width", ch->width}, {"height", ch->height}, {"seed", ch->seed}, {"tileable", ch->tileable},
-            {"format", ch->format == TextureOutput::RGBA16F ? "rgba16f" : "rgba8"},
-            {"estimated_dispatches", ch->graph.Validate(ch->tileable)}};
-        ++status->channels;
-        try
-        {
-            const auto inputs = ch->graph.RequiredInputs();
-            if (!inputs.empty())
-            {
-                info["missing_inputs"] = inputs;
-                throw std::invalid_argument("Missing external 2D texture inputs: " + json(inputs).dump());
-            }
-#if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
-            TextureGenerator* texGen = ResolveTextureGenerator();
-            if (!texGen)
-                throw std::runtime_error("TextureGen unavailable. Check compute support and the texturegen shaderpack.");
-            TextureGenParams tp;
-            tp.width = ch->width;
-            tp.height = ch->height;
-            tp.seed = ch->seed;
-            tp.tileable = ch->tileable;
-            tp.format = ch->format;
-            auto tex = texGen->Generate(ch->graph, tp);
-            if (!tex)
-                throw std::runtime_error("TextureGen returned no output.");
-            const auto stats = texGen->LastStats();
-            AddGenerationStats(info, stats);
-            info["status"] = stats.cacheHit ? "cached" : "generated";
-            status->dispatches += stats.dispatches;
-            status->cacheHits += stats.cacheHit ? 1u : 0u;
-            Texture* raw = tex.get();
-            entry.sharedTextures.push_back(std::move(tex));
-            return raw;
-#else
-            throw std::runtime_error("TextureGen unavailable on this platform.");
-#endif
-        }
-        catch (const std::exception& e)
-        {
-            ++status->failed;
-            info["status"] = "fallback";
-            info["fallback"] = fallback;
-            info["error"] = e.what();
-            AddGenerationStats(info, {});
-            if (status->firstError.empty())
-                status->firstError = slotInfo.at("slot").get<std::string>() + "." + channel + ": " + e.what();
-            if (error.empty())
-                error = std::string("TextureGen failed: ") + e.what();
-            if (GLog)
-                GLog->Warning("SceneDynamicRenderer: procedural texture '%s' failed: %s", ch->sourceLabel.c_str(), e.what());
-            return nullptr;
-        }
-    };
-
-    entry.materials.clear();
-    entry.materials.reserve(slotNames.size());
-    std::unordered_map<std::string, std::size_t> processedSlots;
-    for (const auto& slot : slotNames)
+    entry.slotNames = slotNames;
+    entry.bindings.clear();
+    entry.materials.resize(slotNames.size());
+    std::map<std::string,size_t> slots;
+    for (size_t index=0; index<slotNames.size(); ++index)
     {
-        // Repeated submeshes sharing one slot use a single GPU generation and status record.
-        const auto [existing, first] = processedSlots.emplace(slot, entry.materials.size());
+        const auto& slot = slotNames[index];
+        auto [it, first] = slots.emplace(slot,entry.bindings.size());
         if (!first)
         {
-            entry.materials.push_back(entry.materials[existing->second]);
+            entry.bindings[it->second].indices.push_back(index);
             continue;
         }
-        GpuMaterial gm;
+        auto& pending = entry.bindings.emplace_back();
+        pending.indices.push_back(index);
+        pending.slot = slot;
+        auto& gm = pending.next;
         const auto* desc = matSet.Find(slot);
-        if (!desc && slot != "default")
-            desc = matSet.Find("default");
-        json slotInfo = {{"slot", slot}, {"channels", json::object()}};
-        if (desc)
+        if (!desc && slot != "default") desc = matSet.Find("default");
+        if (!desc)
         {
-            slotInfo["material"] = desc->name;
-            gm.baseColorFactor = Vector4f(
-                SrgbToLinear(desc->baseColor.x),
-                SrgbToLinear(desc->baseColor.y),
-                SrgbToLinear(desc->baseColor.z),
-                std::clamp(desc->baseColor.w, 0.0f, 1.0f));
-            gm.metallicFactor = std::clamp(desc->metallic, 0.0f, 1.0f);
-            gm.roughnessFactor = std::clamp(desc->roughness, 0.04f, 1.0f);
-            if (desc->emissive.LengthSQ() > 1e-6f)
-            {
-                gm.emissiveFactor = Vector3f(
-                    SrgbToLinearHdr(desc->emissive.x),
-                    SrgbToLinearHdr(desc->emissive.y),
-                    SrgbToLinearHdr(desc->emissive.z));
-            }
-            gm.alphaCutoff = desc->alphaCutoff;
-            Texture* baseRaw = generateChannel(slotInfo, "base_color", "white", desc->baseColorTex);
-            gm.normal = generateChannel(slotInfo, "normal", "flat_normal", desc->normalTex);
-            Texture* roughRaw = generateChannel(slotInfo, "roughness", "white", desc->roughnessTex);
-            Texture* metalRaw = generateChannel(slotInfo, "metallic", "white", desc->metallicTex);
-            Texture* aoRaw = generateChannel(slotInfo, "ao", "white", desc->aoTex);
-            gm.emissive = generateChannel(slotInfo, "emissive",
-                gm.emissiveFactor.LengthSQ() > 1e-6f ? "white" : "black", desc->emissiveTex);
-            Texture* opRaw = generateChannel(slotInfo, "opacity", "white", desc->opacityTex);
-
-            gm.base = baseRaw;
-            gm.orm = nullptr;
-#if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
-            // Pack procedural AO (R), Roughness (G), Metallic (B) into one unified OrmMap.
-            if (aoRaw || roughRaw || metalRaw)
-            {
-                std::vector<std::uint8_t> aoBytes, roughBytes, metalBytes;
-                int aw = 0, ah = 0, rw = 0, rh = 0, mw = 0, mh = 0;
-                int outW = 1, outH = 1;
-                if (aoRaw)
-                {
-                    aw = static_cast<int>(aoRaw->GetDesc().nWidth);
-                    ah = static_cast<int>(aoRaw->GetDesc().nHeight);
-                    aoBytes = ReadGeneratedTexture(*aoRaw);
-                    outW = (std::max)(outW, aw);
-                    outH = (std::max)(outH, ah);
-                }
-                if (roughRaw)
-                {
-                    rw = static_cast<int>(roughRaw->GetDesc().nWidth);
-                    rh = static_cast<int>(roughRaw->GetDesc().nHeight);
-                    roughBytes = ReadGeneratedTexture(*roughRaw);
-                    outW = (std::max)(outW, rw);
-                    outH = (std::max)(outH, rh);
-                }
-                if (metalRaw)
-                {
-                    mw = static_cast<int>(metalRaw->GetDesc().nWidth);
-                    mh = static_cast<int>(metalRaw->GetDesc().nHeight);
-                    metalBytes = ReadGeneratedTexture(*metalRaw);
-                    outW = (std::max)(outW, mw);
-                    outH = (std::max)(outH, mh);
-                }
-                std::vector<std::uint8_t> orm(static_cast<std::size_t>(outW) * outH * 4, 255);
-                for (int y = 0; y < outH; ++y)
-                {
-                    for (int x = 0; x < outW; ++x)
-                    {
-                        const std::size_t dst = (static_cast<std::size_t>(y) * outW + x) * 4;
-                        orm[dst + 0] = aoRaw ? SampleChannelNearest(aoBytes, aw, ah, x, y, outW, outH, 0) : 255;
-                        orm[dst + 1] = roughRaw ? SampleChannelNearest(roughBytes, rw, rh, x, y, outW, outH, 0) : 255;
-                        orm[dst + 2] = metalRaw ? SampleChannelNearest(metalBytes, mw, mh, x, y, outW, outH, 0) : 255;
-                        orm[dst + 3] = 255;
-                    }
-                }
-                if (auto packedOrm = UploadRgba8Mips(outW, outH, orm.data(), false))
-                {
-                    gm.orm = packedOrm.get();
-                    entry.ownedTextures.push_back(std::move(packedOrm));
-                }
-            }
-            // Merge procedural opacity mask into BaseTexture.a.
-            if (opRaw)
-            {
-                const int ow = static_cast<int>(opRaw->GetDesc().nWidth);
-                const int oh = static_cast<int>(opRaw->GetDesc().nHeight);
-                const auto opBytes = ReadGeneratedTexture(*opRaw);
-                std::vector<std::uint8_t> baseBytes;
-                int bw = ow, bh = oh;
-                if (baseRaw)
-                {
-                    bw = static_cast<int>(baseRaw->GetDesc().nWidth);
-                    bh = static_cast<int>(baseRaw->GetDesc().nHeight);
-                    baseBytes = ReadGeneratedTexture(*baseRaw);
-                }
-                const int outW = (std::max)(bw, ow);
-                const int outH = (std::max)(bh, oh);
-                std::vector<std::uint8_t> merged(static_cast<std::size_t>(outW) * outH * 4, 255);
-                for (int y = 0; y < outH; ++y)
-                {
-                    for (int x = 0; x < outW; ++x)
-                    {
-                        const std::size_t dst = (static_cast<std::size_t>(y) * outW + x) * 4;
-                        if (baseRaw)
-                        {
-                            merged[dst + 0] = SampleChannelNearest(baseBytes, bw, bh, x, y, outW, outH, 0);
-                            merged[dst + 1] = SampleChannelNearest(baseBytes, bw, bh, x, y, outW, outH, 1);
-                            merged[dst + 2] = SampleChannelNearest(baseBytes, bw, bh, x, y, outW, outH, 2);
-                        }
-                        merged[dst + 3] = SampleChannelNearest(opBytes, ow, oh, x, y, outW, outH, 0);
-                    }
-                }
-                if (auto mergedBase = UploadRgba8Mips(outW, outH, merged.data(), false))
-                {
-                    gm.base = mergedBase.get();
-                    entry.ownedTextures.push_back(std::move(mergedBase));
-                }
-            }
-#else
-            (void)opRaw;
-            (void)aoRaw;
-            gm.orm = roughRaw ? roughRaw : metalRaw;
-#endif
+            if (!matSet.slots.empty()) pending.error = "No material for slot "+slot;
+            continue;
         }
-        else if (!matSet.slots.empty())
+        pending.name = desc->name;
+        pending.variant = desc->variant;
+        gm.baseColorFactor = Vector4f(SrgbToLinear(desc->baseColor.x), SrgbToLinear(desc->baseColor.y),
+            SrgbToLinear(desc->baseColor.z), desc->baseColor.w);
+        gm.metallicFactor = desc->metallic;
+        gm.roughnessFactor = desc->roughness;
+        gm.emissiveFactor = Vector3f(SrgbToLinearHdr(desc->emissive.x), SrgbToLinearHdr(desc->emissive.y),
+                                     SrgbToLinearHdr(desc->emissive.z));
+        gm.published = true;
+        gm.alphaCutoff = desc->alphaCutoff;
+        gm.paint = desc->paintTint;
+        gm.effects = desc->effects;
+        if (desc->surface)
         {
-            const auto reason = "No matching material or default for slot: " + slot;
-            slotInfo["error"] = reason;
-            if (status->firstError.empty())
-                status->firstError = reason;
+            if (auto* baker = ResolveSurfaceBaker()) pending.request = baker->Request(desc->surface,!entry.materials[index].published);
+            else pending.error = "No rendering device for PBR surfaces";
         }
-        status->slots.push_back(std::move(slotInfo));
-        entry.materials.push_back(gm);
     }
-    if (!matSet.slots.empty())
-        entry.textureStatus = std::move(status);
+    UpdateSurfaceBindings(entry);
     return true;
+}
+
+void SceneDynamicRenderer::UpdateSurfaceBindings(GpuMeshEntry& entry)
+{
+    using namespace TextureGen;
+    using nlohmann::json;
+    bool changed = false;
+    for (auto& binding : entry.bindings)
+    {
+        const auto& ticket = binding.request;
+        const auto revision = ticket ? ticket->revision : 0;
+        if (revision == binding.applied) continue;
+        changed = true;
+        binding.applied = revision;
+        // All pointers and factors switch together. A failed new request
+        // leaves the complete previously published set alive.
+        GpuMaterial gm = binding.next;
+        const auto& old = entry.materials[binding.indices.front()];
+        if (old.published && (!binding.error.empty() || (ticket && !ticket->Ready())))
+            continue;
+        if (ticket && ticket->visible)
+        {
+            gm.baked = ticket->visible;
+            gm.base = gm.baked->Get(Map::Base);
+            gm.normal = gm.baked->Get(Map::Normal);
+            gm.orm = gm.baked->Get(Map::Orm);
+            gm.emissive = gm.baked->Get(Map::Emissive);
+        }
+        else if (ticket || !binding.error.empty())
+        {
+            gm.published = false;
+            // No solid silhouettes or shadow casters for pending cutouts.
+            if (gm.alphaCutoff>0.0f)
+                gm.alphaCutoff=2.0f;
+            else if (!ticket || !ticket->error.empty())
+                gm.baseColorFactor = {0.55f,0.015f,0.42f,1};
+        }
+        for (auto index : binding.indices) entry.materials[index] = gm;
+    }
+    if (!changed) return;
+
+    auto status = std::make_shared<MaterialTextureStatus>();
+    std::set<const SurfaceTicket*> seen;
+    for (const auto& binding : entry.bindings)
+    {
+        auto& ticket = binding.request;
+        auto& gm = entry.materials[binding.indices.front()];
+        json row = {{"slot",binding.slot},{"material",binding.name},{"variant",binding.variant},{"channels",json::object()},
+            {"geometry_token",entry.geometryToken},{"vertex_stride",entry.vertexMasks ? 52 : 48},
+            {"material_revision",entry.materialRevision}};
+        const auto& error = ticket ? ticket->error : binding.error;
+        if (!error.empty())
+        {
+            row["error"] = error;
+            if (status->firstError.empty()) status->firstError = binding.slot + ": " + error;
+        }
+        if (ticket)
+        {
+            auto& plan = *ticket->target;
+            auto& info = row["surface"] = ticket->Describe();
+            info["outputs"] = plan.Describe(false).at("outputs");
+            if (gm.baked && gm.baked!=ticket->visible)
+            {
+                info["visible"] = gm.baked->key;
+                info["edge"] = gm.baked->edge;
+                info["quality"] = "previous";
+            }
+            if (seen.insert(ticket.get()).second)
+            {
+                status->dispatches += ticket->dispatches;
+                status->cacheHits += ticket->cacheHits;
+            }
+            for (const auto& [name,ch] : plan.channels)
+            {
+                ++status->channels;
+                if (!error.empty()) ++status->failed;
+                if (gm.baked) ++status->bound;
+                auto& channel = row["channels"][name];
+                channel = {{"source",ch.source},{"width",ch.width},{"height",ch.height},
+                    {"status",!error.empty() ? "failed" : !ticket->Ready() ? "pending" :
+                      ticket->source=="gpu" ? "generated":"cached"},
+                    {"dispatches",ticket->dispatches},{"cache_hit",ticket->source!="gpu"},
+                    {"temporary_bytes",ticket->temporaryBytes}};
+                if (!error.empty()) channel["error"] = error;
+            }
+        }
+        status->slots.push_back(std::move(row));
+    }
+    entry.textureStatus = std::move(status);
 }
 
 bool SceneDynamicRenderer::PreviewTexture(const nlohmann::json& request, nlohmann::json& result, std::string& error)
@@ -951,27 +943,47 @@ bool SceneDynamicRenderer::PreviewTexture(const nlohmann::json& request, nlohman
         const auto preview = MeshGen::ParseTexturePreview(request);
         const auto& p = preview.params;
         const auto& graph = preview.graph;
-        const auto inputs = graph.RequiredInputs();
-        if (!inputs.empty())
-            throw std::invalid_argument("Missing external 2D texture inputs: " + json(inputs).dump());
-        auto* generator = ResolveTextureGenerator();
-        if (!generator)
-            throw std::runtime_error("TextureGen unavailable. Check compute support and the texturegen shaderpack.");
-        const auto texture = generator->Generate(graph, p);
-        if (!texture)
-            throw std::runtime_error("TextureGen returned no output.");
-        const bool signedNormal = graph.IsSignedNormalOutput();
-        const bool srgb = preview.channel == "auto" && !signedNormal && !graph.IsScalarOutput();
-        const auto raw = ReadGeneratedTexture(*texture);
-        if (raw.size() != static_cast<std::size_t>(p.width) * p.height * (signedNormal ? 8 : 4))
-            throw std::runtime_error("Unexpected TextureGen readback format.");
-        result = {{"width", p.width}, {"height", p.height}, {"graph_node", graph.OutputName()},
-            {"channel", preview.channel}, {"seed", p.seed}, {"tileable", p.tileable},
-            {"format", signedNormal ? "rgba16f" : "rgba8"}, {"estimated_dispatches", graph.Validate(p.tileable)}};
-        AddGenerationStats(result, generator->LastStats());
+        const bool halfFormat = p.format == TextureOutput::RGBA16F;
+        bool signedNormal = false;
+        bool srgb = false;
+        std::vector<uint8_t> raw;
+        if (preview.surface)
+        {
+            auto* baker = ResolveSurfaceBaker();
+            if (!baker) throw std::runtime_error("Surface baker unavailable");
+            const auto before = baker->Stats().at("total_dispatches").get<uint64_t>();
+            auto ticket = baker->BakeNow(preview.surface);
+            raw = baker->Read(*ticket->visible,preview.output,preview.mip);
+            const auto work = baker->Stats().at("total_dispatches").get<uint64_t>()-before;
+            srgb = preview.channel=="auto" && (preview.output==TextureGen::Map::Base ||
+                                               preview.output==TextureGen::Map::Emissive);
+            result = {{"width",p.width},{"height",p.height},{"mip",preview.mip},
+                {"output",TextureGen::MapNames[size_t(preview.output)]},{"channel",preview.channel},
+                {"graph_node",request.value("graph_node","")},{"sample_encoding","linear"},
+                {"format",halfFormat?"rgba16f":"rgba8"},{"estimated_dispatches",preview.surface->Work()},
+                {"dispatches",work},{"cache_hit",work==0},{"surface",ticket->Describe()}};
+        }
+        else
+        {
+            const auto inputs = graph.RequiredInputs();
+            if (!inputs.empty()) throw std::invalid_argument("Missing external 2D texture inputs: "+json(inputs).dump());
+            auto* generator = ResolveTextureGenerator();
+            if (!generator) throw std::runtime_error("TextureGen unavailable. Check compute support and shaderpack.");
+            const auto texture = generator->Generate(graph,p);
+            if (!texture) throw std::runtime_error("TextureGen returned no output");
+            signedNormal = graph.IsSignedNormalOutput();
+            srgb = preview.channel=="auto" && !signedNormal && !graph.IsScalarOutput();
+            raw = ReadGeneratedTexture(*texture);
+            result = {{"width",p.width},{"height",p.height},{"graph_node",graph.OutputName()},
+                {"channel",preview.channel},{"seed",p.seed},{"tileable",p.tileable},
+                {"format",halfFormat?"rgba16f":"rgba8"},{"estimated_dispatches",graph.Validate(p.tileable)}};
+            AddGenerationStats(result,generator->LastStats());
+        }
+        if (raw.size()!=size_t(p.width)*p.height*(halfFormat?8:4))
+            throw std::runtime_error("Unexpected TextureGen readback format");
         auto pixel = [&](std::size_t index) {
             std::array<float, 4> color{};
-            if (signedNormal)
+            if (halfFormat)
             {
                 std::uint16_t half[4]{};
                 std::memcpy(half, raw.data() + index * 8, 8);
@@ -1041,246 +1053,234 @@ bool SceneDynamicRenderer::BakeProceduralMaterialImages(
     const MeshGen::ProceduralMaterialSet& materials,
     std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
     std::string& error)
+try
 {
+    using namespace TextureGen;
     outImages.clear();
-#if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
-    TextureGenerator* texGen = ResolveTextureGenerator();
-    if (!texGen || !GRenderDevice)
+    auto images = outImages;
+    for (const auto& [slot,desc] : materials.slots)
     {
-        error = "TextureGenerator unavailable for baking procedural textures.";
-        return false;
-    }
-
-    auto readTex = [&](const MeshGen::ProceduralTextureChannel& ch, std::vector<std::uint8_t>& outBytes,
-        int& outW, int& outH, Surface::Format& outFmt) -> bool {
-        try
+        if (desc.effects.x!=0 || desc.effects.y!=0 || desc.effects.z!=0 || desc.effects.w!=0)
+            throw std::runtime_error(slot+": glTF export cannot represent per-vertex wear on shared UVs");
+        if (!desc.surface) continue;
+        auto* baker = ResolveSurfaceBaker();
+        if (!baker) throw std::runtime_error("PBR baking requires compute and a texturegen shaderpack");
+        auto ticket = baker->BakeNow(desc.surface);
+        const auto& set = *ticket->visible;
+        auto read = [&](Map map)
         {
-            TextureGenParams tp;
-            tp.width = ch.width;
-            tp.height = ch.height;
-            tp.seed = ch.seed;
-            tp.tileable = ch.tileable;
-            tp.format = ch.format;
-            auto tex = texGen->Generate(ch.graph, tp);
-            if (!tex)
-            {
-                error = "TextureGen returned null texture for " + ch.sourceLabel;
-                return false;
-            }
-            const auto& d = tex->GetDesc();
-            outW = static_cast<int>(d.nWidth);
-            outH = static_cast<int>(d.nHeight);
-            outFmt = d.nFormat;
-            outBytes = ReadGeneratedTexture(*tex);
-            return true;
-        }
-        catch (const std::exception& e)
-        {
-            error = e.what();
-            return false;
-        }
-    };
-
-    for (const auto& [slotName, desc] : materials.slots)
-    {
+            const auto& size = set.images[size_t(map)]->size;
+            return MeshGen::BakedTextureImage{int(size.width),int(size.height),baker->Read(set,map,0)};
+        };
         MeshGen::BakedMaterialImages baked;
-        if (desc.baseColorTex)
+        MeshGen::BakedTextureImage orm;
+        if (set.Get(Map::Orm)) orm = read(Map::Orm);
+        auto encode = [](float linear) {
+            return uint8_t(std::lround(LinearToSrgb(std::clamp(linear,0.f,1.f))*255));
+        };
+        if (set.Get(Map::Base))
         {
-            std::vector<std::uint8_t> raw; int w = 0, h = 0; Surface::Format fmt{};
-            if (!readTex(*desc.baseColorTex, raw, w, h, fmt)) return false;
-            MeshGen::BakedTextureImage img{w, h, std::move(raw)};
-            for (std::size_t i = 0; i < img.rgba.size(); i += 4)
+            auto base = read(Map::Base);
+            for (size_t i=0;i<base.rgba.size();i+=4)
             {
-                img.rgba[i + 0] = static_cast<std::uint8_t>(std::lround(LinearToSrgb(img.rgba[i + 0] / 255.0f) * 255.0f));
-                img.rgba[i + 1] = static_cast<std::uint8_t>(std::lround(LinearToSrgb(img.rgba[i + 1] / 255.0f) * 255.0f));
-                img.rgba[i + 2] = static_cast<std::uint8_t>(std::lround(LinearToSrgb(img.rgba[i + 2] / 255.0f) * 255.0f));
+                const auto paint = desc.surface->paint ? orm.rgba.at(i+3)/255.f : 0.f;
+                for (size_t c=0;c<3;++c)
+                    base.rgba[i+c] = encode(base.rgba[i+c]/255.f + paint*(desc.paintTint[c]-1.f));
             }
-            baked.baseColorSrgb = std::move(img);
+            baked.baseColorSrgb = std::move(base);
         }
-        if (desc.emissiveTex)
+        if (set.Get(Map::Normal))
         {
-            std::vector<std::uint8_t> raw; int w = 0, h = 0; Surface::Format fmt{};
-            if (!readTex(*desc.emissiveTex, raw, w, h, fmt)) return false;
-            MeshGen::BakedTextureImage img{w, h, std::vector<std::uint8_t>(static_cast<std::size_t>(w) * h * 4, 255)};
-            if (fmt == Surface::FMT_A16B16G16R16F)
-            {
-                for (std::size_t i = 0; i < static_cast<std::size_t>(w) * h; ++i)
+            auto normal = read(Map::Normal);
+            for (size_t i=1;i<normal.rgba.size();i+=4) normal.rgba[i] = 255-normal.rgba[i];
+            baked.normalUnorm = std::move(normal);
+        }
+        if (set.Get(Map::Orm))
+        {
+            for (size_t i=3;i<orm.rgba.size();i+=4) orm.rgba[i]=255;
+            if (desc.surface->Has("ao")) baked.occlusion=orm;
+            if (desc.surface->Has("roughness") || desc.surface->Has("metallic"))
+                baked.metallicRoughness = std::move(orm);
+        }
+        if (set.Get(Map::Emissive))
+        {
+            auto light = read(Map::Emissive);
+            const auto count = size_t(light.width)*light.height;
+            std::vector<uint8_t> srgb(count*4,255);
+            for (size_t i=0;i<count;++i)
+                for (size_t c=0;c<3;++c)
                 {
-                    std::uint16_t px[4]{};
-                    std::memcpy(px, raw.data() + i * 8, 8);
-                    img.rgba[i * 4 + 0] = static_cast<std::uint8_t>(std::lround(LinearToSrgb(HalfToFloat(px[0])) * 255.0f));
-                    img.rgba[i * 4 + 1] = static_cast<std::uint8_t>(std::lround(LinearToSrgb(HalfToFloat(px[1])) * 255.0f));
-                    img.rgba[i * 4 + 2] = static_cast<std::uint8_t>(std::lround(LinearToSrgb(HalfToFloat(px[2])) * 255.0f));
+                    float value;
+                    if (desc.surface->hdr)
+                    {
+                        uint16_t half;
+                        std::memcpy(&half,light.rgba.data()+i*8+c*2,2);
+                        value=HalfToFloat(half);
+                        if (value>1) throw std::runtime_error(slot+": HDR emissive exceeds glTF PNG range");
+                    }
+                    else value=light.rgba[i*4+c]/255.f;
+                    srgb[i*4+c] = encode(value);
                 }
-            }
-            baked.emissiveSrgb = std::move(img);
+            light.rgba = std::move(srgb);
+            baked.emissiveSrgb = std::move(light);
         }
-        if (desc.normalTex)
-        {
-            std::vector<std::uint8_t> raw; int w = 0, h = 0; Surface::Format fmt{};
-            if (!readTex(*desc.normalTex, raw, w, h, fmt)) return false;
-            MeshGen::BakedTextureImage img{w, h, std::vector<std::uint8_t>(static_cast<std::size_t>(w) * h * 4, 255)};
-            if (fmt == Surface::FMT_A16B16G16R16F)
-            {
-                for (std::size_t i = 0; i < static_cast<std::size_t>(w) * h; ++i)
-                {
-                    std::uint16_t px[4]{};
-                    std::memcpy(px, raw.data() + i * 8, 8);
-                    float nx = HalfToFloat(px[0]);
-                    float ny = -HalfToFloat(px[1]); // Flip Y to match glTF tangent convention.
-                    float nz = HalfToFloat(px[2]);
-                    const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-                    if (len > 1e-6f) { nx /= len; ny /= len; nz /= len; }
-                    else { nx = 0.0f; ny = 0.0f; nz = 1.0f; }
-                    img.rgba[i * 4 + 0] = static_cast<std::uint8_t>(std::lround(std::clamp(nx * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-                    img.rgba[i * 4 + 1] = static_cast<std::uint8_t>(std::lround(std::clamp(ny * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-                    img.rgba[i * 4 + 2] = static_cast<std::uint8_t>(std::lround(std::clamp(nz * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-                }
-            }
-            else
-            {
-                // Flip tangent Y from Aurora convention (tangent_unorm) to glTF convention.
-                img.rgba = std::move(raw);
-                for (std::size_t i = 0; i + 3 < img.rgba.size(); i += 4)
-                    img.rgba[i + 1] = static_cast<std::uint8_t>(255u - img.rgba[i + 1]);
-            }
-            baked.normalUnorm = std::move(img);
-        }
-        if (desc.roughnessTex || desc.metallicTex)
-        {
-            std::vector<std::uint8_t> rRaw, mRaw;
-            int rw = 0, rh = 0, mw = 0, mh = 0;
-            Surface::Format rf{}, mf{};
-            if (desc.roughnessTex && !readTex(*desc.roughnessTex, rRaw, rw, rh, rf)) return false;
-            if (desc.metallicTex && !readTex(*desc.metallicTex, mRaw, mw, mh, mf)) return false;
-            const int w = desc.roughnessTex ? rw : mw;
-            const int h = desc.roughnessTex ? rh : mh;
-            MeshGen::BakedTextureImage mr{w, h, std::vector<std::uint8_t>(static_cast<std::size_t>(w) * h * 4, 255)};
-            for (int y = 0; y < h; ++y)
-            {
-                for (int x = 0; x < w; ++x)
-                {
-                    const std::size_t dst = (static_cast<std::size_t>(y) * w + x) * 4;
-                    const std::uint8_t rVal = desc.roughnessTex
-                        ? rRaw[(static_cast<std::size_t>(y * rh / h) * rw + (x * rw / w)) * 4]
-                        : static_cast<std::uint8_t>(std::lround(std::clamp(desc.roughness, 0.0f, 1.0f) * 255.0f));
-                    const std::uint8_t mVal = desc.metallicTex
-                        ? mRaw[(static_cast<std::size_t>(y * mh / h) * mw + (x * mw / w)) * 4]
-                        : static_cast<std::uint8_t>(std::lround(std::clamp(desc.metallic, 0.0f, 1.0f) * 255.0f));
-                    mr.rgba[dst + 0] = 255;
-                    mr.rgba[dst + 1] = rVal;
-                    mr.rgba[dst + 2] = mVal;
-                    mr.rgba[dst + 3] = 255;
-                }
-            }
-            baked.metallicRoughness = std::move(mr);
-        }
-        if (desc.aoTex)
-        {
-            std::vector<std::uint8_t> raw; int w = 0, h = 0; Surface::Format fmt{};
-            if (!readTex(*desc.aoTex, raw, w, h, fmt)) return false;
-            baked.occlusion = MeshGen::BakedTextureImage{w, h, std::move(raw)};
-        }
-        outImages.emplace(slotName, std::move(baked));
+        images.emplace(slot,std::move(baked));
     }
+    outImages = std::move(images);
     return true;
-#else
-    (void)materials;
-    error = "GPU TextureGenerator baking unavailable on this platform.";
+}
+catch (const std::exception& e)
+{
+    error=e.what();
     return false;
-#endif
+}
+
+// Binding identity is independent of the shape and upload. Revisions of
+// unrelated assets never enter the signature. JSON values include slot names.
+static uint64_t BindingSignature(const nlohmann::json& slots, const ModelComponent& model,
+                                 const ProceduralAssetLibrary* library)
+{
+    std::string data = slots.dump()+"|"+model.proceduralMaterial_+"|"+model.proceduralMaterialOverrides_.dump();
+    auto add = [&](const std::string& name)
+    {
+        if (library)
+            if (auto* material=library->FindMaterial(name))
+                data += "/"+name+"@"+std::to_string(material->revision);
+    };
+    add(model.proceduralMaterial_);
+    for (const auto* map : {&slots,&model.proceduralMaterialOverrides_})
+        for (const auto& slot : *map)
+            if (slot.is_string()) add(slot.get_ref<const std::string&>());
+    return HashString64(data);
 }
 
 SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreatePrimitive(
     const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error)
 {
     const std::string key = BuildPrimitiveKey(model, assets);
-    if (const auto it = meshCache_.find(key); it != meshCache_.end())
+    auto [it, created] = meshCache_.try_emplace(key);
+    auto& entry = it->second;
+    if (created)
     {
-        it->second.lastUseFrame = frameCounter_;
-        return &it->second;
-    }
-
-    const ProceduralMeshData data = GenerateProceduralMesh(
-        model.primitiveKind_, model.primitiveSize_, model.primitiveSegments_);
-    auto buffer = BuildGpuBuffer(data.vertices, data.indices, vertexFactory_);
-    if (!buffer)
-    {
-        error = "Failed to build GPU buffer for primitive mesh.";
-        return nullptr;
-    }
-
-    GpuMeshEntry entry;
-    entry.buffer = std::move(buffer);
-    entry.bounds = data.bounds;
-    entry.boundingSphere = BoundingSphereFromAabb(data.bounds);
-    entry.vertexCount = data.vertices.size();
-    entry.triangleCount = data.indices.size() / 3;
-    int matIdx = -1;
-    if (!model.proceduralMaterial_.empty() && assets)
-    {
-        if (const auto* matAsset = assets->FindMaterial(model.proceduralMaterial_))
+        const std::string geometryKey = key.substr(0,key.find(":pm="));
+        if (!ReuseGeometry(geometryKey,entry))
         {
-            MeshGen::ProceduralMaterialSet matSet;
-            std::string matErr;
-            if (MeshGen::ParseProceduralMaterial("default", matAsset->definition, matSet.slots["default"], matErr))
+            const auto data = GenerateProceduralMesh(model.primitiveKind_,model.primitiveSize_,model.primitiveSegments_);
+            entry.buffer = BuildGpuBuffer(data.vertices,data.indices,vertexFactory_);
+            if (!entry.buffer)
             {
-                BuildProceduralGpuMaterials(entry, {"default"}, matSet, matErr);
-                if (!entry.materials.empty())
-                    matIdx = 0;
+                meshCache_.erase(it);
+                error = "Failed to build GPU buffer for primitive mesh.";
+                return nullptr;
             }
-            else
-            {
-                entry.textureStatus = MaterialError(matErr);
-                if (error.empty()) error = matErr;
-            }
+            entry.bounds = data.bounds;
+            entry.boundingSphere = BoundingSphereFromAabb(data.bounds);
+            entry.vertexCount = data.vertices.size();
+            entry.triangleCount = data.indices.size()/3;
+            entry.subMeshes.push_back(GpuSubMesh{0,0,uint32_t(data.indices.size()),-1});
+            entry.lods.push_back(GpuLodLevel{0u,1u,1.f});
+            entry.geometryKey = geometryKey;
+            entry.geometryToken = ++geometryBuilds_;
+            vertexUploadBytes_ += data.vertices.size()*sizeof(GltfStaticVertex);
         }
-        else
-            entry.textureStatus = MaterialError("Unknown procedural material: " + model.proceduralMaterial_);
+        entry.subMeshes.front().materialIndex = -1;
     }
-    entry.subMeshes.push_back(GpuSubMesh{0, 0, static_cast<std::uint32_t>(data.indices.size()), matIdx});
-    entry.lods.push_back(GpuLodLevel{0u, 1u, 1.0f});
+    if (!model.proceduralMaterial_.empty() || !model.proceduralMaterialOverrides_.empty())
+    {
+        const auto signature = BindingSignature(entry.fileMaterials,model,assets);
+        if (created || signature!=entry.materialRevision)
+        {
+            entry.materialRevision = signature;
+            MeshGen::ProceduralMaterialSet set;
+            if (MergeProceduralMaterialDefs(entry.fileMaterials,model.proceduralMaterial_,model.proceduralMaterialOverrides_,
+                                           assets,set,error))
+            {
+                BuildProceduralGpuMaterials(entry,{"default"},set,error);
+                entry.subMeshes.front().materialIndex = 0;
+            }
+            else entry.textureStatus = MaterialError(error);
+        }
+    }
     entry.lastUseFrame = frameCounter_;
-    auto [it, _] = meshCache_.emplace(key, std::move(entry));
-    return &it->second;
+    return &entry;
+}
+
+bool SceneDynamicRenderer::ReuseGeometry(const std::string& key, GpuMeshEntry& entry)
+{
+    for (const auto& kv : meshCache_)
+    {
+        const auto& src = kv.second;
+        if (!src.buffer || src.geometryKey!=key) continue;
+        entry.geometryKey = key;
+        entry.geometryToken = src.geometryToken;
+        entry.vertexMasks = src.vertexMasks;
+        entry.buffer = src.buffer;
+        entry.subMeshes = src.subMeshes;
+        entry.lods = src.lods;
+        entry.bounds = src.bounds;
+        entry.boundingSphere = src.boundingSphere;
+        entry.vertexCount = src.vertexCount;
+        entry.triangleCount = src.triangleCount;
+        entry.slotNames = src.slotNames;
+        entry.fileMaterials = src.fileMaterials;
+        return true;
+    }
+    return false;
 }
 
 SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error)
 {
-    if (model.proceduralAsset_.empty())
-        return nullptr;
-    // Named bindings have monotone revisions within a live scene library. The mesh cache
-    // key stays stable across edits to those materials, so retain vertex and index buffers.
-    std::uint64_t materialRevision = 0;
-    if (model.prefabGeometry_ && assets)
-        for (const auto& slot : model.prefabGeometry_->materials)
-            if (slot.is_string())
-                if (const auto* mat = assets->FindMaterial(slot.get_ref<const std::string&>()))
-                    materialRevision = (std::max)(materialRevision, mat->revision);
-
-    auto bindMaterials =
-        [&](GpuMeshEntry& entry, const nlohmann::json& assetMaterials, const std::vector<std::string>& slotNames)
+    if (model.proceduralAsset_.empty()) return nullptr;
+    const auto* asset = !model.prefabGeometry_ && assets ? assets->FindMesh(model.proceduralAsset_) : nullptr;
+    auto bindMaterials = [&](GpuMeshEntry& entry)
     {
-        entry.prefabMaterialRevision = materialRevision;
-        MeshGen::ProceduralMaterialSet matSet;
-        std::string matErr;
-        if (MergeProceduralMaterialDefs(assetMaterials, model.proceduralMaterial_, model.proceduralMaterialOverrides_,
-                                        assets, matSet, matErr))
+        if (model.prefabGeometry_ && model.prefabGeometry_->markingPage)
         {
-            BuildProceduralGpuMaterials(entry, slotNames, matSet, matErr);
-            if (!model.proceduralMaterial_.empty() && (!assets || !assets->FindMaterial(model.proceduralMaterial_)))
-                entry.textureStatus =
-                    MaterialError("Unknown procedural material: " + model.proceduralMaterial_, entry.textureStatus);
+            if (entry.materialRevision) return;
+            const auto& page=*model.prefabGeometry_->markingPage;
+            entry.materialRevision=1;
+            try
+            {
+                auto* baker=ResolveSurfaceBaker();
+                if (!baker) throw std::runtime_error("Marking page requires GPU textures");
+                const auto color=model.prefabGeometry_->ink;
+                auto& atlas=entry.sharedTextures.emplace_back(baker->UploadMarkings(page));
+                GpuMaterial gm;
+                gm.base=atlas.get();
+                gm.paint.w=-1;
+                gm.baseColorFactor={SrgbToLinear(color.x),SrgbToLinear(color.y),SrgbToLinear(color.z),1};
+                gm.roughnessFactor=.65f;
+                gm.doubleSided=true;
+                gm.alphaCutoff=.4f;
+                entry.materials.assign(entry.slotNames.size(),gm);
+                auto status=std::make_shared<MaterialTextureStatus>();
+                status->slots.push_back({{"slot","ink"},{"marking_page",page.key},{"atlas_bytes",page.Bytes()},
+                    {"geometry_token",entry.geometryToken},{"glyphs",entry.triangleCount/2}});
+                entry.textureStatus=std::move(status);
+            }
+            catch (const std::exception& e)
+            {
+                entry.textureStatus=MaterialError(e.what());
+                entry.materials.assign(entry.slotNames.size(),GpuMaterial{});
+                for (auto& m:entry.materials) m.alphaCutoff=2;
+            }
+            return;
         }
-        else if (!matErr.empty())
+        const auto& slots = model.prefabGeometry_ ? model.prefabGeometry_->materials :
+                            asset ? asset->materials : entry.fileMaterials;
+        const auto signature = BindingSignature(slots,model,assets);
+        if (signature==entry.materialRevision) return;
+        entry.materialRevision = signature;
+        MeshGen::ProceduralMaterialSet set;
+        std::string why;
+        if (MergeProceduralMaterialDefs(slots,model.proceduralMaterial_,model.proceduralMaterialOverrides_,
+                                        assets,set,why,model.prefabMaterialVariant_))
+            BuildProceduralGpuMaterials(entry,entry.slotNames,set,why);
+        else
         {
-            entry.textureStatus = MaterialError(matErr);
-            if (error.empty())
-                error = matErr;
-            if (GLog)
-                GLog->Warning("SceneDynamicRenderer: procedural material parse failed for '%s': %s",
-                              model.proceduralAsset_.c_str(), matErr.c_str());
+            entry.textureStatus = MaterialError(why);
+            if (error.empty()) error = why;
         }
     };
 
@@ -1288,20 +1288,17 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     if (const auto it = meshCache_.find(key); it != meshCache_.end())
     {
         auto& cached = it->second;
-        if (model.prefabGeometry_ && cached.prefabMaterialRevision != materialRevision)
-        {
-            std::vector<std::string> slots;
-            for (const auto& level : model.prefabGeometry_->levels)
-                for (const auto& part : level.mesh.subMeshes)
-                    slots.push_back(part.materialSlot);
-            cached.materials.clear();
-            cached.sharedTextures.clear();
-            cached.ownedTextures.clear();
-            cached.textureStatus.reset();
-            bindMaterials(cached, model.prefabGeometry_->materials, slots);
-        }
+        bindMaterials(cached);
         cached.lastUseFrame = frameCounter_;
         return &cached;
+    }
+    const auto geometryKey = key.substr(0,key.find(":pm="));
+    GpuMeshEntry entry;
+    entry.lastUseFrame = frameCounter_;
+    if (ReuseGeometry(geometryKey,entry))
+    {
+        bindMaterials(entry);
+        return &meshCache_.emplace(key,std::move(entry)).first->second;
     }
     if (const auto fit = failedProceduralCache_.find(key);
         fit != failedProceduralCache_.end() && fit->second == model.geometryRevision_)
@@ -1351,9 +1348,8 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
         }
     }
 
-    GpuMeshEntry entry;
-    entry.lastUseFrame = frameCounter_;
     std::vector<std::string> slotNames;
+    std::vector<MeshGen::VertexMasks> masks;
     std::vector<GltfStaticVertex> vertices;
     std::vector<std::uint32_t> indices;
     auto append = [&](const MeshGen::ProceduralModelData& data, float threshold)
@@ -1363,6 +1359,12 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
             entry.vertexCount = data.vertices.size();
             entry.triangleCount = data.indices.size() / 3;
         }
+        if (!data.masks.empty())
+        {
+            masks.resize(vertices.size());
+            masks.insert(masks.end(),data.masks.begin(),data.masks.end());
+        }
+        else if (!masks.empty()) masks.resize(vertices.size()+data.vertices.size());
         entry.bounds.Merge(data.bounds);
         entry.lods.push_back(GpuLodLevel{static_cast<std::uint32_t>(entry.subMeshes.size()),
                                          static_cast<std::uint32_t>(data.subMeshes.size()), threshold});
@@ -1378,6 +1380,15 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     {
         for (const auto& level : model.prefabGeometry_->levels)
         {
+            if (level.sharedIndexCount)
+            {
+                const auto first = static_cast<uint32_t>(entry.subMeshes.size());
+                entry.lods.push_back({first, 1u, level.threshold});
+                auto submesh = entry.subMeshes.front();
+                submesh.indexCount = level.sharedIndexCount;
+                entry.subMeshes.push_back(submesh);
+                continue;
+            }
             append(level.mesh, level.threshold);
             vertices.insert(vertices.end(), level.mesh.vertices.begin(), level.mesh.vertices.end());
             indices.insert(indices.end(), level.mesh.indices.begin(), level.mesh.indices.end());
@@ -1395,7 +1406,8 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
         vertices = std::move(data.vertices);
         indices = std::move(data.indices);
     }
-    auto buffer = BuildGpuBuffer(vertices, indices, vertexFactory_);
+    entry.vertexMasks = !masks.empty();
+    auto buffer = BuildGpuBuffer(vertices, indices, entry.vertexMasks ? maskedFactory_ : vertexFactory_, masks);
     if (!buffer)
     {
         error = "Failed to build GPU buffer for procedural model: " + model.proceduralAsset_;
@@ -1407,7 +1419,12 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     entry.buffer = std::move(buffer);
     entry.boundingSphere = BoundingSphereFromAabb(entry.bounds);
 
-    bindMaterials(entry, assetMaterials, slotNames);
+    entry.geometryToken = ++geometryBuilds_;
+    entry.geometryKey = geometryKey;
+    entry.slotNames = std::move(slotNames);
+    if (!asset && !model.prefabGeometry_) entry.fileMaterials = std::move(assetMaterials);
+    vertexUploadBytes_ += vertices.size()*sizeof(GltfStaticVertex)+masks.size()*4;
+    bindMaterials(entry);
 
     auto [it, _] = meshCache_.emplace(key, std::move(entry));
     return &it->second;
@@ -1815,6 +1832,7 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
     EnsureDefaults();
     ++frameCounter_;
     bool boundsChanged = false;
+    std::vector<std::pair<ExtractedModelDraw*,GpuMeshEntry*>> materialDraws;
 
     auto prepareOne = [&](ExtractedModelDraw& draw, bool affectsVisibleBounds) {
         if (!draw.model)
@@ -1849,6 +1867,19 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         }
         draw.meshReady = entry->buffer != nullptr;
         draw.textureStatus = entry->textureStatus;
+        if (surfaceBaker_ && !entry->bindings.empty())
+        {
+            materialDraws.emplace_back(&draw,entry);
+            const auto center = (draw.worldBounds.vMin+draw.worldBounds.vMax)*0.5f;
+            const float radius = (draw.worldBounds.vMax - center).Length();
+            const float distance = (center - extracted.camera.eye).Length();
+            // Rank by apparent size. A grouped yard whose center is far away
+            // may still contain the closest objects in the view.
+            const float priority = affectsVisibleBounds ?
+                (std::max)(0.f, distance - radius) / (std::max)(radius, .01f) : 1e30f;
+            for (const auto& binding : entry->bindings)
+                surfaceBaker_->Touch(binding.request,priority);
+        }
         const std::uint32_t lodCount = (std::max)(1u, static_cast<std::uint32_t>(entry->lods.size()));
         draw.lodCount = lodCount;
         if (draw.mutableModel)
@@ -1891,6 +1922,16 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         prepareOne(draw, true);
     for (auto& draw : extracted.offFrustumInstancedModels)
         prepareOne(draw, false);
+
+    if (surfaceBaker_)
+    {
+        surfaceBaker_->Advance();
+        for (const auto& [draw,entry] : materialDraws)
+        {
+            UpdateSurfaceBindings(*entry);
+            draw->textureStatus = entry->textureStatus;
+        }
+    }
 
     // New, restored and resized meshes only acquire their bounds during Prepare.
     // Rebuild the union (including shrinkage) before this frame's shadow fit.
@@ -2044,9 +2085,8 @@ bool SceneDynamicRenderer::DrawDepthOccluders(const ExtractedRenderScene& extrac
     const bool gpuActive = gpuDriven_.IsAvailable() && gpuDriven_.HasBatches();
 
     // 1. Large non-instanced static opaque occluders (not managed by GpuDrivenScene).
-    if (depthStandard_.program)
+    if (depthStandard_)
     {
-        depthStandard_.view.Set(depthStandard_.viewProj, extracted.camera.viewProj);
         for (const auto& draw : extracted.dynamicModels)
         {
             if (!draw.model || draw.instances)
@@ -2080,7 +2120,6 @@ bool SceneDynamicRenderer::DrawDepthOccluders(const ExtractedRenderScene& extrac
             if (!forceOcc && worldRadius < settings.occluderMinRadius)
                 continue;
 
-            depthStandard_.object.Set(depthStandard_.world, draw.world);
             const std::uint32_t lodIdx = SelectModelLod(extracted.camera, draw, entry);
             std::size_t subBegin = 0u;
             std::size_t subEnd = entry.subMeshes.size();
@@ -2094,9 +2133,13 @@ bool SceneDynamicRenderer::DrawDepthOccluders(const ExtractedRenderScene& extrac
             {
                 const auto& sm = entry.subMeshes[s];
                 RenderOperator op(entry.buffer.get(), RenderOperator::PT_TRIANGLELIST,
-                    sm.baseVertex, sm.firstIndex, static_cast<int32>(sm.indexCount), &vertexFactory_);
+                    sm.baseVertex, sm.firstIndex, static_cast<int32>(sm.indexCount), entry.vertexMasks ? &maskedFactory_ : &vertexFactory_);
                 op.debugName = "StaticOccluderDepth";
-                depthStandard_.program->Draw(op, depthStandard_.view, depthStandard_.material, depthStandard_.object);
+                if (!depthStandard_.Draw(op, extracted.camera.viewProj, draw.world))
+                {
+                    error = "Static depth prepass draw failed.";
+                    return false;
+                }
             }
         }
     }
@@ -2104,14 +2147,12 @@ bool SceneDynamicRenderer::DrawDepthOccluders(const ExtractedRenderScene& extrac
     // 2. Large GPU-driven occluder instance clusters (culled by Stage 1a Frustum-only pass).
     // Skip while FreezeCulling is active so frozen main-view indirect buffers are never reused as depth occluders.
     if (gpuActive && !gpuDriven_.IsFrozenMainActive() && settings.occluderInstances &&
-        gpuDriven_.HasOccluderBatches() && depthInstanced_.program)
+        gpuDriven_.HasOccluderBatches() && depthInstanced_)
     {
         const GPUBuffer* argsBuf = gpuDriven_.IndirectArgsBuffer();
         const GPUBuffer* visBuf = gpuDriven_.VisibleInstancesBuffer();
         if (argsBuf && visBuf)
         {
-            depthInstanced_.view.Set(depthInstanced_.viewProj, extracted.camera.viewProj);
-            depthInstanced_.object.Set(depthInstanced_.world, Matrix4f::IDENTITY);
             for (const auto& batch : gpuDriven_.Batches())
             {
                 if (!batch.isOccluder || !batch.geometry)
@@ -2129,10 +2170,14 @@ bool SceneDynamicRenderer::DrawDepthOccluders(const ExtractedRenderScene& extrac
                         ind.instanceBufferByteOffset = visByteOffset;
                         ind.indirectArgsBuffer = argsBuf;
                         ind.indirectArgsOffset = (baseArg + s) * static_cast<std::uint32_t>(sizeof(DrawIndexedIndirectArgs));
-                        ind.vertexFactory = &instancedVertexFactory_;
+                        ind.vertexFactory = meshCache_.at(batch.meshKey).vertexMasks ? &maskedInstancedFactory_ : &instancedVertexFactory_;
                         ind.primType = RenderOperator::PT_TRIANGLELIST;
                         ind.debugName = "GpuOccluderDepthIndirect";
-                        depthInstanced_.program->DrawIndirect(ind, depthInstanced_.view, depthInstanced_.material, depthInstanced_.object);
+                        if (!depthInstanced_.DrawIndirect(ind, extracted.camera.viewProj))
+                        {
+                            error = "Indirect depth prepass draw failed.";
+                            return false;
+                        }
                     }
                 }
             }
@@ -2141,12 +2186,22 @@ bool SceneDynamicRenderer::DrawDepthOccluders(const ExtractedRenderScene& extrac
     return true;
 }
 
+const SceneDynamicRenderer::GpuMaterial* SceneDynamicRenderer::CutoutMaterial(
+    const GpuMeshEntry& entry, const GpuSubMesh& submesh, bool overrideMaterial)
+{
+    if (overrideMaterial || submesh.materialIndex < 0 ||
+        static_cast<size_t>(submesh.materialIndex) >= entry.materials.size())
+        return nullptr;
+    const auto& material = entry.materials[submesh.materialIndex];
+    return material.alphaCutoff > 0 ? &material : nullptr;
+}
+
 bool SceneDynamicRenderer::DrawGpuShadowCasters(const Matrix4f& lightWorldToClip, std::string& error)
 {
     GA_PROFILE_SCOPE_CAT("SceneDynamicRenderer::DrawGpuShadowCasters", ProfileCategory::Shadow);
     error.clear();
     if (!initialized_ || !gpuDriven_.IsAvailable() || !gpuDriven_.HasBatches() ||
-        !gpuDriven_.HasShadowBatches() || !depthInstanced_.program)
+        !gpuDriven_.HasShadowBatches() || !depthInstanced_)
         return true;
 
     const GPUBuffer* argsBuf = gpuDriven_.IndirectArgsBuffer();
@@ -2154,13 +2209,12 @@ bool SceneDynamicRenderer::DrawGpuShadowCasters(const Matrix4f& lightWorldToClip
     if (!argsBuf || !visBuf)
         return true;
 
-    depthInstanced_.view.Set(depthInstanced_.viewProj, lightWorldToClip);
-    depthInstanced_.object.Set(depthInstanced_.world, Matrix4f::IDENTITY);
 
     for (const auto& batch : gpuDriven_.Batches())
     {
         if (!batch.castsShadow || !batch.geometry)
             continue;
+        const auto& entry = meshCache_.at(batch.meshKey);
         for (std::uint32_t l = 0u; l < batch.desc.lodCount && l < 4u; ++l)
         {
             const std::uint32_t baseArg = batch.desc.lodArgIndices[l];
@@ -2174,10 +2228,23 @@ bool SceneDynamicRenderer::DrawGpuShadowCasters(const Matrix4f& lightWorldToClip
                 ind.instanceBufferByteOffset = visByteOffset;
                 ind.indirectArgsBuffer = argsBuf;
                 ind.indirectArgsOffset = (baseArg + s) * static_cast<std::uint32_t>(sizeof(DrawIndexedIndirectArgs));
-                ind.vertexFactory = &instancedVertexFactory_;
+                ind.vertexFactory = meshCache_.at(batch.meshKey).vertexMasks ? &maskedInstancedFactory_ : &instancedVertexFactory_;
                 ind.primType = RenderOperator::PT_TRIANGLELIST;
                 ind.debugName = "GpuShadowIndirect";
-                depthInstanced_.program->DrawIndirect(ind, depthInstanced_.view, depthInstanced_.material, depthInstanced_.object);
+                const auto first = l < entry.lods.size() ? entry.lods[l].firstSubMesh : 0u;
+                const auto* mask = CutoutMaterial(entry, entry.subMeshes.at(first + s),
+                    batch.materialOverride.overrideMaterial);
+                if (mask && mask->alphaCutoff > mask->baseColorFactor.w)
+                    continue;
+                const bool ok = mask ?
+                    cutoutInstanced_.DrawIndirect(ind, lightWorldToClip, mask->base ? mask->base : whiteTex_.get(),
+                        mask->alphaCutoff, mask->baseColorFactor.w) :
+                    depthInstanced_.DrawIndirect(ind, lightWorldToClip);
+                if (!ok)
+                {
+                    error = "Indirect shadow draw failed.";
+                    return false;
+                }
             }
         }
     }
@@ -2191,7 +2258,7 @@ void SceneDynamicRenderer::UpdateGpuStatsReadback(bool forceExact)
 
 std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
     const ExtractedRenderScene& extracted,
-    const std::vector<ExtractedModelDraw>* extraShadowOnly) const
+    const std::vector<ExtractedModelDraw>* extraShadowOnly)
 {
     std::vector<ShadowCasterDraw> casters;
     if (!initialized_)
@@ -2215,7 +2282,7 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
 
         const GPUBuffer* instBuf = nullptr;
         std::uint32_t instCount = 0u;
-        CVertexFactory* factory = const_cast<CVertexFactory*>(&vertexFactory_);
+        CVertexFactory* factory = it->second.vertexMasks ? &maskedFactory_ : &vertexFactory_;
         if (draw.instances)
         {
             const auto instIt = instanceCache_.find(draw.nodeId);
@@ -2223,7 +2290,7 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
                 return;
             instBuf = instIt->second.buffer.get();
             instCount = instIt->second.instanceCount;
-            factory = const_cast<CVertexFactory*>(&instancedVertexFactory_);
+            factory = it->second.vertexMasks ? &maskedInstancedFactory_ : &instancedVertexFactory_;
         }
 
         const auto& entry = it->second;
@@ -2264,15 +2331,14 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
                 caster.draw.FirstInstance = 0u;
             }
             caster.world = draw.world;
-            if (!draw.model->overrideMaterial_ && sm.materialIndex >= 0 &&
-                static_cast<std::size_t>(sm.materialIndex) < entry.materials.size())
+            if (const auto* mask = CutoutMaterial(entry, sm, draw.model->overrideMaterial_))
             {
-                const auto& gm = entry.materials[static_cast<std::size_t>(sm.materialIndex)];
-                if (gm.alphaCutoff > 0.0f && gm.base)
-                {
-                    caster.opacity = gm.base;
-                    caster.cutoff = gm.alphaCutoff;
-                }
+                if (mask->alphaCutoff > mask->baseColorFactor.w)
+                    continue;
+                caster.opacity = mask->base ? mask->base : whiteTex_.get();
+                caster.opacityScale = mask->baseColorFactor.w;
+                caster.cutoff = mask->alphaCutoff;
+                caster.cutout = instBuf ? &cutoutInstanced_ : &cutout_;
             }
             casters.push_back(caster);
         }
@@ -2332,6 +2398,91 @@ bool SceneDynamicRenderer::BindCommonViewState(PbrProgramState& state,
     return true;
 }
 
+bool SceneDynamicRenderer::BindSubMaterial(PbrProgramState& state, const GpuMeshEntry& entry, const GpuSubMesh& sm,
+    const GpuDrivenMaterialOverride& factors, uint32_t lodIndex, bool& isNoCull)
+{
+    static constexpr RasterizerDesc kBackCull{true,CullMode::Back,FillMode::Solid};
+    static constexpr RasterizerDesc kNoCull{true,CullMode::None,FillMode::Solid};
+    const bool useOverride = factors.overrideMaterial ||
+        sm.materialIndex < 0 ||
+        static_cast<std::size_t>(sm.materialIndex) >= entry.materials.size();
+
+    Texture* baseTex = whiteTex_.get();
+    Texture* nrmTex = flatNormalTex_.get();
+    Texture* ormTex = whiteTex_.get();
+    Texture* emiTex = whiteTex_.get();
+    float cutoff = 0.0f;
+    float metFactor = 0.0f;
+    float roughFactor = 0.5f;
+    float nrmScale = 1.0f;
+    float occStrength = 1.0f;
+    bool doubleSided = false;
+    Vector4f tint{1,1,1,0}, effects{0,0,0,0};
+    Vector4f baseFactor{1.0f, 1.0f, 1.0f, 1.0f};
+    Vector4f emiFactor{0.0f, 0.0f, 0.0f, 1.0f};
+
+    if (useOverride)
+    {
+        baseFactor = Vector4f(
+            SrgbToLinear(factors.baseColor.x),
+            SrgbToLinear(factors.baseColor.y),
+            SrgbToLinear(factors.baseColor.z),
+            std::clamp(factors.baseColor.w, 0.0f, 1.0f));
+        metFactor = std::clamp(factors.metallic, 0.0f, 1.0f);
+        roughFactor = std::clamp(factors.roughness, 0.04f, 1.0f);
+        if (factors.emissive.LengthSQ() > 1e-6f)
+        {
+            emiFactor = Vector4f(
+                SrgbToLinearHdr(factors.emissive.x),
+                SrgbToLinearHdr(factors.emissive.y),
+                SrgbToLinearHdr(factors.emissive.z),
+                1.0f);
+        }
+    }
+    else
+    {
+        const auto& gm = entry.materials[static_cast<std::size_t>(sm.materialIndex)];
+        baseTex = gm.base ? gm.base : whiteTex_.get();
+        nrmTex = gm.normal ? gm.normal : flatNormalTex_.get();
+        ormTex = gm.orm ? gm.orm : whiteTex_.get();
+        emiTex = gm.emissive ? gm.emissive : (gm.emissiveFactor.LengthSQ() > 1e-6f ? whiteTex_.get() : blackTex_.get());
+        tint = gm.paint;
+        if (entry.vertexMasks) effects = gm.effects;
+        cutoff = gm.alphaCutoff;
+        nrmScale = gm.normalScale;
+        occStrength = gm.occlusionStrength;
+        doubleSided = gm.doubleSided;
+        baseFactor = gm.baseColorFactor;
+        metFactor = gm.metallicFactor;
+        roughFactor = std::clamp(gm.roughnessFactor, 0.04f, 1.0f);
+        emiFactor = Vector4f(gm.emissiveFactor.x, gm.emissiveFactor.y, gm.emissiveFactor.z, 1.0f);
+    }
+
+    if (doubleSided != isNoCull)
+    {
+        GRenderDevice->SetRasterizerState(doubleSided ? kNoCull : kBackCull);
+        isNoCull = doubleSided;
+    }
+
+    if (state.paintTint) state.material.Set(state.paintTint,tint);
+    if (state.geometryEffects) state.material.Set(state.geometryEffects,effects);
+    if (state.baseTexture) state.material.SetTexture(state.baseTexture, baseTex);
+    if (state.normalMap) state.material.SetTexture(state.normalMap, nrmTex);
+    if (state.ormMap) state.material.SetTexture(state.ormMap, ormTex);
+    if (state.emissiveMap) state.material.SetTexture(state.emissiveMap, emiTex);
+    if (state.alphaCutoff) state.material.Set(state.alphaCutoff, cutoff);
+    if (state.useMaterialFactors) state.material.Set(state.useMaterialFactors, 1.0f);
+    if (state.metallicFactor) state.material.Set(state.metallicFactor, metFactor);
+    if (state.roughnessFactor) state.material.Set(state.roughnessFactor, roughFactor);
+    if (state.baseColorFactor) state.material.Set(state.baseColorFactor, baseFactor);
+    if (state.emissiveFactor) state.material.Set(state.emissiveFactor, emiFactor);
+    if (state.disableShadowReceive) state.material.Set(state.disableShadowReceive, factors.receiveShadow ? 0.0f : 1.0f);
+    if (state.normalScale) state.material.Set(state.normalScale, nrmScale);
+    if (state.occlusionStrength) state.material.Set(state.occlusionStrength, occStrength);
+    if (state.drawLodLevel) state.material.Set(state.drawLodLevel, static_cast<float>(lodIndex));
+    return useOverride;
+}
+
 void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
     const ExtractedModelDraw& draw,
     const GpuMeshEntry& entry,
@@ -2344,7 +2495,8 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
     if (state.normalTransform) state.object.Set(state.normalTransform, draw.normalTransform);
 
     static constexpr RasterizerDesc kBackCull{true, CullMode::Back, FillMode::Solid};
-    static constexpr RasterizerDesc kNoCull{true, CullMode::None, FillMode::Solid};
+    const GpuDrivenMaterialOverride factors{draw.model->overrideMaterial_,draw.model->baseColor_,draw.model->metallic_,
+        draw.model->roughness_,draw.model->emissive_,draw.model->receiveShadow_};
     bool isNoCull = false;
 
     std::size_t subBegin = 0;
@@ -2359,79 +2511,7 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
     for (std::size_t subIdx = subBegin; subIdx < subEnd; ++subIdx)
     {
         const auto& sm = entry.subMeshes[subIdx];
-        const bool useOverride = draw.model->overrideMaterial_ ||
-            sm.materialIndex < 0 ||
-            static_cast<std::size_t>(sm.materialIndex) >= entry.materials.size();
-
-        Texture* baseTex = whiteTex_.get();
-        Texture* nrmTex = flatNormalTex_.get();
-        Texture* ormTex = whiteTex_.get();
-        Texture* emiTex = whiteTex_.get();
-        float cutoff = 0.0f;
-        float metFactor = 0.0f;
-        float roughFactor = 0.5f;
-        float nrmScale = 1.0f;
-        float occStrength = 1.0f;
-        bool doubleSided = false;
-        Vector4f baseFactor{1.0f, 1.0f, 1.0f, 1.0f};
-        Vector4f emiFactor{0.0f, 0.0f, 0.0f, 1.0f};
-
-        if (useOverride)
-        {
-            baseFactor = Vector4f(
-                SrgbToLinear(draw.model->baseColor_.x),
-                SrgbToLinear(draw.model->baseColor_.y),
-                SrgbToLinear(draw.model->baseColor_.z),
-                std::clamp(draw.model->baseColor_.w, 0.0f, 1.0f));
-            metFactor = std::clamp(draw.model->metallic_, 0.0f, 1.0f);
-            roughFactor = std::clamp(draw.model->roughness_, 0.04f, 1.0f);
-            if (draw.model->emissive_.LengthSQ() > 1e-6f)
-            {
-                emiFactor = Vector4f(
-                    SrgbToLinearHdr(draw.model->emissive_.x),
-                    SrgbToLinearHdr(draw.model->emissive_.y),
-                    SrgbToLinearHdr(draw.model->emissive_.z),
-                    1.0f);
-            }
-        }
-        else
-        {
-            const auto& gm = entry.materials[static_cast<std::size_t>(sm.materialIndex)];
-            baseTex = gm.base ? gm.base : whiteTex_.get();
-            nrmTex = gm.normal ? gm.normal : flatNormalTex_.get();
-            ormTex = gm.orm ? gm.orm : whiteTex_.get();
-            emiTex = gm.emissive ? gm.emissive : (gm.emissiveFactor.LengthSQ() > 1e-6f ? whiteTex_.get() : blackTex_.get());
-            cutoff = gm.alphaCutoff;
-            nrmScale = gm.normalScale;
-            occStrength = gm.occlusionStrength;
-            doubleSided = gm.doubleSided;
-            baseFactor = gm.baseColorFactor;
-            metFactor = gm.metallicFactor;
-            roughFactor = std::clamp(gm.roughnessFactor, 0.04f, 1.0f);
-            emiFactor = Vector4f(gm.emissiveFactor.x, gm.emissiveFactor.y, gm.emissiveFactor.z, 1.0f);
-        }
-
-        if (doubleSided != isNoCull)
-        {
-            GRenderDevice->SetRasterizerState(doubleSided ? kNoCull : kBackCull);
-            isNoCull = doubleSided;
-        }
-
-        if (state.baseTexture) state.material.SetTexture(state.baseTexture, baseTex);
-        if (state.normalMap) state.material.SetTexture(state.normalMap, nrmTex);
-        if (state.ormMap) state.material.SetTexture(state.ormMap, ormTex);
-        if (state.emissiveMap) state.material.SetTexture(state.emissiveMap, emiTex);
-        if (state.alphaCutoff) state.material.Set(state.alphaCutoff, cutoff);
-        if (state.useMaterialFactors) state.material.Set(state.useMaterialFactors, 1.0f);
-        if (state.metallicFactor) state.material.Set(state.metallicFactor, metFactor);
-        if (state.roughnessFactor) state.material.Set(state.roughnessFactor, roughFactor);
-        if (state.baseColorFactor) state.material.Set(state.baseColorFactor, baseFactor);
-        if (state.emissiveFactor) state.material.Set(state.emissiveFactor, emiFactor);
-        if (state.disableShadowReceive) state.material.Set(state.disableShadowReceive, draw.model->receiveShadow_ ? 0.0f : 1.0f);
-        if (state.normalScale) state.material.Set(state.normalScale, nrmScale);
-        if (state.occlusionStrength) state.material.Set(state.occlusionStrength, occStrength);
-        if (state.drawLodLevel) state.material.Set(state.drawLodLevel, static_cast<float>(lodIndex));
-
+        const bool useOverride = BindSubMaterial(state,entry,sm,factors,lodIndex,isNoCull);
         RenderOperator op(
             entry.buffer.get(),
             RenderOperator::PT_TRIANGLELIST,
@@ -2497,7 +2577,8 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
 
     if (hasStandard && standard_.program)
     {
-        if (!BindCommonViewState(standard_, extracted, environment, shadowFrame, fog, vizMode, error))
+        if (!BindCommonViewState(standard_, extracted, environment, shadowFrame, fog, vizMode, error) ||
+            !BindCommonViewState(masked_, extracted, environment, shadowFrame, fog, vizMode, error))
             return false;
         for (const auto& draw : extracted.dynamicModels)
         {
@@ -2516,13 +2597,28 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                 draw.mutableModel->lodCount_ = draw.lodCount;
                 draw.mutableModel->activeLod_ = lodIdx;
             }
-            DrawModelEntry(standard_, draw, *entry, lodIdx, nullptr, 0u, vertexFactory_);
+            if (!entry->vertexMasks && standard_.markingLodScale)
+            {
+                float scale=0;
+                if (draw.model->prefabGeometry_ && draw.model->prefabGeometry_->markingPage)
+                {
+                    const auto& m=draw.world;
+                    const float size=(std::max)({Vector3f(m._11,m._12,m._13).Length(),
+                        Vector3f(m._21,m._22,m._23).Length(),Vector3f(m._31,m._32,m._33).Length()});
+                    const float fov=std::clamp(extracted.camera.fovRadians*.5f,.05f,1.5f);
+                    scale=draw.model->forcedLod_>=0?-1.f:size*GetGpuDrivenSettings().lodBias/std::tan(fov);
+                }
+                standard_.object.Set(standard_.markingLodScale,scale);
+            }
+            DrawModelEntry(entry->vertexMasks ? masked_ : standard_,draw,*entry,lodIdx,nullptr,0u,
+                           entry->vertexMasks ? maskedFactory_ : vertexFactory_);
         }
     }
 
     if ((hasInstancedFallback || gpuActive) && instanced_.program)
     {
-        if (!BindCommonViewState(instanced_, extracted, environment, shadowFrame, fog, vizMode, error))
+        if (!BindCommonViewState(instanced_, extracted, environment, shadowFrame, fog, vizMode, error) ||
+            !BindCommonViewState(maskedInstanced_, extracted, environment, shadowFrame, fog, vizMode, error))
             return false;
 
         // 1. CPU fallback path for non-GPU-driven instanced nodes (e.g. r.GpuDriven.Enabled=false)
@@ -2548,8 +2644,8 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                     draw.mutableModel->lodCount_ = draw.lodCount;
                     draw.mutableModel->activeLod_ = lodIdx;
                 }
-                DrawModelEntry(instanced_, draw, *entry, lodIdx, instIt->second.buffer.get(),
-                    instIt->second.instanceCount, instancedVertexFactory_);
+                DrawModelEntry(entry->vertexMasks ? maskedInstanced_ : instanced_,draw,*entry,lodIdx,instIt->second.buffer.get(),
+                    instIt->second.instanceCount, entry->vertexMasks ? maskedInstancedFactory_ : instancedVertexFactory_);
             }
         }
 
@@ -2560,11 +2656,12 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
             const GPUBuffer* visBuf = gpuDriven_.VisibleInstancesBuffer();
             if (argsBuf && visBuf)
             {
+                if (maskedInstanced_.world) maskedInstanced_.object.Set(maskedInstanced_.world, Matrix4f::IDENTITY);
+                if (maskedInstanced_.normalTransform) maskedInstanced_.object.Set(maskedInstanced_.normalTransform, Matrix4f::IDENTITY);
                 if (instanced_.world) instanced_.object.Set(instanced_.world, Matrix4f::IDENTITY);
                 if (instanced_.normalTransform) instanced_.object.Set(instanced_.normalTransform, Matrix4f::IDENTITY);
 
                 static constexpr RasterizerDesc kBackCull{true, CullMode::Back, FillMode::Solid};
-                static constexpr RasterizerDesc kNoCull{true, CullMode::None, FillMode::Solid};
                 bool isNoCull = false;
 
                 std::unordered_map<NodeId, const ExtractedModelDraw*> drawByNode;
@@ -2583,6 +2680,7 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                         continue;
                     const GpuMeshEntry& entry = meshIt->second;
 
+                    auto& state = entry.vertexMasks ? maskedInstanced_ : instanced_;
                     std::uint32_t batchSubmitted = 0u;
                     std::uint32_t batchSolid = 0u;
 
@@ -2603,90 +2701,18 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                             if (smIdx >= entry.subMeshes.size())
                                 break;
                             const auto& sm = entry.subMeshes[smIdx];
-                            const bool useOverride = batch.materialOverride.overrideMaterial ||
-                                sm.materialIndex < 0 ||
-                                static_cast<std::size_t>(sm.materialIndex) >= entry.materials.size();
-
-                            Texture* baseTex = whiteTex_.get();
-                            Texture* nrmTex = flatNormalTex_.get();
-                            Texture* ormTex = whiteTex_.get();
-                            Texture* emiTex = whiteTex_.get();
-                            float cutoff = 0.0f;
-                            float metFactor = 0.0f;
-                            float roughFactor = 0.5f;
-                            float nrmScale = 1.0f;
-                            float occStrength = 1.0f;
-                            bool doubleSided = false;
-                            Vector4f baseFactor{1.0f, 1.0f, 1.0f, 1.0f};
-                            Vector4f emiFactor{0.0f, 0.0f, 0.0f, 1.0f};
-
-                            if (useOverride)
-                            {
-                                baseFactor = Vector4f(
-                                    SrgbToLinear(batch.materialOverride.baseColor.x),
-                                    SrgbToLinear(batch.materialOverride.baseColor.y),
-                                    SrgbToLinear(batch.materialOverride.baseColor.z),
-                                    std::clamp(batch.materialOverride.baseColor.w, 0.0f, 1.0f));
-                                metFactor = std::clamp(batch.materialOverride.metallic, 0.0f, 1.0f);
-                                roughFactor = std::clamp(batch.materialOverride.roughness, 0.04f, 1.0f);
-                                if (batch.materialOverride.emissive.LengthSQ() > 1e-6f)
-                                {
-                                    emiFactor = Vector4f(
-                                        SrgbToLinearHdr(batch.materialOverride.emissive.x),
-                                        SrgbToLinearHdr(batch.materialOverride.emissive.y),
-                                        SrgbToLinearHdr(batch.materialOverride.emissive.z),
-                                        1.0f);
-                                }
-                            }
-                            else
-                            {
-                                const auto& gm = entry.materials[static_cast<std::size_t>(sm.materialIndex)];
-                                baseTex = gm.base ? gm.base : whiteTex_.get();
-                                nrmTex = gm.normal ? gm.normal : flatNormalTex_.get();
-                                ormTex = gm.orm ? gm.orm : whiteTex_.get();
-                                emiTex = gm.emissive ? gm.emissive : (gm.emissiveFactor.LengthSQ() > 1e-6f ? whiteTex_.get() : blackTex_.get());
-                                cutoff = gm.alphaCutoff;
-                                nrmScale = gm.normalScale;
-                                occStrength = gm.occlusionStrength;
-                                doubleSided = gm.doubleSided;
-                                baseFactor = gm.baseColorFactor;
-                                metFactor = gm.metallicFactor;
-                                roughFactor = std::clamp(gm.roughnessFactor, 0.04f, 1.0f);
-                                emiFactor = Vector4f(gm.emissiveFactor.x, gm.emissiveFactor.y, gm.emissiveFactor.z, 1.0f);
-                            }
-
-                            if (doubleSided != isNoCull)
-                            {
-                                GRenderDevice->SetRasterizerState(doubleSided ? kNoCull : kBackCull);
-                                isNoCull = doubleSided;
-                            }
-
-                            if (instanced_.baseTexture) instanced_.material.SetTexture(instanced_.baseTexture, baseTex);
-                            if (instanced_.normalMap) instanced_.material.SetTexture(instanced_.normalMap, nrmTex);
-                            if (instanced_.ormMap) instanced_.material.SetTexture(instanced_.ormMap, ormTex);
-                            if (instanced_.emissiveMap) instanced_.material.SetTexture(instanced_.emissiveMap, emiTex);
-                            if (instanced_.alphaCutoff) instanced_.material.Set(instanced_.alphaCutoff, cutoff);
-                            if (instanced_.useMaterialFactors) instanced_.material.Set(instanced_.useMaterialFactors, 1.0f);
-                            if (instanced_.metallicFactor) instanced_.material.Set(instanced_.metallicFactor, metFactor);
-                            if (instanced_.roughnessFactor) instanced_.material.Set(instanced_.roughnessFactor, roughFactor);
-                            if (instanced_.baseColorFactor) instanced_.material.Set(instanced_.baseColorFactor, baseFactor);
-                            if (instanced_.emissiveFactor) instanced_.material.Set(instanced_.emissiveFactor, emiFactor);
-                            if (instanced_.disableShadowReceive) instanced_.material.Set(instanced_.disableShadowReceive, batch.materialOverride.receiveShadow ? 0.0f : 1.0f);
-                            if (instanced_.normalScale) instanced_.material.Set(instanced_.normalScale, nrmScale);
-                            if (instanced_.occlusionStrength) instanced_.material.Set(instanced_.occlusionStrength, occStrength);
-                            if (instanced_.drawLodLevel) instanced_.material.Set(instanced_.drawLodLevel, static_cast<float>(lodIdx));
-
+                            const bool useOverride = BindSubMaterial(state,entry,sm,batch.materialOverride,lodIdx,isNoCull);
                             IndirectDrawDesc ind{};
                             ind.geometryBuffer = batch.geometry;
                             ind.instanceBuffer = visBuf;
                             ind.instanceBufferByteOffset = visByteOffset;
                             ind.indirectArgsBuffer = argsBuf;
                             ind.indirectArgsOffset = (baseArg + s) * static_cast<std::uint32_t>(sizeof(DrawIndexedIndirectArgs));
-                            ind.vertexFactory = &instancedVertexFactory_;
+                            ind.vertexFactory = meshCache_.at(batch.meshKey).vertexMasks ? &maskedInstancedFactory_ : &instancedVertexFactory_;
                             ind.primType = RenderOperator::PT_TRIANGLELIST;
                             ind.debugName = "GpuDrivenOpaqueIndirect";
 
-                            if (instanced_.program->DrawIndirect(ind, instanced_.view, instanced_.material, instanced_.object))
+                            if (state.program->DrawIndirect(ind,state.view,state.material,state.object))
                             {
                                 ++batchSubmitted;
                                 if (useOverride)

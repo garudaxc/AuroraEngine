@@ -393,7 +393,7 @@ SceneNode* Scene::DuplicateSubtree(const SceneNode& source, SceneNode& destParen
 
     for (const SceneNode* child : source.children_)
     {
-        if (child)
+        if (child && !child->IsPrefabDerived())
             DuplicateSubtree(*child, *copy, nullptr);
     }
     return copy;
@@ -429,6 +429,15 @@ SceneNode* Scene::DuplicateNode(NodeId id, SceneNode* newParent, std::string& er
 
     const std::string copyName = source->Name() + "_Copy";
     SceneNode* copy = DuplicateSubtree(*source, *targetParent, &copyName);
+    if (!copy) {error="Failed to duplicate subtree"; return nullptr;}
+    for (auto* instance:FindComponents<PrefabInstance>(false))
+    {
+        if (instance->Owner()!=copy && !copy->IsAncestorOf(*instance->Owner())) continue;
+        if (instance->Rebuild(error)) continue;
+        std::string cleanupError;
+        DeleteNode(copy->Id(),true,cleanupError);
+        return nullptr;
+    }
     BumpRevision("scene.duplicate_node");
     return copy;
 }
@@ -996,6 +1005,9 @@ bool Scene::Deserialize(const json& doc, std::string& error)
         }
         for (auto* prefab : this->FindComponents<PrefabInstance>(false))
             if (!prefab->Rebuild(loadErr))
+                return false;
+        for (auto* model : this->FindComponents<ModelComponent>(false))
+            if (!model->prefabGeometry_ && !CheckModelInputs(*model, proceduralAssets_, loadErr))
                 return false;
         return true;
     };

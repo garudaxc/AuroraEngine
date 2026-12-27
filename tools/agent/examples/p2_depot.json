@@ -1,0 +1,1042 @@
+{
+  "materials": {
+    "granite": {
+      "surface_graph": {
+        "schema_version": 1,
+        "resolution": 512,
+        "seed": 83,
+        "nodes": {
+          "broad": {"op":"FBM","frequency":5,"octaves":6,"gain":0.6},
+          "grit": {"op":"FBM","frequency":158,"octaves":3,"gain":0.45,"offset":7},
+          "field": {"op":"Blend","base":"broad","layer":"grit","strength":0.64},
+          "color": {"op":"GradientMap","source":"field","colors":["#454F56","#747E82","#9D9D99"]},
+          "height": {"op":"Remap","source":"field","min":0.42,"max":0.57}
+        },
+        "outputs": {"base_color":"color","height":"height","metallic":0.06,"roughness":0.84},
+        "normal_from_height": {"strength":2}
+      }
+    },
+    "dark": {"base_color":[0.1608,0.2039,0.2549,1],"roughness":0.52,"metallic":0.51},
+    "rubber": {"base_color":[0.0627,0.098,0.1412,1],"roughness":0.74,"metallic":0.05},
+    "aluminum": {"base_color":[0.698,0.7294,0.7569,1],"roughness":0.29,"metallic":0.67},
+    "signal": {"base_color":[1,0.7255,0.1412,1],"roughness":0.38,"metallic":0.16},
+    "ivory": {"base_color":[1,0.9451,0.7843,1],"roughness":0.53,"metallic":0.27},
+    "crane": {"base_color":[0.8627,0.3255,0.1882,1],"roughness":0.46,"metallic":0.48},
+    "shadowred": {"base_color":[0.5686,0.2118,0.1333,1],"roughness":0.42,"metallic":0.44},
+    "stripe": {"base_color":[0.9059,0.6431,0.2157,1],"roughness":0.76,"metallic":0.03},
+    "paper": {"base_color":[0.9137,0.8863,0.8,1],"roughness":0.88,"metallic":0},
+    "window": {"base_color":[0.2706,0.3961,0.4745,1],"roughness":0.18,"metallic":0.61},
+    "lamp": {"base_color":[1,0.79,0.44,1],"emissive":[5,3,0.69],"roughness":0.25},
+    "anchor": {
+      "surface_graph": {
+        "schema_version": 1,
+        "resolution": 512,
+        "seed": 267,
+        "tint_mode": "paint",
+        "layers": [
+          {"id":"raw","preset":"bare_steel"},
+          {"id":"paint","preset":"neutral_paint","tintable":true,"mask":{"preset":"paint_coverage","amount":0.94}},
+          {"id":"oxide","preset":"oxidized_steel","mask":{"preset":"rust_patches","amount":0.225}},
+          {"id":"cuts","preset":"bare_steel","mask":{"preset":"scratches","amount":0.8}}
+        ],
+        "normal_from_height": {"strength":3.2}
+      },
+      "geometry_effects": {"convex":0.88,"concave":0.64,"occlusion":0.85},
+      "paint_tint": "#F6A329"
+    },
+    "vents": {
+      "alpha_cutoff": 0.49,
+      "surface_graph": {
+        "schema_version": 1,
+        "resolution": 256,
+        "nodes": {"grille":{"op":"Stripes","x":0,"y":3}},
+        "outputs": {"base_color":"#ADB5B5","roughness":0.53,"metallic":0.68,"opacity":"grille"}
+      }
+    }
+  },
+  "meshes": {
+    "bracket": {
+      "parameters": {"passes":3,"spacing":0.08,"tolerance":0.002},
+      "nodes": {
+        "body": {
+          "op": "mesh_profile_extrude",
+          "section": [
+            [-0.41,-0.41],
+            [-0.1886,-0.41],
+            [-0.1886,0.1476],
+            [0.1886,0.1476],
+            [0.1886,-0.41],
+            [0.41,-0.41],
+            [0.41,0.41],
+            [-0.41,0.41]
+          ],
+          "height": 0.18
+        },
+        "edge": {"op":"mesh_bevel","source":"body","angle_deg":45,"width":0.035,"segments":3},
+        "refine": {
+          "op": "mesh_refine",
+          "source": "edge",
+          "selection": "crease",
+          "angle_deg": 5,
+          "iterations": {"$param":"passes"},
+          "max_edge": {"$param":"spacing"}
+        },
+        "optimize": {
+          "op": "mesh_retriangulate",
+          "source": "refine",
+          "min_angle_deg": 10,
+          "max_displacement": {"$param":"tolerance"},
+          "iterations": 6
+        },
+        "wear": {"op":"mesh_curvature_mask","source":"optimize","angle_deg":35},
+        "bake": {"op":"mesh_occlusion_mask","source":"wear","radius":0.43,"samples":24},
+        "uv": {"op":"uv_map","source":"bake","mode":"triplanar_box"}
+      },
+      "output": "uv"
+    },
+    "module": {
+      "parameters": {"size":[1,1,1],"bevel":0.012,"repeat":1},
+      "nodes": {
+        "shape": {"op":"mesh_beveled_box","size":{"$param":"size"},"bevel":{"$param":"bevel"},"bevel_segments":2},
+        "uv": {"op":"uv_map","mode":"triplanar_box","world_scale":{"$param":"repeat"},"source":"shape"}
+      },
+      "output": "uv"
+    },
+    "tube": {
+      "parameters": {"height":1,"radius":0.05,"bevel":0.006},
+      "nodes": {
+        "shape": {
+          "op": "mesh_beveled_cylinder",
+          "height": {"$param":"height"},
+          "radius": {"$param":"radius"},
+          "bevel": {"$param":"bevel"},
+          "segments": 16
+        },
+        "uv": {"op":"uv_map","mode":"triplanar_box","source":"shape"}
+      },
+      "output": "uv"
+    }
+  },
+  "prefabs": {
+    "pallet": {
+      "schema_version": 1,
+      "parts": [
+        {
+          "id": "runner",
+          "mesh": "module",
+          "position": [{"add":[-0.66,{"mul":[{"$index":true},0.66]}]},0,0.072],
+          "params": {"size":[0.125,1.26,0.144],"bevel":0.008},
+          "material": "wood",
+          "repeat": 3
+        },
+        {
+          "id": "base",
+          "mesh": "module",
+          "position": [0,{"add":[-0.54,{"mul":[{"$index":true},0.54]}]},0.022],
+          "params": {"size":[1.65,0.128,0.044],"bevel":0.006},
+          "material": "wood",
+          "repeat": 3
+        },
+        {
+          "id": "slat",
+          "mesh": "module",
+          "position": [0,{"add":[-0.535,{"mul":[{"$index":true},0.1785]}]},0.161],
+          "params": {"size":[1.65,0.16,0.05],"bevel":0.006},
+          "material": "wood",
+          "repeat": 7
+        },
+        {
+          "id": "nail_l",
+          "mesh": "tube",
+          "position": [-0.66,{"add":[-0.535,{"mul":[{"$index":true},0.1785]}]},0.188],
+          "params": {"height":0.006,"radius":0.013,"bevel":0.00108},
+          "material": "hardware",
+          "repeat": 7
+        },
+        {
+          "id": "nail_r",
+          "mesh": "tube",
+          "position": [0.66,{"add":[-0.535,{"mul":[{"$index":true},0.1785]}]},0.188],
+          "params": {"height":0.006,"radius":0.013,"bevel":0.00108},
+          "material": "hardware",
+          "repeat": 7
+        }
+      ]
+    },
+    "timber": {
+      "schema_version": 1,
+      "parts": [
+        {"id":"foundation","prefab":"pallet"},
+        {
+          "id": "l0",
+          "mesh": "module",
+          "position": [0,{"add":[-0.475,{"mul":[{"$index":true},0.2375]}]},0.255],
+          "params": {"size":[1.53,0.227,0.136],"bevel":0.007},
+          "material": "wood",
+          "repeat": 5
+        },
+        {
+          "id": "l1",
+          "mesh": "module",
+          "position": [0,{"add":[-0.475,{"mul":[{"$index":true},0.2375]}]},0.397],
+          "params": {"size":[1.53,0.227,0.136],"bevel":0.007},
+          "material": "wood",
+          "repeat": 5
+        },
+        {
+          "id": "l2",
+          "mesh": "module",
+          "position": [0,{"add":[-0.475,{"mul":[{"$index":true},0.2375]}]},0.5389999999999999],
+          "params": {"size":[1.53,0.227,0.136],"bevel":0.007},
+          "material": "wood",
+          "repeat": 5
+        },
+        {
+          "id": "l3",
+          "mesh": "module",
+          "position": [0,{"add":[-0.475,{"mul":[{"$index":true},0.2375]}]},0.6809999999999999],
+          "params": {"size":[1.53,0.227,0.136],"bevel":0.007},
+          "material": "wood",
+          "repeat": 5
+        },
+        {
+          "id": "l4",
+          "mesh": "module",
+          "position": [0,{"add":[-0.475,{"mul":[{"$index":true},0.2375]}]},0.823],
+          "params": {"size":[1.53,0.227,0.136],"bevel":0.007},
+          "material": "wood",
+          "repeat": 5
+        },
+        {
+          "id": "l5",
+          "mesh": "module",
+          "position": [0,{"add":[-0.475,{"mul":[{"$index":true},0.2375]}]},0.965],
+          "params": {"size":[1.53,0.227,0.136],"bevel":0.007},
+          "material": "wood",
+          "repeat": 5
+        },
+        {
+          "id": "band0",
+          "mesh": "module",
+          "position": [-0.52,0,1.042],
+          "params": {"size":[0.049,1.196,0.012],"bevel":0.002},
+          "material": "dark"
+        },
+        {
+          "id": "bandfront0",
+          "mesh": "module",
+          "position": [-0.52,-0.596,0.61],
+          "params": {"size":[0.049,0.012,0.87],"bevel":0.002},
+          "material": "dark"
+        },
+        {
+          "id": "buckle0",
+          "mesh": "module",
+          "position": [-0.52,-0.607,0.64],
+          "params": {"size":[0.07,0.02,0.09],"bevel":0.0044},
+          "material": "hardware"
+        },
+        {
+          "id": "band1",
+          "mesh": "module",
+          "position": [0.52,0,1.042],
+          "params": {"size":[0.049,1.196,0.012],"bevel":0.002},
+          "material": "dark"
+        },
+        {
+          "id": "bandfront1",
+          "mesh": "module",
+          "position": [0.52,-0.596,0.61],
+          "params": {"size":[0.049,0.012,0.87],"bevel":0.002},
+          "material": "dark"
+        },
+        {
+          "id": "buckle1",
+          "mesh": "module",
+          "position": [0.52,-0.607,0.64],
+          "params": {"size":[0.07,0.02,0.09],"bevel":0.0044},
+          "material": "hardware"
+        },
+        {
+          "id": "label",
+          "mesh": "module",
+          "position": [0.03,-0.609,0.58],
+          "params": {"size":[0.7,0.02,0.31],"bevel":0.002},
+          "material": "paper",
+          "markings": [
+            {"id":"type","text":"BIRCH","height":0.089,"position":[0,-0.01,0.066],"normal_offset":0.002,"color":"#182236"},
+            {
+              "id": "ref",
+              "text": "GR-A  /  18",
+              "height": 0.046,
+              "position": [0,-0.01,-0.057],
+              "normal_offset": 0.002,
+              "color": "#182236"
+            }
+          ]
+        }
+      ]
+    },
+    "rigging": {
+      "schema_version": 1,
+      "parts": [
+        {"id":"foundation","prefab":"pallet"},
+        {
+          "id": "rail",
+          "mesh": "module",
+          "position": [{"add":[-0.335,{"mul":[{"$index":true},0.67]}]},0,0.251],
+          "params": {"size":[0.174,1.13,0.13],"bevel":0.008},
+          "material": "wood",
+          "repeat": 2
+        },
+        {
+          "id": "cast",
+          "mesh": "bracket",
+          "position": [0,{"add":[-0.45,{"mul":[{"$index":true},0.31]}]},0.724],
+          "rotation_euler_deg": [90,0,0],
+          "material": "anchor",
+          "repeat": 4
+        },
+        {
+          "id": "pin_l",
+          "mesh": "tube",
+          "position": [-0.34,{"add":[-0.548,{"mul":[{"$index":true},0.31]}]},1.011],
+          "params": {"height":0.032,"radius":0.051,"bevel":0.005},
+          "material": "hardware",
+          "rotation_euler_deg": [90,0,0],
+          "repeat": 4
+        },
+        {
+          "id": "pin_r",
+          "mesh": "tube",
+          "position": [0.34,{"add":[-0.548,{"mul":[{"$index":true},0.31]}]},1.011],
+          "params": {"height":0.032,"radius":0.051,"bevel":0.005},
+          "material": "hardware",
+          "rotation_euler_deg": [90,0,0],
+          "repeat": 4
+        },
+        {
+          "id": "board",
+          "mesh": "module",
+          "position": [0,-0.65,0.106],
+          "params": {"size":[0.82,0.009,0.13],"bevel":0.001},
+          "material": "dark",
+          "markings": [
+            {
+              "id": "weight",
+              "text": "WLL  /  8T",
+              "height": 0.068,
+              "position": [0,-0.0045,0],
+              "normal_offset": 0.002,
+              "color": "#FFF0CF"
+            }
+          ]
+        }
+      ]
+    },
+    "bollard": {
+      "schema_version": 1,
+      "parts": [
+        {
+          "id": "foot",
+          "mesh": "module",
+          "position": [0,0,0.08],
+          "params": {"size":[0.45,0.45,0.16],"bevel":0.021},
+          "material": "stone"
+        },
+        {
+          "id": "post",
+          "mesh": "tube",
+          "position": [0,0,0.69],
+          "params": {"height":1.16,"radius":0.12,"bevel":0.005},
+          "material": "signal"
+        },
+        {
+          "id": "stripe",
+          "mesh": "tube",
+          "position": [0,0,{"add":[0.4,{"mul":[{"$index":true},0.37]}]}],
+          "params": {"height":0.15,"radius":0.123,"bevel":0.005},
+          "material": "dark",
+          "repeat": 3
+        },
+        {
+          "id": "band",
+          "mesh": "tube",
+          "position": [0,0,1.237],
+          "params": {"height":0.039,"radius":0.124,"bevel":0.005},
+          "material": "ivory"
+        },
+        {
+          "id": "cap",
+          "mesh": "tube",
+          "position": [0,0,1.28],
+          "params": {"height":0.054,"radius":0.123,"bevel":0.005},
+          "material": "dark"
+        }
+      ]
+    },
+    "curb": {
+      "schema_version": 1,
+      "parts": [
+        {
+          "id": "block",
+          "mesh": "module",
+          "position": [0,0,0.33],
+          "params": {"size":[2.5,0.37,0.66],"bevel":0.041},
+          "material": "stone"
+        },
+        {
+          "id": "base",
+          "mesh": "module",
+          "position": [0,0,0.1],
+          "params": {"size":[2.58,0.55,0.2],"bevel":0.024},
+          "material": "granite"
+        },
+        {
+          "id": "label",
+          "mesh": "module",
+          "position": [0,-0.192,0.435],
+          "params": {"size":[2.32,0.028,0.275],"bevel":0.005},
+          "material": "dark",
+          "markings": [{"id":"zone","text":"BAY 07","height":0.177,"position":[0,-0.014,0],"normal_offset":0.002,"color":"#FFF0CF"}]
+        },
+        {
+          "id": "hazard0",
+          "mesh": "module",
+          "position": [{"add":[-1.006,{"mul":[{"$index":true},0.164]}]},-0.209,0.435],
+          "params": {"size":[0.099,0.008,0.258],"bevel":0.001},
+          "material": "signal",
+          "repeat": 4,
+          "rotation_euler_deg": [0,24,0]
+        },
+        {
+          "id": "hazard2",
+          "mesh": "module",
+          "position": [{"add":[0.514,{"mul":[{"$index":true},0.164]}]},-0.209,0.435],
+          "params": {"size":[0.099,0.008,0.258],"bevel":0.001},
+          "material": "signal",
+          "repeat": 4,
+          "rotation_euler_deg": [0,24,0]
+        }
+      ]
+    },
+    "apron": {
+      "schema_version": 1,
+      "parts": [
+        {
+          "id": "foundation",
+          "mesh": "module",
+          "position": [62,47,-0.33],
+          "params": {"size":[236,220,0.52],"bevel":0.011},
+          "material": "granite"
+        },
+        {
+          "id": "concrete",
+          "mesh": "module",
+          "position": [62,47,-0.044],
+          "params": {"size":[226,217,0.086],"bevel":0.015,"repeat":4.2},
+          "material": "granite"
+        },
+        {
+          "id": "jointsX",
+          "mesh": "module",
+          "position": [{"add":[-18,{"mul":[{"$index":true},3.68]}]},0,0.0005],
+          "params": {"size":[0.016,29,0.003],"bevel":0.0004},
+          "material": "rubber",
+          "repeat": 17
+        },
+        {
+          "id": "jointsY",
+          "mesh": "module",
+          "position": [11,{"add":[-14,{"mul":[{"$index":true},3.53]}]},0.0007],
+          "params": {"size":[60,0.016,0.003],"bevel":0.0004},
+          "material": "rubber",
+          "repeat": 9
+        },
+        {
+          "id": "fore",
+          "mesh": "module",
+          "position": [22,2.48,0.003],
+          "params": {"size":[74,0.116,0.006],"bevel":0.001},
+          "material": "stripe"
+        },
+        {
+          "id": "rear",
+          "mesh": "module",
+          "position": [22,-2.9,0.003],
+          "params": {"size":[74,0.116,0.006],"bevel":0.001},
+          "material": "stripe"
+        },
+        {
+          "id": "dash",
+          "mesh": "module",
+          "position": [{"add":[-21,{"mul":[{"$index":true},3.36]}]},-0.29,0.003],
+          "params": {"size":[1.9,0.142,0.006],"bevel":0.001},
+          "material": "ivory",
+          "repeat": 25
+        },
+        {
+          "id": "bays",
+          "mesh": "module",
+          "position": [{"add":[7.9,{"mul":[{"$index":true},3.77]}]},3.8,0.003],
+          "params": {"size":[0.086,2.56,0.006],"bevel":0.001},
+          "material": "stripe",
+          "repeat": 6
+        },
+        {
+          "id": "rail0",
+          "mesh": "module",
+          "position": [16,-4.84,0.022],
+          "params": {"size":[76,0.073,0.046],"bevel":0.009},
+          "material": "hardware"
+        },
+        {
+          "id": "rail1",
+          "mesh": "module",
+          "position": [16,-5.609999999999999,0.022],
+          "params": {"size":[76,0.073,0.046],"bevel":0.009},
+          "material": "hardware"
+        },
+        {
+          "id": "sleeper",
+          "mesh": "module",
+          "position": [{"add":[-11,{"mul":[{"$index":true},0.55]}]},-5.22,0.008],
+          "params": {"size":[0.18,1.46,0.016],"bevel":0.003},
+          "material": "rubber",
+          "repeat": 93
+        },
+        {
+          "id": "hazardmark",
+          "mesh": "module",
+          "position": [{"add":[5.7,{"mul":[{"$index":true},0.5]}]},1.9,0.003],
+          "params": {"size":[0.214,0.976,0.006],"bevel":0.001},
+          "material": "stripe",
+          "rotation_euler_deg": [0,0,-27],
+          "repeat": 6
+        }
+      ]
+    },
+    "gantry": {
+      "schema_version": 1,
+      "parts": [
+        {
+          "id": "westFfoot",
+          "mesh": "module",
+          "position": [-10.434999999999999,-1.6,0.37],
+          "params": {"size":[1.29,1.33,0.74],"bevel":0.05},
+          "material": "stone"
+        },
+        {
+          "id": "westFjoint",
+          "mesh": "module",
+          "position": [-10.434999999999999,-1.6,0.91],
+          "params": {"size":[1.12,1.12,0.44],"bevel":0.033},
+          "material": "shadowred"
+        },
+        {
+          "id": "westFbeam",
+          "mesh": "module",
+          "position": [-10.088,-1.6,4.255],
+          "params": {"size":[0.51,0.476,6.77],"bevel":0.025},
+          "material": "crane",
+          "rotation_euler_deg": [0,6.2,0]
+        },
+        {
+          "id": "westFshin",
+          "mesh": "module",
+          "position": [-10.088,-1.846,4.255],
+          "params": {"size":[0.295,0.035,6.705],"bevel":0.004},
+          "material": "shadowred",
+          "rotation_euler_deg": [0,6.2,0]
+        },
+        {
+          "id": "westFcap",
+          "mesh": "module",
+          "position": [-9.7,-1.6,7.44],
+          "params": {"size":[1.02,0.993,0.43],"bevel":0.029},
+          "material": "shadowred"
+        },
+        {
+          "id": "westFwrap",
+          "mesh": "module",
+          "position": [-10.29,-1.6,2.1],
+          "params": {"size":[0.632,0.599,0.34],"bevel":0.01},
+          "material": "ivory",
+          "rotation_euler_deg": [0,6.2,0]
+        },
+        {
+          "id": "westBfoot",
+          "mesh": "module",
+          "position": [-10.434999999999999,1.6,0.37],
+          "params": {"size":[1.29,1.33,0.74],"bevel":0.05},
+          "material": "stone"
+        },
+        {
+          "id": "westBjoint",
+          "mesh": "module",
+          "position": [-10.434999999999999,1.6,0.91],
+          "params": {"size":[1.12,1.12,0.44],"bevel":0.033},
+          "material": "shadowred"
+        },
+        {
+          "id": "westBbeam",
+          "mesh": "module",
+          "position": [-10.088,1.6,4.255],
+          "params": {"size":[0.51,0.476,6.77],"bevel":0.025},
+          "material": "crane",
+          "rotation_euler_deg": [0,6.2,0]
+        },
+        {
+          "id": "westBshin",
+          "mesh": "module",
+          "position": [-10.088,1.354,4.255],
+          "params": {"size":[0.295,0.035,6.705],"bevel":0.004},
+          "material": "shadowred",
+          "rotation_euler_deg": [0,6.2,0]
+        },
+        {
+          "id": "westBcap",
+          "mesh": "module",
+          "position": [-9.7,1.6,7.44],
+          "params": {"size":[1.02,0.993,0.43],"bevel":0.029},
+          "material": "shadowred"
+        },
+        {
+          "id": "westBwrap",
+          "mesh": "module",
+          "position": [-10.29,1.6,2.1],
+          "params": {"size":[0.632,0.599,0.34],"bevel":0.01},
+          "material": "ivory",
+          "rotation_euler_deg": [0,6.2,0]
+        },
+        {
+          "id": "westcross",
+          "mesh": "module",
+          "position": [-9.7,0,7.402],
+          "params": {"size":[0.75,5.34,0.504],"bevel":0.024},
+          "material": "crane"
+        },
+        {
+          "id": "westbrace",
+          "mesh": "module",
+          "position": [-8.809999999999999,-1.62,6.47],
+          "params": {"size":[0.32,0.33,3.29],"bevel":0.015},
+          "material": "crane",
+          "rotation_euler_deg": [0,39,0]
+        },
+        {
+          "id": "westrail",
+          "mesh": "module",
+          "position": [-9.7,0,3.2],
+          "params": {"size":[0.15,3.2,0.185],"bevel":0.012},
+          "material": "crane"
+        },
+        {
+          "id": "westbraceA",
+          "mesh": "module",
+          "position": [-9.7,0,5.19],
+          "params": {"size":[0.154,0.17,5.2],"bevel":0.018},
+          "material": "shadowred",
+          "rotation_euler_deg": [39,0,0]
+        },
+        {
+          "id": "westbraceB",
+          "mesh": "module",
+          "position": [-9.7,0,5.19],
+          "params": {"size":[0.154,0.17,5.2],"bevel":0.018},
+          "material": "crane",
+          "rotation_euler_deg": [-39,0,0]
+        },
+        {
+          "id": "eastFfoot",
+          "mesh": "module",
+          "position": [10.434999999999999,-1.6,0.37],
+          "params": {"size":[1.29,1.33,0.74],"bevel":0.05},
+          "material": "stone"
+        },
+        {
+          "id": "eastFjoint",
+          "mesh": "module",
+          "position": [10.434999999999999,-1.6,0.91],
+          "params": {"size":[1.12,1.12,0.44],"bevel":0.033},
+          "material": "shadowred"
+        },
+        {
+          "id": "eastFbeam",
+          "mesh": "module",
+          "position": [10.088,-1.6,4.255],
+          "params": {"size":[0.51,0.476,6.77],"bevel":0.025},
+          "material": "crane",
+          "rotation_euler_deg": [0,-6.2,0]
+        },
+        {
+          "id": "eastFshin",
+          "mesh": "module",
+          "position": [10.088,-1.846,4.255],
+          "params": {"size":[0.295,0.035,6.705],"bevel":0.004},
+          "material": "shadowred",
+          "rotation_euler_deg": [0,-6.2,0]
+        },
+        {
+          "id": "eastFcap",
+          "mesh": "module",
+          "position": [9.7,-1.6,7.44],
+          "params": {"size":[1.02,0.993,0.43],"bevel":0.029},
+          "material": "shadowred"
+        },
+        {
+          "id": "eastFwrap",
+          "mesh": "module",
+          "position": [10.29,-1.6,2.1],
+          "params": {"size":[0.632,0.599,0.34],"bevel":0.01},
+          "material": "ivory",
+          "rotation_euler_deg": [0,-6.2,0]
+        },
+        {
+          "id": "eastBfoot",
+          "mesh": "module",
+          "position": [10.434999999999999,1.6,0.37],
+          "params": {"size":[1.29,1.33,0.74],"bevel":0.05},
+          "material": "stone"
+        },
+        {
+          "id": "eastBjoint",
+          "mesh": "module",
+          "position": [10.434999999999999,1.6,0.91],
+          "params": {"size":[1.12,1.12,0.44],"bevel":0.033},
+          "material": "shadowred"
+        },
+        {
+          "id": "eastBbeam",
+          "mesh": "module",
+          "position": [10.088,1.6,4.255],
+          "params": {"size":[0.51,0.476,6.77],"bevel":0.025},
+          "material": "crane",
+          "rotation_euler_deg": [0,-6.2,0]
+        },
+        {
+          "id": "eastBshin",
+          "mesh": "module",
+          "position": [10.088,1.354,4.255],
+          "params": {"size":[0.295,0.035,6.705],"bevel":0.004},
+          "material": "shadowred",
+          "rotation_euler_deg": [0,-6.2,0]
+        },
+        {
+          "id": "eastBcap",
+          "mesh": "module",
+          "position": [9.7,1.6,7.44],
+          "params": {"size":[1.02,0.993,0.43],"bevel":0.029},
+          "material": "shadowred"
+        },
+        {
+          "id": "eastBwrap",
+          "mesh": "module",
+          "position": [10.29,1.6,2.1],
+          "params": {"size":[0.632,0.599,0.34],"bevel":0.01},
+          "material": "ivory",
+          "rotation_euler_deg": [0,-6.2,0]
+        },
+        {
+          "id": "eastcross",
+          "mesh": "module",
+          "position": [9.7,0,7.402],
+          "params": {"size":[0.75,5.34,0.504],"bevel":0.024},
+          "material": "crane"
+        },
+        {
+          "id": "eastbrace",
+          "mesh": "module",
+          "position": [8.809999999999999,-1.62,6.47],
+          "params": {"size":[0.32,0.33,3.29],"bevel":0.015},
+          "material": "crane",
+          "rotation_euler_deg": [0,-39,0]
+        },
+        {
+          "id": "eastrail",
+          "mesh": "module",
+          "position": [9.7,0,3.2],
+          "params": {"size":[0.15,3.2,0.185],"bevel":0.012},
+          "material": "crane"
+        },
+        {
+          "id": "eastbraceA",
+          "mesh": "module",
+          "position": [9.7,0,5.19],
+          "params": {"size":[0.154,0.17,5.2],"bevel":0.018},
+          "material": "shadowred",
+          "rotation_euler_deg": [39,0,0]
+        },
+        {
+          "id": "eastbraceB",
+          "mesh": "module",
+          "position": [9.7,0,5.19],
+          "params": {"size":[0.154,0.17,5.2],"bevel":0.018},
+          "material": "crane",
+          "rotation_euler_deg": [-39,0,0]
+        },
+        {
+          "id": "upper",
+          "mesh": "module",
+          "position": [0,0,7.96],
+          "params": {"size":[24.36,1.06,1.097],"bevel":0.033},
+          "material": "crane"
+        },
+        {
+          "id": "lip",
+          "mesh": "module",
+          "position": [0,0,7.51],
+          "params": {"size":[24.62,1.23,0.17],"bevel":0.022},
+          "material": "shadowred"
+        },
+        {
+          "id": "eave",
+          "mesh": "module",
+          "position": [0,0,8.46],
+          "params": {"size":[24.62,1.23,0.17],"bevel":0.022},
+          "material": "shadowred"
+        },
+        {
+          "id": "catwalk",
+          "mesh": "module",
+          "position": [0,-0.902,8.43],
+          "params": {"size":[24.54,0.74,0.14],"bevel":0.015},
+          "material": "dark"
+        },
+        {
+          "id": "railFoot",
+          "mesh": "module",
+          "position": [{"add":[-12,{"mul":[{"$index":true},1.125]}]},-1.24,8.9],
+          "params": {"size":[0.046,0.046,0.9],"bevel":0.005},
+          "material": "signal",
+          "repeat": 22
+        },
+        {
+          "id": "railing",
+          "mesh": "module",
+          "position": [0,-1.24,{"add":[8.89,{"mul":[{"$index":true},0.451]}]}],
+          "params": {"size":[24.1,0.052,0.05],"bevel":0.005},
+          "material": "signal",
+          "repeat": 2
+        },
+        {
+          "id": "strut",
+          "mesh": "module",
+          "position": [{"add":[-11.52,{"mul":[{"$index":true},1.2]}]},-0.569,7.973],
+          "params": {"size":[0.102,0.099,0.777],"bevel":0.008},
+          "material": "shadowred",
+          "repeat": 20
+        },
+        {
+          "id": "sign",
+          "mesh": "module",
+          "position": [-2.85,-0.675,7.973],
+          "params": {"size":[6.2,0.174,0.796],"bevel":0.024},
+          "material": "dark",
+          "markings": [
+            {
+              "id": "north",
+              "text": "NORTH   /   07",
+              "height": 0.43,
+              "position": [0,-0.087,0],
+              "normal_offset": 0.002,
+              "color": "#FFF0CF"
+            }
+          ]
+        },
+        {
+          "id": "accent",
+          "mesh": "module",
+          "position": [-5.64,-0.776,7.973],
+          "params": {"size":[0.103,0.039,0.796],"bevel":0.004},
+          "material": "signal"
+        },
+        {
+          "id": "slide",
+          "mesh": "module",
+          "position": [4.2,0,7.17],
+          "params": {"size":[2.114,1.45,0.495],"bevel":0.029},
+          "material": "dark"
+        },
+        {
+          "id": "engine",
+          "mesh": "module",
+          "position": [4.2,-0.32,7.31],
+          "params": {"size":[1.886,1.48,0.566],"bevel":0.035},
+          "material": "signal",
+          "markings": [{"id":"tons","text":"SWL  24T","height":0.209,"position":[0,-0.74,0],"normal_offset":0.002,"color":"#192335"}]
+        },
+        {
+          "id": "rope",
+          "mesh": "tube",
+          "position": [{"add":[3.89,{"mul":[{"$index":true},0.62]}]},0,6.016],
+          "params": {"height":2.13,"radius":0.022,"bevel":0.00396},
+          "material": "dark",
+          "repeat": 2
+        },
+        {
+          "id": "weight",
+          "mesh": "module",
+          "position": [4.2,0,4.9],
+          "params": {"size":[1.033,0.48,0.4],"bevel":0.033},
+          "material": "dark"
+        },
+        {
+          "id": "warn",
+          "mesh": "module",
+          "position": [{"add":[3.83,{"mul":[{"$index":true},0.191]}]},-0.25,4.9],
+          "params": {"size":[0.116,0.02,0.364],"bevel":0.002},
+          "material": "signal",
+          "rotation_euler_deg": [0,22,0],
+          "repeat": 5
+        },
+        {
+          "id": "hook",
+          "mesh": "tube",
+          "position": [4.2,0,4.479],
+          "params": {"height":0.564,"radius":0.112,"bevel":0.005},
+          "material": "hardware"
+        },
+        {
+          "id": "pin",
+          "mesh": "tube",
+          "position": [4.2,-0.265,4.47],
+          "params": {"height":0.533,"radius":0.063,"bevel":0.005},
+          "material": "crane",
+          "rotation_euler_deg": [90,0,0]
+        },
+        {
+          "id": "light",
+          "mesh": "module",
+          "position": [{"add":[-9.3,{"mul":[{"$index":true},3.1]}]},-0.72,7.38],
+          "params": {"size":[1.18,0.3,0.238],"bevel":0.017},
+          "material": "dark",
+          "repeat": 7
+        },
+        {
+          "id": "glow",
+          "mesh": "module",
+          "position": [{"add":[-9.3,{"mul":[{"$index":true},3.1]}]},-0.874,7.35],
+          "params": {"size":[0.93,0.031,0.118],"bevel":0.00682},
+          "material": "lamp",
+          "repeat": 7
+        }
+      ]
+    },
+    "shed": {
+      "schema_version": 1,
+      "parts": [
+        {
+          "id": "floor",
+          "mesh": "module",
+          "position": [0,0,0.2],
+          "params": {"size":[10,32,0.4],"bevel":0.02},
+          "material": "granite"
+        },
+        {
+          "id": "wall",
+          "mesh": "module",
+          "position": [0,0,3.55],
+          "params": {"size":[9.4,31.43,7.1],"bevel":0.023},
+          "material": "aluminum"
+        },
+        {
+          "id": "ribE",
+          "mesh": "module",
+          "position": [4.73,{"add":[-15.5,{"mul":[{"$index":true},0.53]}]},3.55],
+          "params": {"size":[0.119,0.128,7.1],"bevel":0.009},
+          "material": "hardware",
+          "repeat": 59
+        },
+        {
+          "id": "ribF",
+          "mesh": "module",
+          "position": [{"add":[-4.53,{"mul":[{"$index":true},0.53]}]},-15.74,3.55],
+          "params": {"size":[0.125,0.11,7.1],"bevel":0.009},
+          "material": "hardware",
+          "repeat": 18
+        },
+        {
+          "id": "window",
+          "mesh": "module",
+          "position": [4.834,0,5.59],
+          "params": {"size":[0.094,31.68,1.43],"bevel":0.013},
+          "material": "window"
+        },
+        {
+          "id": "beam",
+          "mesh": "module",
+          "position": [4.911,{"add":[-15.71,{"mul":[{"$index":true},2.23]}]},5.59],
+          "params": {"size":[0.096,0.11,1.58],"bevel":0.005},
+          "material": "dark",
+          "repeat": 15
+        },
+        {
+          "id": "sill",
+          "mesh": "module",
+          "position": [4.9,0,{"add":[4.84,{"mul":[{"$index":true},1.47]}]}],
+          "params": {"size":[0.11,31.73,0.089],"bevel":0.009},
+          "material": "dark",
+          "repeat": 2
+        },
+        {
+          "id": "dock",
+          "mesh": "module",
+          "position": [4.842,{"add":[-13.21,{"mul":[{"$index":true},5.033]}]},2.03],
+          "params": {"size":[0.15,4.36,4.06],"bevel":0.022},
+          "material": "dark",
+          "repeat": 6
+        },
+        {
+          "id": "shutter",
+          "mesh": "module",
+          "position": [4.949,{"add":[-13.21,{"mul":[{"$index":true},5.033]}]},2.02],
+          "params": {"size":[0.045,4.03,3.748],"bevel":0.007},
+          "material": "vents",
+          "repeat": 6
+        },
+        {
+          "id": "gutter",
+          "mesh": "module",
+          "position": [0,0,7.255],
+          "params": {"size":[10.332,32.07,0.423],"bevel":0.028},
+          "material": "dark"
+        },
+        {
+          "id": "signal",
+          "mesh": "module",
+          "position": [4.841,0,4.51],
+          "params": {"size":[0.112,31.733,0.224],"bevel":0.012},
+          "material": "crane"
+        },
+        {
+          "id": "vent",
+          "mesh": "module",
+          "position": [0,{"add":[-14.1,{"mul":[{"$index":true},6.56]}]},7.77],
+          "params": {"size":[2.47,3.05,0.697],"bevel":0.044},
+          "material": "hardware",
+          "repeat": 5
+        },
+        {
+          "id": "board",
+          "mesh": "module",
+          "position": [-0.44,-15.913,5.12],
+          "params": {"size":[6.71,0.19,1.89],"bevel":0.024},
+          "material": "dark",
+          "markings": [{"id":"dock","text":"DOCK  07","height":0.802,"position":[0,-0.095,0],"normal_offset":0.002,"color":"#FFF0CF"}]
+        }
+      ]
+    }
+  },
+  "ops": [
+    {"op":"spawn_prefab","asset":"apron","name":"Hardstand","position":[0,0,0]},
+    {"op":"spawn_prefab","asset":"timber","name":"CargoLoad","position":[10,4.79,0.14]},
+    {"op":"spawn_prefab","asset":"timber","name":"TopLoad","position":[10,4.79,1.188]},
+    {"op":"spawn_prefab","asset":"rigging","name":"Anchors","position":[16.18,2.74,0.008],"rotation_euler_deg":[0,0,-13]},
+    {"op":"spawn_prefab","asset":"curb","name":"Barrier","position":[6.57,2.61,0.006]},
+    {"op":"spawn_prefab","asset":"bollard","name":"West","position":[7.64,1.51,0]},
+    {"op":"spawn_prefab","asset":"bollard","name":"East","position":[17.46,2.22,0]},
+    {"op":"spawn_prefab","asset":"gantry","name":"Portal","position":[12.15,9,0]},
+    {"op":"spawn_prefab","asset":"shed","name":"Hall","position":[-4.24,17,0]}
+  ]
+}

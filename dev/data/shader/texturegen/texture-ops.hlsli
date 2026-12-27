@@ -14,6 +14,8 @@ cbuffer ComputeParams : register(b0)
     float4 Color1;
     float4 Color2;
     float4 Color3;
+    uint2 DispatchOffset;
+    uint2 Reserved;
 };
 Texture2D<float4> A : register(t0);
 Texture2D<float4> B : register(t1);
@@ -114,6 +116,12 @@ float4 Ramp(float v)
 
 float4 Gray(float v) { return float4(v,v,v,1); }
 
+float4 ReadA(float2 uv)
+{
+    float4 src = A.SampleLevel(Filter,uv,0);
+    return (HasMask & 2) ? Gray(src.r) : src;
+}
+
 float4 Evaluate(float2 uv)
 {
     switch (Op)
@@ -134,31 +142,32 @@ float4 Evaluate(float2 uv)
     case 9:
     {
         float displacement = B.SampleLevel(Filter,uv,0).r - 0.5;
-        return A.SampleLevel(Filter,uv+displacement*P.xy,0);
+        return ReadA(uv+displacement*P.xy);
     }
-    case 10: return A.SampleLevel(Filter,uv*P.xy + P.zw,0);
+    case 10: return ReadA(uv*P.xy + P.zw);
     case 11:
     {
-        float4 src = A.SampleLevel(Filter,uv,0);
+        float4 src = ReadA(uv);
         return float4(pow(saturate((src.rgb-P.x)/(P.y-P.x)),P.z),src.a);
     }
-    case 12: return Ramp(A.SampleLevel(Filter,uv,0).r);
+    case 12: return Ramp(ReadA(uv).r);
     case 13:
     {
-        float4 src = A.SampleLevel(Filter,uv,0);
+        float4 src = ReadA(uv);
         return float4(1.0-src.rgb,src.a);
     }
     case 14:
     {
-        float4 base = A.SampleLevel(Filter,uv,0);
+        float4 base = ReadA(uv);
         float4 layer = B.SampleLevel(Filter,uv,0);
+        if ((HasMask & 4) != 0) layer = Gray(layer.r);
         float alpha = P.x;
-        if (HasMask != 0) alpha *= saturate(Mask.SampleLevel(Filter,uv,0).r);
+        if ((HasMask & 1) != 0) alpha *= saturate(Mask.SampleLevel(Filter,uv,0).r);
         if (Mode == 1) layer = float4(base.rgb+layer.rgb,base.a);
         if (Mode == 2) layer = float4(base.rgb*layer.rgb,base.a);
         return lerp(base,layer,alpha);
     }
-    case 15: return Gray(A.SampleLevel(Filter,uv,0)[Mode]);
+    case 15: return Gray(ReadA(uv)[Mode]);
     case 16:
     {
         float2 texel = 1.0 / float2(Size);
@@ -174,12 +183,14 @@ float4 Evaluate(float2 uv)
         float dt = (bl + 2.0 * b + br) - (tl + 2.0 * t + tr);
         // Aurora forward-pbr 使用 TextureUv(uv) = (u, 1-v)，纹理 +t 对应模型 -v。
         // 因此切线空间法线 (-dh/du, -dh/dv, 1) = (-ds, +dt, 1)；flip_y 用于导出 glTF 约定。
-        float ny = (P.y > 0.5 ? -dt : dt) * P.x;
+        float ny = (P.y > 0.5 ? -dt : dt) * (P.z > 0 ? P.z : P.x);
         float3 n = normalize(float3(-ds * P.x, ny, 1.0));
         if (Mode != 0)
             n = n * 0.5 + 0.5;
         return float4(n, 1.0);
     }
-    default: return A.SampleLevel(Filter,uv,0);
+    case 17: return Color0;
+    case 18: return Gray(lerp(P.x,P.y,ReadA(uv).r));
+    default: return ReadA(uv);
     }
 }

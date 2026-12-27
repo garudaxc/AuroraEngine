@@ -60,6 +60,7 @@ namespace Aurora
 		{8, 1, "FMT_BC4_UNORM"},
 		{16, 2, "FMT_BC5_UNORM"},
 		{2, 1, "FMT_R16_UNORM"},
+		{1, 1, "FMT_R8_UNORM"},
 	};
 
 

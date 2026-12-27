@@ -342,6 +342,60 @@ std::unique_ptr<Texture> RenderDeviceVulkan::CreateTexture2DArray(const Texture:
     }
 }
 
+std::unique_ptr<Texture> RenderDeviceVulkan::CreateUploadTexture(const Texture::Desc& desc)
+{
+    if (failed_ || !desc.nWidth || !desc.nHeight || !desc.nMipLevels || desc.nDepth!=1 ||
+        desc.bMultiSample || !desc.bDynamic || desc.nUsage!=Surface::USAGE_DEFAULT ||
+        desc.nWidth>maxTargetExtent_.width || desc.nHeight>maxTargetExtent_.height ||
+        (desc.nFormat!=Surface::FMT_R8G8B8A8 && desc.nFormat!=Surface::FMT_A16B16G16R16F))
+        return {};
+    uint32 levels=1;
+    for (auto edge=(std::max)(desc.nWidth,desc.nHeight);edge>1;edge>>=1) ++levels;
+    if (desc.nMipLevels>levels || !SupportsTextureFormat(desc.nFormat)) return {};
+    try
+    {
+        auto image=AllocateImage({desc.nWidth,desc.nHeight},MapVulkanFormat(desc.nFormat),
+            VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT,desc.nMipLevels);
+        return std::make_unique<TextureVulkan>(desc,Texture::TP_2D,std::move(image));
+    }
+    catch (const std::exception&) {return {};}
+}
+
+bool RenderDeviceVulkan::UploadTextureRows(Texture& texture,uint32 mip,uint32 first,uint32 rows,
+                                           const Texture::InitialData& data)
+{
+    auto* target=dynamic_cast<TextureVulkan*>(&texture);
+    const auto& desc=texture.GetDesc();
+    if (failed_ || !target || !target->storage || target->storage->device!=device_ ||
+        !(target->storage->usage&VK_IMAGE_USAGE_TRANSFER_DST_BIT) || !desc.bDynamic ||
+        texture.GetType()!=Texture::TP_2D || mip>=desc.nMipLevels || !data.pixels || !rows ||
+        Surface::IsCompressed(desc.nFormat)) return false;
+    const uint32 w=(std::max)(1u,desc.nWidth>>mip), h=(std::max)(1u,desc.nHeight>>mip);
+    if (first>=h || rows>h-first || data.rowPitch!=w*Surface::GetStride(desc.nFormat) ||
+        data.size!=size_t(rows)*data.rowPitch) return false;
+    try
+    {
+        auto staging=AllocateBuffer(data.size,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,HostMemory);
+        std::memcpy(staging->mapped,data.pixels,data.size);
+        BeginFrame();
+        EndOutputPass();
+        streamingUploads_.push_back(std::move(staging));
+        sampledTargets_.push_back(target->storage);
+        auto& image=*target->storage;
+        TransitionTargetMip(frame_,image,mip,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,mip,0,1};
+        copy.imageOffset.y=int32_t(first);
+        copy.imageExtent={w,rows,1};
+        vkCmdCopyBufferToImage(frame_,streamingUploads_.back()->buffer,image.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+        TransitionTargetMip(frame_,image,mip,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return true;
+    }
+    catch (const std::exception&) {return false;}
+}
+
 bool RenderDeviceVulkan::UpdateTexture2D(Texture& texture, uint mipLevel, const Texture::InitialData& data)
 {
     const Texture::Desc& desc = texture.GetDesc();
@@ -540,7 +594,7 @@ Texture* RenderDeviceVulkan::CreateTexture(File* file)
     return CreateTexture2D(desc, {pixels.get(), static_cast<size_t>(rowPitch) * desc.nHeight, rowPitch}).release();
 }
 
-bool RenderDeviceVulkan::ReadTexture2D(const Texture& texture, void* destination, size_t byteSize)
+bool RenderDeviceVulkan::ReadTextureMip(const Texture& texture, uint32 mip, void* destination, size_t byteSize)
 {
     if (failed_ || !destination || !byteSize || !outputStack_.empty())
         return false;
@@ -550,22 +604,24 @@ bool RenderDeviceVulkan::ReadTexture2D(const Texture& texture, void* destination
     else if (const auto* target = dynamic_cast<const RenderTargetVulkan*>(&texture))
         image = target->storage.get();
     if (!image || image->device != device_ || !(image->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
-        image->arrayLayers != 1)
+        image->arrayLayers != 1 || mip >= image->mipLevels)
         return false;
+    const uint32 width = (std::max)(1u, image->extent.width >> mip);
+    const uint32 height = (std::max)(1u, image->extent.height >> mip);
     const uint32 pixelBytes = BytesPerPixelVulkan(image->format);
     if (!pixelBytes)
         return false;
-    const size_t totalBytes = static_cast<size_t>(image->extent.width) * image->extent.height * pixelBytes;
+    const size_t totalBytes = static_cast<size_t>(width) * height * pixelBytes;
     if (byteSize < totalBytes)
         return false;
     try
     {
         auto staging = AllocateBuffer(totalBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, HostMemory);
         const auto recordCopy = [&](VkCommandBuffer command) {
-            TransitionTargetMip(command, *image, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            TransitionTargetMip(command, *image, mip, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy copy{};
-            copy.imageSubresource = {image->aspect, 0, 0, 1};
-            copy.imageExtent = {image->extent.width, image->extent.height, 1};
+            copy.imageSubresource = {image->aspect, mip, 0, 1};
+            copy.imageExtent = {width, height, 1};
             vkCmdCopyImageToBuffer(command, image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 staging->buffer, 1, &copy);
             VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
@@ -577,7 +633,7 @@ bool RenderDeviceVulkan::ReadTexture2D(const Texture& texture, void* destination
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                 0, nullptr, 1, &barrier, 0, nullptr);
             if (image->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
-                TransitionTargetMip(command, *image, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                TransitionTargetMip(command, *image, mip, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         };
         if (recording_)
         {

@@ -4,6 +4,7 @@
 #include "Render/DirectionalShadow.h"
 #include "Render/GpuDrivenScene.h"
 #include "Render/GpuTextureCache.h"
+#include "Render/TextureGen/SurfaceBaker.h"
 #include "Render/MeshGen/GlbExporter.h"
 #include "Render/MeshGen/ProceduralMaterial.h"
 #include "Render/RenderVisualization.h"
@@ -37,6 +38,9 @@ public:
     void SetTextureGenerator(TextureGenerator* external);
     void SetTexturePackPath(const std::filesystem::path& packPath);
     bool HasTextureGenerator() const;
+    TextureGen::SurfaceBaker* ResolveSurfaceBaker();
+    nlohmann::json SurfaceStats() const;
+    bool SurfaceTool(const nlohmann::json& request, nlohmann::json& result, std::string& error);
     bool PreviewTexture(const nlohmann::json& request, nlohmann::json& result, std::string& error);
     GpuTextureCache& TextureCache() { return textureCache_; }
     const GpuTextureCache& TextureCache() const { return textureCache_; }
@@ -54,7 +58,7 @@ public:
     bool Prepare(ExtractedRenderScene& extracted, std::string& error);
 
     std::vector<ShadowCasterDraw> CollectShadowCasters(const ExtractedRenderScene& extracted,
-        const std::vector<ExtractedModelDraw>* extraShadowOnly = nullptr) const;
+        const std::vector<ExtractedModelDraw>* extraShadowOnly = nullptr);
 
     // GPU-driven & Depth Pre-pass hooks (all ExecuteGpuCulling calls must run outside active RenderPasses).
     bool HasGpuDrivenBatches() const { return gpuDriven_.IsAvailable() && gpuDriven_.HasBatches(); }
@@ -108,10 +112,14 @@ private:
 
     struct GpuMaterial
     {
+        std::shared_ptr<const TextureGen::BakedSurface> baked;
+        Vector4f paint{1,1,1,0};
+        Vector4f effects{0,0,0,0};
         Texture* base = nullptr;
         Texture* normal = nullptr;
         Texture* orm = nullptr;
         Texture* emissive = nullptr;
+        bool published = false;
         float alphaCutoff = 0.0f;
         float normalScale = 1.0f;
         float occlusionStrength = 1.0f;
@@ -122,9 +130,23 @@ private:
         Vector3f emissiveFactor = Vector3f::ZERO;
     };
 
+    struct SlotBinding
+    {
+        std::string slot, name, variant, error;
+        GpuMaterial next;
+        std::shared_ptr<TextureGen::SurfaceTicket> request;
+        uint64_t applied = UINT64_MAX;
+        std::vector<size_t> indices;
+    };
     struct GpuMeshEntry
     {
-        std::unique_ptr<CGPUGeometryBuffer> buffer;
+        std::shared_ptr<CGPUGeometryBuffer> buffer;
+        std::vector<SlotBinding> bindings;
+        std::string geometryKey;
+        uint64_t geometryToken = 0;
+        bool vertexMasks = false;
+        std::vector<std::string> slotNames;
+        nlohmann::json fileMaterials;
         std::vector<std::unique_ptr<Texture>> ownedTextures;
         std::vector<std::shared_ptr<Texture>> sharedTextures;
         std::vector<GpuSubMesh> subMeshes;
@@ -133,7 +155,7 @@ private:
         std::shared_ptr<const MaterialTextureStatus> textureStatus;
         AABB bounds;
         Vector4f boundingSphere{0.0f, 0.0f, 0.0f, 0.5f};
-        std::uint64_t prefabMaterialRevision = 0;
+        std::uint64_t materialRevision = 0;
         std::uint64_t vertexCount = 0;
         std::uint64_t triangleCount = 0;
         std::uint64_t lastUseFrame = 0;
@@ -164,6 +186,7 @@ private:
         ShaderProgram::Parameter camPos;
         ShaderProgram::Parameter world;
         ShaderProgram::Parameter normalTransform;
+        ShaderProgram::Parameter markingLodScale;
 
         ShaderProgram::Parameter baseTexture;
         ShaderProgram::Parameter normalMap;
@@ -178,25 +201,15 @@ private:
         ShaderProgram::Parameter disableShadowReceive;
         ShaderProgram::Parameter normalScale;
         ShaderProgram::Parameter occlusionStrength;
-        ShaderProgram::Parameter drawLodLevel;
+        ShaderProgram::Parameter drawLodLevel, paintTint, geometryEffects;
         ShaderProgram::Parameter baseSampler;
 
         bool Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error);
         void Reset();
     };
 
-    struct DepthProgramState
-    {
-        std::unique_ptr<ShaderProgram> program;
-        ShaderProgram::Parameters view;
-        ShaderProgram::Parameters material;
-        ShaderProgram::Parameters object;
-        ShaderProgram::Parameter viewProj;
-        ShaderProgram::Parameter world;
-
-        bool Bind(const std::shared_ptr<const ShaderAsset>& asset, CVertexFactory& factory, std::string& error);
-        void Reset();
-    };
+    static const GpuMaterial* CutoutMaterial(const GpuMeshEntry& entry,
+        const GpuSubMesh& submesh, bool overrideMaterial);
 
     bool BindProgramHandles(std::string& error);
     bool BindCommonViewState(PbrProgramState& state,
@@ -206,6 +219,8 @@ private:
         const FogSettings* fog,
         RenderVisualizationMode vizMode,
         std::string& error);
+    bool BindSubMaterial(PbrProgramState& state, const GpuMeshEntry& entry, const GpuSubMesh& subMesh,
+        const GpuDrivenMaterialOverride& factors, uint32_t lod, bool& isNoCull);
     void DrawModelEntry(PbrProgramState& state,
         const ExtractedModelDraw& draw,
         const GpuMeshEntry& entry,
@@ -219,6 +234,8 @@ private:
     std::string BuildProceduralKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
     TextureGenerator* ResolveTextureGenerator();
     void ResetOwnedTextureGenerator();
+    bool ReuseGeometry(const std::string& key, GpuMeshEntry& entry);
+    void UpdateSurfaceBindings(GpuMeshEntry& entry);
     bool BuildProceduralGpuMaterials(GpuMeshEntry& entry,
         const std::vector<std::string>& slotNames,
         const MeshGen::ProceduralMaterialSet& matSet,
@@ -239,14 +256,19 @@ private:
     std::shared_ptr<const ShaderAsset> instancedShaderAsset_;
     std::shared_ptr<const ShaderAsset> depthShaderAsset_;
     std::shared_ptr<const ShaderAsset> depthInstancedShaderAsset_;
+    std::shared_ptr<const ShaderAsset> cutoutShaderAsset_, cutoutInstancedShaderAsset_;
+    std::shared_ptr<const ShaderAsset> maskedShaderAsset_, maskedInstancedShaderAsset_;
+    PbrProgramState masked_, maskedInstanced_;
+    CVertexFactory maskedFactory_, maskedInstancedFactory_;
     CVertexFactory vertexFactory_;
     CVertexFactory instancedVertexFactory_;
     PbrProgramState standard_;
     PbrProgramState instanced_;
-    DepthProgramState depthStandard_;
-    DepthProgramState depthInstanced_;
+    ShadowDepthProgram depthStandard_, depthInstanced_, cutout_, cutoutInstanced_;
     GpuDrivenScene gpuDriven_;
 
+    std::unique_ptr<TextureGen::SurfaceBaker> surfaceBaker_;
+    uint64_t geometryBuilds_ = 0, vertexUploadBytes_ = 0;
     TextureGenerator* externalTextureGen_ = nullptr;
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
     std::unique_ptr<TextureGenerator> ownedTextureGen_;

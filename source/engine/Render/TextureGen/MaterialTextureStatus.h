@@ -11,7 +11,7 @@ namespace Aurora
 struct MaterialTextureStatus
 {
     nlohmann::json slots = nlohmann::json::array();
-    std::size_t channels = 0;
+    std::size_t channels = 0, bound = 0;
     std::size_t failed = 0;
     std::size_t cacheHits = 0;
     std::size_t dispatches = 0;

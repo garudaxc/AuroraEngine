@@ -4,6 +4,7 @@
 #include "Scene/ProceduralPrefab.h"
 #include "Scene/ProceduralQuality.h"
 #include "Render/MeshGen/MeshOps.h"
+#include "Render/MeshGen/SurfaceGraph.h"
 #include "Render/ProceduralMesh.h"
 #include "Resource/AssetCatalog.h"
 #include "Resource/AuroraMesh.h"
@@ -507,16 +508,69 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
             return AgentResponse::Ok(DescribeTextureSchema(detail == AgentDetailLevel::Full, p.value("recipe", ""),
                 p.value("op", "")), detail);
         }, true);
-    add("texture.preview", "Evaluate graph or recipe on GPU. Request path (PNG), uv samples, or both.",
+    auto resolveMaterial=[this](json& params) {
+        if (params.contains("material_name"))
+        {
+            if (params.contains("material")) throw std::invalid_argument("Use material or material_name");
+            const auto* named=scene_.ProceduralAssets().FindMaterial(params.at("material_name").get<std::string>());
+            if (!named) throw std::invalid_argument("Unknown named material");
+            params["material"]=named->definition;
+        }
+        if (params.contains("variant"))
+        {
+            if (!params.contains("material")) throw std::invalid_argument("Variant requires a material");
+            params["material"]=MeshGen::MaterialVariant(params.at("material"),params.at("variant").get<std::string>());
+            params.erase("variant");
+        }
+    };
+    for (const std::string action:{"bake","prewarm"})
+    {
+        auto properties=Properties({{"material","object"},{"material_name","string"},{"variant","string"}});
+        if (action=="bake") properties["output_dir"]={{"type","string"}};
+        add("texture."+action,action=="bake"?"Publish one verified linear KTX2 material set.":
+            "Populate the configured local surface cache.",properties,AgentPermission::AssetPersist,
+            [this,action,resolveMaterial](const json& p,const AgentRequestContext&) {
+                if (!hooks_.onSurfaceTool) return AgentResponse::Fail("unsupported","No surface baker");
+                auto params=p;
+                try {resolveMaterial(params);}
+                catch (const std::exception& e) {return Invalid(e.what());}
+                if (!params.contains("material")) return Invalid("Expected a material");
+                if (action=="bake" && params.value("output_dir","").empty()) return Invalid("Expected output_dir");
+                params["operation"]=action;
+                json result;
+                std::string error;
+                if (!hooks_.onSurfaceTool(params,result,error)) return AgentResponse::Fail("bake_failed",error);
+                return AgentResponse::Ok(std::move(result));
+            });
+    }
+    add("texture.configure", "Configure material jobs and cache budgets, or explicitly retry failed requests.",
+        Properties({{"budget_bytes","integer"},{"idle_bytes","integer"},{"tile_edge","integer"},
+            {"preview_edge","integer"},{"max_dispatches","integer"},{"progressive","boolean"},
+            {"gpu_target_ms","number"},{"cache_dir","string"},{"cache_bytes","integer"},{"library_dir","string"},{"max_upload_bytes","integer"},
+            {"retry","boolean"},{"clear_cache","boolean"},{"fail_after","integer"}}),
+        AgentPermission::RuntimeMutate, [this](const json& p, const AgentRequestContext&) {
+            if (!hooks_.onSurfaceTool) return AgentResponse::Fail("unsupported","No surface baker");
+            json result;
+            std::string error;
+            auto params=p;
+            params["operation"]="configure";
+            if (!hooks_.onSurfaceTool(params,result,error)) return AgentResponse::Fail("configure_failed",error);
+            return AgentResponse::Ok(std::move(result));
+        });
+    add("texture.preview", "Evaluate a graph, recipe or material output at a mip. Request path, uv samples or both.",
         Properties({{"graph", "object"}, {"recipe", "string"}, {"graph_node", "string"}, {"path", "string"},
             {"resolution", "integer"}, {"width", "integer"}, {"height", "integer"}, {"channel", "string"},
-            {"measure_gpu", "boolean"}, {"tileable", "boolean"}, {"seed", "integer"}, {"uv", "array"}}),
-        AgentPermission::AssetPersist, [this](const json& p, const AgentRequestContext&) {
+            {"measure_gpu", "boolean"}, {"tileable", "boolean"}, {"seed", "integer"}, {"uv", "array"},
+            {"material","object"},{"material_name","string"},{"variant","string"},{"output","string"},{"mip","integer"}}),
+        AgentPermission::AssetPersist, [this,resolveMaterial](const json& p, const AgentRequestContext&) {
             if (!hooks_.onPreviewTexture)
                 return AgentResponse::Fail("unsupported", "Application has no GPU TextureGen preview hook.");
             json result;
             std::string error;
-            if (!hooks_.onPreviewTexture(p, result, error)) return AgentResponse::Fail("preview_failed", error);
+            auto params = p;
+            try {resolveMaterial(params);}
+            catch (const std::exception& e) {return Invalid(e.what());}
+            if (!hooks_.onPreviewTexture(params, result, error)) return AgentResponse::Fail("preview_failed", error);
             return AgentResponse::Ok(std::move(result));
         });
 }

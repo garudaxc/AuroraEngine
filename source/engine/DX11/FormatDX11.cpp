@@ -19,6 +19,7 @@ Surface::Format FormatD3DToEngine(uint fmt)
     case DXGI_FORMAT_D24_UNORM_S8_UINT: return Surface::FMT_D24S8;
     case DXGI_FORMAT_R16_FLOAT: return Surface::FMT_R16F;
     case DXGI_FORMAT_R16_UNORM: return Surface::FMT_R16_UNORM;
+    case DXGI_FORMAT_R8_UNORM: return Surface::FMT_R8_UNORM;
     case DXGI_FORMAT_D16_UNORM: return Surface::FMT_D16;
     case DXGI_FORMAT_BC1_UNORM: return Surface::FMT_BC1_UNORM;
     case DXGI_FORMAT_BC1_UNORM_SRGB: return Surface::FMT_BC1_SRGB;
@@ -42,6 +43,7 @@ DXGI_FORMAT FormatEngineToD3D(Surface::Format fmt)
     case Surface::FMT_R32_TYPELESS: return DXGI_FORMAT_R32_TYPELESS;
     case Surface::FMT_R16F: return DXGI_FORMAT_R16_FLOAT;
     case Surface::FMT_R16_UNORM: return DXGI_FORMAT_R16_UNORM;
+    case Surface::FMT_R8_UNORM: return DXGI_FORMAT_R8_UNORM;
     case Surface::FMT_D24S8: return DXGI_FORMAT_D24_UNORM_S8_UINT;
     case Surface::FMT_D16: return DXGI_FORMAT_D16_UNORM;
     case Surface::FMT_R8G8B8A8_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;

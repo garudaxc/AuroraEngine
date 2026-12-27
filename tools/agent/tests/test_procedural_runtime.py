@@ -72,6 +72,7 @@ class ProceduralRuntimeTests(unittest.TestCase):
 
     def check_render(self, c, count):
         c.step(3)
+        self.assertTrue(c.texture_wait(node="/Slope")["result"]["ready"])
         tree = c.render_node_status(node="/Pines")["result"]["nodes"][0]
         self.assertTrue(tree["submitted"])
         self.assertEqual(tree["instance_count"], count)
@@ -159,17 +160,12 @@ class ProceduralRuntimeTests(unittest.TestCase):
                 c.scene_load_model(output / "slope.glb", name="Imported")
                 imported = c.mesh_sample_surface([[0, 0]], node="/Imported")["result"]["samples"][0]
                 self.assertAlmostEqual(imported["height"], field["result"]["samples"][0]["height"], places=4)
-                c.mesh_define("unbound", mesh_graph=doc["mesh_graph"],
-                              materials={"default": {"textures": {"base_color": "rust"}}})
-                c.scene_batch([{"op": "spawn_procedural", "name": "Unbound", "asset": "unbound"}])
-                c.step(2)
-                warning = c.render_material_status(node="/Unbound", warnings_only=True, detail="full")["result"]
-                self.assertEqual(warning["count"], 1, warning)
-                self.assertIn("texture_generation_failed", warning["nodes"][0]["warnings"])
-                failed = warning["nodes"][0]["texture_slots"][0]["channels"]["base_color"]
-                self.assertEqual(failed["missing_inputs"], ["metal"])
-                self.assertEqual(failed["status"], "fallback")
-                self.assertIn("fallback", failed)
+                invalid = c.request("mesh.define", {
+                    "name": "unbound", "mesh_graph": doc["mesh_graph"],
+                    "materials": {"default": {"textures": {"base_color": "rust"}}},
+                }, raise_on_error=False)
+                self.assertFalse(invalid["ok"])
+                self.assertIn("metal", str(invalid["error"]))
                 errors = c.logs(min_severity="error")["result"]
                 self.assertEqual(errors["count"], 0, errors)
             self.assertEqual(session.exit_code, 0)

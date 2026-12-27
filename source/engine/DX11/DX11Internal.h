@@ -144,6 +144,8 @@ public:
         size_t subresourceCount) override;
     std::unique_ptr<Texture> CreateTexture2DArray(const Texture::Desc& desc, const Texture::InitialData* subresources,
         size_t subresourceCount) override;
+    std::unique_ptr<Texture> CreateUploadTexture(const Texture::Desc&) override;
+    bool UploadTextureRows(Texture&,uint32 mip,uint32 first,uint32 rows,const Texture::InitialData&) override;
     bool UpdateTexture2D(Texture& texture, uint mipLevel, const Texture::InitialData& data) override;
     RenderTarget* CreateRenderTarget(const RenderTarget::Desc& desc) override;
     std::unique_ptr<RenderTarget> CreateColorTarget(uint width, uint height, Surface::Format format) override;
@@ -216,6 +218,9 @@ public:
     bool SetShaderSampler(ShaderStage stage, uint32 slot, const SamplerDesc* desc) override;
     void MarkFrameStage(uint32 stage) override;
     bool GetFrameStageTimes(std::array<double, 3>& times) override;
+    uint64 BeginGpuInterval() override;
+    void EndGpuInterval(uint64 id) override;
+    bool TryGpuInterval(uint64 id,double& ms) override;
     bool FinishFrame() override;
 
     bool PrepareShaderLayout(const CVertexFactory& factory, const GPUShaderObject& vertexShader) override;
@@ -224,7 +229,7 @@ public:
     std::unique_ptr<Texture> CreateComputeTexture(const Texture::Desc&) override;
     bool DispatchTextures(const TextureDispatch*, size_t, double*) override;
     bool DispatchCompute(const ComputeDispatchDesc& desc) override;
-    bool ReadTexture2D(const Texture& texture, void* destination, size_t byteSize) override;
+    bool ReadTextureMip(const Texture&, uint32, void*, size_t) override;
     RenderOutputStateSnapshot CaptureOutputState() const override;
     void PushDebugGroup(const char* name) override;
     void PopDebugGroup() override;
@@ -239,6 +244,12 @@ private:
         bool pending = false;
     };
     std::array<FrameQueries, 6> frameQueries_;
+    struct Interval
+    {
+        Microsoft::WRL::ComPtr<ID3D11Query> frequency,begin,end;
+    };
+    std::array<Interval,32> intervals_;
+    uint64 intervalSerial_=0;
     std::size_t frameQuery_ = 0;
     uint32 timingStage_ = 0;
     Microsoft::WRL::ComPtr<ID3D11Query> frameEventQuery_;

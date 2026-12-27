@@ -17,7 +17,17 @@ if /i "%~3"=="vulkan" (
     set "GA_BUILD_DIR=%GA_ROOT%\intermediate\windows\Vulkan\%GA_CONFIG%"
 )
 
-if /i "%~2"=="modules" (
+if /i "%~2"=="sceneplayer" (
+    if /i not "%GA_CONFIG%"=="Release" exit /b 2
+    if /i "%~3"=="vulkan" (
+        set "GA_BUILD_DIR=%GA_ROOT%\intermediate\windows\ScenePlayer\Vulkan"
+    ) else if /i "%~3"=="dx11" (
+        set "GA_BUILD_DIR=%GA_ROOT%\intermediate\windows\ScenePlayer\DX11"
+    ) else exit /b 2
+    set "GA_TARGETS=ScenePlayer"
+    set "GA_TEST_OPTION=-DBUILD_TESTING=OFF -DGA_ENABLE_AGENT_RUNTIME=OFF"
+    set "GA_RUNTIME_OPTION=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
+) else if /i "%~2"=="modules" (
     if /i not "%GA_CONFIG%"=="Debug" if /i not "%GA_CONFIG%"=="Release" exit /b 2
     if "%~4"=="" exit /b 2
     set "GA_TARGETS=%~4"

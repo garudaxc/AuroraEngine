@@ -323,6 +323,7 @@ if(TARGET FBXViewerPublish AND TARGET TextureGenPublish)
 endif()
 include(cmake/ParticleViewer.cmake)
 include(cmake/CharacterSample.cmake)
+include(cmake/ScenePlayer.cmake)
 include(cmake/DigitalHuman.cmake)
 include(cmake/AssetIngest.cmake)
 

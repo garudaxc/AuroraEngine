@@ -115,6 +115,7 @@ public:
     void Invalidate(const std::shared_ptr<Texture>& input);
     void Clear();
     TextureGenStats LastStats() const;
+    const std::filesystem::path& PackPath() const;
 
 private:
     struct State;

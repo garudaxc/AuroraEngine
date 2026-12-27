@@ -54,21 +54,78 @@ void RegisterDirectionalShadowCVars()
     GetDirectionalShadowCVars();
 }
 
+bool ShadowDepthProgram::Bind(const std::shared_ptr<const ShaderAsset>& asset,
+    const CVertexFactory* factory, std::string& error)
+{
+    Reset();
+    auto program = std::make_unique<ShaderProgram>();
+    if (!asset || asset->pass != ShadowCasterPass || !program->Create(asset, error) ||
+        (factory && !program->Prepare(*factory)))
+    {
+        if (error.empty())
+            error = "Failed to prepare depth shader program.";
+        return false;
+    }
+    view_ = program->MakeParameters(ShaderScope::View);
+    material_ = program->MakeParameters(ShaderScope::Material);
+    object_ = program->MakeParameters(ShaderScope::Draw);
+    viewProj_ = program->Find(ShaderScope::View, "ShadowWorldToClip");
+    world_ = program->Find(ShaderScope::Draw, "World");
+    opacity_ = program->FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
+    if (opacity_)
+    {
+        cutoff_ = program->Find(ShaderScope::Material, "AlphaCutoff");
+        factors_ = program->Find(ShaderScope::Material, "UseMaterialFactors");
+        baseColor_ = program->Find(ShaderScope::Material, "BaseColorFactor");
+        const auto sampler = program->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
+        constexpr SamplerDesc wrap{TextureFilter::Linear, TextureAddress::Wrap,
+            TextureAddress::Wrap, TextureAddress::Wrap, 4};
+        if (!cutoff_ || !factors_ || !baseColor_ || !material_.SetSampler(sampler, &wrap) ||
+            !material_.Set(factors_, 1.0f))
+        {
+            error = "Invalid shadow opacity parameters.";
+            return false;
+        }
+    }
+    if (!viewProj_ || !world_)
+    {
+        error = "Invalid shadow caster matrix parameters.";
+        return false;
+    }
+    program_ = std::move(program);
+    return true;
+}
+
+bool ShadowDepthProgram::Set(const Matrix4f& vp, const Matrix4f& world, Texture* texture,
+    float cutoff, float opacityScale)
+{
+    if (!program_ || !view_.Set(viewProj_, vp) || !object_.Set(world_, world))
+        return false;
+    if (!opacity_)
+        return cutoff <= 0;
+    return texture && material_.SetTexture(opacity_, texture) && material_.Set(cutoff_, cutoff) &&
+        material_.Set(baseColor_, Vector4f(1, 1, 1, opacityScale));
+}
+
+bool ShadowDepthProgram::Draw(const RenderOperator& op, const Matrix4f& vp, const Matrix4f& world,
+    Texture* texture, float cutoff, float opacityScale)
+{
+    return Set(vp, world, texture, cutoff, opacityScale) && program_->Draw(op, view_, material_, object_);
+}
+
+bool ShadowDepthProgram::DrawIndirect(const IndirectDrawDesc& op, const Matrix4f& vp,
+    Texture* texture, float cutoff, float opacityScale)
+{
+    return Set(vp, Matrix4f::IDENTITY, texture, cutoff, opacityScale) &&
+        program_->DrawIndirect(op, view_, material_, object_);
+}
+
 struct DirectionalShadowPass::Resources
 {
     uint64 deviceGeneration = 0;
-    std::shared_ptr<const ShaderAsset> asset;
-    std::shared_ptr<const ShaderAsset> instancedAsset;
+    std::shared_ptr<const ShaderAsset> asset, instancedAsset;
     std::unique_ptr<RenderTarget> depth;
-    ShaderProgram program;
-    ShaderProgram::Parameters view, material, object;
-    ShaderProgram::Parameter lightProjection, world;
-    ShaderProgram::Parameter opacity, cutoff;
-
-    bool hasInstancedProgram = false;
-    ShaderProgram instancedProgram;
-    ShaderProgram::Parameters instancedView, instancedMaterial, instancedObject;
-    ShaderProgram::Parameter instancedLightProjection, instancedWorld;
+    ShadowDepthProgram standard, instanced;
 };
 
 DirectionalShadowPass::DirectionalShadowPass()
@@ -133,52 +190,17 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
             error = "Could not create the sampled shadow depth target.";
             return {};
         }
-        if (!next->program.Create(casterShader, error))
+        if (!next->standard.Bind(casterShader, nullptr, error))
             return {};
-        next->view = next->program.MakeParameters(ShaderScope::View);
-        next->material = next->program.MakeParameters(ShaderScope::Material);
-        next->object = next->program.MakeParameters(ShaderScope::Draw);
-        next->lightProjection = next->program.Find(ShaderScope::View, "ShadowWorldToClip");
-        next->world = next->program.Find(ShaderScope::Draw, "World");
-        next->opacity = next->program.FindShaderResource(ShaderValueType::Texture2D, "BaseTexture");
-        next->cutoff = next->program.Find(ShaderScope::Material, "AlphaCutoff");
-        if (const auto sampler = next->program.FindShaderResource(ShaderValueType::Sampler, "BaseSampler"))
-        {
-            static constexpr SamplerDesc opacitySampler{};
-            next->material.SetSampler(sampler, &opacitySampler);
-        }
-        if (!next->view.Set(next->lightProjection, frame.worldToClip) ||
-            !next->object.Set(next->world, Matrix4f::IDENTITY))
-        {
-            error = "Invalid ShadowCaster matrix parameters.";
-            return {};
-        }
         resources_ = std::move(next);
     }
 
     auto& data = *resources_;
-    if (instancedCasterShader && instancedCasterShader->pass == ShadowCasterPass &&
-        data.instancedAsset != instancedCasterShader)
+    if (instancedCasterShader && data.instancedAsset != instancedCasterShader)
     {
-        std::string instErr;
-        ShaderProgram instProg;
-        if (instProg.Create(instancedCasterShader, instErr))
-        {
-            data.instancedAsset = instancedCasterShader;
-            data.instancedProgram = std::move(instProg);
-            data.instancedView = data.instancedProgram.MakeParameters(ShaderScope::View);
-            data.instancedMaterial = data.instancedProgram.MakeParameters(ShaderScope::Material);
-            data.instancedObject = data.instancedProgram.MakeParameters(ShaderScope::Draw);
-            data.instancedLightProjection = data.instancedProgram.Find(ShaderScope::View, "ShadowWorldToClip");
-            data.instancedWorld = data.instancedProgram.Find(ShaderScope::Draw, "World");
-            data.hasInstancedProgram = data.instancedView.Set(data.instancedLightProjection, frame.worldToClip) &&
-                data.instancedObject.Set(data.instancedWorld, Matrix4f::IDENTITY);
-        }
-        else
-        {
-            data.hasInstancedProgram = false;
-            data.instancedAsset.reset();
-        }
+        if (!data.instanced.Bind(instancedCasterShader, nullptr, error))
+            return {};
+        data.instancedAsset = instancedCasterShader;
     }
 
     if (preRenderCompute && !preRenderCompute(frame.worldToClip))
@@ -188,9 +210,6 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         return {};
     }
 
-    data.view.Set(data.lightProjection, frame.worldToClip);
-    if (data.hasInstancedProgram)
-        data.instancedView.Set(data.instancedLightProjection, frame.worldToClip);
     {
         RenderPassDesc passDesc{};
         passDesc.depthTarget = data.depth.get();
@@ -212,26 +231,10 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         {
             if (!CanCast(*caster))
                 continue;
-            if (caster->draw.InstanceBuffer)
-            {
-                if (!data.hasInstancedProgram)
-                    continue;
-                data.instancedObject.Set(data.instancedWorld, caster->world);
-                if (!data.instancedProgram.Draw(caster->draw, data.instancedView, data.instancedMaterial, data.instancedObject))
-                {
-                    error = "Could not submit an instanced shadow caster draw.";
-                    return {};
-                }
-                continue;
-            }
-            data.object.Set(data.world, caster->world);
-            if (data.opacity && (!caster->opacity || !data.material.SetTexture(data.opacity, caster->opacity) ||
-                !data.material.Set(data.cutoff, caster->cutoff)))
-            {
-                error = "Could not bind shadow caster opacity.";
-                return {};
-            }
-            if (!data.program.Draw(caster->draw, data.view, data.material, data.object))
+            auto& program = caster->cutout ? *caster->cutout :
+                (caster->draw.InstanceBuffer ? data.instanced : data.standard);
+            if (!program.Draw(caster->draw, frame.worldToClip, caster->world, caster->opacity,
+                    caster->cutoff, caster->opacityScale))
             {
                 error = "Could not submit a shadow caster draw.";
                 return {};

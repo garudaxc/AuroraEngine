@@ -1,5 +1,7 @@
 #include "Scene/ProceduralAssetLibrary.h"
+#include "Core/DeterministicRandom.h"
 #include <algorithm>
+#include "Render/MeshGen/ProceduralMaterial.h"
 
 namespace Aurora
 {
@@ -37,11 +39,14 @@ bool ProceduralAssetLibrary::DefineMesh(const std::string& name, const json& mes
     }
 
     const auto slots = materials.is_null() ? json::object() : materials;
+    if (!CheckMeshSlots(slots, *this, error)) return false;
     if (const auto* old = FindMesh(name); old && old->meshGraph == meshGraph && old->materials == slots)
         return true;
     auto& entry = meshes_[name];
     entry.name = name;
     entry.meshGraph = meshGraph;
+    entry.geometryHash = HashString64(meshGraph.dump());
+    entry.inputs.clear();
     entry.materials = slots;
     entry.revision = ++revision_;
     const auto it = dependents_.find({AssetDependencyKind::Mesh, name});
@@ -94,7 +99,15 @@ bool ProceduralAssetLibrary::DefineMaterial(const std::string& name, const json&
 
     if (const auto* old = FindMaterial(name); old && old->definition == definition)
         return true;
+    auto parsed = std::make_shared<MeshGen::ProceduralMaterialDesc>();
+    if (!MeshGen::ParseProceduralMaterial(name, definition, *parsed, error)) return false;
+    if (parsed->surface && !parsed->surface->missing.empty())
+    {
+        error = name + ": unbound material inputs " + json(parsed->surface->missing).dump();
+        return false;
+    }
     auto& entry = materials_[name];
+    entry.parsed = std::move(parsed);
     entry.name = name;
     entry.definition = definition;
     entry.revision = ++revision_;
@@ -418,14 +431,17 @@ bool ProceduralAssetLibrary::Deserialize(const json& doc, std::string& error)
                 error = "Invalid mesh_graph or materials for asset: " + mit.key();
                 return false;
             }
-            nextMeshes[mit.key()] = ProceduralMeshAsset{mit.key(), graph, mats, ++rev};
+            nextMeshes[mit.key()] = ProceduralMeshAsset{mit.key(), graph, mats, ++rev, HashString64(graph.dump())};
         }
     }
 
     ProceduralAssetLibrary parsed;
     parsed.meshes_ = std::move(nextMeshes);
-    parsed.materials_ = std::move(nextMats);
     parsed.revision_ = rev;
+    for (auto& item : nextMats)
+        if (!parsed.DefineMaterial(item.first, item.second.definition, error)) return false;
+    for (auto& item : parsed.meshes_)
+        if (!CheckMeshSlots(item.second.materials, parsed, error)) return false;
     if (const auto it = doc.find("prefabs"); it != doc.end() && !parsed.DefinePrefabs(*it, error))
         return false;
     *this = std::move(parsed);

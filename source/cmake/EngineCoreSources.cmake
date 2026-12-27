@@ -52,6 +52,9 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPrefabCompiler.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPreview.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralQuality.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SurfaceBinding.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/PrefabMarkings.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/MarkingAtlas.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainPhysicsAgent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
@@ -100,6 +103,9 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProceduralMesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/TextureGraph.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/SurfacePlan.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/SurfaceBaker.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/SurfaceArchive.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/SdfNoise.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Sdf2D.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Heightfield2D.cpp
@@ -116,6 +122,8 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshSimplify.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/ProfileMesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/ProceduralMaterial.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/SurfaceGraph.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/SurfaceLayers.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/GlbExporter.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshGraph.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ProfilerOverlay.cpp

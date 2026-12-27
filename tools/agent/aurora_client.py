@@ -1048,6 +1048,25 @@ class AuroraAgentClient(ABC):
     def texture_schema(self, detail: str = "summary", **filters) -> Dict[str, Any]:
         return self.request("texture.schema", filters, detail=detail)
 
+    def texture_wait(self, *, detail: str = "summary", **params) -> Dict[str, Any]:
+        """Wait for complete material sets. max_frames bounds a poll that the caller can cancel between calls."""
+        # Give the server enough time to deliver its structured timeout/failure.
+        wait = params.get("timeout_ms", 15000)
+        timeout = max(self.timeout_s, wait / 1000 + 3) if isinstance(wait, (int, float)) else None
+        return self.request("texture.wait", params, detail=detail, timeout_s=timeout)
+
+    def texture_configure(self, *, detail: str = "summary", **params) -> Dict[str, Any]:
+        """Adjust progressive loading, explicit retry and hard resource limits in dev mode."""
+        return self.request("texture.configure", params, detail=detail)
+
+    def texture_bake(self, output_dir: str | Path, *, timeout_s: float = 120, **params) -> Dict[str, Any]:
+        """Bake one selected material or shared variant to a verified archive on the engine host."""
+        return self.request("texture.bake", {**params, "output_dir": str(output_dir)}, timeout_s=timeout_s)
+
+    def texture_prewarm(self, *, timeout_s: float = 120, **params) -> Dict[str, Any]:
+        """Populate the configured local cache for one selected material."""
+        return self.request("texture.prewarm", params, timeout_s=timeout_s)
+
     def texture_preview(
         self, path: Optional[str | Path] = None, *, detail: str = "summary", **params,
     ) -> Dict[str, Any]:

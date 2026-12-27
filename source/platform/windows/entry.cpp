@@ -846,6 +846,7 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
                 }
                 else if (options.agentPipe)
                 {
+#if GA_ENABLE_AGENT_RUNTIME
                     AgentServer& server = options.agentPipe->server ? *options.agentPipe->server : GetAgentServer();
                     NamedPipeOptions pipeOptions;
                     pipeOptions.name = options.agentPipe->name;
@@ -858,6 +859,9 @@ int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptio
                         result = EngineLoop(*engine, *app, &pipe, &server, options);
                     else
                         GLog->Error("Agent named pipe startup failed: %s", error.c_str());
+#else
+                    GLog->Error("This build has the Agent runtime disabled.");
+#endif
                 }
                 else if (options.namedPipe)
                 {

@@ -581,6 +581,7 @@ const TypeDesc& LightComponent::StaticTypeDesc()
         .Field("shadow_bias", &LightComponent::shadowBias_).Range(0.0, 0.05).Default(0.00025f)
         .Field("shadow_normal_bias", &LightComponent::shadowNormalBias_).Range(0.0, 10.0).Default(1.5f)
         .Field("shadow_bounds_radius", &LightComponent::shadowBoundsRadius_).Range(0.5, 500.0).Unit("meters").Default(4.5f)
+        .Field("shadow_focus_distance", &LightComponent::shadowFocusDistance_).Range(0.0, 10000.0).Unit("meters").Default(0.0f)
         .Field("shadow_texel_snapping", &LightComponent::shadowTexelSnapping_).Default(true)
         .Field("priority", &LightComponent::priority_).Range(-100.0, 100.0).Default(0)
         .Property<Vector3f>("direction_to_light",
@@ -672,13 +673,11 @@ const TypeDesc& ModelComponent::StaticTypeDesc()
                 return true;
             })
         .Field("procedural_material", &ModelComponent::proceduralMaterial_)
-            .OnChanged([](ModelComponent& m) { m.MarkGeometryDirty(); })
         .JsonProperty("procedural_material_overrides",
             [](const ModelComponent& m, AgentDetailLevel) -> nlohmann::json { return m.proceduralMaterialOverrides_; },
             [](ModelComponent& m, const nlohmann::json& v, std::string& err) -> bool {
                 if (!v.is_object() && !v.is_null()) { err = "procedural_material_overrides must be a JSON object."; return false; }
                 m.proceduralMaterialOverrides_ = v.is_null() ? nlohmann::json::object() : v;
-                m.MarkGeometryDirty();
                 return true;
             },
             [](const nlohmann::json& v, std::string& err) -> bool {

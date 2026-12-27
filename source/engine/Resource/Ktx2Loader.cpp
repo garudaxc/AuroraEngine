@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "Resource/Ktx2Loader.h"
+#include "Resource/TextureSource.h"
 #include "Render/Renderer.h"
 
 #include <algorithm>
@@ -73,6 +74,65 @@ Surface::Format MapKtx2VkFormat(uint32_t vkFormat)
 
 } // namespace
 
+bool EncodeLinearKtx2(const TextureMipPayload& payload,std::vector<uint8_t>& bytes,std::string& error)
+{
+    bytes.clear();
+    error.clear();
+    const bool hdr=payload.format==Surface::FMT_A16B16G16R16F;
+    if ((!hdr && payload.format!=Surface::FMT_R8G8B8A8) ||
+        payload.width>16384 || payload.height>16384 || payload.mipLevels>15 || !payload.IsValid())
+    {
+        error="Expected a linear RGBA8 or RGBA16F mip chain.";
+        return false;
+    }
+
+    const uint32_t component=hdr?2:1, stride=4*component, dfd=80+24*payload.mipLevels;
+    // KHR_DF basic RGBSDA descriptor, 24-byte header + four 16-byte samples.
+    constexpr uint32_t blockBytes=24+4*16, dfdBytes=4+blockBytes;
+    bytes.resize((dfd+dfdBytes+stride-1)&~(stride-1),0);
+    auto write=[&](uint32_t index,uint32_t word) { std::memcpy(bytes.data()+index,&word,4); };
+    auto wide=[&](uint32_t index,uint64_t word) { std::memcpy(bytes.data()+index,&word,8); };
+    std::memcpy(bytes.data(),Ktx2Magic,sizeof(Ktx2Magic));
+    write(12,hdr?VkFmtR16G16B16A16Sfloat:VkFmtR8G8B8A8Unorm);
+    write(16,component);
+    write(20,payload.width);
+    write(24,payload.height);
+    write(36,1); // faces
+    write(40,payload.mipLevels);
+    write(48,dfd);
+    write(52,dfdBytes);
+    write(dfd,dfdBytes);
+    write(dfd+8,2u|(blockBytes<<16));
+    write(dfd+12,0x00010101u); // RGB, BT.709 primaries, linear transfer.
+    write(dfd+20,stride);
+    for (uint32_t c=0;c<4;++c)
+    {
+        const uint32_t sample=dfd+28+c*16;
+        const uint32_t channel=(c==3?15u:c)|(hdr?0xc0u:0u);
+        write(sample,8*component*c|((8*component-1)<<16)|(channel<<24));
+        write(sample+8,hdr?0xbf800000u:0u);
+        write(sample+12,hdr?0x3f800000u:255u);
+    }
+    bytes.reserve(bytes.size()+static_cast<size_t>(payload.TotalBytes()));
+    for (uint32_t i=payload.mipLevels;i>0;--i)
+    {
+        const uint32_t mip=i-1,index=80+24*mip;
+        const auto& level=payload.mips[mip];
+        if (level.size()!=Surface::ComputeMipSize(payload.format,(std::max)(1u,payload.width>>mip),
+                                                   (std::max)(1u,payload.height>>mip)))
+        {
+            error="KTX2 writer requires tightly packed levels.";
+            bytes.clear();
+            return false;
+        }
+        wide(index,bytes.size());
+        wide(index+8,level.size());
+        wide(index+16,level.size());
+        bytes.insert(bytes.end(),level.begin(),level.end());
+    }
+    return true;
+}
+
 bool ParseKtx2Memory(const uint8_t* bytes, size_t byteCount, Ktx2ImageData& outImage, std::string& error)
 {
     error.clear();
@@ -123,6 +183,13 @@ bool ParseKtx2Memory(const uint8_t* bytes, size_t byteCount, Ktx2ImageData& outI
     }
 
     const uint32_t actualLevels = levelCount == 0 ? 1u : levelCount;
+    uint32_t maxLevels=1;
+    for (auto extent=(std::max)(pixelWidth,pixelHeight);extent>1;extent>>=1) ++maxLevels;
+    if (actualLevels>maxLevels || pixelWidth>65536 || pixelHeight>65536)
+    {
+        error="KTX2 mip count or dimensions out of range.";
+        return false;
+    }
     const size_t levelTableEnd = 80u + static_cast<size_t>(actualLevels) * 24u;
     if (levelTableEnd > byteCount)
     {

@@ -6,12 +6,17 @@
 namespace Aurora
 {
 
+class ShadowDepthProgram;
+
 struct ShadowCasterDraw
 {
     RenderOperator draw;
     Matrix4f world = Matrix4f::IDENTITY;
     Texture* opacity = nullptr;
     float cutoff = 0.0f;
+    float opacityScale = 1.0f;
+    // A mixed pass may select a cutout pipeline for just this submesh.
+    ShadowDepthProgram* cutout = nullptr;
 };
 
 // The direction points from the surface toward the light, as in ViewParams.

@@ -201,6 +201,7 @@ TextureGenerator::TextureGenerator(const std::filesystem::path& pack) : state_(s
 TextureGenerator::~TextureGenerator() = default;
 TextureGenStats TextureGenerator::LastStats() const { return state_->stats; }
 
+const std::filesystem::path& TextureGenerator::PackPath() const { return state_->pack; }
 void TextureGenerator::Clear() { state_ = std::make_unique<State>(state_->pack); }
 
 void TextureGenerator::Invalidate(const std::shared_ptr<Texture>& input)

@@ -124,6 +124,7 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect, const 
         out.primaryLight = out.lightRig.GetLight(0);
         out.primaryLightCastsShadow = primary->castShadows_;
         out.shadowBoundsRadius = primary->shadowBoundsRadius_;
+        out.shadowFocusDistance = primary->shadowFocusDistance_;
         out.shadowNormalBias = primary->shadowNormalBias_;
         out.shadowDepthBias = primary->shadowBias_;
         out.shadowTexelSnapping = primary->shadowTexelSnapping_;
@@ -195,7 +196,7 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect, const 
         out.sceneBounds = globalBounds;
 
     // Collect models via dynamic BVH frustum query (or full walk when frustum culling is disabled / no camera).
-    if (out.hasCamera && options.enableFrustumCulling)
+    if (out.hasCamera && options.enableFrustumCulling && !ScopedSurfacePreparation::all)
     {
         std::vector<NodeId> candidateIds;
         const SpatialFrustumPlanes frustum = SpatialFrustumPlanes::FromViewProj(out.camera.viewProj);
@@ -308,6 +309,20 @@ ExtractedRenderScene ExtractRenderScene(Scene& scene, float viewportAspect, cons
 ExtractedRenderScene ExtractRenderScene(const Scene& scene, float viewportAspect, const ExtractRenderOptions& options)
 {
     return ExtractImpl(&scene, viewportAspect, options);
+}
+
+AABB ExtractedRenderScene::DirectionalShadowBounds(const AABB& external) const
+{
+    if (hasCamera && shadowFocusDistance > 0)
+    {
+        const auto center = camera.eye + camera.forward * shadowFocusDistance;
+        const Vector3f extent(shadowBoundsRadius, shadowBoundsRadius, shadowBoundsRadius);
+        return AABB(center - extent, center + extent);
+    }
+    AABB bounds = sceneBounds;
+    if (SceneSpatialIndex::IsValidBounds(external))
+        bounds.Merge(external);
+    return bounds;
 }
 
 std::vector<ExtractedModelDraw> ExtractShadowOnlyModels(const Scene& scene,
