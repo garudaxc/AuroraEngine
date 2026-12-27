@@ -59,6 +59,9 @@ struct ContourLoop
     float signedArea = 0.0f;      // > 0 CCW outer loop, < 0 CW hole
 };
 
+// Input must be a simple, counterclockwise loop. Indices address the original points.
+bool TriangulateSimpleLoop(const std::vector<Vector2f>& loop, std::vector<std::array<std::uint32_t, 3>>& triangles);
+
 bool ExtractSdf2DContours(const Sdf2DNode& sdf,
     const AABB2D& bounds,
     std::uint32_t resolution,

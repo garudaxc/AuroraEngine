@@ -8,6 +8,13 @@ namespace Aurora
 namespace
 {
 
+const LODGroupComponent* ModelLodGroup(const SceneNode& node)
+{
+    const auto* owner = node.IsPrefabDerived() && node.Parent() ? node.Parent() : &node;
+    const auto* group = owner->GetComponent<LODGroupComponent>();
+    return group && group->IsEnabled() ? group : nullptr;
+}
+
 template <typename ScenePtr, typename NodeRef>
 void AppendModelDraw(ExtractedRenderScene& out, NodeRef& node)
 {
@@ -30,11 +37,7 @@ void AppendModelDraw(ExtractedRenderScene& out, NodeRef& node)
         inst->EnsureGenerated(model->LocalBounds());
         draw.instanceCount = inst->InstanceCount();
     }
-    if (const auto* lodGroup = node.template GetComponent<LODGroupComponent>())
-    {
-        if (lodGroup->IsEnabled())
-            draw.lodGroup = lodGroup;
-    }
+    draw.lodGroup = ModelLodGroup(node);
     draw.world = node.WorldMatrix();
     draw.normalTransform = node.WorldNormalMatrix();
     draw.worldBounds = node.WorldBounds(false);
@@ -255,11 +258,7 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect, const 
                 draw.instances = inst;
                 inst->EnsureGenerated(model->LocalBounds());
                 draw.instanceCount = inst->InstanceCount();
-                if (const auto* lodGroup = node->template GetComponent<LODGroupComponent>())
-                {
-                    if (lodGroup->IsEnabled())
-                        draw.lodGroup = lodGroup;
-                }
+                draw.lodGroup = ModelLodGroup(*node);
                 draw.world = node->WorldMatrix();
                 draw.normalTransform = node->WorldNormalMatrix();
                 draw.worldBounds = node->WorldBounds(false);
@@ -357,8 +356,7 @@ std::vector<ExtractedModelDraw> ExtractShadowOnlyModels(const Scene& scene,
             inst->EnsureGenerated(model->LocalBounds());
             draw.instanceCount = inst->InstanceCount();
         }
-        if (const auto* lodGroup = node->GetComponent<LODGroupComponent>(); lodGroup && lodGroup->IsEnabled())
-            draw.lodGroup = lodGroup;
+        draw.lodGroup = ModelLodGroup(*node);
         draw.world = node->WorldMatrix();
         draw.normalTransform = node->WorldNormalMatrix();
         draw.worldBounds = node->WorldBounds(false);

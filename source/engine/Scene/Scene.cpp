@@ -1,4 +1,5 @@
 #include "Scene/Scene.h"
+#include "Scene/ProceduralPrefab.h"
 #include "Scene/SceneComponents.h"
 
 #include <algorithm>
@@ -306,6 +307,11 @@ bool Scene::DeleteNode(NodeId id, bool force, std::string& error)
         return false;
     }
 
+    if (!force && target->IsPrefabDerived())
+    {
+        error = "Delete the prefab root instead of a generated part.";
+        return false;
+    }
     std::vector<NodeId> toDelete;
     CollectSubtreeIds(*target, toDelete);
     if (!force)
@@ -364,6 +370,7 @@ SceneNode* Scene::DuplicateSubtree(const SceneNode& source, SceneNode& destParen
     SceneNode* copy = CreateNodeWithId(nextNodeId_++, name, &destParent, source.Flags() & (~SceneNodeFlags::Locked));
     if (!copy)
         return nullptr;
+    copy->prefabDerived_ = source.prefabDerived_;
     copy->active_ = source.active_;
     copy->tags_ = source.tags_;
     copy->localTransform_ = source.localTransform_;
@@ -398,6 +405,11 @@ SceneNode* Scene::DuplicateNode(NodeId id, SceneNode* newParent, std::string& er
     if (!source || id == root_->Id())
     {
         error = "Source node not found or is Root.";
+        return nullptr;
+    }
+    if (source->IsPrefabDerived() || (newParent && newParent->IsPrefabDerived()))
+    {
+        error = "Duplicate the prefab root instead of a generated part.";
         return nullptr;
     }
     SceneNode* targetParent = newParent ? newParent : source->Parent();
@@ -438,6 +450,11 @@ bool Scene::ReparentNode(NodeId id, NodeId newParentId, bool keepWorldTransform,
     if (!newParent)
     {
         error = "New parent node not found: " + std::to_string(newParentId);
+        return false;
+    }
+    if (node->IsPrefabDerived() || newParent->IsPrefabDerived())
+    {
+        error = "Cannot reparent generated prefab parts.";
         return false;
     }
     if (node == newParent || node->IsAncestorOf(*newParent))
@@ -770,7 +787,7 @@ json Scene::Serialize(AgentDetailLevel detail, int maxDepth) const
         {"unit", "meter"},
         {"revision", revision_},
         {"next_node_id", nextNodeId_},
-        {"root", root_->SerializeNode(detail, true, maxDepth)},
+        {"root", root_->SerializeNode(detail, true, maxDepth, true)},
     };
     if (!proceduralAssets_.Empty())
         out["procedural_assets"] = proceduralAssets_.Serialize();
@@ -977,6 +994,9 @@ bool Scene::Deserialize(const json& doc, std::string& error)
             }
             nextNodeId_ = (std::max)(nextNodeId_, savedNext);
         }
+        for (auto* prefab : this->FindComponents<PrefabInstance>(false))
+            if (!prefab->Rebuild(loadErr))
+                return false;
         return true;
     };
 

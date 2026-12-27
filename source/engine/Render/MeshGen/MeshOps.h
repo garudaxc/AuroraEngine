@@ -115,6 +115,26 @@ bool BuildMeshScatter(const RawTriangleMesh& target,
     RawTriangleMesh& outMesh,
     std::string& error);
 
+enum class DeformMode
+{
+    Bend,
+    Twist,
+    Taper,
+    Noise,
+    Mask
+};
+
+struct DeformParams
+{
+    DeformMode mode;
+    int axis = 2;
+    float strength = 0.0f;
+    float frequency = 1.0f;
+    Vector2f range{0, 1};
+    std::uint64_t seed = 0;
+};
+bool DeformRawMesh(RawTriangleMesh& mesh, const DeformParams& params, std::string& error);
+
 void SmoothRawMeshTaubin(RawTriangleMesh& mesh, int iterations = 4, float lambda = 0.5f, float mu = -0.53f);
 
 void ApplyUvMapRaw(RawTriangleMesh& mesh, const UvMapParams& params);

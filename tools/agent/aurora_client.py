@@ -1026,6 +1026,10 @@ class AuroraAgentClient(ABC):
         """Sample a mesh surface at the requested positions in local or world space."""
         return self.request("mesh.sample_surface", {"points": points, **params}, detail=detail)
 
+    def mesh_diagnose(self, *, detail: str = "summary", **params) -> Dict[str, Any]:
+        """Inspect geometry in local space. Check result.passed and result.complete separately from request success."""
+        return self.request("mesh.diagnose", params, detail=detail)
+
     def mesh_preview(self, path: str | Path, *, detail: str = "summary", **params) -> Dict[str, Any]:
         """Write a PNG preview on the engine host."""
         return self.request("mesh.preview", {"path": str(path), **params}, detail=detail)
@@ -1166,6 +1170,22 @@ class AuroraAgentClient(ABC):
             "scene.invoke",
             {"node": node, "component": component, "action": action, "args": args or {}},
         )
+
+    def prefab_schema(self, *, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("prefab.schema", detail=detail)
+
+    def prefab_inspect(self, node: str | int, *, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("prefab.inspect", {"node": node}, detail=detail)
+
+    def prefab_dependents(self, asset: str, *, kind: str, detail: str = "summary") -> Dict[str, Any]:
+        return self.request("prefab.dependents", {"asset": asset, "kind": kind}, detail=detail)
+
+    def prefab_validate(
+        self, asset: str, *, params: Optional[dict] = None, angles: Optional[dict] = None,
+        seed: int = 0, detail: str = "summary",
+    ) -> Dict[str, Any]:
+        return self.request("prefab.validate", {"asset": asset, "params": params or {},
+                                                "angles": angles or {}, "seed": seed}, detail=detail)
 
     def scene_batch(
         self, ops: List[Dict[str, Any]] | dict | str | Path, *, compact: bool = False,

@@ -448,7 +448,7 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
         document, base_dir = _read(path), path.parent
     if isinstance(document, list):
         document = {"ops": document}
-    _object(document, "scene document", {"templates", "materials", "meshes", "ops"})
+    _object(document, "scene document", {"templates", "materials", "meshes", "prefabs", "ops"})
     ops = document.get("ops")
     if not isinstance(ops, list) or not ops:
         raise ValueError("Expected a non-empty ops array")
@@ -502,6 +502,11 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
         if mesh_mats:
             item["materials"] = mesh_mats
         emit(item)
+
+    for prefab_name, definition in _object(document.get("prefabs", {}), "prefabs").items():
+        _name(prefab_name, "prefab name")
+        _object(definition, f"prefab {prefab_name}")
+        emit({"op": "define_prefab", "name": prefab_name, "definition": definition})
 
     def emit_tree(node, parent, ref=None, depth=0):
         _check_depth(depth, "template hierarchy")

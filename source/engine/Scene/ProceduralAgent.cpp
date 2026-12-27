@@ -1,6 +1,8 @@
 #include "Scene/SceneAgentBridge.h"
 #include "Scene/InstanceComponent.h"
 #include "Scene/ProceduralPreview.h"
+#include "Scene/ProceduralPrefab.h"
+#include "Scene/ProceduralQuality.h"
 #include "Render/MeshGen/MeshOps.h"
 #include "Render/ProceduralMesh.h"
 #include "Resource/AssetCatalog.h"
@@ -153,6 +155,63 @@ bool EvaluateSource(Scene& scene, const json& p, MeshNodeValue& value, const Sce
     return MeshGraph::EvaluateNode(doc.contains("mesh_graph") ? doc.at("mesh_graph") : doc, id, value, error, overrides);
 }
 
+bool InspectSource(Scene& scene, const json& p, MeshNodeValue& value, std::string& error)
+{
+    const SceneNode* node = nullptr;
+    if (p.contains("group") || p.contains("lod"))
+    {
+        if (!p.contains("node") || !p.contains("group") || p.contains("asset") || p.contains("mesh_graph") ||
+            p.contains("params") || p.contains("graph_node") || p.contains("finalized"))
+        {
+            error = "For a compiled prefab specify node, group and optional lod.";
+            return false;
+        }
+        node = scene.ResolveNode(p.at("node"), error);
+        if (!node)
+            return false;
+        const auto* instance = node->GetComponent<PrefabInstance>();
+        const auto* build = instance ? instance->LastBuild() : nullptr;
+        if (!build)
+        {
+            error = "Expected a compiled prefab root.";
+            return false;
+        }
+        std::uint64_t lod = 0;
+        if (p.contains("lod") && !ParseUInt64(p.at("lod"), lod, 0, 3, error))
+            return false;
+        for (auto& group : build->groups)
+            if (group.name == p.at("group") && lod < group.geometry->levels.size())
+            {
+                const auto& model = group.geometry->levels[lod].mesh;
+                if (model.indices.empty())
+                {
+                    error = "Prefab group omitted at this LOD.";
+                    return false;
+                }
+                ProceduralQuality::ReadCompiledMesh(model, value);
+                value.id = group.name;
+                return true;
+            }
+        error = "Unknown prefab group or LOD.";
+        return false;
+    }
+    if (!EvaluateSource(scene, p, value, node, error))
+        return false;
+    if (p.value("finalized", false))
+    {
+        if (value.type != "mesh")
+        {
+            error = "Only meshes can be finalized.";
+            return false;
+        }
+        ProceduralModelData model;
+        if (!FinalizeMesh(value.mesh, value.creaseAngleDeg, {}, model, error))
+            return false;
+        ProceduralQuality::ReadCompiledMesh(model, value);
+    }
+    return true;
+}
+
 bool IsUniform(const Matrix4f& m)
 {
     const Vector3f x(m._11, m._12, m._13), y(m._21, m._22, m._23), z(m._31, m._32, m._33);
@@ -259,6 +318,9 @@ AgentResponse SampleSource(Scene& scene, const json& p, bool surface)
         {
             row["triangle"] = s.triangle;
             row["uv"] = {s.uv.x, s.uv.y};
+            for (unsigned j = 0; j < MaskCount; ++j)
+                if (value.mesh.processing.channels & (1u << j))
+                    row["masks"][MaskNames[j]] = s.masks[j];
             row["material"] = value.mesh.materials.NameOf(s.matId);
         }
         if (value.sdf3d) row["material"] = value.materials.NameOf(s.matId);
@@ -393,15 +455,26 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
         sample, AgentPermission::ReadOnly, [this](const json& p, const AgentRequestContext&) {
             return SampleSource(scene_, p, false);
         }, false, {"points"});
-    json preview = source;
+    json inspection = source;
+    inspection.update(Properties({{"group", "string"}, {"lod", "integer"}, {"finalized", "boolean"},
+        {"intersections", "boolean"}, {"require_closed", "boolean"}, {"min_angle_deg", "number"}, {"max_edge", "number"}}));
+    add("mesh.diagnose", "Inspect topology, triangle quality, UVs and optional intersections in local space.",
+        inspection, AgentPermission::ReadOnly, [this](const json& p, const AgentRequestContext& ctx) {
+            MeshNodeValue value;
+            MeshQuality report;
+            std::string error;
+            if (!InspectSource(scene_, p, value, error) || !ProceduralQuality::Analyze(value, p, report, error))
+                return Invalid(error);
+            return ProceduralQuality::QualityReport(value, p, report, ctx.detail);
+        }, true);
+    json preview = inspection;
     preview.update(Properties({{"path", "string"}, {"resolution", "integer"}, {"bounds", "object"},
         {"mode", "string"}, {"axis", "string"}, {"slice", "number"}, {"base_z", "number"}, {"scale_z", "number"}}));
     add("mesh.preview", "Preview a local field, SDF slice or triangle mesh to PNG without spawning a scene node.",
         preview, AgentPermission::AssetPersist, [this](const json& p, const AgentRequestContext&) {
             MeshNodeValue value;
-            const SceneNode* node = nullptr;
             std::string error;
-            if (!EvaluateSource(scene_, p, value, node, error)) return Invalid(error);
+            if (!InspectSource(scene_, p, value, error)) return Invalid(error);
             return PreviewMeshNode(value, p);
         }, false, {"path"});
     json scatter = source;

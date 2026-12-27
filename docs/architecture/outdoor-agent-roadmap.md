@@ -1,5 +1,7 @@
 # AuroraEngine 面向 AI Agent 室外场景构建的整体架构路线图
 
+相关设计见 [程序化游戏内容规划 P1、P2、P4](procedural-game-roadmap.md)，涵盖参数化装配、多输出 PBR 烘焙、程序化动作与事件音频。
+
 > [!IMPORTANT]
 > **文档定位声明**：本文档仅作为 `AuroraEngine` 面向 AI Agent 自主搭建高品质室外场景（可碰撞地形 + 扫描资源 + 植被生态 + 大尺度光影）的**整体架构方向参考（Living Architecture Reference）**。本文档**不作为僵化的施工契约**，也不代表文中规划特性已在当前代码主干上线；当前已上线的引擎能力与 Agent 协议请以 [AGENTS.md](../../AGENTS.md) 与 [docs/agent/skills/](../agent/skills/) 为准。
 

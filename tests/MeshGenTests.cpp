@@ -3,15 +3,24 @@
 #include "Render/MeshGen/Heightfield2D.h"
 #include "Render/MeshGen/MeshGraph.h"
 #include "Render/MeshGen/MeshOps.h"
+#include "Render/MeshGen/MeshTopology.h"
+#include "Render/MeshGen/MeshQuality.h"
+#include "Render/MeshGen/MeshOptimize.h"
+#include "Render/MeshGen/MeshRefine.h"
 #include "Render/MeshGen/ProceduralMaterial.h"
 #include "Render/MeshGen/Sdf2D.h"
 #include "Render/MeshGen/Sdf3D.h"
 #include "Resource/GltfStaticScene.h"
+#include "Scene/ProceduralPrefab.h"
+#include "Scene/Scene.h"
+#include "Scene/SceneComponents.h"
+#include "Scene/ColliderComponent.h"
 
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <string>
 #include <unordered_map>
 
@@ -258,6 +267,616 @@ void TestMeshGraphValidationAndComplexArch()
     MG_CHECK(!MeshGraph::FromJson({{"nodes", {{"c", {{"op", "circle_2d"}, {"radius", 1.0}}}, {"m", {{"op", "sdf_to_mesh"}, {"source", "c"}}}}}, {"output", "m"}}, bad, err));
     MG_CHECK(!MeshGraph::FromJson({{"nodes", {{"s", {{"op", "sphere"}, {"radius", 1.0}, {"typo_field", 1}}}, {"m", {{"op", "sdf_to_mesh"}, {"source", "s"}}}}}, {"output", "m"}}, bad, err));
     MG_CHECK(!MeshGraph::FromJson({{"nodes", {{"s", {{"op", "sphere"}, {"radius", 1.0}}}, {"m", {{"op", "sdf_to_mesh"}, {"source", "s"}, {"resolution", 512}}}}}, {"output", "m"}}, bad, err));
+}
+
+void CheckClosedMesh(const ProceduralModelData& model)
+{
+    using Point = std::array<long long, 3>;
+    std::map<std::pair<Point, Point>, unsigned> edges;
+    auto point = [&](size_t i)
+    {
+        const auto& p = model.vertices[model.indices[i]].position;
+        return Point{std::llround(p[0] * 1e5), std::llround(p[1] * 1e5), std::llround(p[2] * 1e5)};
+    };
+    for (size_t i = 0; i < model.indices.size(); i += 3)
+        for (size_t j = 0; j < 3; ++j)
+            ++edges[{point(i + j), point(i + (j + 1) % 3)}];
+    for (const auto& [edge, count] : edges)
+    {
+        if (count != 1 || !edges.count({edge.second, edge.first}))
+            std::fprintf(stderr, "Unpaired edge (%lld,%lld,%lld) -> (%lld,%lld,%lld) multiplicity %u\n", edge.first[0],
+                         edge.first[1], edge.first[2], edge.second[0], edge.second[1], edge.second[2], count);
+        MG_CHECK(count == 1 && edges.count({edge.second, edge.first}) == 1);
+    }
+    MG_CHECK(ComputeSignedVolume(model) > 0);
+    MG_CHECK(model.degenerateRemoved == 0);
+    MG_CHECK(AllFiniteAndUnitTangents(model));
+}
+
+void TestProfileMeshes()
+{
+    const json section = {{-0.1, -0.1}, {0.1, -0.1}, {0.1, 0.1}, {-0.1, 0.1}};
+    auto run = [&](json node, bool valid = true, bool closed = true)
+    {
+        MeshGraph graph;
+        ProceduralModelData m;
+        std::string err;
+        const bool parsed = MeshGraph::FromJson({{"nodes", {{"body", node}}}, {"output", "body"}}, graph, err);
+        const bool ok = parsed && graph.Validate(err) && graph.Evaluate(m, err);
+        if (ok != valid)
+            std::fprintf(stderr, "profile: %s %s\n", node.dump().c_str(), err.c_str());
+        MG_CHECK(ok == valid);
+        if (!valid)
+            MG_CHECK(!err.empty());
+        if (ok && closed)
+            CheckClosedMesh(m);
+        return m;
+    };
+    auto cube = run({{"op", "mesh_beveled_box"}, {"size", {2, 3, 4}}});
+    MG_CHECK(cube.indices.size() == 36 && std::fabs(ComputeSignedVolume(cube) - 24) < 1e-5);
+    auto rounded = run({{"op", "mesh_beveled_box"}, {"size", {2, 3, 4}}, {"bevel", 0.1}});
+    MG_CHECK(ComputeSignedVolume(rounded) < 24 && ComputeSignedVolume(rounded) > 23);
+    run({{"op", "mesh_beveled_cylinder"}, {"radius", 0.5}, {"height", 2}, {"bevel", 0.1}});
+    run({{"op", "mesh_profile_extrude"}, {"section", {{0, 0}, {1, 0}, {1, 1}, {0.5, 0.4}, {0, 1}}}, {"height", 2}});
+    run({{"op", "mesh_loft"}, {"sections", {section, section}}, {"heights", {-1, 1}}});
+    run({{"op", "mesh_sweep"}, {"section", section}, {"path", {{0, 0, 0}, {0, 0, 1}, {1, 1, 2}}}});
+    run({{"op", "mesh_sweep"},
+         {"section", section},
+         {"closed", true},
+         {"path", {{0, 0, 0}, {2, 0, 0}, {2, 2, 1}, {0, 2, 0}}}});
+    const auto sheet = run({{"op", "mesh_corrugate"}, {"size", {3, 0.04, 2}}, {"periods", 4}}, true, false);
+    MG_CHECK(sheet.indices.size() == 102 && AllFiniteAndUnitTangents(sheet));
+    run({{"op", "mesh_beveled_box"}, {"size", {1, 1, 1}}, {"bevel", 0.5}}, false);
+    run({{"op", "mesh_profile_extrude"}, {"height", 2}, {"section", {{0, 0}, {1, 1}, {1, 0}, {0, 1}}}}, false);
+    run({{"op", "mesh_loft"}, {"sections", {section, section}}, {"heights", {1, 1}}}, false);
+    run({{"op", "mesh_sweep"}, {"section", section}, {"path", {{0, 0, 0}, {0, 0, 1}, {0, 0, 0}}}}, false);
+}
+
+void TestPrefabAssembly()
+{
+    Scene scene;
+    auto& lib = scene.ProceduralAssets();
+    std::string error;
+    auto box = json::parse(R"({
+        "parameters":{"width":2},
+        "nodes":{"panel":{"op":"mesh_beveled_box","size":[{"$param":"width"},0.1,2],"bevel":0.02}},
+        "output":"panel"
+    })");
+    MG_CHECK(lib.DefineMesh("panel", box, {}, error));
+    auto source = json::parse(R"({
+      "schema_version":1,
+      "parameters":{"width":{"type":"float","min":1,"max":4,"default":2},
+                    "paint":{"type":"color_srgb","default":"#888888"}},
+      "parts":[
+        {"id":"door","mesh":"panel","params":{"width":{"$param":"width"}},
+         "attach":"frame.pivot","mobility":"joint","joint":{"type":"hinge","axis":[0,0,1],"limits_deg":[-100,0]},
+         "mesh_offset":[{"mul":[0.5,{"$param":"width"}]},0,0],"tint":{"$param":"paint"},
+         "collider":{"mode":"box","box_half_extents":[{"mul":[0.5,{"$param":"width"}]},0.05,1]}},
+        {"id":"frame","mesh":"panel","anchors":{"pivot":{"position":[-1,0,0]}}}],
+      "lods":[{"level":0,"screen_size":1},{"level":1,"screen_size":0.2,"segments_scale":0}]
+    })");
+    MG_CHECK(lib.DefinePrefab("cargo", source, error));
+    auto decorated = source;
+    decorated["parts"].push_back(json::parse(R"({
+        "id":"stud","mesh":"panel","repeat":2,"last_lod":0,
+        "tint":{"select":[{"eq":[{"$index":true},0]},"#FF0000","#0000FF"]}
+    })"));
+    MG_CHECK(lib.DefinePrefab("decorated", decorated, error));
+    PrefabInstance detail;
+    detail.asset = "decorated";
+    PrefabAssembly assembly;
+    MG_CHECK(detail.Compile(lib, assembly, error));
+    int hidden = 0;
+    bool red = false, blue = false;
+    for (const auto& group : assembly.groups)
+    {
+        if (!group.geometry->levels.back().mesh.indices.empty())
+            continue;
+        ++hidden;
+        red |= group.tint.x == 1 && group.tint.z == 0;
+        blue |= group.tint.z == 1 && group.tint.x == 0;
+    }
+    MG_CHECK(hidden == 2 && red && blue);
+    auto& root = scene.CreateNode("Cargo");
+    auto& component = root.AddComponent<PrefabInstance>();
+    component.asset = "cargo";
+    if (!component.Rebuild(error))
+    {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        MG_CHECK(false);
+        return;
+    }
+    auto* door = scene.FindByPath("/Cargo/door");
+    auto* proxy = scene.FindByPath("/Cargo/proxy_door");
+    if (!door || !proxy)
+    {
+        MG_CHECK(false);
+        return;
+    }
+    const auto geometry = door->GetComponent<ModelComponent>()->prefabGeometry_;
+    MG_CHECK(geometry && geometry->levels.size() == 2 && geometry->levels[1].mesh.indices.size() == 36);
+    auto revision = proxy->GetComponent<ColliderComponent>()->colliderRevision_;
+    component.params["paint"] = "#774433";
+    MG_CHECK(component.Rebuild(error));
+    MG_CHECK(scene.FindByPath("/Cargo/door") == door &&
+             door->GetComponent<ModelComponent>()->prefabGeometry_ == geometry);
+    MG_CHECK(scene.FindByPath("/Cargo/proxy_door") == proxy &&
+             proxy->GetComponent<ColliderComponent>()->colliderRevision_ == revision);
+    component.angles["door"] = -90;
+    MG_CHECK(component.Rebuild(error));
+    MG_CHECK((proxy->WorldPosition() - Vector3f(-1, -1, 0)).Length() < 0.0001f);
+    MG_CHECK(door->GetComponent<ModelComponent>()->prefabGeometry_ == geometry);
+    component.params["width"] = 3;
+    MG_CHECK(component.Rebuild(error));
+    MG_CHECK(door->GetComponent<ModelComponent>()->prefabGeometry_ != geometry);
+    MG_CHECK(proxy->GetComponent<ColliderComponent>()->colliderRevision_ != revision);
+    MG_CHECK((proxy->WorldPosition() - Vector3f(-1, -1.5f, 0)).Length() < 0.0001f);
+    MG_CHECK(scene.DuplicateNode(root.Id(), nullptr, error) != nullptr);
+    const json save = scene.Serialize();
+    MG_CHECK(save["root"]["children"][0]["children"].empty());
+    MG_CHECK(scene.Deserialize(save, error));
+    MG_CHECK(scene.FindByPath("/Cargo_Copy/door") && scene.FindByPath("/Cargo/door"));
+    auto bad = save;
+    bad["procedural_assets"]["prefabs"]["cargo"]["parts"][1]["attach"] = "door.pivot";
+    MG_CHECK(!scene.Deserialize(bad, error));
+    MG_CHECK(scene.FindByPath("/Cargo/door") != nullptr);
+}
+
+void TestPrefabDependencies()
+{
+    using Kind = AssetDependencyKind;
+    Scene scene;
+    auto& lib = scene.ProceduralAssets();
+    std::string err;
+    const auto graph = json::parse(R"({"nodes":{"box":{"op":"mesh_beveled_box","size":[1,0.1,1]}},"output":"box"})");
+    MG_CHECK(lib.DefineMaterial("blue", json::object(), err));
+    MG_CHECK(lib.DefineMaterial("gold", json::object(), err));
+    MG_CHECK(lib.DefineMesh("tile", graph, {{"default", "blue"}}, err));
+    MG_CHECK(lib.DefineMesh("other", graph, {}, err));
+    auto defs = json::parse(R"({
+      "aisle":{"schema_version":1,"parts":[
+          {"id":"unit","prefab":"row","repeat":2,"position":[{"mul":[{"$index":true},4]},0,0]}]},
+      "row":{"schema_version":1,"parts":[
+          {"id":"leaf","prefab":"unit","position":[0,2,0]},
+          {"id":"knob","mesh":"other","attach":"leaf/door.tip"}]},
+      "unit":{"schema_version":1,"parts":[
+          {"id":"door","mesh":"tile","mobility":"joint","position":[0,0,1],
+           "joint":{"type":"hinge","axis":[0,0,1],"limits_deg":[-90,90]},
+           "anchors":{"tip":{"position":[1,0,{"random":"offset"}]}}}]}
+    })");
+    MG_CHECK(lib.DefinePrefabs(defs, err));
+    const auto version = lib.Revision();
+    MG_CHECK(lib.DefinePrefabs(defs, err) && lib.Revision() == version);
+    const std::set<std::string> all{"aisle", "row", "unit"};
+    MG_CHECK(lib.AffectedPrefabs({Kind::Material, "blue"}) == all);
+    MG_CHECK(lib.AffectedPrefabs({Kind::Mesh, "tile"}) == all);
+    MG_CHECK(lib.AffectedPrefabs({Kind::Prefab, "unit"}) == all);
+    MG_CHECK(!lib.RemoveMesh("tile") && !lib.RemoveMaterial("blue"));
+    auto& root = scene.CreateNode("Aisle").AddComponent<PrefabInstance>();
+    root.asset = "aisle";
+    root.seed = 42;
+    if (!root.Rebuild(err))
+    {
+        std::fprintf(stderr, "%s\n", err.c_str());
+        MG_CHECK(false);
+        return;
+    }
+    const auto first = root.LastBuild()->anchors;
+    const std::string a = "unit#0/leaf/door.tip", b = "unit#1/leaf/door.tip";
+    MG_CHECK(first.contains(a) && first.contains(b));
+    MG_CHECK(first.at(a)["position"][2] != first.at(b)["position"][2]);
+    root.angles["unit#1/leaf/door"] = 90;
+    MG_CHECK(root.Rebuild(err));
+    const auto& rotated = root.LastBuild()->anchors;
+    MG_CHECK(first.at(a) == rotated.at(a));
+    MG_CHECK(std::abs(rotated.at(b)["position"][0].get<float>() - 4.f) < .0001f);
+    MG_CHECK(std::abs(rotated.at(b)["position"][1].get<float>() - 3.f) < .0001f);
+    MG_CHECK(root.LastBuild()->scopesReused == 5 && root.LastBuild()->groupsReused == 2);
+    MG_CHECK(root.LastBuild()->meshEvaluations == 0);
+    const auto save = scene.Serialize();
+    const auto expected = rotated;
+    MG_CHECK(scene.Deserialize(save, err));
+    auto* reloaded = scene.FindByPath("/Aisle");
+    MG_CHECK(reloaded && reloaded->GetComponent<PrefabInstance>()->LastBuild()->anchors == expected);
+    MG_CHECK(lib.AffectedPrefabs({Kind::Material, "blue"}) == all);
+    MG_CHECK(lib.DefineMesh("tile", graph, {{"default", "gold"}}, err));
+    MG_CHECK(lib.AffectedPrefabs({Kind::Material, "blue"}).empty());
+    MG_CHECK(lib.AffectedPrefabs({Kind::Material, "gold"}) == all);
+    auto replace = defs["unit"];
+    replace["parts"][0]["mesh"] = "other";
+    MG_CHECK(lib.DefinePrefab("unit", replace, err));
+    MG_CHECK(lib.AffectedPrefabs({Kind::Material, "gold"}).empty());
+    MG_CHECK(lib.AffectedPrefabs({Kind::Mesh, "tile"}).empty());
+    MG_CHECK(lib.AffectedPrefabs({Kind::Mesh, "other"}) == all);
+
+    auto cycle = json::parse(R"({"schema_version":1,"parts":[{"id":"loop","prefab":"aisle","when":false}]})");
+    auto before = lib.Serialize();
+    MG_CHECK(!lib.DefinePrefab("unit", cycle, err) && err.find("cycle") != std::string::npos);
+    MG_CHECK(lib.Serialize() == before);
+    cycle["parts"][0]["prefab"] = "missing";
+    MG_CHECK(!lib.DefinePrefab("unit", cycle, err));
+    cycle["parts"][0]["mesh"] = "tile";
+    MG_CHECK(!lib.DefinePrefab("unit", cycle, err));
+    MG_CHECK(lib.Serialize() == before);
+    auto deep = json::object();
+    for (int i = 1; i < 8; ++i)
+    {
+        std::string child = i == 7 ? "unit" : "d" + std::to_string(i + 1);
+        deep["d" + std::to_string(i)] = {{"schema_version", 1},
+                                         {"parts", json::array({{{"id", "next"}, {"prefab", child}}})}};
+    }
+    MG_CHECK(lib.DefinePrefabs(deep, err));
+    MG_CHECK(!lib.DefinePrefab("d0", {{"schema_version", 1}, {"parts", json::array({{{"id", "x"}, {"prefab", "d1"}}})}},
+                               err));
+    MG_CHECK(err.find("exceeds 8") != std::string::npos);
+    auto large = defs["aisle"];
+    large["parts"][0]["repeat"] = 4096;
+    MG_CHECK(lib.DefinePrefab("large", large, err));
+    PrefabInstance probe;
+    probe.asset = "large";
+    PrefabAssembly out;
+    MG_CHECK(!probe.Compile(lib, out, err) && err.find("part budget") != std::string::npos);
+}
+
+void TestMeshMask()
+{
+    const auto graph = json::parse(R"({"nodes":{
+      "a":{"op":"mesh_beveled_box","size":[1,1,2]},
+      "b":{"op":"mesh_vertex_mask","source":"a"},
+      "c":{"op":"mesh_taper","source":"b","end_scale":0.5},
+      "d":{"op":"uv_map","source":"c","mode":"triplanar_box"}
+    },"output":"d"})");
+    std::string error;
+    MeshGraph g;
+    ProceduralModelData model;
+    MG_CHECK(MeshGraph::FromJson(graph, g, error) && g.Evaluate(model, error));
+    MG_CHECK(!model.masks.empty() && model.masks.size() == model.vertices.size());
+    for (size_t i = 0; i < model.masks.size(); ++i)
+    {
+        const auto& p = model.vertices[i].position;
+        MG_CHECK(model.masks[i][AxisMask] == (p[2] > 0 ? 1.f : 0.f));
+        MG_CHECK(std::fabs(std::fabs(p[0]) - (p[2] > 0 ? .25f : .5f)) < 1e-5f);
+    }
+}
+
+void TestSurfaceProcessing()
+{
+    auto doc = json::parse(R"({"nodes":{
+      "a":{"op":"mesh_beveled_box","size":[2,2,2]},
+      "b":{"op":"mesh_bevel","source":"a","width":0.1,"segments":3,"bevel_slot":"trim"},
+      "c":{"op":"mesh_curvature_mask","source":"b"},
+      "d":{"op":"mesh_occlusion_mask","source":"c","radius":1},
+      "e":{"op":"uv_map","source":"d","mode":"triplanar_box"}
+    },"output":"e"})");
+    auto& nodes = doc["nodes"];
+    auto run = [&](bool valid = true)
+    {
+        MeshGraph g;
+        ProceduralModelData m;
+        std::string err;
+        bool ok = MeshGraph::FromJson(doc, g, err) && g.Validate(err) && g.Evaluate(m, err);
+        if (ok != valid)
+            std::fprintf(stderr, "surface: %s %s\n", doc.dump().c_str(), err.c_str());
+        MG_CHECK(ok == valid);
+        if (ok)
+            CheckClosedMesh(m);
+        else
+            MG_CHECK(!err.empty());
+        return m;
+    };
+    auto cube = run();
+    MG_CHECK(cube.processing.beveledEdges == 12 && cube.subMeshes.size() == 2);
+    MG_CHECK(cube.masks.size() == cube.vertices.size());
+    MG_CHECK(cube.indices.size() / 3 == 12 + 12 * 2 * 3 + 8 * 3 * 3);
+    for (const auto& mask : cube.masks)
+        MG_CHECK(mask[ConcaveMask] < 1e-4f);
+    MG_CHECK(ComputeSignedVolume(cube) < 8 && ComputeSignedVolume(cube) > 7.8);
+    nodes["b"]["width"] = 1.5;
+    run(false);
+    nodes["b"]["clamp_width"] = true;
+    MG_CHECK(run().processing.bevelWidth == .75f);
+    nodes["b"]["width"] = .05;
+    nodes["b"]["clamp_width"] = false;
+    nodes["b"]["selection"] = "concave";
+    auto sharp = run();
+    MG_CHECK(sharp.processing.beveledEdges == 0);
+    for (auto& m : sharp.masks)
+        MG_CHECK(m[ConvexMask] == 1 && m[ConcaveMask] == 0 && m[OcclusionMask] == 0);
+    nodes["a"] = {
+        {"op", "mesh_profile_extrude"}, {"height", 1}, {"section", {{0, 0}, {2, 0}, {2, 1}, {1, 1}, {1, 2}, {0, 2}}}};
+    auto inside = run();
+    MG_CHECK(inside.processing.beveledEdges == 1);
+    MG_CHECK(std::any_of(inside.masks.begin(), inside.masks.end(), [](auto m) { return m[ConcaveMask] > .1f; }));
+    nodes["b"]["selection"] = "both";
+    MG_CHECK(run().processing.beveledEdges == 18);
+    nodes["a"] = {{"op", "mesh_beveled_cylinder"}, {"height", 2}, {"radius", 1}, {"segments", 64}};
+    MG_CHECK(run().processing.beveledEdges == 128);
+    nodes["f"] = {{"op", "mesh_simplify"}, {"source", "e"}, {"ratio", .5}, {"target_error", .1}};
+    doc["output"] = "f";
+    auto reduced = run();
+    MG_CHECK(reduced.processing.simplifyInput > reduced.processing.simplifyOutput);
+    MG_CHECK(reduced.processing.simplifyOutput == reduced.indices.size() / 3 &&
+             reduced.processing.simplifyError <= .1f);
+    MG_CHECK(reduced.subMeshes.size() == 2 && reduced.masks.size() == reduced.vertices.size());
+    nodes["f"]["ratio"] = 0;
+    run(false);
+
+    RawTriangleMesh plates;
+    plates.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {-2, -2, .1f}, {0, 3, .1f}, {3, -2, .1f}};
+    plates.triangles = {{{0, 1, 2}, 0}, {{3, 4, 5}, 0}};
+    std::string error;
+    MG_CHECK(CurvatureMask(plates, 90, error) && plates.masks[0][ConvexMask] == 0);
+    MG_CHECK(OcclusionMaskBake(plates, .05f, 64, error) && plates.masks[0][OcclusionMask] == 0);
+    MG_CHECK(OcclusionMaskBake(plates, 1, 64, error) && plates.masks[0][OcclusionMask] > .8f);
+    auto before = plates.masks;
+    MG_CHECK(OcclusionMaskBake(plates, 1, 64, error) && plates.masks == before);
+    BevelOptions bevel;
+    bevel.width = .1f;
+    bevel.clampWidth = true;
+    MG_CHECK(!BevelEdges(plates, bevel, {}, error) && error.find("edge") != std::string::npos);
+    plates.triangles.push_back(plates.triangles.front());
+    MG_CHECK(!BevelEdges(plates, bevel, {}, error) && error.find("non-manifold") != std::string::npos);
+}
+
+void TestMeshOptimization()
+{
+    RawTriangleMesh quad;
+    quad.positions = {{0, 0, 0}, {2, 0, 0}, {2, 1, 0}, {0, 4, 0}};
+    quad.uvs = {{0, 0}, {2, 0}, {2, 1}, {0, 4}};
+    quad.triangles = {{{0, 1, 3}, 0}, {{1, 2, 3}, 0}};
+    RetriangulateOptions settings;
+    settings.minAngleDeg = 30;
+    std::string err;
+    auto check = quad;
+    MG_CHECK(RetriangulateMesh(check, settings, err));
+    MG_CHECK(check.processing.edgeFlips == 1 && check.processing.minAngleAfter > check.processing.minAngleBefore);
+    MG_CHECK(check.processing.movedVertices == 0);
+    MeshQuality q;
+    MG_CHECK(DiagnoseMesh(check, {}, q, err) && q.passed && q.area == 5 && q.Count(MeshIssue::Boundary) == 4);
+    check = quad;
+    check.triangles.back().matId = check.materials.Intern("separate");
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.edgeFlips == 0);
+    check = quad;
+    check.uvs[2].y = 2;
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.edgeFlips == 0);
+    check = quad;
+    check.masks.resize(4);
+    check.masks[0][AxisMask] = 1;
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.edgeFlips == 0);
+    check = quad;
+    check.positions[2].z = .25f;
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.edgeFlips == 0);
+
+    RawTriangleMesh fan;
+    fan.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {.02f, .4f, 0}};
+    fan.triangles = {{{0, 1, 4}, 0}, {{1, 2, 4}, 0}, {{2, 3, 4}, 0}, {{3, 0, 4}, 0}};
+    settings.maxDisplacement = .12f;
+    settings.iterations = 12;
+    check = fan;
+    MG_CHECK(RetriangulateMesh(check, settings, err));
+    MG_CHECK(check.processing.movedVertices == 1 && check.processing.maxDisplacement <= .12f);
+    MG_CHECK(check.processing.minAngleAfter > check.processing.minAngleBefore);
+    for (size_t i = 0; i < 4; ++i)
+        MG_CHECK((check.positions[i] - fan.positions[i]).LengthSQ() == 0);
+    MG_CHECK((check.positions[4] - fan.positions[4]).Length() <= .12f);
+    auto again = fan;
+    MG_CHECK(RetriangulateMesh(again, settings, err) && (again.positions[4] - check.positions[4]).LengthSQ() == 0);
+    check = fan;
+    check.triangles[0].matId = check.materials.Intern("fixed");
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.movedVertices == 0);
+    check = fan;
+    check.positions.push_back(check.positions[4]);
+    check.triangles[0].idx[2] = 5;
+    check.uvs.resize(6, Vector2f::ZERO);
+    check.uvs[5].x = 1;
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.movedVertices == 0);
+
+    // A split at the other end of a spoke also anchors the center.
+    check = fan;
+    check.positions.push_back(check.positions[0]);
+    check.triangles[0].idx[0] = 5;
+    check.masks.resize(6);
+    check.masks[5][AxisMask] = 1;
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.movedVertices == 0);
+    check = fan;
+    check.positions[4].z = .05f;
+    settings.creaseDeg = 10;
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.movedVertices == 0);
+    settings.creaseDeg = 180;
+    MG_CHECK(RetriangulateMesh(check, settings, err) && check.processing.movedVertices == 1);
+    MG_CHECK(check.processing.maxDisplacement <= settings.maxDisplacement);
+
+    // Only the internal vertex can collapse. Both diagonals of the square
+    // violate the configured length limit. The old thin fan may survive.
+    check = fan;
+    MG_CHECK(SimplifyMesh(check, {.5f, 1, 5, 1.25f}, err));
+    MG_CHECK(check.triangles.size() == 4 && check.processing.simplifyTarget == 2);
+    MG_CHECK(check.processing.qualityRetries > 0 || check.processing.retainedSlots > 0);
+    check = fan;
+    MG_CHECK(SimplifyMesh(check, {.5f, 1, 5, 0}, err) && check.triangles.size() == 2);
+    MG_CHECK(DiagnoseMesh(check, {}, q, err) && q.minAngleDeg > 44.99f);
+    check = fan;
+    MG_CHECK(SimplifyMesh(check, {.5f, 1, 50, 0}, err) && check.triangles.size() == 4);
+    // A protected fan must not prevent reduction in another material.
+    check = fan;
+    auto slot = check.materials.Intern("small");
+    for (auto v : fan.positions)
+        check.positions.push_back(v * .5f + Vector3f(2, 0, 0));
+    for (auto face : fan.triangles)
+    {
+        for (auto& i : face.idx)
+            i += 5;
+        face.matId = slot;
+        check.triangles.push_back(face);
+    }
+    auto sameSlot = check;
+    for (auto& tri : sameSlot.triangles)
+        tri.matId = 0;
+    MG_CHECK(SimplifyMesh(sameSlot, {.5f, 1, 5, 1.25f}, err));
+    MG_CHECK(sameSlot.triangles.size() == 6 && sameSlot.processing.retainedSlots == 0);
+    MG_CHECK(SimplifyMesh(check, {.5f, 1, 5, 1.25f}, err));
+    MG_CHECK(check.triangles.size() == 6 && check.processing.simplifyTarget == 4);
+    MG_CHECK(std::count_if(check.triangles.begin(), check.triangles.end(),
+                           [&](auto& tri) { return tri.matId == slot; }) == 2);
+    auto doc = json::parse(R"({"nodes":{
+       "body":{"op":"mesh_beveled_box","size":[1,1,1]},
+       "opt":{"op":"mesh_retriangulate","source":"body","max_displacement":-1},
+       "coarse":{"op":"mesh_simplify","source":"opt","ratio":0.3}
+    },"output":"coarse"})");
+    MeshGraph graph;
+    MG_CHECK(!MeshGraph::FromJson(doc, graph, err));
+    doc["nodes"]["opt"]["max_displacement"] = .01;
+    doc["nodes"]["coarse"]["min_angle_deg"] = 61;
+    MG_CHECK(!MeshGraph::FromJson(doc, graph, err));
+    doc["nodes"]["coarse"]["min_angle_deg"] = 5;
+    doc["nodes"]["coarse"]["max_edge"] = -1;
+    MG_CHECK(!MeshGraph::FromJson(doc, graph, err));
+}
+
+void TestMeshQuality()
+{
+    using I = MeshIssue;
+    MeshQuality q;
+    QualityOptions options;
+    options.intersections = true;
+    options.maxEdge = 1.1f;
+    std::string err;
+    RawTriangleMesh sheet;
+    sheet.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};
+    sheet.triangles = {{{0, 1, 2}, 0}, {{2, 3, 0}, 0}};
+    MG_CHECK(DiagnoseMesh(sheet, options, q, err) && q.passed && !q.closed && q.topologyValid);
+    MG_CHECK(q.Count(I::Boundary) == 4 && q.Count(I::LongEdge) == 1 && q.Count(I::Intersection) == 0);
+    MG_CHECK(q.area == 1 && q.edges == 5 && q.minAngleDeg > 44.99);
+    options.requireClosed = true;
+    MG_CHECK(DiagnoseMesh(sheet, options, q, err) && !q.passed);
+    options.requireClosed = false;
+    options.pairBudget = 0;
+    MG_CHECK(DiagnoseMesh(sheet, options, q, err) && !q.complete && !q.passed);
+    options.pairBudget = 1000;
+    auto damaged = sheet;
+    damaged.triangles[1].idx = {0, 3, 2};
+    MG_CHECK(DiagnoseMesh(damaged, options, q, err) && !q.topologyValid && q.Count(I::Winding) == 1);
+    damaged.triangles.push_back(sheet.triangles.front());
+    damaged.triangles.push_back({{1, 2, 2}, 0});
+    damaged.triangles.push_back({{3, 4, 5}, 0});
+    MG_CHECK(DiagnoseMesh(damaged, options, q, err) && !q.passed && q.Count(I::NonManifoldEdge) == 1);
+    MG_CHECK(q.Count(I::InvalidIndex) == 1 && q.Count(I::Degenerate) == 1 && q.Count(I::Duplicate) == 1);
+    damaged = sheet;
+    damaged.positions.insert(damaged.positions.end(), {{-1, 0, 0}, {0, -1, 0}});
+    damaged.triangles.push_back({{0, 4, 5}, 0});
+    MG_CHECK(DiagnoseMesh(damaged, options, q, err) && q.Count(I::DisconnectedFan) == 1);
+    damaged = sheet;
+    damaged.triangles.resize(1);
+    damaged.positions.insert(damaged.positions.end(), {{.6f, .1f, -1}, {.6f, .1f, 1}, {.8f, .3f, 0}});
+    damaged.triangles.push_back({{4, 5, 6}, 0});
+    MG_CHECK(DiagnoseMesh(damaged, options, q, err) && q.Count(I::Intersection) == 1 && !q.passed);
+    MG_CHECK(q.Count(I::Unused) == 1 && q.topologyValid);
+    damaged.positions[4] = {.5f, .1f, 0};
+    damaged.positions[5] = {.9f, .1f, 0};
+    MG_CHECK(DiagnoseMesh(damaged, options, q, err) && q.Count(I::Intersection) == 1);
+    damaged.positions[6].y = .10001f;
+    damaged.uvs.resize(damaged.positions.size(), Vector2f::ZERO);
+    MG_CHECK(DiagnoseMesh(damaged, options, q, err) && q.Count(I::Thin) == 1 && q.Count(I::CollapsedUV) == 2);
+    options.intersections = false;
+    MG_CHECK(DiagnoseMesh(damaged, options, q, err) && q.pairs == 0);
+}
+
+void TestRefineMesh()
+{
+    // Splitting a rectangular strip across its width should not create
+    // a row of slivers along the old diagonal or move a mask discontinuity.
+    RawTriangleMesh strip, split;
+    strip.positions = {{0, 0, 0}, {8, 0, 0}, {8, 1, 0}, {0, 1, 0}};
+    strip.triangles = {{{0, 1, 2}, 0}, {{0, 2, 3}, 0}};
+    RefineOptions settings;
+    settings.maxEdge = 1.5f;
+    settings.iterations = 3;
+    MeshQuality stripQuality;
+    std::string stripError;
+    MG_CHECK(RefineMesh(strip, settings, {}, split, stripError) && split.triangles.size() == 16);
+    MG_CHECK(DiagnoseMesh(split, {}, stripQuality, stripError) && stripQuality.minAngleDeg > 44.9f &&
+             stripQuality.area == 8);
+    strip.masks.resize(4);
+    strip.masks[2][AxisMask] = 1;
+    strip.processing.channels = 1u << AxisMask;
+    settings.iterations = 1;
+    MG_CHECK(RefineMesh(strip, settings, {}, split, stripError) && split.triangles.size() == 6);
+
+    using S = RefineOptions::Selection;
+    RawTriangleMesh sheet, out;
+    sheet.positions = {{0, 0, 0}, {2, 0, 0}, {1, 1, 0}, {0, 0, 0}, {1, 1, 0}, {0, 2, 0}};
+    sheet.uvs = {{0, 0}, {2, 0}, {1, 1}, {10, 0}, {11, 1}, {10, 2}};
+    sheet.masks.resize(6);
+    sheet.masks[1][AxisMask] = 1;
+    sheet.processing.channels = 1u << AxisMask;
+    sheet.triangles = {{{0, 1, 2}, 0}, {{3, 4, 5}, sheet.materials.Intern("back")}};
+    RefineOptions p;
+    p.selection = S::Bounds;
+    p.lower = {1.6f, 0, 0};
+    p.upper = {1.7f, .1f, 0};
+    std::string err;
+    MeshQuality q;
+    MG_CHECK(RefineMesh(sheet, p, {}, out, err));
+    MG_CHECK(out.positions.size() == 10 && out.triangles.size() == 6);
+    MG_CHECK(DiagnoseMesh(out, {}, q, err) && q.topologyValid && q.area == 2);
+    MG_CHECK(q.uvSeams == 2 && q.materialEdges == 2 && q.Count(MeshIssue::Boundary) == 6);
+    MG_CHECK(out.masks.size() == out.positions.size() && out.uvs.size() == out.positions.size());
+    if (out.positions.size() == 10)
+    {
+        MG_CHECK(out.masks[6][AxisMask] == .5f && out.uvs[8].x == .5f && out.uvs[9].x == 10.5f);
+        MG_CHECK((out.positions[8] - out.positions[9]).LengthSQ() == 0);
+    }
+    p.selection = S::Mask;
+    MG_CHECK(RefineMesh(sheet, p, {}, out, err) && out.triangles.size() == 4);
+    MG_CHECK(DiagnoseMesh(out, {}, q, err) && q.topologyValid && q.area == 2 && q.materialEdges == 1);
+    p.channel = OcclusionMask;
+    MG_CHECK(!RefineMesh(sheet, p, {}, out, err));
+    p.selection = S::Boundary;
+    p.maxEdge = 1.5f;
+    MG_CHECK(RefineMesh(sheet, p, {}, out, err) && out.triangles.size() == 4);
+    p.selection = S::Crease;
+    MG_CHECK(RefineMesh(sheet, p, {}, out, err) && out.triangles.size() == 2);
+    p.selection = S::All;
+    p.maxEdge = 0;
+    p.iterations = 2;
+    MeshEvalBudget budget;
+    budget.maxTriangles = 12;
+    MG_CHECK(!RefineMesh(sheet, p, budget, out, err) && out.triangles.size() == 2);
+    budget = {};
+    budget.maxVertices = 6;
+    MG_CHECK(!RefineMesh(sheet, p, budget, out, err) && err.find("budget") != std::string::npos);
+
+    auto doc = json::parse(R"({"nodes":{
+      "box":{"op":"mesh_beveled_box","size":[2,2,2]},
+      "selected":{"op":"mesh_curvature_mask","source":"box"},
+      "refine":{"op":"mesh_refine","source":"selected","selection":"crease","angle_deg":45,"iterations":3},
+      "rebake":{"op":"mesh_curvature_mask","source":"refine"}
+    },"output":"rebake"})");
+    MeshNodeValue v;
+    std::vector<MeshNodeSample> samples;
+    for (auto node : {"refine", "rebake"})
+    {
+        bool ok = MeshGraph::EvaluateNode(doc, node, v, err);
+        MG_CHECK(ok);
+        if (!ok)
+            continue;
+        QualityOptions opt;
+        opt.intersections = true;
+        MG_CHECK(DiagnoseMesh(v.mesh, opt, q, err) && q.passed && q.closed && std::abs(q.signedVolume - 8) < 1e-6);
+        MG_CHECK(v.mesh.processing.refineInput == 12 && v.mesh.processing.refineOutput < 12 * 64);
+        MG_CHECK(v.Sample({{0, 0, 0}}, samples, err) && samples[0].hit);
+        if (!samples.empty())
+            MG_CHECK(samples[0].masks[ConvexMask] == (v.id == "refine" ? 1.f : 0.f));
+    }
+    MeshGraph graph;
+    ProceduralModelData model;
+    MG_CHECK(MeshGraph::FromJson(doc, graph, err) && graph.Evaluate(model, err));
+    CheckClosedMesh(model);
+    doc["nodes"]["refine"]["iterations"] = 7;
+    MG_CHECK(!MeshGraph::FromJson(doc, graph, err));
+    doc["nodes"]["refine"]["iterations"] = 1;
+    doc["nodes"]["refine"]["selection"] = "bounds";
+    MG_CHECK(!MeshGraph::FromJson(doc, graph, err));
 }
 
 void TestMeshGraphDiscovery()
@@ -520,6 +1139,14 @@ int RunMeshGenUnitTests()
     TestHeightfieldAndBoolean3D();
     TestDualContouringSharpnessAndCulling();
     TestMeshGraphValidationAndComplexArch();
+    TestProfileMeshes();
+    TestMeshMask();
+    TestSurfaceProcessing();
+    TestMeshQuality();
+    TestMeshOptimization();
+    TestRefineMesh();
+    TestPrefabAssembly();
+    TestPrefabDependencies();
     TestMeshGraphDiscovery();
     TestMeshNodeSampling();
     TestMeshScatterTransforms();

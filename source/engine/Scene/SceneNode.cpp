@@ -476,7 +476,8 @@ void SceneNode::RemoveChildRaw(SceneNode* child)
         children_.erase(it);
 }
 
-nlohmann::json SceneNode::SerializeNode(AgentDetailLevel detail, bool includeChildren, int maxDepth) const
+nlohmann::json SceneNode::SerializeNode(AgentDetailLevel detail, bool includeChildren, int maxDepth,
+                                        bool sourceOnly) const
 {
     using nlohmann::json;
 
@@ -533,8 +534,8 @@ nlohmann::json SceneNode::SerializeNode(AgentDetailLevel detail, bool includeChi
         const int nextDepth = maxDepth < 0 ? -1 : (maxDepth - 1);
         for (const SceneNode* child : children_)
         {
-            if (child)
-                kids.push_back(child->SerializeNode(detail, true, nextDepth));
+            if (child && !(sourceOnly && child->IsPrefabDerived()))
+                kids.push_back(child->SerializeNode(detail, true, nextDepth, sourceOnly));
         }
         nodeJson["children"] = std::move(kids);
     }

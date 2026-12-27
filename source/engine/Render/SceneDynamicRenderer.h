@@ -133,6 +133,7 @@ private:
         std::shared_ptr<const MaterialTextureStatus> textureStatus;
         AABB bounds;
         Vector4f boundingSphere{0.0f, 0.0f, 0.0f, 0.5f};
+        std::uint64_t prefabMaterialRevision = 0;
         std::uint64_t vertexCount = 0;
         std::uint64_t triangleCount = 0;
         std::uint64_t lastUseFrame = 0;
@@ -217,6 +218,7 @@ private:
     std::string BuildPrimitiveKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
     std::string BuildProceduralKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
     TextureGenerator* ResolveTextureGenerator();
+    void ResetOwnedTextureGenerator();
     bool BuildProceduralGpuMaterials(GpuMeshEntry& entry,
         const std::vector<std::string>& slotNames,
         const MeshGen::ProceduralMaterialSet& matSet,
@@ -246,7 +248,9 @@ private:
     GpuDrivenScene gpuDriven_;
 
     TextureGenerator* externalTextureGen_ = nullptr;
+#if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
     std::unique_ptr<TextureGenerator> ownedTextureGen_;
+#endif
     std::filesystem::path texturePackPath_;
     bool textureGenWarned_ = false;
 

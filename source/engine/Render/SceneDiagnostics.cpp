@@ -4,8 +4,11 @@
 #include "Render/MeshGen/GlbExporter.h"
 #include "Render/TextureGen/MaterialTextureStatus.h"
 #include "Scene/InstanceComponent.h"
+#include "Scene/LODGroupComponent.h"
 
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -32,6 +35,7 @@ struct NodeRecord
     std::uint32_t draws = 0, solidDraws = 0, instanceCount = 0;
     std::uint32_t lodCount = 1, activeLod = 0;
     int forcedLod = -1;
+    std::optional<std::array<std::uint32_t, 4>> visibleByLod;
     Vector4f base{0, 0, 0, 0};
     Vector3f emissive = Vector3f::ZERO;
     float metallic = 0, roughness = 0;
@@ -504,9 +508,21 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
         item.instanceCount = d.instances ? d.instanceCount : (d.submittedDraws ? 1u : 0u);
         item.lodCount = d.lodCount;
         item.activeLod = d.activeLod;
+        item.forcedLod = ResolveEffectiveForcedLod(d.lodGroup, item.forcedLod);
         item.casts = d.shadowCaster && info.shadowMap;
         item.receives = d.submittedDraws && info.dynamicReceivesShadow && info.shadowMap &&
             d.model && d.model->receiveShadow_;
+    }
+    for (const auto& batch : info.gpuDriven.batchInfos)
+    {
+        if (batch.measuredNode == InvalidNodeId)
+            continue;
+        const auto it = snap.indices.find(batch.measuredNode);
+        if (it != snap.indices.end())
+        {
+            auto& counts = snap.nodes[it->second].visibleByLod.emplace();
+            std::copy_n(batch.visibleByLod, counts.size(), counts.begin());
+        }
     }
     for (const auto& t : extracted.terrains)
     {
@@ -725,6 +741,16 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
         row["instance_count"] = n.instanceCount;
         row["lod_count"] = n.lodCount;
         row["active_lod"] = n.activeLod;
+        if (n.visibleByLod)
+        {
+            const auto& counts = *n.visibleByLod;
+            row["visible_by_lod"] = counts;
+            // A culled or mixed batch has no single visible LOD.
+            const auto visible = [](std::uint32_t count) { return count > 0; };
+            const auto first = std::find_if(counts.begin(), counts.end(), visible);
+            row["active_lod"] = first != counts.end() && std::none_of(first + 1, counts.end(), visible)
+                ? json(std::distance(counts.begin(), first)) : json(nullptr);
+        }
         row["forced_lod"] = n.forcedLod;
         row["casts_shadow"] = n.casts;
         row["receives_shadow"] = n.receives;

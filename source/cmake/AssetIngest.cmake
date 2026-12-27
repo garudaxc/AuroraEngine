@@ -1,17 +1,15 @@
 # Offline scanned asset ingestion tool (AssetIngest) and CPU unit tests.
-# meshoptimizer remains strictly isolated to offline targets; lightweight ga_bc7enc
-# is defined in the root CMakeLists.txt and shared with runtime AsyncBlockCompressor.
+# Only the simplifier and allocator are shared with the runtime.
 
 set(GA_MESHOPTIMIZER_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer/allocator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer/indexanalyzer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer/indexgenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer/overdrawoptimizer.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer/simplifier.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer/vcacheoptimizer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer/vfetchoptimizer.cpp
 )
 add_library(ga_meshoptimizer STATIC ${GA_MESHOPTIMIZER_SOURCES})
+target_link_libraries(ga_meshoptimizer PUBLIC ga_mesh_simplifier)
 target_include_directories(ga_meshoptimizer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/meshoptimizer)
 target_compile_features(ga_meshoptimizer PUBLIC cxx_std_17)
 if(MSVC)

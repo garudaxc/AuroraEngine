@@ -1,0 +1,68 @@
+{
+  "materials": {
+    "paint": {"base_color":[0.13,0.47,0.64,1], "metallic":0.25, "roughness":0.34},
+    "frame": {"base_color":[0.16,0.19,0.23,1], "metallic":0.4, "roughness":0.55},
+    "trim": {"base_color":[0.78,0.82,0.83,1], "metallic":0.8, "roughness":0.3},
+    "safety": {"base_color":[1,0.56,0.04,1], "roughness":0.4}
+  },
+  "meshes": {
+    "section": {
+      "parameters":{"size":[1,1,1]},
+      "nodes":{"box":{"op":"mesh_beveled_box","size":{"$param":"size"},"bevel":0.009,"bevel_segments":2}},
+      "output":"box"
+    },
+    "pin": {
+      "nodes":{"shaft":{"op":"mesh_beveled_cylinder","height":0.18,"radius":0.045,"bevel":0.006,"segments":16}},
+      "output":"shaft"
+    },
+    "grip": {
+      "nodes":{"lever":{"op":"mesh_beveled_box","size":[0.27,0.055,0.055],"bevel":0.015}},
+      "output":"lever"
+    }
+  },
+  "prefabs": {
+    "double_bay": {
+      "schema_version":1,
+      "parameters":{"left_width":{"type":"float","default":1.48,"min":1.05,"max":1.48}},
+      "lods":[{"level":0,"screen_size":1},{"level":1,"screen_size":0.25,"segments_scale":0.5},
+              {"level":2,"screen_size":0.08,"segments_scale":0}],
+      "parts":[
+        {"id":"left","prefab":"door_unit","params":{"width":{"$param":"left_width"}}},
+        {"id":"right","prefab":"door_unit","position":[1.62,0,0]},
+        {"id":"left_latch","prefab":"latch","attach":"left/door.latch","last_lod":1},
+        {"id":"right_latch","prefab":"latch","attach":"right/door.latch","last_lod":1},
+        {"id":"cap","mesh":"section","params":{"size":[3.32,0.91,0.12]},"position":[1.55,0.42,2.36],"material":"frame"},
+        {"id":"base","mesh":"section","params":{"size":[3.32,0.91,0.12]},"position":[1.55,0.42,0.06],"material":"frame"},
+        {"id":"end","mesh":"section","params":{"size":[0.11,0.85,2.18]},"position":[3.18,0.425,1.21],"material":"frame"}
+      ]
+    },
+    "door_unit": {
+      "schema_version":1,
+      "parameters":{"width":{"type":"float","default":1.48,"min":1.05,"max":1.48}},
+      "parts":[
+        {"id":"post","mesh":"section","params":{"size":[0.11,0.85,2.18]},"position":[-0.07,0.425,1.21],
+         "material":"frame","anchors":{"hinge":{"position":[0.07,-0.475,0]}}},
+        {"id":"back","mesh":"section","params":{"size":[1.51,0.05,2.18]},"position":[0.74,0.825,1.21],"material":"frame"},
+        {"id":"hinge","repeat":3,"mesh":"pin","material":"trim","attach":"post.hinge","last_lod":1,
+         "position":[0,0,{"mul":[0.84,{"sub":[{"$index":true},1]}]}]},
+        {"id":"door","mesh":"section","attach":"post.hinge","mobility":"joint","material":"paint",
+         "joint":{"type":"hinge","axis":[0,0,1],"limits_deg":[-100,0]},
+         "mesh_offset":[{"mul":[0.5,{"$param":"width"}]},0,0],
+         "params":{"size":[{"$param":"width"},0.07,2.14]},
+         "collider":{"mode":"box","box_half_extents":[{"mul":[0.5,{"$param":"width"}]},0.035,1.07]},
+         "anchors":{"latch":{"position":[{"sub":[{"$param":"width"},0.16]},-0.04,0]},
+                    "vent":{"position":[0.17,-0.04,0.66]}}},
+        {"id":"vent","attach":"door.vent","repeat":4,"mesh":"section","params":{"size":[0.66,0.035,0.035]},
+         "material":"frame","position":[0.33,0,{"mul":[0.082,{"$index":true}]}],"last_lod":1}
+      ]
+    },
+    "latch": {
+      "schema_version":1,
+      "parts":[
+        {"id":"plate","mesh":"section","material":"frame","params":{"size":[0.14,0.055,0.27]},"position":[0,-0.02,0]},
+        {"id":"handle","mesh":"grip","material":"safety","position":[-0.09,-0.076,0]}
+      ]
+    }
+  },
+  "ops":[{"op":"spawn_prefab","name":"Cabinet","asset":"double_bay","position":[3,3,0]}]
+}

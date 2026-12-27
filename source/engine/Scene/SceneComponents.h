@@ -166,6 +166,8 @@ enum class ModelWireframeMode : std::uint8_t
     Only = 2,
 };
 
+struct PrefabGeometry;
+
 class ModelComponent final : public SceneComponent
 {
 public:
@@ -183,6 +185,9 @@ public:
     std::string assetPath_;
     std::string externalKey_;
     std::string proceduralAsset_;
+    std::shared_ptr<const PrefabGeometry> prefabGeometry_;
+    // Assembly sphere in group-local coordinates. The same geometry may have different siblings or poses.
+    Vector4f prefabLodSphere_{0, 0, 0, 0};
     nlohmann::json proceduralParams_ = nlohmann::json::object();
     std::string proceduralMaterial_;
     nlohmann::json proceduralMaterialOverrides_ = nlohmann::json::object();

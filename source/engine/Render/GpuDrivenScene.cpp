@@ -995,8 +995,8 @@ bool GpuDrivenScene::SyncInputs(const std::vector<GpuDrivenNodeInput>& inputs, s
                 allBaseArgs.push_back(arg);
             }
 
-            std::uint32_t cap = batchInstCount;
-            if (!fullPerLodQuota)
+            std::uint32_t cap = subCount ? batchInstCount : 0u;
+            if (subCount && !fullPerLodQuota)
             {
                 static constexpr float kLodShare[4] = {0.35f, 0.60f, 1.0f, 1.0f};
                 const float share = (std::min)(1.0f, kLodShare[l] * visibleQuotaMultiplier_);
@@ -1347,10 +1347,12 @@ void GpuDrivenScene::UpdateStatsReadback(bool forceExact)
         info.receiveShadow = b.materialOverride.receiveShadow;
         if (!readArgs.empty())
         {
+            if (b.sourceNodes.size() == 1)
+                info.measuredNode = b.sourceNodes.front();
             for (std::uint32_t l = 0u; l < b.desc.lodCount && l < 4u; ++l)
             {
                 const std::uint32_t argIdx = b.desc.lodArgIndices[l];
-                if (argIdx < readArgs.size())
+                if (b.desc.lodSubMeshCounts[l] && argIdx < readArgs.size())
                 {
                     info.visibleByLod[l] = readArgs[argIdx].instanceCount;
                     info.visibleTotal += readArgs[argIdx].instanceCount;

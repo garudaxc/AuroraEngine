@@ -65,7 +65,7 @@ add_library(gaengine_core STATIC
     ${GA_CORE_COMMON_SOURCES}
     ${GA_VULKAN_COMMON_SOURCES})
 target_include_directories(gaengine_core PRIVATE "${reflect}")
-target_link_libraries(gaengine_core PUBLIC ga_platform_ohos ga_ohos_thirdparty ga_jolt vulkan)
+target_link_libraries(gaengine_core PRIVATE ga_mesh_simplifier PUBLIC ga_platform_ohos ga_ohos_thirdparty ga_jolt vulkan)
 
 add_library(ga_fbxviewer_core STATIC
     ${GA_FBXVIEWER_CORE_SOURCES}

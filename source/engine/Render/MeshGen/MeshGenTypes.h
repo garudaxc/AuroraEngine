@@ -5,6 +5,7 @@
 #include "Scene/AABB.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -85,9 +86,51 @@ struct ProceduralSubMesh
     AABB bounds;
 };
 
+// CPU-only channels, independent of the packed GPU vertex layout.
+enum MaskChannel : unsigned { AxisMask, ConvexMask, ConcaveMask, OcclusionMask, MaskCount };
+inline constexpr const char* MaskNames[MaskCount] = {"axis", "convex", "concave", "occlusion"};
+using VertexMasks = std::array<float, MaskCount>;
+
+struct MeshProcessingStats
+{
+    std::size_t beveledEdges = 0, simplifyInput = 0, simplifyOutput = 0;
+    std::size_t refineInput = 0, refineOutput = 0;
+    std::size_t retriangulated = 0, edgeFlips = 0, movedVertices = 0;
+    std::size_t thinBefore = 0, thinAfter = 0;
+    std::size_t simplifyTarget = 0, qualityRetries = 0, retainedSlots = 0;
+    float minAngleBefore = 180, minAngleAfter = 180, maxDisplacement = 0;
+    float bevelWidth = 0, simplifyError = 0;
+    unsigned channels = 0;
+    void Merge(const MeshProcessingStats& other)
+    {
+        beveledEdges += other.beveledEdges;
+        if (other.bevelWidth > 0 && (bevelWidth == 0 || other.bevelWidth < bevelWidth))
+            bevelWidth = other.bevelWidth;
+        refineInput += other.refineInput;
+        refineOutput += other.refineOutput;
+        retriangulated += other.retriangulated;
+        edgeFlips += other.edgeFlips;
+        movedVertices += other.movedVertices;
+        thinBefore += other.thinBefore;
+        thinAfter += other.thinAfter;
+        minAngleBefore = (std::min)(minAngleBefore, other.minAngleBefore);
+        minAngleAfter = (std::min)(minAngleAfter, other.minAngleAfter);
+        maxDisplacement = (std::max)(maxDisplacement, other.maxDisplacement);
+        simplifyTarget += other.simplifyTarget;
+        qualityRetries += other.qualityRetries;
+        retainedSlots += other.retainedSlots;
+        simplifyInput += other.simplifyInput;
+        simplifyOutput += other.simplifyOutput;
+        simplifyError = (std::max)(simplifyError, other.simplifyError);
+        channels |= other.channels;
+    }
+};
+
 struct ProceduralModelData
 {
     std::vector<GltfStaticVertex> vertices;
+    std::vector<VertexMasks> masks;
+    MeshProcessingStats processing;
     std::vector<std::uint32_t> indices;
     std::vector<ProceduralSubMesh> subMeshes;
     AABB bounds;
@@ -161,6 +204,8 @@ struct RawTriangleMesh
     std::vector<Vector3f> positions;
     std::vector<Vector3f> normals; // Optional per-vertex normal hints (may be zero)
     std::vector<Vector2f> uvs;
+    std::vector<VertexMasks> masks;
+    MeshProcessingStats processing;
     std::vector<Tri> triangles;
     MaterialSlotTable materials;
 
@@ -169,6 +214,8 @@ struct RawTriangleMesh
         positions.clear();
         normals.clear();
         uvs.clear();
+        masks.clear();
+        processing = {};
         triangles.clear();
         materials = MaterialSlotTable{};
     }

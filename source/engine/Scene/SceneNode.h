@@ -32,6 +32,7 @@ public:
 
     SceneNodeFlags Flags() const { return flags_; }
     void SetFlags(SceneNodeFlags flags) { flags_ = flags; }
+    bool IsPrefabDerived() const { return prefabDerived_; }
     bool IsLocked() const { return HasNodeFlag(flags_, SceneNodeFlags::Locked); }
 
     bool IsActive() const { return active_; }
@@ -127,10 +128,13 @@ public:
     bool HasComponentByType(std::string_view typeName) const;
     const std::vector<std::unique_ptr<SceneComponent>>& Components() const { return components_; }
 
-    nlohmann::json SerializeNode(AgentDetailLevel detail, bool includeChildren = false, int maxDepth = -1) const;
+    nlohmann::json SerializeNode(AgentDetailLevel detail, bool includeChildren = false, int maxDepth = -1,
+                                 bool sourceOnly = false) const;
 
 private:
     friend class Scene;
+    friend class PrefabInstance;
+    bool prefabDerived_ = false;
 
     void AttachComponentInternal(std::unique_ptr<SceneComponent> comp);
     void AddChildRaw(SceneNode* child);

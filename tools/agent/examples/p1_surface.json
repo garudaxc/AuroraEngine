@@ -1,0 +1,36 @@
+{
+  "materials": {
+    "enamel": {"base_color":[0.035,0.38,0.56,1], "metallic":0.35, "roughness":0.32},
+    "brass": {"base_color":[0.96,0.43,0.08,1], "metallic":0.55, "roughness":0.34}
+  },
+  "meshes": {
+    "yoke": {
+      "nodes": {
+        "body": {"op":"mesh_profile_extrude", "section":[[-1,-1],[-0.46,-1],[-0.46,0.36],[0.46,0.36],[0.46,-1],[1,-1],[1,1],[-1,1]], "height":1.1},
+        "edge": {"op":"mesh_bevel", "source":"body", "angle_deg":45, "width":0.095, "segments":5},
+        "wear": {"op":"mesh_curvature_mask", "source":"edge", "angle_deg":35},
+        "bake": {"op":"mesh_occlusion_mask", "source":"wear", "radius":1.5, "samples":64},
+        "uv": {"op":"uv_map", "source":"bake", "mode":"triplanar_box"}
+      },
+      "output":"uv"
+    },
+    "pin": {
+      "nodes": {
+        "shaft": {"op":"mesh_beveled_cylinder", "radius":0.28, "height":2.24, "segments":96},
+        "edge": {"op":"mesh_bevel", "source":"shaft", "width":0.04, "segments":4}
+      },
+      "output":"edge"
+    }
+  },
+  "prefabs": {
+    "bracket": {
+      "schema_version":1,
+      "lods":[{"level":0,"screen_size":1},{"level":1,"screen_size":0.2,"simplify_ratio":0.35,"simplify_error":0.06}],
+      "parts":[
+        {"id":"fork","mesh":"yoke","material":"enamel"},
+        {"id":"axle","mesh":"pin","material":"brass","position":[0,-0.5,0],"rotation_euler_deg":[0,90,0]}
+      ]
+    }
+  },
+  "ops":[{"op":"spawn_prefab","name":"Bracket","asset":"bracket","position":[3,3,1]}]
+}

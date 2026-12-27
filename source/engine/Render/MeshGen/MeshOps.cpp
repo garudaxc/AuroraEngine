@@ -1,5 +1,6 @@
 #include "Render/MeshGen/MeshOps.h"
 #include "Core/DeterministicRandom.h"
+#include "Render/MeshGen/SdfNoise.h"
 #include "Scene/TangentSpace.h"
 #include "Scene/Transform.h"
 
@@ -56,6 +57,16 @@ void AppendTransformed(RawTriangleMesh& dst, const RawTriangleMesh& src, const T
     const auto base = static_cast<std::uint32_t>(dst.positions.size());
     const bool hasNormals = src.normals.size() == src.positions.size();
     const bool hasUvs = src.uvs.size() == src.positions.size();
+
+    dst.processing.Merge(src.processing);
+    if (!src.masks.empty() || !dst.masks.empty())
+    {
+        dst.masks.resize(base);
+        if (src.masks.size() == src.positions.size())
+            dst.masks.insert(dst.masks.end(), src.masks.begin(), src.masks.end());
+        else
+            dst.masks.resize(base + src.positions.size());
+    }
 
     dst.positions.reserve(dst.positions.size() + src.positions.size());
     dst.normals.reserve(dst.normals.size() + src.positions.size());
@@ -498,6 +509,93 @@ bool BuildMeshScatter(const RawTriangleMesh& target,
     return true;
 }
 
+bool DeformRawMesh(RawTriangleMesh& mesh, const DeformParams& p, std::string& error)
+{
+    if (mesh.positions.empty() || p.axis < 0 || p.axis > 2 ||
+        !(0 <= p.range.x && p.range.x < p.range.y && p.range.y <= 1))
+    {
+        error = "Invalid deformation axis, mesh or range.";
+        return false;
+    }
+    const auto bounds = ComputePositionsBounds(mesh.positions);
+    const int a = p.axis, b = (a + 1) % 3, c = (a + 2) % 3;
+    const float extent = bounds.vMax[a] - bounds.vMin[a];
+    if (extent < 1e-6f)
+    {
+        error = "Deformation axis has zero length.";
+        return false;
+    }
+    const float start = bounds.vMin[a] + p.range.x * extent;
+    const float length = (p.range.y - p.range.x) * extent;
+    const Vector3f basis[] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const auto center = (bounds.vMin + bounds.vMax) * 0.5f;
+    const bool mask = p.mode == DeformMode::Mask;
+    if (mask)
+    {
+        mesh.masks.resize(mesh.positions.size());
+        mesh.processing.channels |= 1u << AxisMask;
+    }
+    for (size_t i = 0; i < mesh.positions.size(); ++i)
+    {
+        auto& v = mesh.positions[i];
+        const float h = v[a] - start;
+        const float t = std::clamp(h / length, 0.f, 1.f);
+        const float x = v[b] - center[b], y = v[c] - center[c];
+        const float angle = p.strength * t * kDegToRad;
+        if (mask)
+        {
+            mesh.masks[i][AxisMask] = t;
+            continue;
+        }
+        if (h <= 0)
+            continue;
+        if (p.mode == DeformMode::Taper)
+            v += (basis[b] * x + basis[c] * y) * (t * (p.strength - 1));
+        else if (p.mode == DeformMode::Twist)
+            v += basis[b] * (x * (std::cos(angle) - 1) - y * std::sin(angle)) +
+                 basis[c] * (y * (std::cos(angle) - 1) + x * std::sin(angle));
+        else if (p.mode == DeformMode::Bend && std::fabs(p.strength) > 1e-5f)
+        {
+            const float radius = length / (p.strength * kDegToRad);
+            if (x / radius >= 1)
+            {
+                error = "Bend would invert the inner surface.";
+                return false;
+            }
+            const float tail = (std::max)(0.f, h - length);
+            const float oneMinusCos = 2 * std::sin(angle / 2) * std::sin(angle / 2);
+            v += basis[b] * ((radius - x) * oneMinusCos + tail * std::sin(angle)) +
+                 basis[a] * ((radius - x) * std::sin(angle) + tail * std::cos(angle) - h);
+        }
+        else if (p.mode == DeformMode::Noise && t < 1)
+        {
+            const auto q = v * p.frequency;
+            if (!IsFiniteVec3(q) || q.Length() > 1e8f)
+            {
+                error = "Noise coordinates out of range.";
+                return false;
+            }
+            v += basis[b] * (p.strength * 4 * t * (1 - t) * ValueNoise3D(q, p.seed));
+        }
+        if (!IsFiniteVec3(v))
+        {
+            error = "Non-finite deformation.";
+            return false;
+        }
+    }
+    if (!mask)
+    {
+        for (const auto& tri : mesh.triangles)
+            if (ComputeTriNormal(mesh, tri).LengthSQ() <= 1e-20f)
+            {
+                error = "Deformation created a collapsed triangle.";
+                return false;
+            }
+        mesh.normals.clear();
+    }
+    return true;
+}
+
 void SmoothRawMeshTaubin(RawTriangleMesh& mesh, int iterations, float lambda, float mu)
 {
     const std::size_t vCount = mesh.positions.size();
@@ -604,6 +702,7 @@ void ApplyUvMapRaw(RawTriangleMesh& mesh, const UvMapParams& params)
     // Unshare per-triangle corners when projecting to prevent seam tearing across projection axes.
     RawTriangleMesh out;
     out.materials = mesh.materials;
+    out.processing = mesh.processing;
     out.positions.reserve(mesh.triangles.size() * 3);
     out.normals.reserve(mesh.triangles.size() * 3);
     out.uvs.reserve(mesh.triangles.size() * 3);
@@ -666,6 +765,8 @@ void ApplyUvMapRaw(RawTriangleMesh& mesh, const UvMapParams& params)
         for (int k = 0; k < 3; ++k)
         {
             out.positions.push_back(mesh.positions[t.idx[k]]);
+            if (mesh.masks.size() == mesh.positions.size())
+                out.masks.push_back(mesh.masks[t.idx[k]]);
             out.normals.push_back(hasNormals ? mesh.normals[t.idx[k]] : Vector3f::ZERO);
             out.uvs.push_back(transformUv(uvs[k].x, uvs[k].y));
         }
@@ -697,6 +798,7 @@ bool FinalizeMesh(const RawTriangleMesh& raw,
     std::string& error)
 {
     outModel = ProceduralModelData{};
+    outModel.processing = raw.processing;
     if (raw.positions.empty() || raw.triangles.empty())
     {
         error = "FinalizeMesh: empty input mesh.";
@@ -707,6 +809,7 @@ bool FinalizeMesh(const RawTriangleMesh& raw,
     {
         std::array<Vector3f, 3> pos{};
         std::array<Vector2f, 3> uv{};
+        std::array<VertexMasks, 3> masks{};
         Vector3f faceNormal{};
         float area2 = 0.0f;
         std::uint16_t matId = 0;
@@ -749,6 +852,9 @@ bool FinalizeMesh(const RawTriangleMesh& raw,
             if (!std::isfinite(uv.x)) uv.x = 0.0f;
             if (!std::isfinite(uv.y)) uv.y = 0.0f;
         }
+        if (raw.masks.size() == raw.positions.size())
+            for (int k = 0; k < 3; ++k)
+                ct.masks[k] = raw.masks[t.idx[k]];
         ct.faceNormal = cross * (1.0f / area2);
         ct.area2 = area2;
         ct.matId = t.matId;
@@ -788,9 +894,12 @@ bool FinalizeMesh(const RawTriangleMesh& raw,
         std::int16_t nx, ny, nz;
         std::int32_t u, v;
         std::uint16_t mat;
+        VertexMasks masks;
         bool operator<(const WeldKey& o) const
         {
             if (mat != o.mat) return mat < o.mat;
+            if (masks != o.masks)
+                return masks < o.masks;
             if (px != o.px) return px < o.px;
             if (py != o.py) return py < o.py;
             if (pz != o.pz) return pz < o.pz;
@@ -842,6 +951,7 @@ bool FinalizeMesh(const RawTriangleMesh& raw,
                     static_cast<std::int32_t>(std::llround(uv.x * 10000.0)),
                     static_cast<std::int32_t>(std::llround(uv.y * 10000.0)),
                     ct.matId,
+                    ct.masks[k],
                 };
                 std::uint32_t vIdx = 0;
                 if (const auto it = weldMap.find(wk); it != weldMap.end())
@@ -854,6 +964,8 @@ bool FinalizeMesh(const RawTriangleMesh& raw,
                     positions.push_back(p);
                     normals.push_back(smoothN);
                     uvs.push_back(uv);
+                    if (!raw.masks.empty())
+                        outModel.masks.push_back(ct.masks[k]);
                     weldMap.emplace(wk, vIdx);
                     if (positions.size() > budget.maxVertices)
                     {

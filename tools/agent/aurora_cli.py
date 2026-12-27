@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -70,7 +71,7 @@ def _help_tree() -> Dict[str, Any]:
             "asset": "Ingest scanned assets offline or query/inspect/recommend/reload/validate/patch catalog assets.",
             "terrain": "Inspect, sample, configure recipe, sculpt, or flush CDLOD terrain nodes.",
             "physics": "Inspect Jolt physics status, raycast, shape sweep, or multi-point drop-to-ground placement.",
-            "mesh": "Schema, validate, define, list, inspect, delete, export GLB, sample-field, sample-surface, preview PNG, scatter-instances.",
+            "mesh": "Schema, validate, diagnose, define, list, inspect, delete, export GLB, sample-field, sample-surface, preview PNG, scatter-instances.",
             "texture": "Schema, list-recipes, validate graph/materials, preview PNG or UV samples.",
             "instance": "Query a node's instances with --node, --offset and --limit.",
             "scene": "Query, duplicate, export-template, expand offline, or batch --file FILE [--capture PNG --check-errors].",
@@ -367,8 +368,13 @@ def _read_json(args: argparse.Namespace) -> Any:
 
 
 _MESH_INPUT = {"mesh_graph", "asset", "node", "graph_node", "params"}
+_MESH_INSPECTION = _MESH_INPUT | {"group", "lod", "finalized", "require_closed", "intersections", "min_angle_deg", "max_edge"}
 _MATERIAL_FIELDS = {"textures", "shared_graph", "base_color", "metallic", "roughness", "emissive", "alpha_cutoff"}
 _PROCEDURAL_FIELDS = {
+    "prefab.schema": set(),
+    "prefab.inspect": {"node"},
+    "prefab.dependents": {"asset", "kind"},
+    "prefab.validate": {"asset", "params", "angles", "seed"},
     "mesh.schema": {"op"},
     "mesh.validate": {"mesh_graph", "asset", "file", "materials", "params", "evaluate"},
     "mesh.define": {"name", "kind", "mesh_graph", "file", "materials", "material"},
@@ -378,7 +384,8 @@ _PROCEDURAL_FIELDS = {
     "mesh.export": {"path", "node", "asset", "params", "bake_textures"},
     "mesh.sample_field": _MESH_INPUT | {"points", "space", "base_z", "scale_z", "epsilon"},
     "mesh.sample_surface": _MESH_INPUT | {"points", "space"},
-    "mesh.preview": _MESH_INPUT | {"path", "resolution", "axis", "slice", "mode", "bounds", "base_z", "scale_z"},
+    "mesh.diagnose": _MESH_INSPECTION,
+    "mesh.preview": _MESH_INSPECTION | {"path", "resolution", "axis", "slice", "mode", "bounds", "base_z", "scale_z"},
     "mesh.scatter_instances": _MESH_INPUT | {"target_node", "count", "seed", "expected_revision", "align_normal",
                                              "max_slope_deg", "min_distance", "offset_along_normal",
                                              "yaw_range_deg", "scale_range"},
@@ -449,6 +456,14 @@ def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
         if len(data.keys() & set(keys)) != 1:
             raise ValueError(f"{command} requires exactly one of: {', '.join(keys)}")
 
+    if command == "prefab.validate":
+        require("asset")
+    elif command == "prefab.dependents":
+        require("asset", "kind")
+        if data["kind"] not in ("prefab", "mesh", "material"):
+            raise ValueError("kind must be prefab, mesh or material")
+    elif command == "prefab.inspect":
+        require("node")
     if command in ("mesh.define", "mesh.inspect", "mesh.delete"):
         require("name")
         if data.get("kind", "mesh") not in ("mesh", "material"):
@@ -467,10 +482,23 @@ def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
     elif command == "mesh.export":
         require("path")
         source("node", "asset")
-    elif command in ("mesh.sample_field", "mesh.sample_surface", "mesh.preview", "mesh.scatter_instances"):
+    elif command in ("mesh.sample_field", "mesh.sample_surface", "mesh.preview", "mesh.diagnose", "mesh.scatter_instances"):
         source("mesh_graph", "asset", "node")
-        if command == "mesh.preview":
-            require("path")
+        if command in ("mesh.diagnose", "mesh.preview"):
+            if command == "mesh.preview":
+                require("path")
+                if data.get("mode") != "quality" and data.keys() & {"require_closed", "intersections", "min_angle_deg", "max_edge"}:
+                    raise ValueError("Geometry checks require --mode quality")
+            if "group" in data or "lod" in data:
+                require("node", "group")
+                if data.keys() & {"graph_node", "params", "finalized"}:
+                    raise ValueError("Prefab groups expose compiled geometry only")
+            if "lod" in data and (type(data["lod"]) is not int or not 0 <= data["lod"] <= 3):
+                raise ValueError("lod must be an integer in 0..3")
+            for field, upper in (("min_angle_deg", 60), ("max_edge", math.inf)):
+                if field in data and (type(data[field]) not in (int, float) or not math.isfinite(data[field])
+                                      or not 0 <= data[field] <= upper):
+                    raise ValueError(f"Invalid {field}")
         elif command == "mesh.scatter_instances":
             require("target_node", "count")
         else:
@@ -486,10 +514,10 @@ def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
     elif command == "instance.query":
         require("node")
 
-    for key in data.keys() & {"mesh_graph", "graph", "material", "materials", "params"}:
+    for key in data.keys() & {"mesh_graph", "graph", "material", "materials", "params", "angles"}:
         if not isinstance(data[key], dict):
             raise ValueError(f"{key} must be a JSON object")
-    for key in data.keys() & {"name", "path", "file", "asset", "graph_node", "op", "recipe"}:
+    for key in data.keys() & {"name", "path", "file", "asset", "graph_node", "op", "recipe", "group"}:
         if not isinstance(data[key], str) or not data[key].strip():
             raise ValueError(f"{key} must be a non-empty string")
     for key in data.keys() & {"node", "target_node"}:
@@ -499,7 +527,8 @@ def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
     for key in data.keys() & {"points", "uv"}:
         if not isinstance(data[key], list) or not data[key]:
             raise ValueError(f"{key} must be a non-empty array")
-    for key in data.keys() & {"force", "evaluate", "bake_textures", "tileable", "align_normal", "measure_gpu"}:
+    for key in data.keys() & {"force", "evaluate", "bake_textures", "tileable", "align_normal", "measure_gpu",
+                              "require_closed", "intersections", "finalized"}:
         if type(data[key]) is not bool:
             raise ValueError(f"{key} must be a boolean")
     for key in data.keys() & {"offset", "expected_revision", "count", "limit"}:
@@ -675,8 +704,15 @@ def _add_procedural_parser(sub, domain: str, description: str) -> None:
     source.add_argument("--file", help="Local UTF-8 JSON document, or - for stdin")
     source.add_argument("--json", dest="payload", help="JSON parameters or bare graph. Explicit options override fields")
     parser.add_argument("--detail", choices=["summary", "full"])
-    if domain in ("mesh", "instance"):
+    if domain in ("mesh", "instance", "prefab"):
         parser.add_argument("--node", type=_parse_node_token, help="Scene path or numeric node ID")
+    if domain == "prefab":
+        parser.add_argument("--asset")
+        parser.add_argument("--kind", choices=["prefab", "mesh", "material"])
+        parser.add_argument("--params", type=json.loads)
+        parser.add_argument("--angles", type=json.loads)
+        parser.add_argument("--seed", type=int)
+        return
     if domain == "instance":
         parser.add_argument("--offset", type=int)
         parser.add_argument("--limit", type=int)
@@ -703,7 +739,14 @@ def _add_procedural_parser(sub, domain: str, description: str) -> None:
     parser.add_argument("--space", choices=["local", "world"], help="Sample coordinates (default local)")
     parser.add_argument("--axis", choices=["x", "y", "z"], help="Preview slice axis")
     parser.add_argument("--slice", type=float, help="Preview slice coordinate")
-    parser.add_argument("--mode", choices=["shaded", "normal", "wireframe", "uv", "value"])
+    parser.add_argument("--group", help="Inspect a compiled group on a prefab root")
+    parser.add_argument("--lod", type=int, choices=range(4))
+    parser.add_argument("--finalized", action="store_true", default=None, help="Inspect the finalized render mesh")
+    parser.add_argument("--require-closed", action="store_true", default=None)
+    parser.add_argument("--intersections", action="store_true", default=None, help="Check triangle intersections")
+    parser.add_argument("--min-angle-deg", type=float, help="Warn on thinner triangles (default 5 degrees)")
+    parser.add_argument("--max-edge", type=float, help="Warn on longer edges (local units)")
+    parser.add_argument("--mode", choices=["shaded", "quality", "normal", "wireframe", "uv", "value", "axis", "convex", "concave", "occlusion"])
     parser.add_argument("--target-node", type=_parse_node_token, help="Scatter onto this existing Model node")
     parser.add_argument("--count", type=int, help="Number of instances to scatter")
     parser.add_argument("--expected-revision", type=int, help="Guard scatter-instances against stale edits")
@@ -911,6 +954,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scene.add_argument("--force", action="store_true")
     p_scene.add_argument("--dry-run", action="store_true")
 
+    _add_procedural_parser(sub, "prefab", "Discover, validate and inspect procedural assemblies")
     _add_procedural_parser(sub, "mesh", "Procedural MeshGen modeling, sampling, preview, scatter and GLB export")
     _add_procedural_parser(sub, "texture", "TextureGen schema, recipes, validation and preview")
     _add_procedural_parser(sub, "instance", "Page through the instances of a scene Model")
@@ -1071,12 +1115,12 @@ def main() -> int:
                 raise ValueError("A scene command requires a target such as --session NAME (except expand)")
         if args.subcommand in ("render", "camera"):
             payload = _diagnostic_payload(args)
-        if args.subcommand in ("mesh", "texture", "instance"):
+        if args.subcommand in ("mesh", "texture", "instance", "prefab"):
             command = args.subcommand + "." + args.action.replace("-", "_")
             payload = _procedural_payload(command, args)
         ctx, client = _open_target(args)
         with ctx:
-            if args.subcommand in ("mesh", "texture", "instance"):
+            if args.subcommand in ("mesh", "texture", "instance", "prefab"):
                 # Both command segments are constrained by argparse and _PROCEDURAL_FIELDS.
                 _print_json(getattr(client, command.replace(".", "_"))(**payload))
                 return 0

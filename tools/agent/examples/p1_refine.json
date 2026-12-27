@@ -1,0 +1,14 @@
+{
+  "parameters":{"passes":3, "spacing":0.16, "tolerance":0.012},
+  "nodes":{
+    "body":{"op":"mesh_profile_extrude","section":[[-1,-1],[-0.46,-1],[-0.46,0.36],[0.46,0.36],[0.46,-1],[1,-1],[1,1],[-1,1]],"height":1.1},
+    "edge":{"op":"mesh_bevel","source":"body","angle_deg":45,"width":0.095,"segments":3},
+    "before":{"op":"mesh_curvature_mask","source":"edge","angle_deg":35},
+    "refine":{"op":"mesh_refine","source":"edge","selection":"crease","angle_deg":5,"iterations":{"$param":"passes"},"max_edge":{"$param":"spacing"}},
+    "optimize":{"op":"mesh_retriangulate","source":"refine","min_angle_deg":10,"max_displacement":{"$param":"tolerance"},"iterations":6},
+    "wear":{"op":"mesh_curvature_mask","source":"optimize","angle_deg":35},
+    "bake":{"op":"mesh_occlusion_mask","source":"wear","radius":1.5,"samples":32},
+    "uv":{"op":"uv_map","source":"bake","mode":"triplanar_box"}
+  },
+  "output":"uv"
+}

@@ -224,6 +224,12 @@ class ProceduralCliDispatchTests(unittest.TestCase):
 
     def test_schema_and_asset_commands(self):
         cases = [
+            (["prefab", "dependents", "--asset", "grip", "--kind", "mesh"],
+             "prefab.dependents", {"asset": "grip", "kind": "mesh"}, "summary"),
+            (["prefab", "schema"], "prefab.schema", {}, "summary"),
+            (["prefab", "inspect", "--node", "/Cargo"], "prefab.inspect", {"node": "/Cargo"}, "summary"),
+            (["prefab", "validate", "--asset", "crate", "--params", '{"width":2}', "--angles", '{"door":-75}'],
+             "prefab.validate", {"asset": "crate", "seed": 0, "params": {"width": 2}, "angles": {"door": -75}}, "summary"),
             (["mesh", "schema", "--op", "sphere"], "mesh.schema", {"op": "sphere"}, "summary"),
             (["texture", "schema", "--recipe", "bricks", "--detail", "full"],
              "texture.schema", {"recipe": "bricks"}, "full"),
@@ -238,6 +244,18 @@ class ProceduralCliDispatchTests(unittest.TestCase):
             with self.subTest(command=command):
                 req = self.invoke(*args)
                 self.assertEqual((req["command"], req["params"], req.get("detail")), (command, params, detail))
+
+    def test_mesh_diagnostics(self):
+        req = self.invoke("mesh", "diagnose", "--node", "/Bracket", "--group", "body", "--lod", "1",
+                          "--require-closed", "--intersections", "--min-angle-deg", "4", "--detail", "full")
+        self.assertEqual(req["command"], "mesh.diagnose")
+        self.assertEqual(req["params"], {"node": "/Bracket", "group": "body", "lod": 1,
+                                         "require_closed": True, "intersections": True, "min_angle_deg": 4})
+        self.assertEqual(req["detail"], "full")
+        req = self.invoke("mesh", "preview", "--asset", "yoke", "--mode", "quality", "--max-edge", ".5",
+                          "--path", "check.png", "--finalized")
+        self.assertTrue(req["params"]["finalized"])
+        self.assertEqual(req["params"]["max_edge"], .5)
 
     def test_sample_preview_scatter_and_query(self):
         req = self.invoke("mesh", "sample-field", "--json", json.dumps(self.graph), "--graph-node", "shape",

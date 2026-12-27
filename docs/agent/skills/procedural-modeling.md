@@ -2,6 +2,14 @@
 
 在 CharacterSample 中生成地形、石块、植被或程序化材质时，先查询当前进程的 MeshGen 和 TextureGen 能力。使用 JSON 图描述几何和材质，用 Python SDK 或 CLI 编排、抽样、检查并提交。需要独立操作的对象用场景节点，大量相同原型贴地摆放用实例。
 
+需要参数化装配、可动门、碰撞代理与多档 LOD 时，参考 [P1 运行步骤](../../architecture/p1-procedural-prefabs.md) 和 [工业箱体](../../../tools/agent/examples/p1_cargo.json)。用 `prefab schema` 查支持项，加载后用 `prefab inspect --node /Cargo` 检查分组、各档三角形和铰链。编辑根节点用 `scene batch` 的 `set_prefab_params`，独立操作批次内的单件先用 `extract_prefab`。
+
+嵌套示例见[双门柜](../../../tools/agent/examples/p1_double_bay.json)。用 `prefab dependents --kind mesh --asset grip` 反查把手影响范围。用 `prefab inspect --node /Cabinet --detail full` 读取各组零件路径、锚点与上次编译的缓存统计。对父节点执行 `set_prefab_params` 并传入 `"angles":{"left/door":-75}` 可以单独打开左门。连续的 `define_prefab` 可互相引用，父子配方不能形成环。
+
+[叉形支架](../../../tools/agent/examples/p1_surface.json) 演示封闭网格的 `mesh_bevel`、`mesh_curvature_mask`、`mesh_occlusion_mask` 和逐档自动减面。严格倒角失败时先查报错的图节点和边，允许统一缩窄时才开启 `clamp_width`。用 `mesh validate` 读取实际宽度、遮罩范围和减面统计。独立网格用 `mesh_simplify`，装配远景档用 `simplify_ratio` 和 `simplify_error`。详见 [P1 表面处理](../../architecture/p1-procedural-prefabs.md#表面处理与自动减面)。
+
+[局部细分示例](../../../tools/agent/examples/p1_refine.json) 中用 `mesh_refine` 选择棱角附近的区域，再用 `mesh_retriangulate` 改善细长面，最后显式重算曲率、遮蔽。对比 `refine` 和 `optimize` 时加 `--min-angle-deg 10`。默认只翻边，需要移动顶点时设置局部单位的 `max_displacement`。减面用 `min_angle_deg` 和 `max_edge` 限制新面，装配 LOD 对应 `simplify_min_angle_deg` 和 `simplify_max_edge`。质量优先，检查 `simplify.target` 与 `output` 的差值和 `retained_slots`。用 `mesh diagnose --file <图> --graph-node wear --require-closed --intersections` 只读检查，先看 `passed`、`complete` 和 `issues`，需要定位再加 `--detail full`。检查最终网格加 `--finalized`，检查已编译装配用 `--node /Bracket --group body --lod 1`。用 `mesh preview --mode quality` 看可见面的问题分布。参见 [P1 诊断和细分](../../architecture/p1-procedural-prefabs.md#几何质量诊断和局部细分)。
+
 ## 1. 从山坡图到实例的最短流程
 
 以下 PowerShell 命令在仓库根目录运行，使用已构建的 Vulkan Release 和 [nordic_slope.json](../../../tools/agent/examples/nordic_slope.json)。示例在独立的无窗口进程中执行，想手动操作相机和控制台时去掉 `--headless`，交付前按[运行时指南](runtime-inspect-and-play.md)检查输入和暂停状态。
@@ -63,8 +71,8 @@ python $cli session stop nordic
 | 需求 | 命令与结果 |
 | --- | --- |
 | 查询连续高度、距离或法线 | `mesh sample-field` 对 `height2d` 和 `sdf2d` 传 XY，`sdf3d` 传 XYZ。`value` 是原始场值。高度场可用 `base_z`、`scale_z` 计算实际高度，本例 `surface` 将 `height` 乘以 `gain=1.3`。世界空间的二维场要求节点保持直立，世界 SDF 距离要求均匀缩放。 |
-| 贴合实际三角面 | `mesh sample-surface` 从上向下投影 XY，取最高命中面。按输入顺序检查 `samples[].hit`，再读 `position`、`height`、`normal`、`slope_deg`、`triangle`、`uv` 和 `material`。无命中时不能把高度当成零。两种采样每次 1–4096 点，默认 `local`，已变换的节点用 `--space world`。 |
-| 查看中间结果 | `mesh preview` 在 CPU 生成局部空间的 PNG，不添加节点或移动相机。分辨率 8–512，默认 256。`shaded`、`normal`、`value` 通用，`wireframe`、`uv` 仅用于网格。`sdf3d` 可传 `--axis z --slice 0`。二维预览范围可传 `{"bounds":{"min":[-6,-5],"max":[6,5]}}`。 |
+| 贴合实际三角面 | `mesh sample-surface` 从上向下投影 XY，取最高命中面。按输入顺序检查 `samples[].hit`，再读 `position`、`height`、`normal`、`slope_deg`、`triangle`、`uv` 和 `material`，按需读取 `masks`。无命中时不能把高度当成零。两种采样每次 1–4096 点，默认 `local`，已变换的节点用 `--space world`。 |
+| 查看中间结果 | `mesh preview` 在 CPU 生成局部空间的 PNG，不添加节点或移动相机。分辨率 8–512，默认 256。`shaded`、`normal`、`value` 通用，`wireframe`、`uv` 仅用于网格。已有遮罩可用 `axis`、`convex`、`concave`、`occlusion` 预览。`sdf3d` 可传 `--axis z --slice 0`。二维预览范围可传 `{"bounds":{"min":[-6,-5],"max":[6,5]}}`。 |
 | 复用大量同一原型 | `mesh scatter-instances` 从源网格的世界空间表面取样，将结果转换为目标节点局部变换。目标须是另一个未锁定、世界缩放均匀且无剪切的 Model 节点，支持 `primitive`、`gltf_static`、`procedural`。一次写入会替换目标的实例记录，支持 `scene undo`。 |
 | 检查散布密度 | `count` 范围 1–100000。可选 `seed`、`min_distance`、`max_slope_deg`、`align_normal`、`offset_along_normal`、`yaw_range_deg` 和 `scale_range`。检查 `requested`、`placed`、`rejected` 和拒绝原因，约束过严可能只放下一部分。`instance query` 只读，返回局部实例，默认 32 条，单页最多 256 条，用 `next_offset` 继续。 |
 

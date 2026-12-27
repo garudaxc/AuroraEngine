@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,11 +27,22 @@ struct ProceduralMaterialAsset
     std::uint64_t revision = 1;
 };
 
+struct PrefabGeometry;
+class PrefabMeshCache;
+enum class AssetDependencyKind
+{
+    Prefab,
+    Mesh,
+    Material
+};
+using AssetDependency = std::pair<AssetDependencyKind, std::string>;
+using AssetDependencies = std::set<AssetDependency>;
+
 class ProceduralAssetLibrary
 {
 public:
-    bool DefineMesh(const std::string& name, const nlohmann::json& meshGraph,
-        const nlohmann::json& materials, std::string& error);
+    bool DefineMesh(const std::string& name, const nlohmann::json& meshGraph, const nlohmann::json& materials,
+                    std::string& error);
     bool RemoveMesh(const std::string& name);
     const ProceduralMeshAsset* FindMesh(const std::string& name) const;
     std::vector<const ProceduralMeshAsset*> ListMeshes() const;
@@ -39,16 +52,35 @@ public:
     const ProceduralMaterialAsset* FindMaterial(const std::string& name) const;
     std::vector<const ProceduralMaterialAsset*> ListMaterials() const;
 
+    bool DefinePrefab(const std::string& name, const nlohmann::json& definition, std::string& error);
+    // Definitions are linked as a unit, so JSON object key order does not affect references.
+    bool DefinePrefabs(const nlohmann::json& definitions, std::string& error);
+    std::set<std::string> AffectedPrefabs(const AssetDependency& changed) const;
+    AssetDependencies Dependencies(const std::string& prefab) const;
+    std::uint64_t PrefabRevision(const std::string& name) const { return prefabRevisions_.at(name); }
+    const nlohmann::json* FindPrefab(const std::string& name) const;
+    std::shared_ptr<const PrefabGeometry> FindGeometry(const std::string& key) const;
+    void CacheGeometry(std::string key, const std::shared_ptr<const PrefabGeometry>& geometry);
+
+    PrefabMeshCache& MeshCache();
     void Clear();
-    bool Empty() const { return meshes_.empty() && materials_.empty(); }
+    bool Empty() const { return meshes_.empty() && materials_.empty() && prefabs_.empty(); }
     std::uint64_t Revision() const { return revision_; }
 
     nlohmann::json Serialize() const;
     bool Deserialize(const nlohmann::json& doc, std::string& error);
 
 private:
+    void SetDependencies(const std::string& name, AssetDependencies dependencies);
+    AssetDependencies DirectDependencies(const nlohmann::json& definition) const;
+    std::map<std::string, AssetDependencies> dependencies_;
+    std::map<AssetDependency, std::set<std::string>> dependents_;
     std::map<std::string, ProceduralMeshAsset> meshes_;
     std::map<std::string, ProceduralMaterialAsset> materials_;
+    std::map<std::string, nlohmann::json> prefabs_;
+    std::map<std::string, std::uint64_t> prefabRevisions_;
+    std::shared_ptr<PrefabMeshCache> meshCache_;
+    std::map<std::string, std::weak_ptr<const PrefabGeometry>> geometry_;
     std::uint64_t revision_ = 1;
 };
 

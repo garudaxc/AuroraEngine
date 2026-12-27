@@ -1,0 +1,87 @@
+{
+  "materials": {
+    "enamel": {"base_color":[0.94,0.94,0.94,1], "metallic":0.28, "roughness":0.42},
+    "hardware": {"base_color":[0.54,0.58,0.61,1], "metallic":0.82, "roughness":0.32},
+    "seal": {"base_color":[0.11,0.15,0.17,1], "metallic":0.1, "roughness":0.72}
+  },
+  "meshes": {
+    "bar": {
+      "parameters":{"size":[1,1,1],"bevel":0.012},
+      "nodes":{"bar":{"op":"mesh_beveled_box","size":{"$param":"size"},"bevel":{"$param":"bevel"},"bevel_segments":2}},
+      "output":"bar"
+    },
+    "rib": {
+      "parameters":{"size":[2,0.04,2]},
+      "nodes":{"sheet":{"op":"mesh_corrugate","size":{"$param":"size"},"periods":12}},
+      "output":"sheet"
+    },
+    "pin": {
+      "nodes":{"shaft":{"op":"mesh_beveled_cylinder","height":0.21,"radius":0.065,"bevel":0.008,"segments":16}},
+      "output":"shaft"
+    },
+    "rod": {
+      "nodes":{"shaft":{"op":"mesh_beveled_cylinder","height":1.86,"radius":0.026,"bevel":0.006,"segments":16}},
+      "output":"shaft"
+    }
+  },
+  "prefabs": {
+    "cargo_box": {
+      "schema_version":1,
+      "parameters":{
+        "width":{"type":"float","default":2.4,"min":1.6,"max":3.2},
+        "paint":{"type":"color_srgb","default":"#C25629"}
+      },
+      "lods":[
+        {"level":0,"screen_size":1},
+        {"level":1,"screen_size":0.3,"segments_scale":0.5},
+        {"level":2,"screen_size":0.1,"segments_scale":0}
+      ],
+      "parts":[
+        {"id":"floor","mesh":"bar","params":{"size":[{"$param":"width"},2.4,0.14]},
+         "position":[0,0,0.07],"material":"seal",
+         "collider":{"mode":"box","box_half_extents":[{"mul":[0.5,{"$param":"width"}]},1.2,0.07]},
+         "anchors":{"hinge":{"position":[{"mul":[-0.5,{"$param":"width"}]},-1.25,1.12]}}},
+        {"id":"roof","mesh":"bar","params":{"size":[{"$param":"width"},2.4,0.14]},
+         "position":[0,0,2.31],"material":"enamel","tint":{"$param":"paint"},
+         "collider":{"mode":"box","box_half_extents":[{"mul":[0.5,{"$param":"width"}]},1.2,0.07]}},
+        {"id":"back","mesh":"bar","params":{"size":[{"$param":"width"},0.09,2.10]},
+         "position":[0,1.155,1.19],"material":"seal",
+         "collider":{"mode":"box","box_half_extents":[{"mul":[0.5,{"$param":"width"}]},0.045,1.05]}},
+        {"id":"side","repeat":2,"mesh":"bar","params":{"size":[0.08,2.4,2.1]},
+         "position":[{"mul":[{"sub":[{"$index":true},0.5]},{"sub":[{"$param":"width"},0.08]}]},0,1.19],
+         "material":"enamel","tint":{"$param":"paint"},
+         "collider":{"mode":"box","box_half_extents":[0.04,1.2,1.05]}},
+        {"id":"corrugation","repeat":2,"mesh":"rib","params":{"size":[2.23,0.042,2.09]},
+         "position":[{"mul":[{"sub":[{"$index":true},0.5]},{"add":[{"$param":"width"},0.004]}]},0,1.19],
+         "rotation_euler_deg":[0,0,{"select":[{"eq":[{"$index":true},0]},-90,90]}],
+         "material":"enamel","tint":{"$param":"paint"},"last_lod":1},
+        {"id":"hinge_pin","attach":"floor.hinge","repeat":3,"mesh":"pin",
+         "position":[0,0,{"mul":[0.85,{"sub":[{"$index":true},1]}]}],"material":"hardware","last_lod":1},
+        {"id":"door","mesh":"bar","attach":"floor.hinge","mobility":"joint",
+         "joint":{"type":"hinge","axis":[0,0,1],"limits_deg":[-105,0]},
+         "mesh_offset":[{"mul":[0.5,{"$param":"width"}]},0,0],
+         "params":{"size":[{"$param":"width"},0.08,2.30]},"material":"enamel","tint":{"$param":"paint"},
+         "anchors":{"face":{"position":[{"mul":[0.5,{"$param":"width"}]},-0.042,0]}},
+         "collider":{"mode":"box","box_half_extents":[{"mul":[0.5,{"$param":"width"}]},0.04,1.15]}},
+        {"id":"recess","attach":"door.face","mesh":"rib","params":{"size":[{"sub":[{"$param":"width"},0.2]},0.035,2.04]},
+         "material":"enamel","tint":{"$param":"paint"},"last_lod":1},
+        {"id":"hinge_plate","attach":"door.face","repeat":3,"mesh":"bar","params":{"size":[0.24,0.04,0.105]},
+         "position":[{"sub":[0.11,{"mul":[0.5,{"$param":"width"}]}]},-0.025,{"mul":[0.85,{"sub":[{"$index":true},1]}]}],
+         "material":"hardware","last_lod":1},
+        {"id":"rod_clamp","attach":"door.face","repeat":4,"mesh":"bar","params":{"size":[0.115,0.105,0.075]},
+         "position":[{"mul":[{"select":[{"lt":[{"$index":true},2]},-0.34,0.34]},{"$param":"width"}]},-0.049,
+                     {"select":[{"select":[{"eq":[{"$index":true},0]},true,{"eq":[{"$index":true},2]}]},-0.82,0.82]}],
+         "material":"hardware","last_lod":1},
+        {"id":"locks","attach":"door.face","repeat":2,"mesh":"rod",
+         "position":[{"mul":[{"sub":[{"$index":true},0.5]},{"mul":[0.68,{"$param":"width"}]}]},-0.066,0],
+         "material":"hardware"},
+        {"id":"handle","attach":"door.face","mesh":"bar","params":{"size":[0.44,0.07,0.06]},
+         "position":[{"sub":[{"mul":[0.34,{"$param":"width"}]},0.18]},-0.095,-0.18],
+         "material":"hardware","last_lod":1}
+      ]
+    }
+  },
+  "ops":[
+    {"op":"spawn_prefab","name":"Cargo","asset":"cargo_box","position":[3,3,0],"seed":37}
+  ]
+}

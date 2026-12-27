@@ -18,6 +18,7 @@ struct MeshNodeSample
     Vector3f position = Vector3f::ZERO;
     Vector3f normal = Vector3f::ZERO;
     Vector2f uv = Vector2f::ZERO;
+    VertexMasks masks{};
     std::uint16_t matId = 0;
     std::uint32_t triangle = 0;
 };

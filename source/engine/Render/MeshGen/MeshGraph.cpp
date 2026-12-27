@@ -2,6 +2,10 @@
 #include "Render/MeshGen/DualContouring.h"
 #include "Render/MeshGen/Heightfield2D.h"
 #include "Render/MeshGen/MeshOps.h"
+#include "Render/MeshGen/MeshTopology.h"
+#include "Render/MeshGen/MeshRefine.h"
+#include "Render/MeshGen/MeshOptimize.h"
+#include "Render/MeshGen/ProfileMesh.h"
 #include "Render/MeshGen/Sdf2D.h"
 #include "Render/MeshGen/Sdf3D.h"
 
@@ -53,85 +57,116 @@ struct OpMeta
 
 constexpr OpMeta kOpRegistry[] = {
     // 2D SDF (21)
-    {"circle_2d",          PortType::Sdf2D,    "radius"},
-    {"box_2d",             PortType::Sdf2D,    "size[2], round?"},
-    {"ellipse_2d",         PortType::Sdf2D,    "radii[2]"},
-    {"ring_2d",            PortType::Sdf2D,    "outer_radius, inner_radius"},
-    {"regular_polygon_2d", PortType::Sdf2D,    "radius, sides"},
-    {"star_2d",            PortType::Sdf2D,    "outer_radius, inner_radius, points"},
-    {"capsule_2d",         PortType::Sdf2D,    "a[2], b[2], radius"},
-    {"arc_2d",             PortType::Sdf2D,    "radius, aperture_deg, thickness, angle_offset_deg?"},
-    {"polygon_2d",         PortType::Sdf2D,    "points[[x,y],...]"},
-    {"union_2d",           PortType::Sdf2D,    "a+b | inputs[]"},
-    {"subtract_2d",        PortType::Sdf2D,    "a, b"},
-    {"intersect_2d",       PortType::Sdf2D,    "a+b | inputs[]"},
-    {"smooth_union_2d",    PortType::Sdf2D,    "a+b | inputs[], k"},
-    {"smooth_subtract_2d", PortType::Sdf2D,    "a, b, k"},
-    {"smooth_intersect_2d",PortType::Sdf2D,    "a+b | inputs[], k"},
-    {"transform_2d",       PortType::Sdf2D,    "source, translate[2]?, rotate_deg?, scale[2]|num?"},
-    {"mirror_2d",          PortType::Sdf2D,    "source, axis('x'|'y'), offset?"},
-    {"repeat_2d",          PortType::Sdf2D,    "source, spacing[2], count_min[2]?, count_max[2]?"},
-    {"polar_repeat_2d",    PortType::Sdf2D,    "source, count, offset_deg?"},
-    {"round_2d",           PortType::Sdf2D,    "source, radius"},
-    {"onion_2d",           PortType::Sdf2D,    "source, thickness"},
+    {"circle_2d", PortType::Sdf2D, "radius"},
+    {"box_2d", PortType::Sdf2D, "size[2], round?"},
+    {"ellipse_2d", PortType::Sdf2D, "radii[2]"},
+    {"ring_2d", PortType::Sdf2D, "outer_radius, inner_radius"},
+    {"regular_polygon_2d", PortType::Sdf2D, "radius, sides"},
+    {"star_2d", PortType::Sdf2D, "outer_radius, inner_radius, points"},
+    {"capsule_2d", PortType::Sdf2D, "a[2], b[2], radius"},
+    {"arc_2d", PortType::Sdf2D, "radius, aperture_deg, thickness, angle_offset_deg?"},
+    {"polygon_2d", PortType::Sdf2D, "points[[x,y],...]"},
+    {"union_2d", PortType::Sdf2D, "a+b | inputs[]"},
+    {"subtract_2d", PortType::Sdf2D, "a, b"},
+    {"intersect_2d", PortType::Sdf2D, "a+b | inputs[]"},
+    {"smooth_union_2d", PortType::Sdf2D, "a+b | inputs[], k"},
+    {"smooth_subtract_2d", PortType::Sdf2D, "a, b, k"},
+    {"smooth_intersect_2d", PortType::Sdf2D, "a+b | inputs[], k"},
+    {"transform_2d", PortType::Sdf2D, "source, translate[2]?, rotate_deg?, scale[2]|num?"},
+    {"mirror_2d", PortType::Sdf2D, "source, axis('x'|'y'), offset?"},
+    {"repeat_2d", PortType::Sdf2D, "source, spacing[2], count_min[2]?, count_max[2]?"},
+    {"polar_repeat_2d", PortType::Sdf2D, "source, count, offset_deg?"},
+    {"round_2d", PortType::Sdf2D, "source, radius"},
+    {"onion_2d", PortType::Sdf2D, "source, thickness"},
     // Height2D (12)
-    {"noise_height",       PortType::Height2D, "frequency?, seed?"},
-    {"fbm_height",         PortType::Height2D, "frequency?, octaves?, lacunarity?, gain?, seed?"},
-    {"ridged_height",      PortType::Height2D, "frequency?, octaves?, lacunarity?, gain?, seed?"},
-    {"voronoi_height",     PortType::Height2D, "frequency?, jitter?, edges?, seed?"},
-    {"ramp_height",        PortType::Height2D, "direction[2]?, start?, end?, low?, high?"},
-    {"radial_height",      PortType::Height2D, "center[2]?, radius?, peak?, falloff?"},
-    {"sdf2d_height",       PortType::Height2D, "profile(sdf2d), height?, bevel?, invert?"},
-    {"warp_height",        PortType::Height2D, "source, field_x, field_y?, strength?"},
-    {"terrace_height",     PortType::Height2D, "source, steps?, smoothness?"},
-    {"clamp_height",       PortType::Height2D, "source, min, max"},
-    {"remap_height",       PortType::Height2D, "source, in_min?, in_max?, out_min?, out_max?, exponent?"},
-    {"blend_height",       PortType::Height2D, "a, b, mode('add'|'multiply'|'max'|'min'|'mix')?, weight?"},
+    {"noise_height", PortType::Height2D, "frequency?, seed?"},
+    {"fbm_height", PortType::Height2D, "frequency?, octaves?, lacunarity?, gain?, seed?"},
+    {"ridged_height", PortType::Height2D, "frequency?, octaves?, lacunarity?, gain?, seed?"},
+    {"voronoi_height", PortType::Height2D, "frequency?, jitter?, edges?, seed?"},
+    {"ramp_height", PortType::Height2D, "direction[2]?, start?, end?, low?, high?"},
+    {"radial_height", PortType::Height2D, "center[2]?, radius?, peak?, falloff?"},
+    {"sdf2d_height", PortType::Height2D, "profile(sdf2d), height?, bevel?, invert?"},
+    {"warp_height", PortType::Height2D, "source, field_x, field_y?, strength?"},
+    {"terrace_height", PortType::Height2D, "source, steps?, smoothness?"},
+    {"clamp_height", PortType::Height2D, "source, min, max"},
+    {"remap_height", PortType::Height2D, "source, in_min?, in_max?, out_min?, out_max?, exponent?"},
+    {"blend_height", PortType::Height2D, "a, b, mode('add'|'multiply'|'max'|'min'|'mix')?, weight?"},
     // 3D SDF (31)
-    {"sphere",             PortType::Sdf3D,    "radius"},
-    {"box",                PortType::Sdf3D,    "size[3], round?"},
-    {"cylinder",           PortType::Sdf3D,    "radius, height, round?"},
-    {"cone",               PortType::Sdf3D,    "radius, height"},
-    {"capped_cone",        PortType::Sdf3D,    "radius_bottom, radius_top, height"},
-    {"torus",              PortType::Sdf3D,    "major_radius, minor_radius"},
-    {"capsule",            PortType::Sdf3D,    "a[3], b[3], radius"},
-    {"ellipsoid",          PortType::Sdf3D,    "radii[3]"},
-    {"plane",              PortType::Sdf3D,    "normal[3]?, offset?"},
-    {"extrude_2d",         PortType::Sdf3D,    "profile(sdf2d), height, bevel?"},
-    {"lathe_2d",           PortType::Sdf3D,    "profile(sdf2d), offset?, sweep_deg?"},
-    {"sweep_2d",           PortType::Sdf3D,    "profile(sdf2d), points[[x,y,z],...], closed?, subdivisions?, scale_start?, scale_end?, twist_deg?, cap_ends?"},
-    {"loft_2d",            PortType::Sdf3D,    "profiles[sdf2d...], heights[num...]"},
-    {"heightfield_3d",     PortType::Sdf3D,    "height(height2d), size_xy[2], base_z?, scale_z?, thickness?, step_scale?"},
-    {"union",              PortType::Sdf3D,    "a+b | inputs[]"},
-    {"subtract",           PortType::Sdf3D,    "a, b"},
-    {"intersect",          PortType::Sdf3D,    "a+b | inputs[]"},
-    {"smooth_union",       PortType::Sdf3D,    "a+b | inputs[], k"},
-    {"smooth_subtract",    PortType::Sdf3D,    "a, b, k"},
-    {"smooth_intersect",   PortType::Sdf3D,    "a+b | inputs[], k"},
-    {"transform",          PortType::Sdf3D,    "source, translate[3]?, rotate_euler_deg[3]?, scale[3]|num?"},
-    {"round",              PortType::Sdf3D,    "source, radius"},
-    {"shell",              PortType::Sdf3D,    "source, thickness"},
-    {"mirror",             PortType::Sdf3D,    "source, axis('x'|'y'|'z'), offset?"},
-    {"repeat",             PortType::Sdf3D,    "source, spacing[3], count_min[3]?, count_max[3]?"},
-    {"polar_repeat",       PortType::Sdf3D,    "source, count, axis('x'|'y'|'z')?, offset_deg?"},
-    {"bend",               PortType::Sdf3D,    "source, angle_deg, axis?, bend_axis?"},
-    {"twist",              PortType::Sdf3D,    "source, rate_deg, axis?"},
-    {"taper",              PortType::Sdf3D,    "source, scale_bottom, scale_top, z_min, z_max"},
-    {"displace",           PortType::Sdf3D,    "source, noise_type('fbm'|'ridged'|'voronoi'|'gyroid')?, frequency?, amplitude?, octaves?, seed?, step_scale?"},
-    {"material",           PortType::Sdf3D,    "source, slot"},
-    // Mesh (12)
-    {"sdf_to_mesh",        PortType::Mesh,     "source(sdf3d), bounds{min,max}?, resolution[3]|int?, sharpness?, uv_world_scale?, use_block_culling?"},
-    {"contour_extrude",    PortType::Mesh,     "profile(sdf2d), height, bevel?, bevel_segments?, resolution?, simplify_angle_deg?, slot?, uv_world_scale?"},
-    {"contour_lathe",      PortType::Mesh,     "profile(sdf2d), offset?, sweep_deg?, segments?, resolution?, simplify_angle_deg?, slot?, uv_world_scale?"},
-    {"heightfield_to_mesh",PortType::Mesh,     "height(height2d), size_xy[2], resolution_xy[2]|int?, base_z?, scale_z?, solid_bottom?, bottom_z?, slot?, uv_world_scale?"},
-    {"mesh_merge",         PortType::Mesh,     "inputs[mesh...]"},
-    {"mesh_transform",     PortType::Mesh,     "source, translate[3]?, rotate_euler_deg[3]?, scale[3]|num?, pivot('none'|'center'|'bottom'|'top')?"},
-    {"mesh_array",         PortType::Mesh,     "source, mode('linear'|'radial'|'grid'), count|columns/rows, ..."},
-    {"mesh_scatter",       PortType::Mesh,     "target(mesh), instance(mesh), count, seed?, align_normal?, max_slope_deg?, min_distance?, yaw_range_deg[2]?, scale_range[2]?, offset_along_normal?"},
-    {"mesh_smooth",        PortType::Mesh,     "source, iterations?, lambda?, mu?"},
-    {"uv_map",             PortType::Mesh,     "source, mode('triplanar_box'|'planar'|'cylindrical'|'spherical'|'uv_transform'), axis?, world_scale?, scale[2]?, offset[2]?, rotate_deg?"},
-    {"assign_material",    PortType::Mesh,     "source, slot, from_slot?"},
-    {"compute_normals",    PortType::Mesh,     "source, crease_angle_deg?"},
+    {"sphere", PortType::Sdf3D, "radius"},
+    {"box", PortType::Sdf3D, "size[3], round?"},
+    {"cylinder", PortType::Sdf3D, "radius, height, round?"},
+    {"cone", PortType::Sdf3D, "radius, height"},
+    {"capped_cone", PortType::Sdf3D, "radius_bottom, radius_top, height"},
+    {"torus", PortType::Sdf3D, "major_radius, minor_radius"},
+    {"capsule", PortType::Sdf3D, "a[3], b[3], radius"},
+    {"ellipsoid", PortType::Sdf3D, "radii[3]"},
+    {"plane", PortType::Sdf3D, "normal[3]?, offset?"},
+    {"extrude_2d", PortType::Sdf3D, "profile(sdf2d), height, bevel?"},
+    {"lathe_2d", PortType::Sdf3D, "profile(sdf2d), offset?, sweep_deg?"},
+    {"sweep_2d", PortType::Sdf3D,
+     "profile(sdf2d), points[[x,y,z],...], closed?, subdivisions?, scale_start?, scale_end?, twist_deg?, cap_ends?"},
+    {"loft_2d", PortType::Sdf3D, "profiles[sdf2d...], heights[num...]"},
+    {"heightfield_3d", PortType::Sdf3D, "height(height2d), size_xy[2], base_z?, scale_z?, thickness?, step_scale?"},
+    {"union", PortType::Sdf3D, "a+b | inputs[]"},
+    {"subtract", PortType::Sdf3D, "a, b"},
+    {"intersect", PortType::Sdf3D, "a+b | inputs[]"},
+    {"smooth_union", PortType::Sdf3D, "a+b | inputs[], k"},
+    {"smooth_subtract", PortType::Sdf3D, "a, b, k"},
+    {"smooth_intersect", PortType::Sdf3D, "a+b | inputs[], k"},
+    {"transform", PortType::Sdf3D, "source, translate[3]?, rotate_euler_deg[3]?, scale[3]|num?"},
+    {"round", PortType::Sdf3D, "source, radius"},
+    {"shell", PortType::Sdf3D, "source, thickness"},
+    {"mirror", PortType::Sdf3D, "source, axis('x'|'y'|'z'), offset?"},
+    {"repeat", PortType::Sdf3D, "source, spacing[3], count_min[3]?, count_max[3]?"},
+    {"polar_repeat", PortType::Sdf3D, "source, count, axis('x'|'y'|'z')?, offset_deg?"},
+    {"bend", PortType::Sdf3D, "source, angle_deg, axis?, bend_axis?"},
+    {"twist", PortType::Sdf3D, "source, rate_deg, axis?"},
+    {"taper", PortType::Sdf3D, "source, scale_bottom, scale_top, z_min, z_max"},
+    {"displace", PortType::Sdf3D,
+     "source, noise_type('fbm'|'ridged'|'voronoi'|'gyroid')?, frequency?, amplitude?, octaves?, seed?, step_scale?"},
+    {"material", PortType::Sdf3D, "source, slot"},
+    {"mesh_refine", PortType::Mesh, "source, selection?, max_edge?, iterations?, angle_deg?, mask?, threshold?, bounds_min?, bounds_max?"},
+    {"mesh_bevel", PortType::Mesh, "source, width, angle_deg?, selection?, segments?, clamp_width?, bevel_slot?"},
+    {"mesh_curvature_mask", PortType::Mesh, "source, angle_deg?"},
+    {"mesh_occlusion_mask", PortType::Mesh, "source, radius, samples?"},
+    {"mesh_retriangulate", PortType::Mesh, "source, min_angle_deg?, max_displacement?, crease_deg?, iterations?"},
+    {"mesh_simplify", PortType::Mesh, "source, ratio, target_error?, min_angle_deg?, max_edge?"},
+    {"mesh_bend", PortType::Mesh, "source, angle_deg, axis?, range?"},
+    {"mesh_twist", PortType::Mesh, "source, angle_deg, axis?, range?"},
+    {"mesh_taper", PortType::Mesh, "source, end_scale, axis?, range?"},
+    {"mesh_noise_displace", PortType::Mesh, "source, amplitude, frequency?, seed?, axis?, range?"},
+    {"mesh_vertex_mask", PortType::Mesh, "source, axis?, range?"},
+    // Explicit boundary meshes
+    {"mesh_beveled_box", PortType::Mesh, "size[3], bevel?, bevel_segments?, slot?, uv_world_scale?"},
+    {"mesh_beveled_cylinder", PortType::Mesh,
+     "radius, height, segments?, bevel?, bevel_segments?, slot?, uv_world_scale?"},
+    {"mesh_profile_extrude", PortType::Mesh, "section[[x,y]...], height, caps?, slot?, uv_world_scale?"},
+    {"mesh_sweep", PortType::Mesh, "section[[x,y]...], path[[x,y,z]...], closed?, caps?, slot?, uv_world_scale?"},
+    {"mesh_loft", PortType::Mesh, "sections[[[x,y]...]...], heights[num...], caps?, slot?, uv_world_scale?"},
+    {"mesh_corrugate", PortType::Mesh, "size[width,depth,height], periods?, slot?, uv_world_scale?"},
+    // Mesh
+    {"sdf_to_mesh", PortType::Mesh,
+     "source(sdf3d), bounds{min,max}?, resolution[3]|int?, sharpness?, uv_world_scale?, use_block_culling?"},
+    {"contour_extrude", PortType::Mesh,
+     "profile(sdf2d), height, bevel?, bevel_segments?, resolution?, simplify_angle_deg?, slot?, uv_world_scale?"},
+    {"contour_lathe", PortType::Mesh,
+     "profile(sdf2d), offset?, sweep_deg?, segments?, resolution?, simplify_angle_deg?, slot?, uv_world_scale?"},
+    {"heightfield_to_mesh", PortType::Mesh,
+     "height(height2d), size_xy[2], resolution_xy[2]|int?, base_z?, scale_z?, solid_bottom?, bottom_z?, slot?, "
+     "uv_world_scale?"},
+    {"mesh_merge", PortType::Mesh, "inputs[mesh...]"},
+    {"mesh_transform", PortType::Mesh,
+     "source, translate[3]?, rotate_euler_deg[3]?, scale[3]|num?, pivot('none'|'center'|'bottom'|'top')?"},
+    {"mesh_array", PortType::Mesh, "source, mode('linear'|'radial'|'grid'), count|columns/rows, ..."},
+    {"mesh_scatter", PortType::Mesh,
+     "target(mesh), instance(mesh), count, seed?, align_normal?, max_slope_deg?, min_distance?, yaw_range_deg[2]?, "
+     "scale_range[2]?, offset_along_normal?"},
+    {"mesh_smooth", PortType::Mesh, "source, iterations?, lambda?, mu?"},
+    {"uv_map", PortType::Mesh,
+     "source, mode('triplanar_box'|'planar'|'cylindrical'|'spherical'|'uv_transform'), axis?, world_scale?, scale[2]?, "
+     "offset[2]?, rotate_deg?"},
+    {"assign_material", PortType::Mesh, "source, slot, from_slot?"},
+    {"compute_normals", PortType::Mesh, "source, crease_angle_deg?"},
 };
 
 const OpMeta* FindOpMeta(const std::string& op)
@@ -539,6 +574,156 @@ bool CollectNodeRefs(const std::string& nodeId, const json& obj, PortType output
                 outRefs.push_back(item.get<std::string>());
             }
         }
+    }
+    return true;
+}
+
+bool DecodeRefine(FieldReader& fr, RefineOptions& opts, std::string& error)
+{
+    using Selection = RefineOptions::Selection;
+    std::string selection, mask;
+    if (!fr.OptStr("selection", "all", selection, error) ||
+        !fr.OptNum("max_edge", 0, 0, 1e6f, opts.maxEdge, error) ||
+        !fr.OptInt("iterations", 1, 1, 6, opts.iterations, error))
+        return false;
+    if (selection == "crease")
+        opts.selection = Selection::Crease;
+    else if (selection == "boundary")
+        opts.selection = Selection::Boundary;
+    else if (selection == "bounds")
+        opts.selection = Selection::Bounds;
+    else if (selection == "mask")
+        opts.selection = Selection::Mask;
+    else if (selection != "all")
+    {
+        error = fr.nodeId + ": unknown refinement selection";
+        return false;
+    }
+    if (selection == "crease" || fr.fields)
+        if (!fr.OptNum("angle_deg", 30, .01f, 180, opts.angleDeg, error))
+            return false;
+    if (selection == "mask" || fr.fields)
+    {
+        if (!fr.OptStr("mask", "axis", mask, error) ||
+            !fr.OptNum("threshold", .5f, 0, 1, opts.threshold, error))
+            return false;
+        const auto found = std::find(std::begin(MaskNames), std::end(MaskNames), mask);
+        opts.channel = static_cast<unsigned>(found - std::begin(MaskNames));
+        if (opts.channel == MaskCount)
+        {
+            error = fr.nodeId + ": unknown refinement mask";
+            return false;
+        }
+    }
+    if (selection == "bounds" || fr.fields)
+    {
+        if (!fr.ReadVec3("bounds_min", selection == "bounds", Vector3f::ZERO, opts.lower, error) ||
+            !fr.ReadVec3("bounds_max", selection == "bounds", Vector3f::ONE, opts.upper, error))
+            return false;
+        for (int i = 0; i < 3; ++i)
+            if (opts.lower[i] > opts.upper[i])
+            {
+                error = fr.nodeId + ": inverted refinement bounds";
+                return false;
+            }
+    }
+    return fr.CheckNoUnknown(error);
+}
+
+bool DecodeProfile(FieldReader& fr, const std::string& op, ProfileMeshParams& p, std::string& error)
+{
+    using Shape = ProfileShape;
+    if (!fr.OptStr("slot", "default", p.slot, error) ||
+        !fr.OptNum("uv_world_scale", 1, 1e-3f, 1e4f, p.uvWorldScale, error))
+        return false;
+    if (op == "mesh_beveled_box" || op == "mesh_beveled_cylinder")
+    {
+        if (!fr.OptNum("bevel", 0, 0, 1e4f, p.bevel, error) ||
+            !fr.OptInt("bevel_segments", 2, 1, 16, p.bevelSegments, error))
+            return false;
+        if (op == "mesh_beveled_box")
+            return fr.ReadVec3("size", true, Vector3f::ONE, p.size, error);
+        p.shape = Shape::Cylinder;
+        return fr.RequireNum("radius", p.radius, 1e-4f, 1e4f, error) &&
+               fr.RequireNum("height", p.height, 1e-4f, 1e4f, error) &&
+               fr.OptInt("segments", 24, 3, 256, p.segments, error);
+    }
+    if (op == "mesh_corrugate")
+    {
+        p.shape = Shape::CorrugatedSheet;
+        return fr.ReadVec3("size", true, Vector3f::ONE, p.size, error) &&
+               fr.OptInt("periods", 8, 1, 1024, p.segments, error);
+    }
+
+    auto array = [&](const char* key, size_t low, size_t high)
+    {
+        fr.consumed.insert(key);
+        if (fr.fields)
+            (*fr.fields)[key] = {{"type", "array"}, {"required", true}, {"minItems", low}, {"maxItems", high}};
+        if (fr.obj.contains(key) && fr.obj[key].is_array() && fr.obj[key].size() >= low && fr.obj[key].size() <= high)
+            return true;
+        error = fr.nodeId + ": missing or invalid array " + key;
+        return false;
+    };
+    auto number = [](const json& x) { return x.is_number() && std::fabs(x.get<double>()) <= 1e4; };
+    auto decodeSection = [&](const json& section)
+    {
+        if (!section.is_array() || section.size() < 3 || section.size() > 256)
+            return false;
+        p.sections.emplace_back();
+        for (const auto& q : section)
+        {
+            if (!q.is_array() || q.size() != 2 || !number(q[0]) || !number(q[1]))
+                return false;
+            p.sections.back().emplace_back(q[0].get<float>(), q[1].get<float>());
+        }
+        return true;
+    };
+    if (!fr.OptBool("caps", true, p.caps, error))
+        return false;
+    if (op == "mesh_loft")
+    {
+        p.shape = Shape::Loft;
+        if (!array("sections", 2, 256) || !array("heights", 2, 256))
+            return false;
+        for (const auto& s : fr.obj["sections"])
+            if (!decodeSection(s))
+            {
+                error = fr.nodeId + ": malformed loft section.";
+                return false;
+            }
+        for (const auto& h : fr.obj["heights"])
+        {
+            if (!number(h))
+            {
+                error = fr.nodeId + ": invalid loft height.";
+                return false;
+            }
+            p.heights.push_back(h.get<float>());
+        }
+        return true;
+    }
+    if (!array("section", 3, 256) || !decodeSection(fr.obj["section"]))
+    {
+        error = fr.nodeId + ": expected 3..256 section points [x,y].";
+        return false;
+    }
+    if (op == "mesh_profile_extrude")
+    {
+        p.shape = Shape::Extrude;
+        return fr.RequireNum("height", p.height, 1e-4f, 1e4f, error);
+    }
+    p.shape = Shape::Sweep;
+    if (!fr.OptBool("closed", false, p.closed, error) || !array("path", 2, 4096))
+        return false;
+    for (const auto& q : fr.obj["path"])
+    {
+        if (!q.is_array() || q.size() != 3 || !number(q[0]) || !number(q[1]) || !number(q[2]))
+        {
+            error = fr.nodeId + ": malformed sweep point [x,y,z].";
+            return false;
+        }
+        p.path.emplace_back(q[0].get<float>(), q[1].get<float>(), q[2].get<float>());
     }
     return true;
 }
@@ -1385,6 +1570,19 @@ bool ExecuteDag(const CompiledDag& dag, const MeshEvalBudget& budget, MeshNodeVa
                 vMesh[id] = RawTriangleMesh{};
             }
         }
+        else if (op == "mesh_beveled_box" || op == "mesh_beveled_cylinder" || op == "mesh_corrugate" ||
+                 op == "mesh_profile_extrude" || op == "mesh_loft" || op == "mesh_sweep")
+        {
+            ProfileMeshParams p;
+            if (!DecodeProfile(fr, op, p, error) || !fr.CheckNoUnknown(error))
+                return false;
+            auto& out = vMesh[id];
+            if (!BuildProfileMesh(p, budget, dryValidateOnly ? nullptr : &out, error))
+            {
+                error = id + ": " + error;
+                return false;
+            }
+        }
         else if (op == "contour_extrude")
         {
             std::string prof, slot; float h = 1.0f, bev = 0.0f, simp = 8.0f, uvSc = 1.0f;
@@ -1639,6 +1837,155 @@ bool ExecuteDag(const CompiledDag& dag, const MeshEvalBudget& budget, MeshNodeVa
                 vMesh[id] = RawTriangleMesh{};
             }
         }
+        else if (op == "mesh_refine")
+        {
+            RefineOptions options;
+            std::string src;
+            const RawTriangleMesh* mesh = nullptr;
+            if (!fr.ReqStr("source", src, error) || !DecodeRefine(fr, options, error) || !getMesh(id, src, mesh))
+                return false;
+            auto& refined = vMesh[id];
+            if (!dryValidateOnly && !RefineMesh(*mesh, options, budget, refined, error))
+            {
+                error = id + ": " + error;
+                return false;
+            }
+        }
+        else if (op == "mesh_retriangulate" || op == "mesh_simplify")
+        {
+            std::string src;
+            RetriangulateOptions retess;
+            SimplifyOptions simplify;
+            if (!fr.ReqStr("source", src, error))
+                return false;
+            if (op == "mesh_retriangulate")
+            {
+                if (!fr.OptNum("min_angle_deg", 15, .01f, 60, retess.minAngleDeg, error) ||
+                    !fr.OptNum("max_displacement", 0, 0, 1e6f, retess.maxDisplacement, error) ||
+                    !fr.OptNum("crease_deg", 45, 1, 180, retess.creaseDeg, error) ||
+                    !fr.OptInt("iterations", 4, 1, 12, retess.iterations, error))
+                    return false;
+            }
+            else if (!fr.RequireNum("ratio", simplify.ratio, .001f, 1, error) ||
+                     !fr.OptNum("target_error", .01f, 0, 1, simplify.targetError, error) ||
+                     !fr.OptNum("min_angle_deg", 5, 0, 60, simplify.minAngleDeg, error) ||
+                     !fr.OptNum("max_edge", 0, 0, 1e6f, simplify.maxEdge, error))
+                return false;
+            const RawTriangleMesh* mesh = nullptr;
+            if (!fr.CheckNoUnknown(error) || !getMesh(id, src, mesh))
+                return false;
+            auto& result = vMesh[id];
+            if (!dryValidateOnly)
+            {
+                result = *mesh;
+                bool ok = op == "mesh_retriangulate" ? RetriangulateMesh(result, retess, error)
+                                                      : SimplifyMesh(result, simplify, error);
+                if (!ok)
+                {
+                    error = id + ": " + error;
+                    return false;
+                }
+            }
+        }
+        else if (op == "mesh_bevel" || op == "mesh_curvature_mask" || op == "mesh_occlusion_mask")
+        {
+            std::string src;
+            BevelOptions bevel;
+            float angle = 90, radius = 0;
+            int samples = 32;
+            if (!fr.ReqStr("source", src, error))
+                return false;
+            if (op == "mesh_bevel")
+            {
+                if (!fr.RequireNum("width", bevel.width, 1e-5f, 1e4f, error) ||
+                    !fr.OptNum("angle_deg", 30, 0.01f, 180, bevel.angleDeg, error) ||
+                    !fr.OptStr("selection", "both", bevel.selection, error) ||
+                    !fr.OptInt("segments", 1, 1, 8, bevel.segments, error) ||
+                    !fr.OptBool("clamp_width", false, bevel.clampWidth, error) ||
+                    !fr.OptStr("bevel_slot", {}, bevel.slot, error))
+                    return false;
+                if (bevel.selection != "convex" && bevel.selection != "concave" && bevel.selection != "both")
+                {
+                    error = id + ": selection must be convex, concave or both";
+                    return false;
+                }
+            }
+            else if (op == "mesh_curvature_mask")
+            {
+                if (!fr.OptNum("angle_deg", 90, 0.01f, 180, angle, error))
+                    return false;
+            }
+            else if (op == "mesh_occlusion_mask")
+            {
+                if (!fr.RequireNum("radius", radius, 1e-5f, 1e5f, error) ||
+                    !fr.OptInt("samples", 32, 1, 128, samples, error))
+                    return false;
+            }
+            const RawTriangleMesh* m = nullptr;
+            if (!fr.CheckNoUnknown(error) || !getMesh(id, src, m))
+                return false;
+            auto& result = vMesh[id];
+            if (!dryValidateOnly)
+            {
+                result = *m;
+                bool ok = op == "mesh_bevel" ? BevelEdges(result, bevel, budget, error) :
+                          op == "mesh_curvature_mask" ? CurvatureMask(result, angle, error) :
+                          OcclusionMaskBake(result, radius, samples, error);
+                if (!ok)
+                {
+                    error = id + ": " + error;
+                    return false;
+                }
+            }
+        }
+        else if (op == "mesh_bend" || op == "mesh_twist" || op == "mesh_taper" || op == "mesh_noise_displace" ||
+                 op == "mesh_vertex_mask")
+        {
+            DeformParams p{};
+            std::string src;
+            if (!fr.ReqStr("source", src, error) || !fr.OptInt("axis", 2, 0, 2, p.axis, error) ||
+                !fr.ReadVec2("range", false, {0, 1}, p.range, error))
+                return false;
+            if (!(0 <= p.range.x && p.range.x < p.range.y && p.range.y <= 1))
+            {
+                error = id + ": expected 0 <= range start < end <= 1.";
+                return false;
+            }
+            if (op == "mesh_vertex_mask")
+                p.mode = DeformMode::Mask;
+            else if (op == "mesh_noise_displace")
+            {
+                p.mode = DeformMode::Noise;
+                if (!fr.RequireNum("amplitude", p.strength, 0, 100, error) ||
+                    !fr.OptNum("frequency", 1, 1e-4f, 1e4f, p.frequency, error) || !fr.OptU64("seed", 0, p.seed, error))
+                    return false;
+            }
+            else if (op == "mesh_taper")
+            {
+                p.mode = DeformMode::Taper;
+                if (!fr.RequireNum("end_scale", p.strength, 0.001f, 100, error))
+                    return false;
+            }
+            else
+            {
+                p.mode = op == "mesh_bend" ? DeformMode::Bend : DeformMode::Twist;
+                if (!fr.RequireNum("angle_deg", p.strength, -360, 360, error))
+                    return false;
+            }
+            const RawTriangleMesh* m = nullptr;
+            if (!fr.CheckNoUnknown(error) || !getMesh(id, src, m))
+                return false;
+            auto& resultMesh = vMesh[id];
+            if (!dryValidateOnly)
+            {
+                resultMesh = *m;
+                if (!DeformRawMesh(resultMesh, p, error))
+                {
+                    error = id + ": " + error;
+                    return false;
+                }
+            }
+        }
         else if (op == "mesh_smooth")
         {
             std::string src; int iters = 4; float lam = 0.5f, mu = -0.53f;
@@ -1832,6 +2179,9 @@ bool SampleMeshXY(const RawTriangleMesh& mesh, const std::vector<Vector3f>& poin
             hit.normal = normal;
             if (mesh.uvs.size() == mesh.positions.size())
                 hit.uv = mesh.uvs[a] * float(w) + mesh.uvs[b] * float(u) + mesh.uvs[c] * float(v);
+            if (!mesh.masks.empty())
+                for (unsigned j = 0; j < MaskCount; ++j)
+                    hit.masks[j] = mesh.masks[a][j] * float(w) + mesh.masks[b][j] * float(u) + mesh.masks[c][j] * float(v);
         }
     }
     return true;
@@ -2024,6 +2374,7 @@ json SchemaExampleNodes()
         {"ball", {{"op", "sphere"}, {"radius", 0.5}}},
         {"cube", {{"op", "box"}, {"size", {1, 1, 1}}}},
         {"ground", {{"op", "heightfield_to_mesh"}, {"height", "hill"}, {"size_xy", {5, 5}}, {"resolution_xy", 8}}},
+        {"hard_box", {{"op", "mesh_beveled_box"}, {"size", {1, 1, 1}}}},
         {"post", {{"op", "contour_extrude"}, {"profile", "disc"}, {"height", 1}, {"resolution", 24}}},
     };
 }
@@ -2064,6 +2415,54 @@ json SchemaExample(const std::string& op, PortType output)
     else if (op == "torus") { n["major_radius"] = 1; n["minor_radius"] = 0.25; }
     else if (op == "plane") n["normal"] = {0, 0, 1};
     else if (op == "sdf_to_mesh") { n["source"] = "ball"; n["resolution"] = 16; }
+    else if (op == "mesh_retriangulate")
+    {
+        n["source"] = "hard_box";
+        n["min_angle_deg"] = 15;
+        n["max_displacement"] = 0.01;
+    }
+    else if (op == "mesh_refine")
+    {
+        n["source"] = "hard_box";
+        n["selection"] = "crease";
+        n["max_edge"] = 0.25;
+        n["iterations"] = 2;
+    }
+    else if (op == "mesh_beveled_box")
+    {
+        n["size"] = {1, 2, 1};
+        n["bevel"] = 0.1;
+    }
+    else if (op == "mesh_corrugate")
+        n["size"] = {3, 0.04, 2};
+    else if (op == "mesh_beveled_cylinder")
+    {
+        n["radius"] = 0.5;
+        n["height"] = 1;
+        n["bevel"] = 0.05;
+    }
+    else if (op == "mesh_profile_extrude" || op == "mesh_sweep" || op == "mesh_loft")
+    {
+        const json section = {{-0.1, -0.1}, {0.1, -0.1}, {0.1, 0.1}, {-0.1, 0.1}};
+        if (op == "mesh_loft")
+        {
+            n["sections"] = {section, section};
+            n["heights"] = {0, 1};
+        }
+        else
+            n["section"] = section;
+        if (op == "mesh_profile_extrude")
+            n["height"] = 1;
+        if (op == "mesh_sweep")
+            n["path"] = {{0, 0, 0}, {0, 0, 1}, {1, 0, 2}};
+    }
+    else if (op == "mesh_bevel" || op == "mesh_curvature_mask" || op == "mesh_occlusion_mask" || op == "mesh_simplify")
+    {
+        n["source"] = "hard_box";
+        if (op == "mesh_bevel") n["width"] = 0.05;
+        if (op == "mesh_occlusion_mask") n["radius"] = 1;
+        if (op == "mesh_simplify") n["ratio"] = 0.5;
+    }
     else if (op == "mesh_merge") n["inputs"] = {"ground", "post"};
     else if (op == "mesh_scatter") { n["target"] = "ground"; n["instance"] = "post"; n["count"] = 4; }
     else if (output == PortType::Height2D && op != "warp_height" && op != "clamp_height" &&
@@ -2073,6 +2472,12 @@ json SchemaExample(const std::string& op, PortType output)
     {
         n["source"] = output == PortType::Sdf2D ? "disc" : output == PortType::Sdf3D ? "ball" :
             output == PortType::Height2D ? "hill" : "post";
+        if (op == "mesh_bend" || op == "mesh_twist")
+            n["angle_deg"] = 15;
+        if (op == "mesh_taper")
+            n["end_scale"] = 0.7;
+        if (op == "mesh_noise_displace")
+            n["amplitude"] = 0.02;
         if (op == "repeat_2d") n["spacing"] = {1, 1};
         if (op == "repeat") n["spacing"] = {2, 2, 2};
         if (op == "round" || op == "round_2d") n["radius"] = 0.05;
@@ -2107,6 +2512,15 @@ json DescribeOperator(const OpMeta& meta, const json& dependencies, const MeshEv
     auto vectorType = [](int size) {
         return json{{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", size}, {"maxItems", size}};
     };
+    if (fields.contains("section"))
+        fields["section"]["items"] = vectorType(2);
+    if (op == "mesh_sweep")
+        fields["path"]["items"] = vectorType(3);
+    if (op == "mesh_loft")
+    {
+        fields["sections"]["items"] = arrayField(vectorType(2), 3);
+        fields["heights"]["items"] = {{"type", "number"}};
+    }
     if (op == "polygon_2d") fields["points"] = arrayField(vectorType(2), 3);
     if (op == "sweep_2d") fields["points"] = arrayField(vectorType(3), 2);
     if (op == "loft_2d")
@@ -2138,6 +2552,14 @@ json DescribeOperator(const OpMeta& meta, const json& dependencies, const MeshEv
         if (voxel)
             fields["bounds"] = {{"type", "object"}, {"required", false}, {"auto", "source_bounds"},
                 {"properties", {{"min", vectorType(3)}, {"max", vectorType(3)}}}, {"required_keys", {"min", "max"}}};
+    }
+    if (op == "mesh_refine")
+    {
+        fields["selection"]["enum"] = {"all", "crease", "mask", "bounds", "boundary"};
+        fields["mask"]["enum"] = MaskNames;
+        fields["angle_deg"]["selection"] = "crease";
+        for (auto field : {"mask", "threshold"}) fields[field]["selection"] = "mask";
+        for (auto field : {"bounds_min", "bounds_max"}) fields[field]["required_for"] = "bounds";
     }
     if (op == "mirror_2d") fields["axis"]["enum"] = {"x", "y"};
     if (op == "blend_height") fields["mode"]["enum"] = {"add", "multiply", "max", "min", "mix"};

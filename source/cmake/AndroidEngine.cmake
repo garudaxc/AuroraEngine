@@ -121,7 +121,7 @@ add_library(gaengine_core STATIC
     ${GA_CORE_COMMON_SOURCES}
 )
 set_target_properties(gaengine_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(gaengine_core PUBLIC
+target_link_libraries(gaengine_core PRIVATE ga_mesh_simplifier PUBLIC
     ga_android_build_config
     ga_android_thirdparty
     ga_platform_android

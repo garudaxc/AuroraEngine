@@ -1,4 +1,5 @@
 #include "Scene/ProceduralAssetLibrary.h"
+#include <algorithm>
 
 namespace Aurora
 {
@@ -16,8 +17,8 @@ bool IsValidAssetName(const std::string& name)
 
 } // namespace
 
-bool ProceduralAssetLibrary::DefineMesh(const std::string& name, const json& meshGraph,
-    const json& materials, std::string& error)
+bool ProceduralAssetLibrary::DefineMesh(const std::string& name, const json& meshGraph, const json& materials,
+                                        std::string& error)
 {
     if (!IsValidAssetName(name))
     {
@@ -35,18 +36,28 @@ bool ProceduralAssetLibrary::DefineMesh(const std::string& name, const json& mes
         return false;
     }
 
+    const auto slots = materials.is_null() ? json::object() : materials;
+    if (const auto* old = FindMesh(name); old && old->meshGraph == meshGraph && old->materials == slots)
+        return true;
     auto& entry = meshes_[name];
     entry.name = name;
     entry.meshGraph = meshGraph;
-    entry.materials = materials.is_null() ? json::object() : materials;
+    entry.materials = slots;
     entry.revision = ++revision_;
+    const auto it = dependents_.find({AssetDependencyKind::Mesh, name});
+    if (it != dependents_.end())
+    {
+        const auto affected = it->second;
+        for (const auto& prefab : affected)
+            SetDependencies(prefab, DirectDependencies(prefabs_.at(prefab)));
+    }
     return true;
 }
 
 bool ProceduralAssetLibrary::RemoveMesh(const std::string& name)
 {
     const auto it = meshes_.find(name);
-    if (it == meshes_.end())
+    if (it == meshes_.end() || dependents_.count({AssetDependencyKind::Mesh, name}))
         return false;
     meshes_.erase(it);
     ++revision_;
@@ -81,6 +92,8 @@ bool ProceduralAssetLibrary::DefineMaterial(const std::string& name, const json&
         return false;
     }
 
+    if (const auto* old = FindMaterial(name); old && old->definition == definition)
+        return true;
     auto& entry = materials_[name];
     entry.name = name;
     entry.definition = definition;
@@ -91,7 +104,7 @@ bool ProceduralAssetLibrary::DefineMaterial(const std::string& name, const json&
 bool ProceduralAssetLibrary::RemoveMaterial(const std::string& name)
 {
     const auto it = materials_.find(name);
-    if (it == materials_.end())
+    if (it == materials_.end() || dependents_.count({AssetDependencyKind::Material, name}))
         return false;
     materials_.erase(it);
     ++revision_;
@@ -113,10 +126,218 @@ std::vector<const ProceduralMaterialAsset*> ProceduralAssetLibrary::ListMaterial
     return out;
 }
 
+AssetDependencies ProceduralAssetLibrary::DirectDependencies(const json& definition) const
+{
+    AssetDependencies result;
+    for (const auto& part : definition.at("parts"))
+    {
+        if (part.contains("prefab"))
+        {
+            result.emplace(AssetDependencyKind::Prefab, part.at("prefab").get<std::string>());
+            continue;
+        }
+        const auto mesh = part.at("mesh").get<std::string>();
+        result.emplace(AssetDependencyKind::Mesh, mesh);
+        const auto material = part.value("material", std::string());
+        if (!material.empty())
+            result.emplace(AssetDependencyKind::Material, material);
+        else if (const auto* asset = FindMesh(mesh))
+            for (const auto& binding : asset->materials)
+                if (binding.is_string())
+                    result.emplace(AssetDependencyKind::Material, binding.get<std::string>());
+    }
+    return result;
+}
+
+void ProceduralAssetLibrary::SetDependencies(const std::string& name, AssetDependencies dependencies)
+{
+    auto& old = dependencies_[name];
+    if (old == dependencies)
+        return;
+    for (const auto& edge : old)
+    {
+        auto it = dependents_.find(edge);
+        it->second.erase(name);
+        if (it->second.empty())
+            dependents_.erase(it);
+    }
+    old = std::move(dependencies);
+    for (const auto& edge : old)
+        dependents_[edge].insert(name);
+}
+
+std::set<std::string> ProceduralAssetLibrary::AffectedPrefabs(const AssetDependency& changed) const
+{
+    std::set<std::string> result;
+    std::vector<AssetDependency> pending{changed};
+    if (changed.first == AssetDependencyKind::Prefab)
+        result.insert(changed.second);
+    while (!pending.empty())
+    {
+        const auto it = dependents_.find(pending.back());
+        pending.pop_back();
+        if (it != dependents_.end())
+            for (const auto& parent : it->second)
+                if (result.insert(parent).second)
+                    pending.emplace_back(AssetDependencyKind::Prefab, parent);
+    }
+    return result;
+}
+
+AssetDependencies ProceduralAssetLibrary::Dependencies(const std::string& prefab) const
+{
+    AssetDependencies result;
+    std::vector<std::string> pending{prefab};
+    while (!pending.empty())
+    {
+        const auto it = dependencies_.find(pending.back());
+        pending.pop_back();
+        if (it != dependencies_.end())
+            for (const auto& edge : it->second)
+                if (result.insert(edge).second && edge.first == AssetDependencyKind::Prefab)
+                    pending.push_back(edge.second);
+    }
+    return result;
+}
+
+bool ProceduralAssetLibrary::DefinePrefab(const std::string& name, const json& definition, std::string& error)
+{
+    return DefinePrefabs(json{{name, definition}}, error);
+}
+
+bool ProceduralAssetLibrary::DefinePrefabs(const json& definitions, std::string& error)
+{
+    if (!definitions.is_object())
+    {
+        error = "prefabs must be an object.";
+        return false;
+    }
+    // Stage edges before replacing live definitions. A cycle in a disabled branch is invalid too.
+    std::map<std::string, AssetDependencies> staged;
+    try
+    {
+        for (auto it = definitions.begin(); it != definitions.end(); ++it)
+        {
+            const auto& def = it.value();
+            const auto& name = it.key();
+            if (!IsValidAssetName(name) || !def.is_object() || def.value("schema_version", 0) != 1 ||
+                def.value("id", name) != name || !def.contains("parts") || !def.at("parts").is_array() ||
+                def.at("parts").empty() || def.at("parts").size() > 4096)
+            {
+                error = name + ": expected matching id, schema_version 1 and 1..4096 parts.";
+                return false;
+            }
+            if (const auto* previous = FindPrefab(name); previous && *previous == def)
+                continue;
+            for (const auto& part : def.at("parts"))
+                if (!part.is_object() || part.contains("mesh") == part.contains("prefab"))
+                {
+                    error = name + ": each part requires exactly one mesh or prefab.";
+                    return false;
+                }
+            staged[name] = DirectDependencies(def);
+        }
+    }
+    catch (const json::exception& e)
+    {
+        error = e.what();
+        return false;
+    }
+
+    std::map<std::string, size_t> heights;
+    std::vector<std::string> path;
+    auto visit = [&](auto&& self, const std::string& name) -> size_t
+    {
+        if (const auto it = heights.find(name); it != heights.end())
+            return it->second;
+        if (std::find(path.begin(), path.end(), name) != path.end() || path.size() >= 8)
+        {
+            error = path.size() >= 8 ? "Prefab nesting exceeds 8: " : "Prefab cycle: ";
+            for (const auto& entry : path)
+                error += entry + " -> ";
+            error += name;
+            return 0;
+        }
+        const auto* edges =
+            staged.count(name) ? &staged.at(name) : (dependencies_.count(name) ? &dependencies_.at(name) : nullptr);
+        if (!edges)
+        {
+            error = (path.empty() ? name : path.back()) + ": unknown prefab " + name;
+            return 0;
+        }
+        path.push_back(name);
+        size_t height = 1;
+        for (const auto& [kind, ref] : *edges)
+        {
+            if (kind == AssetDependencyKind::Prefab)
+            {
+                const auto child = self(self, ref);
+                if (!child)
+                    return 0;
+                height = (std::max)(height, child + 1);
+                if (height > 8)
+                {
+                    error = name + ": prefab nesting exceeds 8";
+                    return 0;
+                }
+            }
+            else if (kind == AssetDependencyKind::Mesh ? !FindMesh(ref) : !FindMaterial(ref))
+            {
+                error = name + (kind == AssetDependencyKind::Mesh ? ": unknown mesh " : ": unknown material ") + ref;
+                return 0;
+            }
+        }
+        path.pop_back();
+        return heights[name] = height;
+    };
+    for (const auto& entry : staged)
+        for (const auto& root : AffectedPrefabs({AssetDependencyKind::Prefab, entry.first}))
+            if (!visit(visit, root))
+                return false;
+    for (auto& [name, edges] : staged)
+    {
+        prefabs_[name] = definitions.at(name);
+        SetDependencies(name, std::move(edges));
+        prefabRevisions_[name] = ++revision_;
+    }
+    return true;
+}
+
+const json* ProceduralAssetLibrary::FindPrefab(const std::string& name) const
+{
+    auto it = prefabs_.find(name);
+    return it == prefabs_.end() ? nullptr : &it->second;
+}
+
+std::shared_ptr<const PrefabGeometry> ProceduralAssetLibrary::FindGeometry(const std::string& key) const
+{
+    auto it = geometry_.find(key);
+    return it == geometry_.end() ? nullptr : it->second.lock();
+}
+
+void ProceduralAssetLibrary::CacheGeometry(std::string key, const std::shared_ptr<const PrefabGeometry>& geometry)
+{
+    if (geometry_.size() >= 256)
+    {
+        for (auto it = geometry_.begin(); it != geometry_.end();)
+            if (it->second.expired())
+                it = geometry_.erase(it);
+            else
+                ++it;
+    }
+    geometry_[std::move(key)] = geometry;
+}
+
 void ProceduralAssetLibrary::Clear()
 {
-    if (meshes_.empty() && materials_.empty())
+    meshCache_.reset();
+    geometry_.clear();
+    if (Empty())
         return;
+    dependencies_.clear();
+    dependents_.clear();
+    prefabRevisions_.clear();
+    prefabs_.clear();
     meshes_.clear();
     materials_.clear();
     ++revision_;
@@ -136,6 +357,7 @@ json ProceduralAssetLibrary::Serialize() const
     for (const auto& [k, v] : materials_)
         matsJson[k] = v.definition;
     return json{
+        {"prefabs", prefabs_},
         {"meshes", std::move(meshesJson)},
         {"materials", std::move(matsJson)},
     };
@@ -200,9 +422,13 @@ bool ProceduralAssetLibrary::Deserialize(const json& doc, std::string& error)
         }
     }
 
-    meshes_ = std::move(nextMeshes);
-    materials_ = std::move(nextMats);
-    revision_ = rev;
+    ProceduralAssetLibrary parsed;
+    parsed.meshes_ = std::move(nextMeshes);
+    parsed.materials_ = std::move(nextMats);
+    parsed.revision_ = rev;
+    if (const auto it = doc.find("prefabs"); it != doc.end() && !parsed.DefinePrefabs(*it, error))
+        return false;
+    *this = std::move(parsed);
     return true;
 }
 

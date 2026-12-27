@@ -1,4 +1,5 @@
 #include "Scene/ProceduralPreview.h"
+#include "Scene/ProceduralQuality.h"
 
 #include "Core/Reflection.h"
 #include "Render/MeshGen/GlbExporter.h"
@@ -108,8 +109,22 @@ AgentResponse PreviewMeshNode(MeshNodeValue& node, const json& p)
         return invalid("resolution must be an integer in 8..512.");
     const auto mode = p.value("mode", "shaded");
     const bool mesh = node.type == "mesh";
-    if (mode != "normal" && mode != "value" && mode != "shaded" && !(mesh && (mode == "wireframe" || mode == "uv")))
-        return invalid("Expected shaded, normal, value or (mesh only) wireframe, uv.");
+    MeshQuality quality;
+    if (mode == "quality")
+    {
+        if (!ProceduralQuality::Analyze(node, p, quality, error)) return invalid(error);
+        if (!quality.complete) return invalid("Intersection budget exceeded. Use mesh.diagnose for partial results.");
+    }
+    else if (p.contains("intersections") || p.contains("require_closed") || p.contains("min_angle_deg") || p.contains("max_edge"))
+        return invalid("Geometry checks require mode=quality.");
+    unsigned channel = MaskCount;
+    for (unsigned j = 0; j < MaskCount; ++j)
+        if (mode == MaskNames[j]) channel = j;
+    if (channel < MaskCount && !(node.mesh.processing.channels & (1u << channel)))
+        return invalid("Missing vertex mask: " + mode);
+    if (mode != "normal" && mode != "value" && mode != "shaded" &&
+        !(mesh && (mode == "wireframe" || mode == "uv" || mode == "quality" || channel < MaskCount)))
+        return invalid("Expected shaded, normal, value or (mesh only) wireframe, uv, quality, axis, convex, concave, occlusion.");
     const auto axis = p.value("axis", "z");
     const float slice = p.value("slice", 0.0f);
     if ((axis != "x" && axis != "y" && axis != "z") || !std::isfinite(slice) ||
@@ -157,6 +172,7 @@ AgentResponse PreviewMeshNode(MeshNodeValue& node, const json& p)
             s.normal.y *= scale;
             s.normal.Normalize();
         }
+        if (channel < MaskCount) s.value = s.masks[channel];
         lo = (std::min)(lo, s.value);
         hi = (std::max)(hi, s.value);
         ++hits;
@@ -164,13 +180,24 @@ AgentResponse PreviewMeshNode(MeshNodeValue& node, const json& p)
     if (!hits) return invalid("No surface in preview bounds.");
     std::vector<std::uint8_t> pixels;
     pixels.reserve(4 * n * n);
+    constexpr unsigned boundary = 1u << unsigned(MeshIssue::Boundary);
+    const unsigned errors = (boundary - 1) | (1u << unsigned(MeshIssue::InvalidUV)) |
+                            (p.value("require_closed", false) ? boundary : 0u);
     const auto byte = [](float v) { return std::uint8_t(std::clamp(ClampFinite(v), 0.0f, 1.0f) * 255 + 0.5f); };
     for (std::size_t i = 0; i < samples.size(); ++i)
     {
         const auto& s = samples[i];
         const float t = hi > lo ? (s.value - lo) / (hi - lo) : 0.5f;
         auto color = PreviewColor(mode, s, t, node.sdf2d || node.sdf3d, pixel);
-        if (mode == "wireframe" && s.hit)
+        if (channel < MaskCount && s.hit) color = Vector3f::ONE * s.value;
+        if (mode == "quality" && s.hit)
+        {
+            const unsigned flags = quality.faceIssues[s.triangle];
+            color = (flags & errors) ? Vector3f(1, .15f, .12f) :
+                    (flags & ~boundary) ? Vector3f(1, .65f, .08f) :
+                    (flags & boundary) ? Vector3f(.18f, .65f, 1) : Vector3f(.18f, .58f, .48f);
+        }
+        if ((mode == "wireframe" || mode == "quality") && s.hit)
             color *= 1.0f - 0.92f * WireCoverage(node.mesh, s, pixel);
         pixels.insert(pixels.end(), {byte(color.x), byte(color.y), byte(color.z), 255});
     }

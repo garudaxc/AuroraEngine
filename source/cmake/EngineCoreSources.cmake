@@ -2,6 +2,14 @@
 
 get_filename_component(GAENGINE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
+# Both runtime MeshGen and offline AssetIngest use the same attribute-aware simplifier.
+add_library(ga_mesh_simplifier STATIC
+    "${GAENGINE_SOURCE_DIR}/ThirdParty/meshoptimizer/allocator.cpp"
+    "${GAENGINE_SOURCE_DIR}/ThirdParty/meshoptimizer/simplifier.cpp")
+target_compile_features(ga_mesh_simplifier PUBLIC cxx_std_17)
+target_include_directories(ga_mesh_simplifier PUBLIC "${GAENGINE_SOURCE_DIR}/ThirdParty/meshoptimizer")
+set_target_properties(ga_mesh_simplifier PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/core/Log.cpp
     ${GAENGINE_SOURCE_DIR}/engine/core/LogFormat.cpp
@@ -40,7 +48,10 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAssetLibrary.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAgent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPrefab.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPrefabCompiler.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPreview.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralQuality.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainPhysicsAgent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
@@ -95,6 +106,15 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Sdf3D.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/DualContouring.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshOps.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshTopology.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/TriangleTree.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshQuality.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshRefine.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshBevel.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshMasks.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshRetriangulate.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshSimplify.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/ProfileMesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/ProceduralMaterial.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/GlbExporter.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshGraph.cpp

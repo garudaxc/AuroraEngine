@@ -325,11 +325,12 @@ void Main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
             }
             else
             {
-                alive = true;
                 const uint lodCount = clamp(batch.lodAndFlags.x, 1u, 4u);
                 const int forcedLod = asint(batch.lodAndFlags.y);
                 const uint minLod = max(batch.lodAndFlags.z, countsAndFlags.w);
                 selectedLod = SelectLodLevel(screenSize, forcedLod, lodCount, minLod, batch.lodThresholds);
+                // An omitted decoration has no indirect argument. Its offset can belong to the next batch.
+                alive = batch.lodSubMeshCounts[selectedLod] != 0u;
             }
         }
     }

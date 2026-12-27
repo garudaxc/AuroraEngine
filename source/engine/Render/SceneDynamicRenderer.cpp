@@ -12,6 +12,7 @@
 #include "Resource/GltfStaticScene.h"
 #include "Scene/CGeometry.h"
 #include "Scene/ProceduralAssetLibrary.h"
+#include "Scene/ProceduralPrefab.h"
 #include "stb/stb_image.h"
 
 #include <algorithm>
@@ -483,7 +484,7 @@ void SceneDynamicRenderer::Reset()
     failedProceduralCache_.clear();
     failedCatalogCache_.clear();
     instanceCache_.clear();
-    ownedTextureGen_.reset();
+    ResetOwnedTextureGenerator();
     externalTextureGen_ = nullptr;
     textureGenWarned_ = false;
     whiteTex_.reset();
@@ -502,6 +503,13 @@ void SceneDynamicRenderer::Reset()
     deviceGeneration_ = 0;
 }
 
+void SceneDynamicRenderer::ResetOwnedTextureGenerator()
+{
+#if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
+    ownedTextureGen_.reset();
+#endif
+}
+
 void SceneDynamicRenderer::SetTextureGenerator(TextureGenerator* external)
 {
     externalTextureGen_ = external;
@@ -511,7 +519,7 @@ void SceneDynamicRenderer::SetTextureGenerator(TextureGenerator* external)
 void SceneDynamicRenderer::SetTexturePackPath(const std::filesystem::path& packPath)
 {
     texturePackPath_ = packPath;
-    ownedTextureGen_.reset();
+    ResetOwnedTextureGenerator();
     textureGenWarned_ = false;
 }
 
@@ -579,7 +587,7 @@ void SceneDynamicRenderer::EnsureDefaults()
         failedCatalogCache_.clear();
         instanceCache_.clear();
         textureCache_.Clear();
-        ownedTextureGen_.reset();
+        ResetOwnedTextureGenerator();
         whiteTex_.reset();
         blackTex_.reset();
         flatNormalTex_.reset();
@@ -688,6 +696,8 @@ std::string SceneDynamicRenderer::BuildPrimitiveKey(const ModelComponent& model,
 std::string SceneDynamicRenderer::BuildProceduralKey(const ModelComponent& model,
     const ProceduralAssetLibrary* assets) const
 {
+    if (model.prefabGeometry_)
+        return model.proceduralAsset_;
     std::ostringstream ss;
     ss << "proc:" << model.proceduralAsset_;
     if (assets)
@@ -703,7 +713,7 @@ std::string SceneDynamicRenderer::BuildProceduralKey(const ModelComponent& model
         if (std::filesystem::exists(fp, ec) && std::filesystem::is_regular_file(fp, ec))
         {
             ss << "@f" << std::filesystem::file_size(fp, ec) << '_'
-               << std::filesystem::last_write_time(fp, ec).time_since_epoch().count();
+               << static_cast<std::int64_t>(std::filesystem::last_write_time(fp, ec).time_since_epoch().count());
         }
     }
     const std::string pStr = model.proceduralParams_.dump();
@@ -1240,11 +1250,58 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
 {
     if (model.proceduralAsset_.empty())
         return nullptr;
+    // Named bindings have monotone revisions within a live scene library. The mesh cache
+    // key stays stable across edits to those materials, so retain vertex and index buffers.
+    std::uint64_t materialRevision = 0;
+    if (model.prefabGeometry_ && assets)
+        for (const auto& slot : model.prefabGeometry_->materials)
+            if (slot.is_string())
+                if (const auto* mat = assets->FindMaterial(slot.get_ref<const std::string&>()))
+                    materialRevision = (std::max)(materialRevision, mat->revision);
+
+    auto bindMaterials =
+        [&](GpuMeshEntry& entry, const nlohmann::json& assetMaterials, const std::vector<std::string>& slotNames)
+    {
+        entry.prefabMaterialRevision = materialRevision;
+        MeshGen::ProceduralMaterialSet matSet;
+        std::string matErr;
+        if (MergeProceduralMaterialDefs(assetMaterials, model.proceduralMaterial_, model.proceduralMaterialOverrides_,
+                                        assets, matSet, matErr))
+        {
+            BuildProceduralGpuMaterials(entry, slotNames, matSet, matErr);
+            if (!model.proceduralMaterial_.empty() && (!assets || !assets->FindMaterial(model.proceduralMaterial_)))
+                entry.textureStatus =
+                    MaterialError("Unknown procedural material: " + model.proceduralMaterial_, entry.textureStatus);
+        }
+        else if (!matErr.empty())
+        {
+            entry.textureStatus = MaterialError(matErr);
+            if (error.empty())
+                error = matErr;
+            if (GLog)
+                GLog->Warning("SceneDynamicRenderer: procedural material parse failed for '%s': %s",
+                              model.proceduralAsset_.c_str(), matErr.c_str());
+        }
+    };
+
     const std::string key = BuildProceduralKey(model, assets);
     if (const auto it = meshCache_.find(key); it != meshCache_.end())
     {
-        it->second.lastUseFrame = frameCounter_;
-        return &it->second;
+        auto& cached = it->second;
+        if (model.prefabGeometry_ && cached.prefabMaterialRevision != materialRevision)
+        {
+            std::vector<std::string> slots;
+            for (const auto& level : model.prefabGeometry_->levels)
+                for (const auto& part : level.mesh.subMeshes)
+                    slots.push_back(part.materialSlot);
+            cached.materials.clear();
+            cached.sharedTextures.clear();
+            cached.ownedTextures.clear();
+            cached.textureStatus.reset();
+            bindMaterials(cached, model.prefabGeometry_->materials, slots);
+        }
+        cached.lastUseFrame = frameCounter_;
+        return &cached;
     }
     if (const auto fit = failedProceduralCache_.find(key);
         fit != failedProceduralCache_.end() && fit->second == model.geometryRevision_)
@@ -1252,7 +1309,9 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
 
     MeshGen::MeshGraph graph;
     nlohmann::json assetMaterials = nlohmann::json::object();
-    if (const auto* named = assets ? assets->FindMesh(model.proceduralAsset_) : nullptr)
+    if (model.prefabGeometry_)
+        assetMaterials = model.prefabGeometry_->materials;
+    else if (const auto* named = assets ? assets->FindMesh(model.proceduralAsset_) : nullptr)
     {
         if (!MeshGen::MeshGraph::FromJson(named->meshGraph, graph, error))
         {
@@ -1292,14 +1351,51 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
         }
     }
 
-    MeshGen::ProceduralModelData data;
-    if (!graph.Evaluate(data, error, model.proceduralParams_))
+    GpuMeshEntry entry;
+    entry.lastUseFrame = frameCounter_;
+    std::vector<std::string> slotNames;
+    std::vector<GltfStaticVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    auto append = [&](const MeshGen::ProceduralModelData& data, float threshold)
     {
-        failedProceduralCache_[key] = model.geometryRevision_;
-        return nullptr;
+        if (entry.lods.empty())
+        {
+            entry.vertexCount = data.vertices.size();
+            entry.triangleCount = data.indices.size() / 3;
+        }
+        entry.bounds.Merge(data.bounds);
+        entry.lods.push_back(GpuLodLevel{static_cast<std::uint32_t>(entry.subMeshes.size()),
+                                         static_cast<std::uint32_t>(data.subMeshes.size()), threshold});
+        for (const auto& sm : data.subMeshes)
+        {
+            entry.subMeshes.push_back(GpuSubMesh{static_cast<std::int32_t>(vertices.size()),
+                                                 static_cast<std::uint32_t>(indices.size()) + sm.firstIndex,
+                                                 sm.indexCount, static_cast<int>(slotNames.size())});
+            slotNames.push_back(sm.materialSlot);
+        }
+    };
+    if (model.prefabGeometry_)
+    {
+        for (const auto& level : model.prefabGeometry_->levels)
+        {
+            append(level.mesh, level.threshold);
+            vertices.insert(vertices.end(), level.mesh.vertices.begin(), level.mesh.vertices.end());
+            indices.insert(indices.end(), level.mesh.indices.begin(), level.mesh.indices.end());
+        }
     }
-
-    auto buffer = BuildGpuBuffer(data.vertices, data.indices, vertexFactory_);
+    else
+    {
+        MeshGen::ProceduralModelData data;
+        if (!graph.Evaluate(data, error, model.proceduralParams_))
+        {
+            failedProceduralCache_[key] = model.geometryRevision_;
+            return nullptr;
+        }
+        append(data, 1.0f);
+        vertices = std::move(data.vertices);
+        indices = std::move(data.indices);
+    }
+    auto buffer = BuildGpuBuffer(vertices, indices, vertexFactory_);
     if (!buffer)
     {
         error = "Failed to build GPU buffer for procedural model: " + model.proceduralAsset_;
@@ -1308,45 +1404,10 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     }
     failedProceduralCache_.erase(key);
 
-    GpuMeshEntry entry;
     entry.buffer = std::move(buffer);
-    entry.bounds = data.bounds;
-    entry.boundingSphere = BoundingSphereFromAabb(data.bounds);
-    entry.vertexCount = data.vertices.size();
-    entry.triangleCount = data.indices.size() / 3;
-    entry.lastUseFrame = frameCounter_;
+    entry.boundingSphere = BoundingSphereFromAabb(entry.bounds);
 
-    std::vector<std::string> slotNames;
-    slotNames.reserve(data.subMeshes.size());
-    for (std::size_t i = 0; i < data.subMeshes.size(); ++i)
-    {
-        slotNames.push_back(data.subMeshes[i].materialSlot);
-        entry.subMeshes.push_back(GpuSubMesh{
-            0,
-            data.subMeshes[i].firstIndex,
-            data.subMeshes[i].indexCount,
-            static_cast<int>(i),
-        });
-    }
-    entry.lods.push_back(GpuLodLevel{0u, static_cast<std::uint32_t>(entry.subMeshes.size()), 1.0f});
-
-    MeshGen::ProceduralMaterialSet matSet;
-    std::string matErr;
-    if (MergeProceduralMaterialDefs(assetMaterials, model.proceduralMaterial_,
-            model.proceduralMaterialOverrides_, assets, matSet, matErr))
-    {
-        BuildProceduralGpuMaterials(entry, slotNames, matSet, matErr);
-        if (!model.proceduralMaterial_.empty() && (!assets || !assets->FindMaterial(model.proceduralMaterial_)))
-            entry.textureStatus = MaterialError("Unknown procedural material: " + model.proceduralMaterial_, entry.textureStatus);
-    }
-    else if (!matErr.empty())
-    {
-        entry.textureStatus = MaterialError(matErr);
-        if (error.empty()) error = matErr;
-        if (GLog)
-            GLog->Warning("SceneDynamicRenderer: procedural material parse failed for '%s': %s",
-                model.proceduralAsset_.c_str(), matErr.c_str());
-    }
+    bindMaterials(entry, assetMaterials, slotNames);
 
     auto [it, _] = meshCache_.emplace(key, std::move(entry));
     return &it->second;
@@ -1528,11 +1589,16 @@ std::uint32_t SceneDynamicRenderer::SelectModelLod(
     if (forcedLod >= 0)
         return SelectLodForThresholds(1.0f, forcedLod, thresholds);
 
-    Vector4f localSphere = entry.boundingSphere;
+    const bool prefab = draw.model && draw.model->prefabGeometry_;
+    Vector4f localSphere = prefab ? draw.model->prefabLodSphere_ : entry.boundingSphere;
     if (!(std::isfinite(localSphere.w) && localSphere.w > 1e-5f))
         localSphere = BoundingSphereFromAabb(entry.bounds);
 
-    const Matrix4f& m = draw.world;
+    Matrix4f m = draw.world;
+    // Single tinted objects have an instance stream too. Sample their center like the GPU path.
+    const bool singlePlacement = prefab && draw.instances && draw.instances->InstanceCount() == 1;
+    if (singlePlacement)
+        m = BuildInstanceLocalMatrix(draw.instances->Instances().front()) * draw.world;
     const float sx = Vector3f(m._11, m._12, m._13).Length();
     const float sy = Vector3f(m._21, m._22, m._23).Length();
     const float sz = Vector3f(m._31, m._32, m._33).Length();
@@ -1540,7 +1606,7 @@ std::uint32_t SceneDynamicRenderer::SelectModelLod(
     const float worldRadius = localSphere.w * maxScale;
 
     float dist = 0.0f;
-    if (draw.instances &&
+    if (draw.instances && !singlePlacement &&
         draw.worldBounds.vMin.x <= draw.worldBounds.vMax.x &&
         draw.worldBounds.vMin.y <= draw.worldBounds.vMax.y &&
         draw.worldBounds.vMin.z <= draw.worldBounds.vMax.z)
@@ -1554,7 +1620,7 @@ std::uint32_t SceneDynamicRenderer::SelectModelLod(
     else
     {
         const Vector3f localCenter(localSphere.x, localSphere.y, localSphere.z);
-        const Vector3f worldCenter = localCenter * draw.world;
+        const Vector3f worldCenter = localCenter * m;
         dist = (worldCenter - camera.eye).Length();
     }
 
@@ -1567,6 +1633,8 @@ std::uint32_t SceneDynamicRenderer::SelectModelLod(
     }
     if (draw.lodGroup && draw.lodGroup->lodBias_ > 0.0f)
         screenSize *= draw.lodGroup->lodBias_;
+    if (prefab)
+        screenSize *= GetGpuDrivenSettings().lodBias;
     return SelectLodForThresholds(screenSize, forcedLod, thresholds);
 }
 
@@ -1905,7 +1973,7 @@ bool SceneDynamicRenderer::SyncGpuDriven(const ExtractedRenderScene& extracted, 
 
         in.mesh.meshKey = key;
         in.mesh.geometry = entry.buffer.get();
-        in.mesh.localBoundingSphere = entry.boundingSphere;
+        in.mesh.localBoundingSphere = draw.model->prefabGeometry_ ? draw.model->prefabLodSphere_ : entry.boundingSphere;
         in.mesh.opaqueMeshPtr = &entry;
         in.mesh.subMeshes.reserve(entry.subMeshes.size());
         for (const auto& sm : entry.subMeshes)
@@ -2164,11 +2232,14 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
         if (!entry.lods.empty())
         {
             const int effForcedLod = ResolveEffectiveForcedLod(draw.lodGroup, draw.model->forcedLod_);
-            const std::uint32_t lodIdx = extracted.hasCamera
+            std::uint32_t lodIdx = extracted.hasCamera
                 ? SelectModelLod(extracted.camera, draw, entry)
                 : (effForcedLod >= 0
                     ? static_cast<std::uint32_t>((std::min)(effForcedLod, static_cast<int>(entry.lods.size() - 1)))
                     : 0u);
+            // Match the GPU shadow pass floor unless the author forced a particular level.
+            if (draw.model->prefabGeometry_ && effForcedLod < 0 && entry.lods.size() > 1)
+                lodIdx = (std::max)(1u, lodIdx);
             const auto& lod = entry.lods[(std::min)(lodIdx, static_cast<std::uint32_t>(entry.lods.size() - 1))];
             subBegin = lod.firstSubMesh;
             subEnd = (std::min)(entry.subMeshes.size(), static_cast<std::size_t>(lod.firstSubMesh) + lod.subMeshCount);

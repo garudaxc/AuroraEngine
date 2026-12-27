@@ -867,6 +867,13 @@ std::vector<Vector2f> ComputeLoopNormalsOutward(const std::vector<Vector2f>& pts
 
 } // namespace
 
+bool TriangulateSimpleLoop(const std::vector<Vector2f>& loop, std::vector<std::array<std::uint32_t, 3>>& triangles)
+{
+    std::vector<Vector2f> vertices;
+    return SignedPolygonArea(loop) > 0 && TriangulatePolygonWithHoles(loop, {}, vertices, triangles) &&
+           triangles.size() + 2 == loop.size();
+}
+
 Sdf2DPtr MakeCircle2D(float radius) { return std::make_shared<Circle2DNode>(radius); }
 Sdf2DPtr MakeBox2D(const Vector2f& size, float round) { return std::make_shared<Box2DNode>(size, round); }
 Sdf2DPtr MakeEllipse2D(const Vector2f& radii) { return std::make_shared<Ellipse2DNode>(radii); }

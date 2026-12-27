@@ -1,3 +1,6 @@
+#include "Scene/ProceduralPrefab.h"
+#include "Scene/ProceduralQuality.h"
+#include "Scene/InstanceComponent.h"
 #include "Scene/SceneAgentBridge.h"
 #include "Core/Log.h"
 #include "Render/MeshGen/MeshGraph.h"
@@ -834,6 +837,11 @@ bool SceneAgentBridge::ApplyTransformPatch(SceneNode& node, const json& txJson, 
         return false;
     if (hasScale && !ReflectionDetail::ParseVec3(txJson["scale"], scale, 1e-4, 1e5, error))
         return false;
+    if (hasScale && node.GetComponent<PrefabInstance>() && (scale.x != scale.y || scale.y != scale.z))
+    {
+        error = "Prefab scale must be uniform.";
+        return false;
+    }
     if (hasLookAt && !ReflectionDetail::ParseVec3(txJson["look_at"], lookAtTarget, std::nullopt, std::nullopt, error))
         return false;
 
@@ -954,6 +962,15 @@ bool SceneAgentBridge::ApplyComponentsPatch(SceneNode& node, const json& compsJs
 SceneNode* SceneAgentBridge::ResolveNodeOrRef(const json& token,
     const std::unordered_map<std::string, NodeId>& refs, std::string& error)
 {
+    auto editable = [&](SceneNode* node) -> SceneNode*
+    {
+        if (node && node->IsPrefabDerived())
+        {
+            error = "Edit the prefab root with set_prefab_params.";
+            return nullptr;
+        }
+        return node;
+    };
     if (token.is_string())
     {
         const std::string& s = token.get_ref<const std::string&>();
@@ -1008,11 +1025,85 @@ SceneNode* SceneAgentBridge::ResolveNodeOrRef(const json& token,
                 }
                 found = match;
             }
-            return found;
+            return editable(found);
         }
     }
-    return scene_.ResolveNode(token, error);
+    return editable(scene_.ResolveNode(token, error));
 }
+
+namespace
+{
+// Validate even unplaced recipes. Live roots with overrides are checked separately in the
+// same scene transaction. Shared children reached over multiple edges rebuild only once.
+bool RelinkPrefabs(Scene& scene, const std::set<std::string>& affected, std::string& error)
+{
+    if (affected.empty())
+        return true;
+    auto unchecked = affected;
+    for (auto* instance : scene.FindComponents<PrefabInstance>(false))
+    {
+        if (!affected.count(instance->asset))
+            continue;
+        if (!instance->Rebuild(error))
+            return false;
+        if (instance->params.empty() && instance->angles.empty() && !instance->seed)
+            unchecked.erase(instance->asset);
+    }
+    for (const auto& name : unchecked)
+    {
+        PrefabInstance defaults;
+        defaults.asset = name;
+        PrefabAssembly plan;
+        if (!defaults.Compile(scene.ProceduralAssets(), plan, error))
+            return false;
+    }
+    return true;
+}
+
+// Consecutive definitions form one link unit. A later scene op always sees the linked result.
+bool LinkPrefabRun(Scene& scene, const json& ops, size_t& index, bool compact, json& results, std::string& error)
+{
+    auto& library = scene.ProceduralAssets();
+    auto definitions = json::object();
+    size_t end = index;
+    while (end < ops.size() && ops[end].is_object() && ops[end].contains("op") && ops[end]["op"] == "define_prefab")
+    {
+        const auto& op = ops[end];
+        if (op.contains("dry_run") || op.contains("ref") || !op.contains("name") || !op.at("name").is_string() ||
+            !op.contains("definition"))
+        {
+            error = "define_prefab requires name and definition without dry_run or ref.";
+            index = end;
+            return false;
+        }
+        const auto name = op.at("name").get<std::string>();
+        if (definitions.contains(name))
+        {
+            error = "Duplicate prefab in definition block: " + name;
+            index = end;
+            return false;
+        }
+        definitions[name] = op.at("definition");
+        ++end;
+    }
+    std::set<std::string> affected;
+    for (auto it = definitions.begin(); it != definitions.end(); ++it)
+    {
+        const auto* previous = library.FindPrefab(it.key());
+        if (previous && *previous == it.value())
+            continue;
+        const auto roots = library.AffectedPrefabs({AssetDependencyKind::Prefab, it.key()});
+        affected.insert(roots.begin(), roots.end());
+    }
+    if (!library.DefinePrefabs(definitions, error) || !RelinkPrefabs(scene, affected, error))
+        return false;
+    if (!compact)
+        for (auto i = index; i < end; ++i)
+            results.push_back({{"op", "define_prefab"}, {"asset", ops[i].at("name")}});
+    index = end - 1;
+    return true;
+}
+} // namespace
 
 bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::string, NodeId>& refs,
     json& outOpResult, std::string& error)
@@ -1026,7 +1117,7 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
     if (const auto it = op.find("ref"); it != op.end())
     {
         if (kind != "create_node" && kind != "duplicate_node" && kind != "spawn_primitive" &&
-            kind != "spawn_procedural" && kind != "load_model")
+            kind != "spawn_procedural" && kind != "spawn_prefab" && kind != "extract_prefab" && kind != "load_model")
         {
             error = "'ref' is only supported when creating or loading a node.";
             return false;
@@ -1060,6 +1151,11 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         }
     }
 
+    if ((kind == "add_component" || kind == "remove_component") && op.value("type", "") == "PrefabInstance")
+    {
+        error = "Use spawn_prefab or delete the prefab root.";
+        return false;
+    }
     if (kind == "create_node")
     {
         for (const auto* shorthand : {"mesh", "mesh_params", "material", "material_overrides", "primitive",
@@ -1207,13 +1303,16 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         MeshGen::ProceduralMaterialDesc parsed;
         if (!MeshGen::ParseProceduralMaterial(name, matDef, parsed, error))
             return false;
-        if (!scene_.ProceduralAssets().DefineMaterial(name, matDef, error))
+        auto& library = scene_.ProceduralAssets();
+        const auto before = library.Revision();
+        if (!library.DefineMaterial(name, matDef, error))
             return false;
-        scene_.VisitPreOrder([&](SceneNode& n) {
-            if (auto* m = n.GetComponent<ModelComponent>())
-                if (m->source_ == ModelSource::Procedural || m->proceduralMaterial_ == name)
+        if (before != library.Revision())
+            scene_.VisitPreOrder([&](SceneNode& n) {
+                auto* m = n.GetComponent<ModelComponent>();
+                if (m && !m->prefabGeometry_ && (m->source_ == ModelSource::Procedural || m->proceduralMaterial_ == name))
                     m->MarkGeometryDirty();
-        });
+            });
         outOpResult = json{{"op", kind}, {"name", name}, {"kind", "material"}};
         return true;
     }
@@ -1281,21 +1380,80 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         }
         if (!MeshGen::ValidateProceduralMaterials(resolvedMats, error))
             return false;
-        if (!scene_.ProceduralAssets().DefineMesh(name, graphDoc, matsDoc, error))
+        auto& library = scene_.ProceduralAssets();
+        const auto before = library.Revision();
+        if (!library.DefineMesh(name, graphDoc, matsDoc, error))
             return false;
-        scene_.VisitPreOrder([&](SceneNode& n) {
-            if (auto* m = n.GetComponent<ModelComponent>())
-                if (m->source_ == ModelSource::Procedural && m->proceduralAsset_ == name)
+        if (before != library.Revision())
+        {
+            if (!RelinkPrefabs(scene_, library.AffectedPrefabs({AssetDependencyKind::Mesh, name}), error))
+                return false;
+            scene_.VisitPreOrder([&](SceneNode& n) {
+                auto* m = n.GetComponent<ModelComponent>();
+                if (m && !m->prefabGeometry_ && m->source_ == ModelSource::Procedural && m->proceduralAsset_ == name)
                     m->MarkGeometryDirty();
-        });
+            });
+        }
         outOpResult = json{{"op", kind}, {"name", name}, {"kind", "mesh"}};
         return true;
     }
-    if (kind == "spawn_procedural")
+    if (kind == "set_prefab_params" || kind == "extract_prefab")
+    {
+        auto* node = ResolveNodeOrRef(op.at("node"), refs, error);
+        if (!node)
+            return false;
+        auto* component = node->GetComponent<PrefabInstance>();
+        if (!component)
+        {
+            error = "Expected a prefab root.";
+            return false;
+        }
+        if (kind == "extract_prefab")
+        {
+            const auto& index = op.at("index");
+            if (!index.is_number_integer() || index < 0 || index >= InstanceComponent::kMaxInstances)
+            {
+                error = "Invalid prefab instance index.";
+                return false;
+            }
+            auto* result = component->Extract(index.get<std::uint32_t>(), op.at("name").get<std::string>(), error);
+            if (!result)
+                return false;
+            if (op.contains("ref"))
+                refs[op.at("ref").get<std::string>()] = result->Id();
+            outOpResult = {{"op", kind}, {"id", result->Id()}, {"path", result->Path()}};
+            return true;
+        }
+        if (!component->excluded.empty() && op.contains("instances"))
+        {
+            error = "Cannot replace distribution with detached placements.";
+            return false;
+        }
+        auto next = component->Serialize(AgentDetailLevel::Full);
+        for (const auto* field : {"params", "angles"})
+        {
+            if (!op.contains(field))
+                continue;
+            if (!op[field].is_object())
+            {
+                error = "Expected an object for prefab changes.";
+                return false;
+            }
+            next[field].update(op[field]);
+        }
+        for (const auto* field : {"seed", "instances", "forced_lod"})
+            if (op.contains(field))
+                next[field] = op[field];
+        if (!component->Deserialize(next, error) || !component->Rebuild(error))
+            return false;
+        outOpResult = {{"op", kind}, {"id", node->Id()}};
+        return true;
+    }
+    if (kind == "spawn_prefab" || kind == "spawn_procedural")
     {
         if (!op.contains("asset") || !op["asset"].is_string())
         {
-            error = "spawn_procedural requires string 'asset'.";
+            error = kind + " requires string 'asset'.";
             return false;
         }
         SceneNode* parent = &scene_.Root();
@@ -1308,17 +1466,26 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         const std::string asset = op["asset"].get<std::string>();
         const std::string name = op.value("name", asset);
         SceneNode& node = scene_.CreateNode(name, parent);
-        auto& model = node.AddComponent<ModelComponent>();
-        model.source_ = ModelSource::Procedural;
-        model.proceduralAsset_ = asset;
-        model.overrideMaterial_ = false;
-        if (op.contains("params") && op["params"].is_object())
-            model.proceduralParams_ = op["params"];
-        if (op.contains("material") && op["material"].is_string())
-            model.proceduralMaterial_ = op["material"].get<std::string>();
-        if (op.contains("material_overrides") && op["material_overrides"].is_object())
-            model.proceduralMaterialOverrides_ = op["material_overrides"];
-        model.MarkGeometryDirty();
+        if (kind == "spawn_prefab")
+        {
+            auto& instance = node.AddComponent<PrefabInstance>();
+            if (!instance.Deserialize(op, error) || !instance.Rebuild(error))
+                return false;
+        }
+        else
+        {
+            auto& model = node.AddComponent<ModelComponent>();
+            model.source_ = ModelSource::Procedural;
+            model.proceduralAsset_ = asset;
+            model.overrideMaterial_ = false;
+            if (op.contains("params") && op["params"].is_object())
+                model.proceduralParams_ = op["params"];
+            if (op.contains("material") && op["material"].is_string())
+                model.proceduralMaterial_ = op["material"].get<std::string>();
+            if (op.contains("material_overrides") && op["material_overrides"].is_object())
+                model.proceduralMaterialOverrides_ = op["material_overrides"];
+            model.MarkGeometryDirty();
+        }
 
         Transform local = node.LocalTransform();
         if (op.contains("position"))
@@ -1340,6 +1507,11 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
             Vector3f s;
             if (!ReflectionDetail::ParseVec3(op["scale"], s, 1e-4, 1e5, error))
                 return false;
+            if (kind == "spawn_prefab" && (s.x != s.y || s.y != s.z))
+            {
+                error = "Prefab scale must be uniform.";
+                return false;
+            }
             local.SetScale(s);
         }
         node.SetLocalTransform(local);
@@ -1596,7 +1768,7 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         json updatedIds = json::array();
         for (SceneNode* node : matches)
         {
-            if (!node || node->Id() == scene_.Root().Id())
+            if (!node || node->IsPrefabDerived() || node->Id() == scene_.Root().Id())
                 continue;
             if (const auto it = op.find("active"); it != op.end())
                 node->SetActive(it->get<bool>());
@@ -1638,7 +1810,7 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         candidateIds.reserve(matches.size());
         for (const SceneNode* node : matches)
         {
-            if (node && node->Id() != scene_.Root().Id())
+            if (node && !node->IsPrefabDerived() && node->Id() != scene_.Root().Id())
                 candidateIds.push_back(node->Id());
         }
         json deletedIds = json::array();
@@ -1937,6 +2109,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 return AgentResponse::Fail("invalid_params", "force must be a boolean.");
             std::string err;
             SceneNode* node = scene_.ResolveNode(params["node"], err);
+            if (node && node->IsPrefabDerived())
+                return AgentResponse::Fail("invalid_params", "Edit the prefab root with set_prefab_params.");
             if (!node)
                 return AgentResponse::Fail("node_not_found", err);
             json before = scene_.Serialize(AgentDetailLevel::Full);
@@ -2012,6 +2186,10 @@ void SceneAgentBridge::Attach(AgentServer& server)
         [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
             SceneNode* node = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
+            if (node && node->IsPrefabDerived())
+                return AgentResponse::Fail("invalid_params", "Edit the prefab root with set_prefab_params.");
+            if (params.value("type", "") == "PrefabInstance")
+                return AgentResponse::Fail("invalid_params", "Use spawn_prefab or delete the prefab root.");
             if (!node || !params.contains("type") || !params["type"].is_string())
                 return AgentResponse::Fail("invalid_params", err.empty() ? "Expected 'node' and string 'type'." : err);
             if (params.contains("props") && !params["props"].is_object())
@@ -2055,6 +2233,10 @@ void SceneAgentBridge::Attach(AgentServer& server)
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
             SceneNode* node = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
+            if (node && node->IsPrefabDerived())
+                return AgentResponse::Fail("invalid_params", "Edit the prefab root with set_prefab_params.");
+            if (params.value("type", "") == "PrefabInstance")
+                return AgentResponse::Fail("invalid_params", "Use spawn_prefab or delete the prefab root.");
             if (!node || !params.contains("type") || !params["type"].is_string())
                 return AgentResponse::Fail("invalid_params", err.empty() ? "Expected 'node' and string 'type'." : err);
             json before = scene_.Serialize(AgentDetailLevel::Full);
@@ -2084,6 +2266,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 return AgentResponse::Fail("invalid_params", "dry_run must be a boolean.");
             std::string err;
             SceneNode* node = scene_.ResolveNode(params["node"], err);
+            if (node && node->IsPrefabDerived())
+                return AgentResponse::Fail("invalid_params", "Edit the prefab root with set_prefab_params.");
             if (!node)
                 return AgentResponse::Fail("node_not_found", err);
             const bool dryRun = params.value("dry_run", false);
@@ -2158,6 +2342,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
         [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
             SceneNode* node = params.contains("node") ? scene_.ResolveNode(params["node"], err) : nullptr;
+            if (node && node->IsPrefabDerived())
+                return AgentResponse::Fail("invalid_params", "Edit the prefab root with set_prefab_params.");
             if (!node)
                 return AgentResponse::Fail("node_not_found", err.empty() ? "Expected 'node'." : err);
             if (!params.contains("component") || !params["component"].is_string() ||
@@ -2238,6 +2424,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 {
                     if (ops[i].contains("dry_run"))
                         err = "Batch operations do not support dry_run.";
+                    else if (ops[i].is_object() && ops[i].contains("op") && ops[i]["op"] == "define_prefab")
+                    {
+                        if (LinkPrefabRun(scene_, ops, i, compact, results, err))
+                            continue;
+                    }
                     else if (ExecuteBatchOp(ops[i], refs, opRes, err))
                     {
                         if (!compact)
@@ -2417,6 +2608,106 @@ void SceneAgentBridge::Attach(AgentServer& server)
     };
 
     RegisterProceduralCommands(server);
+    registerCmd(
+        AgentCommandSpec{
+            "prefab.dependents", "prefab", "Find affected prefab recipes and placed roots.",
+            json{{"type", "object"},
+                 {"required", {"asset", "kind"}},
+                 {"properties",
+                  {{"asset", {{"type", "string"}}}, {"kind", {{"enum", {"mesh", "material", "prefab"}}}}}}},
+            AgentPermission::ReadOnly, false},
+        [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse
+        {
+            if (!params.contains("asset") || !params.at("asset").is_string() || !params.contains("kind") ||
+                !params.at("kind").is_string())
+                return AgentResponse::Fail("invalid_params", "Expected asset and kind.");
+            const auto name = params.at("asset").get<std::string>();
+            const auto kind = params.at("kind").get<std::string>();
+            const auto& library = scene_.ProceduralAssets();
+            AssetDependencyKind type;
+            if (kind == "mesh")
+                type = AssetDependencyKind::Mesh;
+            else if (kind == "material")
+                type = AssetDependencyKind::Material;
+            else if (kind == "prefab")
+                type = AssetDependencyKind::Prefab;
+            else
+                return AgentResponse::Fail("invalid_params", "Expected mesh, material or prefab.");
+            if ((kind == "mesh" && !library.FindMesh(name)) || (kind == "material" && !library.FindMaterial(name)) ||
+                (kind == "prefab" && !library.FindPrefab(name)))
+                return AgentResponse::Fail("asset_not_found", "Unknown " + kind + ": " + name);
+            const auto affected = library.AffectedPrefabs({type, name});
+            const size_t limit = ctx.detail == AgentDetailLevel::Summary ? 32 : (std::numeric_limits<size_t>::max)();
+            auto recipes = json::array();
+            auto roots = json::array();
+            size_t rootCount = 0;
+            for (const auto& recipe : affected)
+                if (recipes.size() < limit)
+                    recipes.push_back(recipe);
+            for (const auto* instance : scene_.FindComponents<PrefabInstance>(false))
+                if (affected.count(instance->asset))
+                {
+                    ++rootCount;
+                    if (roots.size() < limit)
+                        roots.push_back({{"path", instance->Owner()->Path()}, {"asset", instance->asset}});
+                }
+            const auto omitted = affected.size() - recipes.size() + rootCount - roots.size();
+            return AgentResponse::Ok(json{{"prefabs", std::move(recipes)},
+                                          {"roots", std::move(roots)},
+                                          {"prefab_count", affected.size()},
+                                          {"root_count", rootCount},
+                                          {"truncated", omitted > 0},
+                                          {"omitted", omitted}},
+                                     ctx.detail);
+        });
+
+    for (const std::string command : {"prefab.schema", "prefab.validate", "prefab.inspect"})
+    {
+        registerCmd(
+            AgentCommandSpec{command, "prefab", "Describe or inspect a procedural assembly.", json{{"type", "object"}},
+                             AgentPermission::ReadOnly, false},
+            [this, command](const json& params, const AgentRequestContext& ctx) -> AgentResponse
+            {
+                if (command == "prefab.schema")
+                    return AgentResponse::Ok(
+                        json{{"schema_version", 1},
+                             {"max_lods", 4},
+                             {"lod_fields", {"level", "screen_size", "segments_scale", "simplify_ratio", "simplify_error",
+                                             "simplify_min_angle_deg", "simplify_max_edge"}},
+                             {"max_parts", 4096},
+                             {"max_depth", 8},
+                             {"nested_part", {{"id", "left"}, {"prefab", "door_unit"}, {"params", {{"width", 1.2}}}}},
+                             {"joint_path_example", "left/door"},
+                             {"anchor_path_example", "left/door.latch"},
+                             {"batch_ops", {"define_prefab", "spawn_prefab", "set_prefab_params", "extract_prefab"}},
+                             {"parts",
+                              {"id", "mesh", "prefab", "params", "material", "tint", "anchors", "attach", "position",
+                               "rotation_euler_deg", "mesh_offset", "mobility", "joint", "collider", "repeat", "when",
+                               "last_lod"}}},
+                        ctx.detail);
+                std::string error;
+                PrefabInstance local;
+                const PrefabInstance* source = &local;
+                if (command == "prefab.inspect")
+                {
+                    auto* node = params.contains("node") ? scene_.ResolveNode(params["node"], error) : nullptr;
+                    if (!node || !(source = node->GetComponent<PrefabInstance>()))
+                        return AgentResponse::Fail("invalid_params", "Expected a prefab root.");
+                }
+                else if (!local.Deserialize(params, error))
+                    return AgentResponse::Fail("invalid_params", error);
+                if (const auto* built = source->LastBuild())
+                {
+                    auto report = built->Describe(ctx.detail);
+                    report["build_count"] = source->BuildCount();
+                    return AgentResponse::Ok(std::move(report), ctx.detail);
+                }
+                PrefabAssembly plan;
+                if (!source->Compile(scene_.ProceduralAssets(), plan, error))
+                    return AgentResponse::Fail("invalid_params", error);
+                return AgentResponse::Ok(plan.Describe(ctx.detail), ctx.detail);
+            });
+    }
     RegisterTerrainAndPhysicsCommands(server);
 
     registerCmd(
@@ -2503,6 +2794,19 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 res["vertex_count"] = data.vertices.size();
                 res["triangle_count"] = data.indices.size() / 3;
                 res["degenerate_removed"] = data.degenerateRemoved;
+                const auto& stats = data.processing;
+                ProceduralQuality::DescribeProcessing(stats, res);
+                for (unsigned j = 0; j < MeshGen::MaskCount; ++j)
+                {
+                    if (!(stats.channels & (1u << j))) continue;
+                    float lo = 1, hi = 0;
+                    for (const auto& mask : data.masks)
+                    {
+                        lo = (std::min)(lo, mask[j]);
+                        hi = (std::max)(hi, mask[j]);
+                    }
+                    res["masks"][MeshGen::MaskNames[j]] = {{"min", lo}, {"max", hi}};
+                }
                 res["eval_ms"] = data.evalTimeMs;
                 res["bounds"] = json{
                     {"min", {data.bounds.vMin.x, data.bounds.vMin.y, data.bounds.vMin.z}},
@@ -2657,6 +2961,9 @@ void SceneAgentBridge::Attach(AgentServer& server)
                     return AgentResponse::Fail("asset_in_use", "Asset '" + name + "' is still referenced by nodes or slots; pass force=true.");
             }
             json before = scene_.Serialize(AgentDetailLevel::Full);
+            if (!scene_.ProceduralAssets().AffectedPrefabs(
+                {kind == "material" ? AssetDependencyKind::Material : AssetDependencyKind::Mesh, name}).empty())
+                return AgentResponse::Fail("asset_in_use", "A prefab definition depends on this asset.");
             const bool removed = kind == "material"
                 ? scene_.ProceduralAssets().RemoveMaterial(name)
                 : scene_.ProceduralAssets().RemoveMesh(name);

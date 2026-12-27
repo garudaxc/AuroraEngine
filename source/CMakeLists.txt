@@ -153,7 +153,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/JoltPhysics.cmake")
 # Cross-platform core common library (shared with AndroidEngine.cmake)
 source_group_by_dir(GA_CORE_COMMON_SOURCES)
 add_library(ga_core_common STATIC ${GA_CORE_COMMON_SOURCES})
-target_link_libraries(ga_core_common PUBLIC ga_build_config ga_thirdparty ufbx ga_bc7enc ga_jolt)
+target_link_libraries(ga_core_common PRIVATE ga_mesh_simplifier PUBLIC ga_build_config ga_thirdparty ufbx ga_bc7enc ga_jolt)
 
 # OpenGL backend
 set(GA_OPENGL_SOURCES

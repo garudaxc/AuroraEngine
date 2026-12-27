@@ -100,6 +100,8 @@ static_assert(sizeof(GpuCullStats) == 64, "GpuCullStats must be 64 bytes.");
 
 struct GpuDrivenBatchInfo
 {
+    // Only a single-source batch with exact indirect argument readback is attributable to a node.
+    NodeId measuredNode = InvalidNodeId;
     std::string meshKey;
     std::uint32_t nodeCount = 0u;
     std::uint32_t inputInstances = 0u;
