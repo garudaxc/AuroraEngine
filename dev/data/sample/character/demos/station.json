@@ -1,0 +1,519 @@
+{
+  "spawn": [0, 0, 0],
+  "yaw_deg": 90,
+  "views": [
+    {
+      "name": "Freight gate",
+      "eye": [6.8, -6.1, 3.3],
+      "target": [-0.8, 8, 2.35],
+      "fov": 44
+    },
+    {
+      "name": "Inspection",
+      "eye": [0.25, 2.25, 1.7],
+      "target": [-2.1, 7.1, 1.3],
+      "fov": 35
+    },
+    {
+      "name": "Beacon",
+      "eye": [3.6, -0.5, 2.05],
+      "target": [3.6, 3.5, 1.52],
+      "fov": 41
+    },
+    {
+      "name": "Overview",
+      "eye": [21, -16, 14],
+      "target": [0, 10, 2],
+      "fov": 45
+    }
+  ],
+  "Light": {
+    "intensity": 6.2,
+    "color": [1, 0.88, 0.72],
+    "direction_to_light": [-0.67, -0.45, 0.58],
+    "shadow_bounds_radius": 18,
+    "shadow_focus_distance": 10,
+    "shadow_normal_bias": 0.88,
+    "shadow_bias": 0.00016
+  },
+  "Environment": {
+    "infinite_ground_enabled": false,
+    "settings": {
+      "ground_color": [0.065, 0.078, 0.11],
+      "horizon_color": [0.59, 0.71, 0.8],
+      "horizon_glow": 0.06,
+      "zenith_color": [0.09, 0.28, 0.56],
+      "sun_radiance": [1.12, 0.97, 0.78],
+      "sun_falloff": 160
+    },
+    "fog": {
+      "enabled": true,
+      "density": 0.012,
+      "color": [0.63, 0.73, 0.82],
+      "start_distance": 20,
+      "height_falloff": 0.038
+    }
+  },
+  "PostProcess": {
+    "exposure_ev": -0.51,
+    "fxaa_enabled": true,
+    "shadow_mode": "shadowmap"
+  },
+  "terrain": {
+    "heightmap_resolution": 256,
+    "splatmap_resolution": 256,
+    "layer_texture_resolution": 128,
+    "height_ops": [
+      {
+        "op": "fbm",
+        "frequency": 0.007,
+        "octaves": 5,
+        "lacunarity": 2.02,
+        "gain": 0.5,
+        "amplitude": 18,
+        "offset": 3
+      },
+      {
+        "op": "ridged",
+        "frequency": 0.009,
+        "octaves": 4,
+        "amplitude": 21,
+        "sharpness": 1.62,
+        "seed_offset": 37
+      },
+      {
+        "op": "flatten_disk",
+        "center_xy": [0, 8],
+        "radius": 27,
+        "falloff": 24,
+        "target_height": 0
+      }
+    ]
+  },
+  "prefabs": [
+    {
+      "name": "Apron",
+      "asset": "inspection_pad",
+      "position": [0, 0, 0]
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Cargo",
+      "position": [-2.2, 8, 0],
+      "params": {
+        "paint": "#DA652B"
+      },
+      "seed": 37,
+      "serial_start": 1072,
+      "variant": "medium"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Blue",
+      "position": [2.2, 8, 0],
+      "params": {
+        "paint": "#1278A0"
+      },
+      "seed": 31,
+      "serial_start": 1073,
+      "variant": "light"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Upper",
+      "position": [2.2, 8, 2.42],
+      "params": {
+        "paint": "#EBA934"
+      },
+      "seed": 74,
+      "serial_start": 1074,
+      "variant": "medium"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Box3",
+      "position": [-6, 5, 0],
+      "params": {
+        "paint": "#BAC4BE"
+      },
+      "seed": 44,
+      "serial_start": 1077,
+      "variant": "light"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Box4",
+      "position": [-6, 8, 0],
+      "params": {
+        "paint": "#257F79"
+      },
+      "seed": 45,
+      "serial_start": 1078,
+      "variant": "light"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Box5",
+      "position": [-6, 11, 0],
+      "params": {
+        "paint": "#37637E"
+      },
+      "seed": 46,
+      "serial_start": 1079,
+      "variant": "light"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Box6",
+      "position": [-6, 14, 0],
+      "params": {
+        "paint": "#CE5B36"
+      },
+      "seed": 47,
+      "serial_start": 1080,
+      "variant": "light"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Box7",
+      "position": [6, 5, 0],
+      "params": {
+        "paint": "#BAC4BE"
+      },
+      "seed": 48,
+      "serial_start": 1081,
+      "variant": "light"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Box8",
+      "position": [6, 8, 0],
+      "params": {
+        "paint": "#257F79"
+      },
+      "seed": 49,
+      "serial_start": 1082,
+      "variant": "light"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Box9",
+      "position": [6, 11, 0],
+      "params": {
+        "paint": "#37637E"
+      },
+      "seed": 50,
+      "serial_start": 1083,
+      "variant": "light"
+    },
+    {
+      "asset": "cargo_box",
+      "name": "Box10",
+      "position": [6, 14, 0],
+      "params": {
+        "paint": "#CE5B36"
+      },
+      "seed": 51,
+      "serial_start": 1084,
+      "variant": "light"
+    },
+    {
+      "asset": "gantry",
+      "name": "Portal",
+      "position": [0, 13, 0]
+    },
+    {
+      "asset": "shed",
+      "name": "Workshop",
+      "position": [-16, 12, 0]
+    },
+    {
+      "asset": "bollard",
+      "name": "West",
+      "position": [-3.6, 3.5, 0]
+    },
+    {
+      "asset": "bollard",
+      "name": "East",
+      "position": [3.6, 3.5, 0]
+    },
+    {
+      "asset": "curb",
+      "name": "Barrier",
+      "position": [-5.4, 2.5, 0]
+    },
+    {
+      "asset": "rigging",
+      "name": "Pallet",
+      "position": [5.8, 2, 0]
+    },
+    {
+      "asset": "timber",
+      "name": "Timber",
+      "position": [-2.1, 13, 0]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "Beacon",
+      "transform": {
+        "position": [3.6, 3.5, 1.55],
+        "scale": [0.48, 0.48, 0.48]
+      },
+      "components": {
+        "ParticleSystem": {
+          "count": 8192,
+          "seed": 42,
+          "gas_ratio": 0.19,
+          "gravity": 1.6,
+          "inner_radius": 0.25,
+          "outer_radius": 1.25,
+          "thickness": 0.32,
+          "gas_opacity": 0.58,
+          "gas_size_range": [0.05, 0.17, 0.035, 0.16],
+          "dust_size_range": [0.004, 0.022, 0.025, 1.6],
+          "gas_color_low": [0, 0.23, 0.46, 0.5],
+          "gas_color_high": [0.02, 0.82, 1, 0.87],
+          "dust_color_low": [0.24, 0.88, 1, 0.45],
+          "dust_color_high": [1, 0.73, 0.22, 0.95]
+        }
+      }
+    }
+  ],
+  "inspection_pad": {
+    "schema_version": 1,
+    "parts": [
+      {
+        "id": "concrete",
+        "mesh": "module",
+        "position": [0, 5, -0.05],
+        "params": {
+          "size": [24, 25, 0.116],
+          "bevel": 0.012,
+          "repeat": 3.8
+        },
+        "material": "granite",
+        "collider": {
+          "mode": "box",
+          "box_half_extents": [12, 12.5, 0.058]
+        }
+      },
+      {
+        "id": "gridX",
+        "mesh": "module",
+        "position": [
+          {
+            "add": [
+              -10.5,
+              {
+                "mul": [
+                  {
+                    "$index": true
+                  },
+                  3
+                ]
+              }
+            ]
+          },
+          5,
+          0.009
+        ],
+        "params": {
+          "size": [0.012, 25, 0.003],
+          "bevel": 0.0005
+        },
+        "material": "rubber",
+        "repeat": 8
+      },
+      {
+        "id": "gridY",
+        "mesh": "module",
+        "position": [
+          0,
+          {
+            "add": [
+              -6,
+              {
+                "mul": [
+                  {
+                    "$index": true
+                  },
+                  3
+                ]
+              }
+            ]
+          },
+          0.009
+        ],
+        "params": {
+          "size": [24, 0.012, 0.003],
+          "bevel": 0.0005
+        },
+        "material": "rubber",
+        "repeat": 8
+      },
+      {
+        "id": "lanes",
+        "mesh": "module",
+        "position": [
+          {
+            "add": [
+              -3,
+              {
+                "mul": [
+                  {
+                    "$index": true
+                  },
+                  6
+                ]
+              }
+            ]
+          },
+          4,
+          0.013
+        ],
+        "params": {
+          "size": [0.09, 22, 0.006],
+          "bevel": 0.0005
+        },
+        "material": "stripe",
+        "repeat": 2
+      },
+      {
+        "id": "stop",
+        "mesh": "module",
+        "position": [
+          {
+            "add": [
+              -2.2,
+              {
+                "mul": [
+                  {
+                    "$index": true
+                  },
+                  4.4
+                ]
+              }
+            ]
+          },
+          6.32,
+          0.013
+        ],
+        "params": {
+          "size": [2.4, 0.11, 0.006],
+          "bevel": 0.0005
+        },
+        "material": "stripe",
+        "repeat": 2
+      },
+      {
+        "id": "dash",
+        "mesh": "module",
+        "position": [
+          0,
+          {
+            "add": [
+              -6.2,
+              {
+                "mul": [
+                  {
+                    "$index": true
+                  },
+                  1.76
+                ]
+              }
+            ]
+          },
+          0.013
+        ],
+        "params": {
+          "size": [0.08, 0.88, 0.006],
+          "bevel": 0.0005
+        },
+        "material": "ivory",
+        "repeat": 13
+      },
+      {
+        "id": "cross",
+        "mesh": "module",
+        "position": [
+          {
+            "add": [
+              -2.55,
+              {
+                "mul": [
+                  {
+                    "$index": true
+                  },
+                  0.42
+                ]
+              }
+            ]
+          },
+          1.82,
+          0.013
+        ],
+        "params": {
+          "size": [0.23, 0.9, 0.006],
+          "bevel": 0.0005
+        },
+        "material": "ivory",
+        "repeat": 13
+      },
+      {
+        "id": "bayL",
+        "mesh": "module",
+        "position": [
+          {
+            "add": [
+              -9,
+              {
+                "mul": [
+                  {
+                    "$index": true
+                  },
+                  3.2
+                ]
+              }
+            ]
+          },
+          2.1,
+          0.013
+        ],
+        "params": {
+          "size": [2.55, 0.11, 0.006],
+          "bevel": 0.0005
+        },
+        "material": "stripe",
+        "repeat": 2
+      },
+      {
+        "id": "bayR",
+        "mesh": "module",
+        "position": [
+          {
+            "add": [
+              5.8,
+              {
+                "mul": [
+                  {
+                    "$index": true
+                  },
+                  3.2
+                ]
+              }
+            ]
+          },
+          2.1,
+          0.013
+        ],
+        "params": {
+          "size": [2.55, 0.11, 0.006],
+          "bevel": 0.0005
+        },
+        "material": "stripe",
+        "repeat": 2
+      }
+    ]
+  }
+}

@@ -3,11 +3,8 @@
 #include "DigitalHumanComponents.h"
 #include "DigitalHumanModel.h"
 #include "Render/DirectionalShadow.h"
-#include "Render/HdrScene.h"
 #include "Render/LightRig.h"
-#include "Render/PostProcess.h"
-#include "Render/SceneDynamicRenderer.h"
-#include "Render/SceneRenderExtractor.h"
+#include "Render/SceneRenderer.h"
 #include "Render/SkinSssLut.h"
 #include "Render/StudioEnvironment.h"
 #include "Shader/ShaderAsset.h"
@@ -27,15 +24,13 @@ public:
     ~DigitalHumanRenderer();
 
     bool Initialize(std::shared_ptr<Aurora::IShaderAssetLibrary> assets,
-        const std::filesystem::path& hdrPath, std::string& error);
+        Aurora::Scene& scene, std::string& error);
     void Reset();
+    Aurora::SceneRenderer& Renderer() { return renderer_; }
 
-    bool RebuildEnvironment(Aurora::SceneEnvironmentMode mode,
-        const std::filesystem::path& hdrPath, std::string& error);
-    bool RenderFrame(unsigned width, unsigned height,
+    bool RenderFrame(Aurora::Scene& scene, const Aurora::SceneViewRequest& view,
         const DigitalHumanModel& model,
         const DigitalHumanMaterialComponent& matParams,
-        Aurora::ExtractedRenderScene& extracted,
         std::string& error);
 
 private:
@@ -78,15 +73,8 @@ private:
     };
 
     std::shared_ptr<Aurora::IShaderAssetLibrary> assets_;
-    std::shared_ptr<const Aurora::ShaderAsset> shadowCasterShader_;
-    std::shared_ptr<const Aurora::ShaderAsset> instancedShadowCasterShader_;
-
-    Aurora::StudioEnvironment environment_;
+    Aurora::SceneRenderer renderer_;
     Aurora::SkinSssLut skinSssLut_;
-    Aurora::DirectionalShadowPass shadowPass_;
-    Aurora::HdrScene hdrScene_;
-    Aurora::PostProcess postProcess_;
-    Aurora::SceneDynamicRenderer dynamicRenderer_;
 
     PassShader skinShader_;
     PassShader teethShader_;
@@ -95,9 +83,6 @@ private:
     PassShader eyeWetnessShader_;
     PassShader hairCoreShader_;
     PassShader hairFringeShader_;
-
-    Aurora::SceneEnvironmentMode currentEnvMode_ = Aurora::SceneEnvironmentMode::Hdri;
-    std::filesystem::path currentHdrPath_;
 };
 
 } // namespace DigitalHuman

@@ -155,7 +155,7 @@ void CharacterLocomotion::EnterState(LocomotionState nextState, float speed, dou
         blender_.CrossFade(std::move(targetClip), mode, fadeDuration, speed);
 }
 
-void CharacterLocomotion::Update(const CharacterController& controller, float dt)
+void CharacterLocomotion::Update(const Aurora::CharacterController& controller, float dt)
 {
     const float hSpeed = controller.HorizontalSpeed();
 

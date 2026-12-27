@@ -8,10 +8,6 @@
 namespace Aurora
 {
 class PhysicsWorld;
-}
-
-namespace CharacterSample
-{
 
 struct CharacterMoveInput
 {
@@ -19,8 +15,8 @@ struct CharacterMoveInput
     float moveRight = 0.0f;   // -1..+1 relative to cameraRightXY
     bool sprint = false;
     bool jumpPressed = false;
-    Aurora::Vector3f cameraForwardXY{0.0f, -1.0f, 0.0f};
-    Aurora::Vector3f cameraRightXY{-1.0f, 0.0f, 0.0f};
+    Vector3f cameraForwardXY{0.0f, -1.0f, 0.0f};
+    Vector3f cameraRightXY{-1.0f, 0.0f, 0.0f};
 };
 
 struct CharacterMotorConfig
@@ -47,9 +43,9 @@ struct CharacterMotorConfig
 
 struct CharacterControllerState
 {
-    Aurora::Vector3f position{0.0f, 0.0f, 0.0f};
-    Aurora::Vector3f velocity{0.0f, 0.0f, 0.0f};
-    float facingYaw = -Aurora::Mathf::HALF_PI;
+    Vector3f position{0.0f, 0.0f, 0.0f};
+    Vector3f velocity{0.0f, 0.0f, 0.0f};
+    float facingYaw = -Mathf::HALF_PI;
     bool grounded = true;
     bool justJumped = false;
     bool justLanded = false;
@@ -57,7 +53,7 @@ struct CharacterControllerState
     float coyoteTimer = 0.0f;
     float jumpBufferTimer = 0.0f;
     float landingTimer = 0.0f;
-    Aurora::Vector3f groundNormal{0.0f, 0.0f, 1.0f};
+    Vector3f groundNormal{0.0f, 0.0f, 1.0f};
     float slopeAngleDeg = 0.0f;
     bool sliding = false;
 };
@@ -68,19 +64,19 @@ public:
     CharacterMotorConfig config;
 
     // Attaches/detaches a Jolt PhysicsWorld. When nullptr, falls back to analytic z=0 plane mode.
-    void AttachPhysics(Aurora::PhysicsWorld* world);
+    void AttachPhysics(PhysicsWorld* world);
     void DetachPhysics();
     bool HasPhysics() const { return physics_.IsInitialized(); }
 
-    void Reset(const Aurora::Vector3f& pos = Aurora::Vector3f::ZERO, float yaw = -Aurora::Mathf::HALF_PI);
+    void Reset(const Vector3f& pos = Vector3f::ZERO, float yaw = -Mathf::HALF_PI);
     void Update(const CharacterMoveInput& input, float dt);
 
     CharacterControllerState CaptureState() const;
     void RestoreState(const CharacterControllerState& state);
 
-    const Aurora::Vector3f& Position() const { return position_; }
-    const Aurora::Vector3f& Velocity() const { return velocity_; }
-    const Aurora::Vector3f& GroundNormal() const { return groundNormal_; }
+    const Vector3f& Position() const { return position_; }
+    const Vector3f& Velocity() const { return velocity_; }
+    const Vector3f& GroundNormal() const { return groundNormal_; }
     float SlopeAngleDeg() const { return slopeAngleDeg_; }
     bool IsSliding() const { return sliding_; }
     float FacingYaw() const { return facingYaw_; }
@@ -92,17 +88,17 @@ public:
     bool WantsSprint() const { return wantsSprint_; }
 
 private:
-    Aurora::CharacterPhysicsConfig BuildPhysicsConfig() const;
+    CharacterPhysicsConfig BuildPhysicsConfig() const;
 
-    Aurora::PhysicsWorld* world_ = nullptr;
-    Aurora::CharacterPhysics physics_;
+    PhysicsWorld* world_ = nullptr;
+    CharacterPhysics physics_;
 
-    Aurora::Vector3f position_{0.0f, 0.0f, 0.0f};
-    Aurora::Vector3f velocity_{0.0f, 0.0f, 0.0f};
-    Aurora::Vector3f groundNormal_{0.0f, 0.0f, 1.0f};
+    Vector3f position_{0.0f, 0.0f, 0.0f};
+    Vector3f velocity_{0.0f, 0.0f, 0.0f};
+    Vector3f groundNormal_{0.0f, 0.0f, 1.0f};
     float slopeAngleDeg_ = 0.0f;
     bool sliding_ = false;
-    float facingYaw_ = -Aurora::Mathf::HALF_PI;
+    float facingYaw_ = -Mathf::HALF_PI;
     bool grounded_ = true;
     bool justJumped_ = false;
     bool justLanded_ = false;
@@ -112,4 +108,4 @@ private:
     float landingTimer_ = 0.0f;
 };
 
-} // namespace CharacterSample
+} // namespace Aurora

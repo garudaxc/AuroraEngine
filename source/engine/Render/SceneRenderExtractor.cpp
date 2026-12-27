@@ -78,6 +78,11 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect, const 
         out.camera.farPlane = cam->farPlane_;
         out.camera.clearColor = cam->clearColor_;
     }
+    else if (options.fallbackCamera)
+    {
+        out.camera = *options.fallbackCamera;
+        out.hasCamera = true;
+    }
 
     // Collect active lights from O(K) component registry sorted by (priority desc, directional first, nodeId asc).
     struct LightEntry
@@ -162,8 +167,26 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect, const 
     }
     if (auto* ppNode = findFirstRegistered("PostProcess"))
         out.postProcess = ppNode->template GetComponent<PostProcessComponent>();
-    if (auto* psNode = findFirstRegistered("ParticleSystem"))
-        out.particles = psNode->template GetComponent<ParticleSystemComponent>();
+    if (const auto* ids = scenePtr->ComponentNodes("ParticleSystem"))
+    {
+        for (const auto id : *ids)
+        {
+            auto* node = scenePtr->FindById(id);
+            if (!node || !node->IsActiveInHierarchy())
+                continue;
+            auto* system = node->template GetComponent<ParticleSystemComponent>();
+            if (!system || !system->IsEnabled())
+                continue;
+            ++out.particleSystems;
+            if (out.particleSystems > 1)
+                continue;
+            out.particles = system;
+            out.particleNode = id;
+            out.particleWorld = node->WorldMatrix();
+            if constexpr (!std::is_const_v<std::remove_pointer_t<ScenePtr>>)
+                out.mutableParticles = system;
+        }
+    }
     out.proceduralAssets = &scenePtr->ProceduralAssets();
 
     // Collect terrains from O(K) registry.

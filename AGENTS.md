@@ -9,9 +9,9 @@
 - **关键目录**：
   - `source/engine/Core/`：`Engine`、`CmdSystem`/`CVar`、`Log`（含环形缓冲）、`Profiler`、`SimulationControl`、`InspectHub`、`CheckpointRegistry`、`AgentServer`、`Reflection`、`Serialization`。
   - `source/engine/Scene/`：`Scene`、`SceneNode`、`SceneComponent`、`SceneComponents`（`Camera`/`Light`/`Model`/`Environment`/`PostProcess`/`ParticleSystem`）、`SceneAgentBridge`、`Transform`、`AABB`、`EventDispatcher`、`InputState`、`InputInjector`。
-  - `source/engine/Render/`：渲染通道、`SceneRenderExtractor`、`SceneDynamicRenderer`、`SceneInspectorUi`、`ProceduralMesh`、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`MeshGen/`、`TextureGen/`。程序化 Agent 命令见 `source/engine/Scene/ProceduralAgent.cpp` 和 `SceneAgentBridge.cpp`。
+  - `source/engine/Render/`：渲染通道、`SceneRenderer`、`FrameComposer`、`SceneRenderExtractor`、`SceneDynamicRenderer`、`SceneParticlePass`、`SceneSkinnedPass`、`SceneInspectorUi`、`ProceduralMesh`、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`MeshGen/`、`TextureGen/`。程序化 Agent 命令见 `source/engine/Scene/ProceduralAgent.cpp` 和 `SceneAgentBridge.cpp`。
   - `source/platform/windows/`：`entry.cpp`（主循环、Headless、AgentServer 挂载）、`NamedPipe.cpp`、`FrameReadbackWin.cpp`。
-  - `source/sample/`：`FBXViewer`、`CharacterSample`、`ParticleViewer`、`DigitalHuman`。
+  - `source/sample/`：`CharacterSample`（主验收 Demo）、`FBXViewer`、`DigitalHuman`、`ScenePlayer`。
   - `tests/`：`GaUnitTests.cpp`、`MeshGenTests.cpp`、`TextureGenTest.cpp` 与测试资产。
   - `tools/agent/`：零依赖 Python SDK（`aurora_client.py`）、CLI（`aurora_cli.py`）、Windows 命名会话（`agent_sessions.py`）与双应用自动试玩套件（`playthrough_suite.py`）。
   - [tools/agent/examples/](tools/agent/examples/) 存放场景与模板示例，[tools/agent/tests/](tools/agent/tests/) 存放 Python 回归测试。
@@ -29,6 +29,10 @@ ctest --test-dir intermediate\windows\Vulkan\Debug -L cpu --output-on-failure
 
 # SDK 与 CLI 测试。运行实景用例时按构建和测试指南设置 AURORA_AGENT_TEST_EXE、AURORA_AGENT_TEST_FBX 和 AURORA_AGENT_TEST_RENDERER
 python -B -m unittest discover -s tools/agent/tests -p "test_*.py" -v
+
+# 主验收只需 CharacterSample 发布包。可加 --scenario ridge、depot 或 rt-flat 跑专项
+python .\tools\agent\aurora_cli.py verify --suite demo --renderer vulkan --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\demo_vk
+python .\tools\agent\aurora_cli.py verify --suite demo --renderer dx11 --character-sample .\Binaries\Character-dx11-release\CharacterSample.exe --out-dir .\tools\out\demo_dx11
 
 # 端到端自动试玩与动态场景编辑套件（统一 scene.* 协议）
 python .\tools\agent\aurora_cli.py verify --suite playthrough --renderer vulkan --fbx-viewer .\Binaries\FBX-vk-release\FBXViewer.exe --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\agent_scene_vk
@@ -69,6 +73,8 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - **不接入嵌入式脚本**：外部编排统一使用 `tools/agent/` Python SDK/CLI；纹理/材质通道继续使用声明式 JSON 与受限字节码 DSL。
 
 ## 4. 分层验证纪律
+
+- 新的通用场景与渲染能力优先接入引擎，配套 [CharacterSample 场景](dev/data/sample/character/demos) 与 [demo 实景断言](tools/agent/verify_demo.py)。普通交互进入 `station`，无界面和 Agent 默认 `baseline`。公共渲染路径改动用双后端复测，按影响面补专项。
 
 - **编译通过 ≠ 单测通过 ≠ 运行正常 ≠ 画面正确**：涉及渲染、输入或状态机的修改，必须在修改后同时跑对应构建、CPU 单测以及 `smoke` / `playthrough` 实景运行验证。
 - Vulkan 验证必须确认 `logs.query(min_severity="error")` 为 0，且 stderr/stdout 无 `Validation Error`。

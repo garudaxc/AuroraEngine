@@ -38,6 +38,7 @@ struct ParticleCamera
     Matrix4f worldToClip;
     Vector4f right;
     Vector4f up;
+    Matrix4f localToWorld = Matrix4f::IDENTITY;
 };
 
 class ParticleRenderer

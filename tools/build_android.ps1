@@ -174,7 +174,17 @@ function Invoke-ApkBuild {
             $found = Get-ChildItem (Join-Path $distsDir "gradle-8.*-bin\*\gradle-8.*\bin\gradle.bat") -ErrorAction SilentlyContinue
             if ($found) { $cachedGradles += $found }
         }
-        $selectedGradle = $cachedGradles | Sort-Object FullName -Descending | Select-Object -First 1
+        # Prefer the pinned distribution. Lexical path sorting ranks 8.2.1 above 8.13.
+        $wrapperProps = Join-Path $androidDir "gradle\wrapper\gradle-wrapper.properties"
+        $pinned = ""
+        if (Test-Path -LiteralPath $wrapperProps) {
+            $url = Get-Content -LiteralPath $wrapperProps | Where-Object { $_ -match '^distributionUrl=' } | Select-Object -First 1
+            if ($url -match 'gradle-([\d.]+)-(bin|all)\.zip') { $pinned = "gradle-$($Matches[1])" }
+        }
+        $selectedGradle = $cachedGradles | Sort-Object -Property @(
+            @{ Expression = { $_.Directory.Parent.Name -eq $pinned }; Descending = $true }
+            @{ Expression = { [version]($_.Directory.Parent.Name -replace '^gradle-', '') }; Descending = $true }
+        ) | Select-Object -First 1
         if ($selectedGradle) {
             $gradleCmd = $selectedGradle.FullName
             Write-Host "gradle-wrapper.jar absent; using cached Gradle: $gradleCmd"

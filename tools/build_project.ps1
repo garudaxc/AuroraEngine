@@ -13,19 +13,17 @@ $ErrorActionPreference = 'Stop'
 $moduleTargets = [ordered]@{
     Engine = @('engine')
     FBXViewer = @('FBXViewerPublish')
-    ParticleViewer = @('ParticleViewerPublish')
     CharacterSample = @('CharacterSamplePublish')
     DigitalHuman = @('DigitalHumanPublish')
     TextureGen = @('TextureGenPublish')
     ShaderTools = @('ShaderPackDX11')
     AssetIngest = @('AssetIngest')
-    Tests = @('GaUnitTests', 'AssetIngestTests', 'AssetIngest', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer', 'CharacterSample')
+    Tests = @('GaUnitTests', 'FBXViewerCoreTests', 'AssetIngestTests', 'AssetIngest', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleGpuTests', 'SceneRendererGpuTests', 'CharacterSample')
 }
 $moduleNames = @($moduleTargets.Keys)
 $moduleTags = @{
     Engine = 'Engine'
     FBXViewer = 'FBX'
-    ParticleViewer = 'Particle'
     CharacterSample = 'Character'
     DigitalHuman = 'DigitalHuman'
     TextureGen = 'TexGen'
@@ -36,7 +34,6 @@ $moduleTags = @{
 $moduleKeys = [ordered]@{
     E = 'Engine'
     F = 'FBXViewer'
-    P = 'ParticleViewer'
     C = 'CharacterSample'
     D = 'DigitalHuman'
     T = 'TextureGen'
@@ -93,7 +90,7 @@ function Select-BuildModules {
         Write-Host '  B  Build selected'
         Write-Host '  Q  Quit'
 
-        $key = Select-BuildKey 'Select' 'EFPCDTSIUABQ'
+        $key = Select-BuildKey 'Select' 'EFCDTSIUABQ'
         if ($key -eq 'Q') { return }
         if ($key -eq 'B') {
             if ($selected.Count) { return $selected }
@@ -149,12 +146,6 @@ function Publish-BuildModules {
                 if ($RenderBackend -eq 'Vulkan') { 'ga_vulkan.lib' } else { 'ga_dx11.lib' }
             }
             'FBXViewer' { 'FBXViewer.exe'; $packs; $texturePacks }
-            'ParticleViewer' {
-                $artifactDirectory = Join-Path $BuildDirectory 'particleviewer-publish'
-                'ParticleViewer.exe', 'particle-clouds.json'
-                $packs
-                $texturePacks
-            }
             'CharacterSample' {
                 $artifactDirectory = Join-Path $BuildDirectory 'charactersample-publish'
                 'CharacterSample.exe', 'assets'
@@ -177,7 +168,7 @@ function Publish-BuildModules {
                 'AssetIngest.exe'
             }
             'Tests' {
-                'GaUnitTests.exe', 'AssetIngestTests.exe', 'AssetIngest.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleViewer.exe', 'particle-clouds.json'
+                'GaUnitTests.exe', 'FBXViewerCoreTests.exe', 'AssetIngestTests.exe', 'AssetIngest.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleGpuTests.exe', 'SceneRendererGpuTests.exe'
                 $packs
                 $texturePacks
                 if ($RenderBackend -eq 'Vulkan') { 'fbxviewer.vulkan', 'vulkan-rhi-test' }
@@ -226,6 +217,14 @@ if ($interactiveBuild) {
 # Normalize casing so menu and CLI requests use the same Ninja cache.
 $Config = @('Debug', 'Release') -eq $Config
 $Backend = @('DX11', 'Vulkan') -eq $Backend
+if ($Backend -eq 'DX11' -and $selectedModules -contains 'DigitalHuman') {
+    if ($selectedModules.Count -eq 1) {
+        [Console]::Error.WriteLine('DigitalHuman requires -Backend Vulkan.')
+        exit 2
+    }
+    Write-Host 'Skipping Vulkan-only DigitalHuman for DX11.'
+    $selectedModules = @($selectedModules | Where-Object { $_ -ne 'DigitalHuman' })
+}
 $targets = foreach ($name in $selectedModules) {
     if ($name -eq 'ShaderTools') {
         if ($Backend -eq 'Vulkan') { 'ShaderPackVulkan' } else { 'ShaderPackDX11' }

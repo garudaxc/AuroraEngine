@@ -1,0 +1,45 @@
+{
+  "spawn": [0, 0, 0],
+  "initial_view": 1,
+  "views": [
+    {
+      "name": "Orbit",
+      "eye": [15, -31, 46],
+      "target": [0, 0, 25],
+      "fov": 47
+    },
+    {
+      "name": "Top",
+      "eye": [0, -1, 70],
+      "target": [0, 0, 25],
+      "fov": 42
+    }
+  ],
+  "Environment": {
+    "show_sky": false,
+    "infinite_ground_enabled": false
+  },
+  "PostProcess": {
+    "exposure_ev": 0.45,
+    "fxaa_enabled": false,
+    "shadow_mode": "off",
+    "bloom": {
+      "enabled": true,
+      "intensity": 0.25
+    }
+  },
+  "nodes": [
+    {
+      "name": "Particles",
+      "transform": {
+        "position": [0, 0, 25]
+      },
+      "components": {
+        "ParticleSystem": {
+          "count": 200000,
+          "seed": 42
+        }
+      }
+    }
+  ]
+}

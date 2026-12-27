@@ -25,13 +25,13 @@ from aurora_client import (
     normalize_create_node,
     scene_operations,
 )
+from verify_demo import SCENARIOS, run_demo_suite
 from playthrough_suite import (
     run_android_fbxviewer_suite,
     run_character_playthrough,
     run_cross_backend_diff_suite,
     run_fbxviewer_playthrough,
     run_harmonyos_fbxviewer_suite,
-    run_particle_playthrough,
     run_rhi_diagnostics_suite,
 )
 
@@ -77,7 +77,7 @@ def _help_tree() -> Dict[str, Any]:
             "scene": "Query, duplicate, export-template, expand offline, or batch --file FILE [--capture PNG --check-errors].",
             "render": "Query capabilities, lights, node-status, material-status, visibility or stats for the last rendered scene.",
             "camera": "Project, screen-ray, unproject, screen-bounds or frustum using the rendered viewport.",
-            "verify": "Run verification suites (smoke | playthrough | rhi | cross-backend | particles | android | harmonyos | all).",
+            "verify": "Run verification suites (smoke | playthrough | demo | rhi | cross-backend | android | harmonyos | all).",
             "smoke-fbx": "Run end-to-end Phase 0 verification against FBXViewer.",
         },
     }
@@ -1059,14 +1059,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver = sub.add_parser("verify", help="Run automated verification suite")
     p_ver.add_argument(
         "--suite",
-        choices=["smoke", "playthrough", "rhi", "cross-backend", "particles", "android", "harmonyos", "all"],
+        choices=["smoke", "playthrough", "demo", "rhi", "cross-backend", "android", "harmonyos", "all"],
         default="playthrough",
     )
     p_ver.add_argument("--renderer", choices=["vulkan", "dx11"], default="vulkan")
     p_ver.add_argument("--fbx-viewer", type=Path)
     p_ver.add_argument("--fbx-viewer-dx11", type=Path)
     p_ver.add_argument("--character-sample", type=Path)
-    p_ver.add_argument("--particle-viewer", type=Path)
+    p_ver.add_argument("--scenario", choices=SCENARIOS, help="Run one CharacterSample scenario with --suite demo")
     p_ver.add_argument("--serial", help="Device serial (for --suite android or harmonyos)")
     p_ver.add_argument("--package", default="com.gaengine.app", help="Android package name (for --suite android)")
     p_ver.add_argument("--bundle", default="com.gaengine.fbxviewer", help="HarmonyOS bundle name (for --suite harmonyos)")
@@ -1110,6 +1110,12 @@ def main() -> int:
             )
             return 0
         if args.subcommand == "verify":
+            _assert(args.scenario is None or args.suite == "demo", "--scenario requires --suite demo")
+            if args.suite in ("demo", "all"):
+                _assert(args.character_sample is not None, f"--character-sample is required for {args.suite}")
+            if args.suite == "demo":
+                run_demo_suite(args.character_sample, args.renderer, args.out_dir, args.scenario)
+                return 0
             if args.suite == "android":
                 run_android_fbxviewer_suite(args.serial, args.out_dir, package=args.package)
                 return 0
@@ -1117,10 +1123,6 @@ def main() -> int:
                 run_harmonyos_fbxviewer_suite(
                     args.serial, args.out_dir, bundle=args.bundle, socket_spec=args.socket
                 )
-                return 0
-            if args.suite == "particles":
-                _assert(args.particle_viewer is not None, "--particle-viewer is required for particles suite")
-                run_particle_playthrough(args.particle_viewer, args.renderer, args.out_dir)
                 return 0
             _assert(args.fbx_viewer is not None, f"--fbx-viewer is required for suite '{args.suite}'")
             if args.suite == "smoke":
@@ -1133,12 +1135,12 @@ def main() -> int:
                 run_cross_backend_diff_suite(args.fbx_viewer, args.fbx_viewer_dx11, args.model, args.out_dir)
                 return 0
             run_fbxviewer_playthrough(args.fbx_viewer, args.model, args.renderer, args.out_dir)
-            if args.character_sample is not None:
+            if args.suite == "all":
+                run_demo_suite(args.character_sample, args.renderer, args.out_dir / "demo")
+            elif args.character_sample is not None:
                 run_character_playthrough(args.character_sample, args.renderer, args.out_dir)
             if args.suite == "all":
                 run_rhi_diagnostics_suite(args.fbx_viewer, args.model, args.renderer, args.out_dir)
-                if args.particle_viewer is not None:
-                    run_particle_playthrough(args.particle_viewer, args.renderer, args.out_dir)
             return 0
 
         if args.subcommand == "asset":

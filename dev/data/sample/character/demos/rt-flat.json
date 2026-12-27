@@ -1,0 +1,10 @@
+{
+  "spawn": [0, 0, 0],
+  "views": [],
+  "PostProcess": {
+    "shadow_mode": "rt",
+    "rtao": {
+      "enabled": true
+    }
+  }
+}

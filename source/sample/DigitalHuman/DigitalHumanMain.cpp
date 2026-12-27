@@ -12,11 +12,12 @@
 #include "Render/FrameReadback.h"
 #include "Render/Gui.h"
 #include "Render/Renderer.h"
-#include "Render/SceneRenderExtractor.h"
+#include "Render/SceneDiagnostics.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneAgentBridge.h"
 #include "Scene/SceneComponents.h"
 #include "Shader/ShaderAsset.h"
+#include "Shader/ShaderPackPaths.h"
 #include "System/Platform.h"
 #include "imgui.h"
 
@@ -84,10 +85,7 @@ public:
             const fs::path exeDir = GetExecutableDirectory();
             std::string error;
 
-            const fs::path packPath = ResolveFirstExisting({
-                exeDir / "fbxviewer.vulkan.shaderpack",
-                exeDir.parent_path() / "fbxviewer.vulkan.shaderpack",
-            });
+            const auto packPath = FindShaderPack(exeDir, "fbxviewer", true);
             const fs::path shaderRoot = packPath.empty()
                 ? ResolveFirstExisting({
                     exeDir / "fbxviewer.vulkan",
@@ -113,10 +111,9 @@ public:
             if (!model_.Load(profilePath, error))
                 return Fail(error);
 
-            if (!renderer_.Initialize(assets, model_.EnvironmentHdrPath(), error))
-                return Fail(error);
-
             BuildDefaultScene();
+            if (!renderer_.Initialize(assets, scene_, error))
+                return Fail(error);
             if (!options_.Offscreen() && !EnableGui(CPlatform::MainScreen))
                 return Fail("Failed to initialize GUI.");
             return true;
@@ -132,6 +129,7 @@ public:
         if (options_.Offscreen())
             return;
 
+        renderer_.Renderer().Update(dt);
         if (dt > 0.0f)
         {
             const float instFps = 1.0f / (std::max)(dt, 1e-4f);
@@ -171,11 +169,12 @@ public:
         std::string error;
         uint w = 0, h = 0;
         GRenderDevice->GetFrameBufferSize(w, h);
-        const float aspect = h > 0 ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
-        ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
+        SceneViewRequest view(w, h);
+        view.exactGpuStats = options_.headless || options_.Offscreen();
+        view.observer = agentBridge_ ? &agentBridge_->Diagnostics() : nullptr;
         if (auto* mat = SubjectMat())
         {
-            if (!renderer_.RenderFrame(w, h, model_, *mat, extracted, error) && !error.empty() && GLog)
+            if (!renderer_.RenderFrame(scene_, view, model_, *mat, error) && !error.empty() && GLog)
                 GLog->Error("DigitalHuman render error: %s", error.c_str());
         }
         if (ImGui::GetCurrentContext())
@@ -198,10 +197,11 @@ public:
         uint w = options_.width, h = options_.height;
         if (GRenderDevice)
             GRenderDevice->GetFrameBufferSize(w, h);
-        const float aspect = h > 0 ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
-        ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
+        SceneViewRequest view(w, h);
+        view.exactGpuStats = options_.headless || options_.Offscreen();
+        view.observer = agentBridge_ ? &agentBridge_->Diagnostics() : nullptr;
         auto* mat = SubjectMat();
-        if (!mat || !renderer_.RenderFrame(w, h, model_, *mat, extracted, error))
+        if (!mat || !renderer_.RenderFrame(scene_, view, model_, *mat, error))
             return Fail(error.empty() ? "Offscreen render failed." : error);
 
         if (!options_.renderPath.empty())
@@ -221,7 +221,11 @@ public:
         SceneAgentHooks hooks;
         hooks.onSceneRestored = [this](Scene&) {
             BindSubjectCallbacks();
+            if (auto* subject = scene_.FindByPath("/PortraitSubject"))
+                if (auto* m = subject->GetComponent<ModelComponent>())
+                    m->SetStats(model_.Bounds(), model_.TotalTriangles() * 3, model_.TotalTriangles(), 1, 1, false);
         };
+        hooks.BindRenderer(renderer_.Renderer());
         agentBridge_ = std::make_unique<SceneAgentBridge>(scene_, std::move(hooks));
         agentBridge_->Attach(server);
         if (SceneNode* sub = scene_.FindByPath("/PortraitSubject"))

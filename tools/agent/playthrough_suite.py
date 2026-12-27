@@ -366,62 +366,6 @@ def run_cross_backend_diff_suite(fbx_vk: Path, fbx_dx11: Path, model: Path, out_
     return {"diff": diff, "vulkan": results["vulkan"], "dx11": results["dx11"]}
 
 
-def run_particle_playthrough(particle_exe: Path, renderer: str, out_dir: Path) -> Dict[str, object]:
-    out_dir = out_dir.resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    png_a = out_dir / f"particles_{renderer}_a.png"
-    png_b = out_dir / f"particles_{renderer}_b.png"
-
-    print(f"[playthrough:particles] renderer={renderer} exe={particle_exe}")
-    session = AuroraSession(
-        particle_exe,
-        renderer=renderer,
-        headless=True,
-        agent_mode="dev",
-        extra_args=["--count", "200000", "--seed", "42", "--width", "1280", "--height", "720"],
-    )
-    with session as client:
-        nodes = {n["path"] for n in client.inspect_list()["result"]["nodes"]}
-        _assert("scene" in nodes, f"missing inspect node 'scene': {nodes}")
-
-        client.pause()
-        client.scene_invoke("/GalaxyParticles", "ParticleSystem", "reset", {"seed": 42})
-        client.step(frames=10, dt=1.0 / 60.0)
-        shot_a = client.screenshot(png_a, include_ui=False)
-        stats_a = shot_a["result"]["stats"]
-        _assert(stats_a["non_black_ratio"] > 0.005 and stats_a["luma_stddev"] > 5.0,
-                f"particle screenshot A blank: {stats_a}")
-
-        rhi_full = client.rhi_capture_frame(detail="full")["result"]
-        compute_works = [w for w in rhi_full.get("works", []) if w["type"] == "compute"]
-        _assert(any(w["debug_name"] == "ParticleCompute" for w in compute_works),
-                f"expected ParticleCompute dispatch in {compute_works}")
-
-        client.scene_invoke("/GalaxyParticles", "ParticleSystem", "reset", {"seed": 42})
-        client.step(frames=10, dt=1.0 / 60.0)
-        shot_b = client.screenshot(png_b, include_ui=False)
-        stats_b = shot_b["result"]["stats"]
-        _assert(stats_b["non_black_ratio"] > 0.005 and stats_b["luma_stddev"] > 5.0,
-                f"particle screenshot B blank: {stats_b}")
-
-        diff = compare_png(png_a, png_b)
-        _assert(diff["mae"] < 2.0, f"particle determinism check failed: {diff}")
-
-        errs = client.logs(since_seq=0, min_severity="error", limit=50)
-        _assert(errs["result"]["count"] == 0, f"ParticleViewer error logs: {errs['result']['entries']}")
-
-    _assert(session.exit_code == 0, f"ParticleViewer exited with {session.exit_code}")
-    stdout, stderr = session.read_output()
-    if renderer == "vulkan":
-        _assert("Validation Error" not in (stdout + stderr), f"Vulkan validation error:\n{stdout}\n{stderr}")
-
-    print(
-        f"[playthrough:particles] PASSED ({renderer}): "
-        f"compute_dispatches={len(compute_works)} determinism_mae={diff['mae']:.3f}"
-    )
-    return {"compute_dispatches": len(compute_works), "diff": diff}
-
-
 def _run_mobile_fbxviewer_suite(
     *,
     platform_name: str,

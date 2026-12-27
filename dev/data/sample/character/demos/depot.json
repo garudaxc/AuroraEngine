@@ -1,0 +1,50 @@
+{
+  "spawn": [12, -5, 0],
+  "yaw_deg": 90,
+  "initial_view": 1,
+  "views": [
+    {
+      "name": "Dock 07",
+      "eye": [16.93, -6.65, 3.46],
+      "target": [12, 4.55, 1.97],
+      "fov": 37
+    },
+    {
+      "name": "Yard",
+      "eye": [156, -69, 83],
+      "target": [80, 39, 1.4],
+      "fov": 51
+    }
+  ],
+  "Light": {
+    "intensity": 6.2,
+    "color": [1, 0.88, 0.72],
+    "direction_to_light": [-0.67, -0.45, 0.58],
+    "shadow_bounds_radius": 80,
+    "shadow_normal_bias": 0.88,
+    "shadow_bias": 0.00016
+  },
+  "Environment": {
+    "infinite_ground_enabled": false,
+    "settings": {
+      "ground_color": [0.065, 0.078, 0.11],
+      "horizon_color": [0.59, 0.71, 0.8],
+      "horizon_glow": 0.06,
+      "zenith_color": [0.09, 0.28, 0.56],
+      "sun_radiance": [1.12, 0.97, 0.78],
+      "sun_falloff": 160
+    },
+    "fog": {
+      "enabled": true,
+      "density": 0.0012,
+      "color": [0.63, 0.73, 0.82],
+      "start_distance": 20,
+      "height_falloff": 0.038
+    }
+  },
+  "PostProcess": {
+    "exposure_ev": -0.51,
+    "fxaa_enabled": true,
+    "shadow_mode": "shadowmap"
+  }
+}

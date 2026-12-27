@@ -101,17 +101,7 @@ void PreviewController::AttachAgent(AgentServer& server)
         BindModelCallbacks();
         agentMutatedScene_ = true;
     };
-    hooks.onSurfaceTool = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
-        return renderer_.DynamicRenderer().SurfaceTool(request, result, error);
-    };
-    hooks.onPreviewTexture = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
-        return renderer_.DynamicRenderer().PreviewTexture(request, result, error);
-    };
-    hooks.onBakeProceduralTextures = [this](const Aurora::MeshGen::ProceduralMaterialSet& mats,
-        std::unordered_map<std::string, Aurora::MeshGen::BakedMaterialImages>& outImages,
-        std::string& error) {
-        return renderer_.DynamicRenderer().BakeProceduralMaterialImages(mats, outImages, error);
-    };
+    hooks.BindRenderer(renderer_.Renderer());
     agentBridge_ = std::make_unique<SceneAgentBridge>(engineScene_, std::move(hooks));
     agentBridge_->Attach(server);
 }
@@ -243,7 +233,7 @@ bool PreviewController::Initialize(bool interactive, PreviewStyle style, Preview
     pendingPath_ = std::move(initialPath);
 
     shadowsEnabled_ = settings_.ShadowsEnabled(interactive_);
-    if (!renderer_.Initialize(settings_, style_, interactive_, session_.VertexFactory(), uiState_.error))
+    if (!renderer_.Initialize(engineScene_, settings_, style_, interactive_, session_.VertexFactory(), uiState_.error))
     {
         error = uiState_.error;
         return false;
@@ -352,6 +342,7 @@ void PreviewController::Update(float seconds)
         OpenModelNow(std::exchange(pendingPath_, {}));
     if (agentMutatedScene_ || engineScene_.Revision() != lastPulledRevision_)
         PullSceneToController();
+    renderer_.Renderer().Update(seconds);
     session_.UpdateAnimation(uiState_.scrubbingAnimation ? 0.0 : seconds);
     session_.UpdateTextureRoutes();
 }
@@ -446,8 +437,6 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
         controllerDirty_ = false;
     }
 
-    ExtractedRenderScene extracted = ExtractRenderScene(engineScene_, aspect);
-
     const PreviewRenderRequest request{
         sidebar,
         width,
@@ -466,36 +455,8 @@ PreviewUiActions PreviewController::Render(uint width, uint height, float dpiSca
         selectedNode,
         selectedUv,
     };
-    ScopedSceneCounters counters(agentBridge_ != nullptr);
-    const auto result = renderer_.RenderFrame(session_, extracted, request, uiState_.error);
-    if (agentBridge_ && result.rendered)
-    {
-        SceneFrameInfo info;
-        info.surfaceStats = renderer_.DynamicRenderer().SurfaceStats();
-        info.left = static_cast<int>(sidebar);
-        info.width = static_cast<int>(width - sidebar);
-        info.height = static_cast<int>(viewHeight);
-        info.hdr = result.hdr;
-        info.hdrAvailable = renderer_.HasHdrScene();
-        info.shadowMap = result.shadowMap;
-        info.dynamicReceivesShadow = false;
-        info.infiniteGroundLightSlots = 0;
-        info.gpuDriven = renderer_.DynamicRenderer().GpuDriven().GetLastFrameStats();
-        info.spatialIndex = extracted.spatialStats;
-        if (const Aurora::SceneNode* modelNode = engineScene_.FindByPath("/Model"))
-        {
-            ExternalNodeRenderState ext;
-            ext.nodeId = modelNode->Id();
-            ext.pathType = "fbx_preview";
-            ext.ready = model != nullptr;
-            ext.draws = result.modelDraws;
-            ext.castsShadow = ext.ready && info.shadowMap;
-            ext.receivesShadow = ext.castsShadow;
-            ext.worldBounds = result.drawView.bounds;
-            info.externalNodes.push_back(ext);
-        }
-        agentBridge_->Diagnostics().Publish(extracted, info, counters);
-    }
+    const auto result = renderer_.RenderFrame(session_, engineScene_, request,
+        agentBridge_ ? &agentBridge_->Diagnostics() : nullptr, uiState_.error);
     if (interactive_ && model && result.rendered)
     {
         const GizmoViewport viewport{static_cast<float>(sidebar), 0,

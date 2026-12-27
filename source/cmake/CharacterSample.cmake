@@ -1,7 +1,7 @@
 if(WIN32 AND TARGET ViewerShaderPacks)
     add_executable(CharacterSample WIN32
         sample/CharacterSample/CharacterSample.cpp
-        sample/CharacterSample/CharacterController.cpp
+        sample/CharacterSample/DemoSession.cpp
         sample/CharacterSample/CharacterLocomotion.cpp
     )
     target_compile_options(CharacterSample PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
@@ -12,9 +12,17 @@ if(WIN32 AND TARGET ViewerShaderPacks)
     set(character_src_assets "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character")
     set(character_runtime_assets "${viewerArtifactDir}/assets")
 
+    set(character_demo_resources
+        "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/texturegen/clouds.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/p2_cargo.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/p2_depot.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/nordic_terrain.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/nordic_boulder_field.json")
+
     add_custom_target(CharacterSampleAssets
         DEPENDS ViewerShaderPacks
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${character_src_assets}" "${character_runtime_assets}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${character_demo_resources} "${character_runtime_assets}/demos/"
         VERBATIM)
     if(TARGET TextureGenPublish)
         add_dependencies(CharacterSampleAssets TextureGenPublish)
@@ -52,6 +60,7 @@ if(WIN32 AND TARGET ViewerShaderPacks)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CharacterSample>"
             ${character_packs} "${character_publish}"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${character_src_assets}" "${character_publish}/assets"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${character_demo_resources} "${character_publish}/assets/demos/"
         DEPENDS CharacterSample
         VERBATIM)
 

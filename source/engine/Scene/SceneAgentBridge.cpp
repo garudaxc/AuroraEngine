@@ -5,6 +5,9 @@
 #include "Core/Log.h"
 #include "Render/MeshGen/MeshGraph.h"
 #include "Render/SceneDiagnostics.h"
+#include "Render/SceneDynamicRenderer.h"
+#include "Render/SceneParticlePass.h"
+#include "Render/SceneRenderer.h"
 #include "Resource/AssetCatalog.h"
 #include "Scene/SceneComponents.h"
 
@@ -18,6 +21,23 @@
 
 namespace Aurora
 {
+void SceneAgentHooks::BindRenderer(SceneRenderer& renderer)
+{
+    onSurfaceTool = [&renderer](const auto& request, auto& result, std::string& error) {
+        return renderer.Dynamic().SurfaceTool(request, result, error);
+    };
+    onPreviewTexture = [&renderer](const auto& request, auto& result, std::string& error) {
+        return renderer.Dynamic().PreviewTexture(request, result, error);
+    };
+    onBakeProceduralTextures = [&renderer](const auto& materials, auto& images, std::string& error) {
+        return renderer.Dynamic().BakeProceduralMaterialImages(materials, images, error);
+    };
+    onSceneRestored = [&renderer, restore = std::move(onSceneRestored)](Scene& scene) {
+        renderer.Particles().Reset();
+        if (restore) restore(scene);
+    };
+}
+
 namespace
 {
 
@@ -595,6 +615,15 @@ void SceneAgentBridge::CommitExternalEdit(json&& beforeSnapshot, std::string_vie
 {
     PushUndoSnapshot(std::move(beforeSnapshot));
     NotifyMutated(reason);
+}
+
+void SceneAgentBridge::ResetForNewScene()
+{
+    undoStack_.clear();
+    redoStack_.clear();
+    if (diagnostics_)
+        diagnostics_->Invalidate();
+    NotifyMutated("scene.replace");
 }
 
 void SceneAgentBridge::NotifyExternalChange(std::string_view reason)

@@ -24,7 +24,6 @@ _RESERVED_WIN_NAMES = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$"
 _APPS = {
     "CharacterSample": ("Character", "CharacterSample"),
     "FBXViewer": ("FBX", "FBXViewer"),
-    "ParticleViewer": ("Particle", "ParticleViewer"),
     "DigitalHuman": ("DigitalHuman", "DigitalHumanSample"),
 }
 

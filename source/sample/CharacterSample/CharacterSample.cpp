@@ -1,5 +1,6 @@
-#include "CharacterController.h"
+#include "Physics/CharacterController.h"
 #include "CharacterLocomotion.h"
+#include "DemoSession.h"
 
 #include "Core/AgentServer.h"
 #include "Core/Application.h"
@@ -12,27 +13,17 @@
 #include "Physics/CameraCollision.h"
 #include "Physics/PhysicsWorld.h"
 #include "PlatformWin.h"
-#include "Render/AtmosphereFog.h"
-#include "Render/DirectionalShadow.h"
 #include "Render/SceneDiagnostics.h"
 #include "Render/FrameReadback.h"
 #include "Render/Gui.h"
-#include "Render/HdrScene.h"
-#include "Render/HiZPass.h"
-#include "Render/InfiniteGround.h"
-#include "Render/PostProcess.h"
 #include "Render/ProfilerOverlay.h"
-#include "Render/RayTracing.h"
 #include "Render/RenderVisualization.h"
-#include "Render/RtaoPass.h"
-#include "Render/RtShadowPass.h"
 #include "Render/SceneDynamicRenderer.h"
 #include "Render/SceneInspectorUi.h"
-#include "Render/SceneRenderExtractor.h"
+#include "Render/SceneParticlePass.h"
+#include "Render/SceneRenderer.h"
 #include "Render/SkinnedModel.h"
-#include "Render/SkinningPass.h"
-#include "Render/StudioEnvironment.h"
-#include "Render/TerrainRenderer.h"
+#include "Scene/SceneRuntime.h"
 #include "Render/TextureGen/TextureGraph.h"
 #include "Resource/AssetCatalog.h"
 #include "Resource/FbxAnimationLoader.h"
@@ -43,7 +34,7 @@
 #include "Scene/SceneComponents.h"
 #include "Scene/TerrainComponent.h"
 #include "Shader/ShaderAsset.h"
-#include "Shader/ShaderProgram.h"
+#include "Shader/ShaderPackPaths.h"
 #include "System/Platform.h"
 #include "imgui.h"
 
@@ -153,6 +144,7 @@ struct Options
     fs::path pngPath;
     std::string previewPose;
     std::string terrainPreset;
+    std::string demo;
     std::optional<RenderVisualizationMode> vizOverride;
     std::optional<bool> rtaoOverride;
     std::optional<SceneShadowMode> shadowOverride;
@@ -208,10 +200,7 @@ public:
             const bool vk = options_.renderer == RendererType::Vulkan;
 
             std::string error;
-            const fs::path packPath = ResolveFirstExisting({
-                exeDir / (vk ? "fbxviewer.vulkan.shaderpack" : "fbxviewer.shaderpack"),
-                exeDir.parent_path() / (vk ? "fbxviewer.vulkan.shaderpack" : "fbxviewer.shaderpack"),
-            });
+            const auto packPath = FindShaderPack(exeDir, "fbxviewer", vk);
             const fs::path shaderRoot = packPath.empty()
                 ? ResolveFirstExisting({
                     vk ? (exeDir / "fbxviewer.vulkan") : fs::path{},
@@ -224,41 +213,12 @@ public:
             if (!assets_)
                 return Fail(error.empty() ? "Could not open shader assets." : error);
 
-            if (!RebuildEnvironment(error))
-                return Fail(error);
-
-            if (!hdrScene_.Create(*assets_, environment_.Radiance(), error))
-                return Fail(error);
-
-            skinningShader_ = assets_->Load(SkinningPass::ShaderId, error);
-            shadowCasterShader_ = assets_->Load(DirectionalShadowPass::CasterShaderId, error);
-            std::string instShadowErr;
-            instancedShadowCasterShader_ = assets_->Load(DirectionalShadowPass::InstancedCasterShaderId, instShadowErr);
-            pbrShader_ = assets_->Load("forward-pbr", error);
-            if (!skinningShader_ || !shadowCasterShader_ || !pbrShader_)
-                return Fail(error.empty() ? "Required character shaders are missing." : error);
-
-            if (!groundPass_.Create(*assets_, environment_, error))
-                return Fail(error);
-
-            if (!CreateCharacterProgram(error))
-                return Fail(error);
-
-            std::string dynErr;
-            if (!dynamicRenderer_.Initialize(*assets_, dynErr) && GLog)
-                GLog->Warning("CharacterSample SceneDynamicRenderer unavailable: %s", dynErr.c_str());
-
-            std::string terrErr;
-            if (!terrainRenderer_.Initialize(*assets_, terrErr) && GLog)
-                GLog->Warning("CharacterSample TerrainRenderer unavailable: %s", terrErr.c_str());
-
-            std::string hizErr;
-            if (!hiZPass_.Initialize(*assets_, hizErr) && GLog)
-                GLog->Info("CharacterSample HiZPass unavailable: %s", hizErr.c_str());
-
-            postProcess_.Create(*assets_, error);
-
-            if (!LoadCharacterAndAnimations(exeDir, error))
+            demoDir_ = exeDir / "assets" / "demos";
+            RendererConfig config;
+            config.particleDensity = demoDir_ / "clouds.json";
+            config.onTerrainPrepared = [this](std::string& err) { return runtime_.SyncPhysics(err); };
+            if (!renderer_.Initialize(*assets_, scene_, error, config) ||
+                !LoadCharacterAndAnimations(exeDir, error) || !renderer_.PrepareSkin(model_, error))
                 return Fail(error);
 
             auto& pp = PostProcessComp();
@@ -270,10 +230,7 @@ public:
             if (options_.rtaoOverride)
                 pp.rtao_.enabled = *options_.rtaoOverride;
 
-            if (GRenderDevice && GRenderDevice->SupportsRayTracing())
-                TryInitRayTracing();
-
-            const bool rtAvailable = GRenderDevice && GRenderDevice->SupportsRayTracing() && sceneTlas_ != nullptr;
+            const bool rtAvailable = renderer_.RayTracingReady();
             if (options_.shadowOverride)
                 pp.shadowMode_ = *options_.shadowOverride;
             else
@@ -283,11 +240,16 @@ public:
 
             PhysicsWorldConfig physCfg;
             physCfg.deterministicSingleThread = options_.Offscreen() || options_.headless;
-            physicsWorld_.Initialize(physCfg);
-            SyncPhysicsFromScene();
-            controller_.AttachPhysics(&physicsWorld_);
+            if (!runtime_.Physics().Initialize(physCfg))
+                return Fail("Could not initialize the scene physics world.");
+            runtime_.SyncPhysics();
+            controller_.AttachPhysics(&runtime_.Physics());
 
-            ResetCharacterState();
+            baseline_ = scene_.Serialize();
+            if (options_.demo == "baseline")
+                ResetCharacterState();
+            else if (!LoadDemo(options_.demo, error))
+                return Fail(error);
 
             if (!options_.Offscreen())
             {
@@ -305,36 +267,22 @@ public:
 
     void OnShutdownApp() override
     {
+        if (agentServer_)
+        {
+            agentServer_->UnregisterCommand("demo.select");
+            agentServer_->UnregisterCommand("demo.view");
+            agentServer_ = nullptr;
+        }
         characterCheckpoint_.Reset();
         agentBridge_.reset();
         SetRelativeMouseMode(false);
         input_.Detach();
         controller_.DetachPhysics();
-        physicsWorld_.Shutdown();
-        terrainRenderer_.Reset();
-        hiZPass_.Reset();
-        dynamicRenderer_.Reset();
-        sceneTlas_.reset();
-        charBlas_.reset();
-        groundBlas_.reset();
-        gbufferProgram_.reset();
-        groundGBufferProgram_.reset();
-        rtaoPass_.Reset();
-        rtShadowPass_.Reset();
+        runtime_.Physics().Shutdown();
+        renderer_.Reset();
         proceduralGroundTex_.reset();
         textureGen_.reset();
         model_.Reset();
-        groundPass_.Reset();
-        skinningPass_.Reset();
-        shadowPass_.Reset();
-        postProcess_.Reset();
-        hdrScene_.Reset();
-        environment_.Reset();
-        pbrProgram_.reset();
-        skinningShader_.reset();
-        shadowCasterShader_.reset();
-        instancedShadowCasterShader_.reset();
-        pbrShader_.reset();
         assets_.reset();
     }
 
@@ -343,6 +291,7 @@ public:
         if (options_.Offscreen())
             return;
 
+        renderer_.Update(dt);
         const float clampedDt = std::clamp(dt, 0.0f, 0.05f);
         if (clampedDt > 0.0f)
             smoothedMs_ = smoothedMs_ * 0.92f + clampedDt * 1000.0f * 0.08f;
@@ -352,7 +301,8 @@ public:
         auto& cam = CameraComp();
         const float targetFovDeg = (Mathf::PI / 3.0f + (controller_.HorizontalSpeed() > 3.5f ? 0.08f : 0.0f)) *
             (180.0f / Mathf::PI);
-        cam.fovDeg_ += (targetFovDeg - cam.fovDeg_) * (1.0f - std::exp(-8.0f * clampedDt));
+        if (cam.rigMode_ == CameraRigMode::Follow)
+            cam.fovDeg_ += (targetFovDeg - cam.fovDeg_) * (1.0f - std::exp(-8.0f * clampedDt));
         StepCharacterAndCamera(clampedDt, move);
         input_.BeginNextFrame();
     }
@@ -371,6 +321,9 @@ public:
         std::string error;
         if (!DrawFrame(error))
         {
+            // A deferred terrain edit can be invalid until the user fixes or
+            // undoes it. Keep the session alive without publishing stale data.
+            if (lastFrame_.recoverable) return;
             Fail(error);
             PostQuitMessage(EXIT_FAILURE);
         }
@@ -405,7 +358,7 @@ public:
             BindCharacterCallbacks();
             // Runtime mesh metadata is deliberately not restored by the scene loader.
             UpdateCharacterMeshStats();
-            SyncPhysicsFromScene();
+            runtime_.SyncPhysics();
             if (auto* cc = CharComp())
             {
                 controller_.Reset(cc->position_, cc->facingYaw_);
@@ -416,52 +369,15 @@ public:
             locomotion_.Reset();
             locomotion_.Update(controller_, 0.0f);
             PushCharacterToScene();
-            if (physicsWorld_.IsInitialized())
-                ApplyCameraCollisionToComponent(physicsWorld_, CameraComp(), 0.0f, true);
+            if (runtime_.Physics().IsInitialized())
+                ApplyCameraCollisionToComponent(runtime_.Physics(), CameraComp(), 0.0f, true);
             input_.ClearAll();
         };
         hooks.onSceneMutated = [this](std::string_view) {
             SetRenderVisualizationCVar(PostProcessComp().visualizationMode_);
         };
-        hooks.onSurfaceTool = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
-            return dynamicRenderer_.SurfaceTool(request, result, error);
-        };
-        hooks.onPreviewTexture = [this](const nlohmann::json& request, nlohmann::json& result, std::string& error) {
-            return dynamicRenderer_.PreviewTexture(request, result, error);
-        };
-        hooks.onBakeProceduralTextures = [this](const MeshGen::ProceduralMaterialSet& mats,
-            std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
-            std::string& error) {
-            return dynamicRenderer_.BakeProceduralMaterialImages(mats, outImages, error);
-        };
-        hooks.onGetTerrainField = [this](NodeId nodeId) -> std::shared_ptr<const TerrainCpuField> {
-            return CurrentTerrainField(nodeId);
-        };
-        hooks.onPrepareTerrainEdit = [this](TerrainComponent& candidate, const Vector3f& origin,
-            std::shared_ptr<const TerrainCpuField>& field, SceneAgentHooks::CommitTerrainEdit& commit,
-            std::string& error) {
-            return terrainRenderer_.PrepareEdit(candidate, origin, field, commit, error);
-        };
-        hooks.onFlushTerrain = [this](bool syncAll, std::string& error) -> bool {
-            if (!terrainRenderer_.IsInitialized())
-                return true;
-            uint width = 0, height = 0;
-            if (GRenderDevice)
-                GRenderDevice->GetFrameBufferSize(width, height);
-            const float aspect = (width > 0 && height > 0)
-                ? static_cast<float>(width) / static_cast<float>(height)
-                : (16.0f / 9.0f);
-            ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
-            if (!terrainRenderer_.Prepare(extracted, syncAll, error))
-                return false;
-            return !syncAll || terrainRenderer_.FlushAll(error);
-        };
-        hooks.onGetPhysicsWorld = [this]() -> PhysicsWorld* {
-            return physicsWorld_.IsInitialized() ? &physicsWorld_ : nullptr;
-        };
-        hooks.onSyncPhysics = [this](std::string& error) -> bool {
-            return SyncPhysicsFromScene(error);
-        };
+        hooks.BindRenderer(renderer_);
+        runtime_.BindTerrainPhysics(hooks);
         hooks.onQueryCharacterPhysics = [this]() -> nlohmann::json {
             const auto cs = controller_.CaptureState();
             return nlohmann::json{
@@ -477,6 +393,29 @@ public:
         };
         agentBridge_ = std::make_unique<SceneAgentBridge>(scene_, std::move(hooks));
         agentBridge_->Attach(server);
+        agentServer_ = &server;
+        using json = nlohmann::json;
+        server.RegisterCommand({"demo.select", "demo", "Load or reset a packaged CharacterSample scene.",
+            {{"type", "object"}, {"required", {"id"}}, {"properties", {{"id", {{"type", "string"}}}}}},
+            AgentPermission::RuntimeMutate, false},
+            [this](const json& p, const AgentRequestContext&) {
+                std::string error;
+                if (!p.contains("id") || !p["id"].is_string())
+                    return AgentResponse::Fail("invalid_params", "Expected a demo id.");
+                if (!LoadDemo(p["id"].get<std::string>(), error))
+                    return AgentResponse::Fail("demo_load_failed", error);
+                return AgentResponse::Ok({{"id", demo_.id}, {"views", demo_.views.size()}, {"view", demo_.view}});
+            });
+        server.RegisterCommand({"demo.view", "demo", "Select a fixed camera (1-based), or 0 to follow.",
+            {{"type", "object"}, {"required", {"index"}}, {"properties", {{"index", {{"type", "integer"}}}}}},
+            AgentPermission::RuntimeMutate, false},
+            [this](const json& p, const AgentRequestContext&) {
+                if (!p.contains("index") || !p["index"].is_number_integer() || p["index"] < 0 ||
+                    p["index"] > demo_.views.size())
+                    return AgentResponse::Fail("invalid_params", "Invalid demo camera index.");
+                SelectView(p["index"].get<size_t>());
+                return AgentResponse::Ok({{"id", demo_.id}, {"view", demo_.view}});
+            });
 
         characterCheckpoint_ = ScopedCheckpointProvider(CheckpointRegistry::Get(), "character_physics",
             CheckpointProvider{
@@ -502,7 +441,7 @@ public:
                 [this](const nlohmann::json& data, std::string& error) -> bool {
                     if (!data.is_object())
                         return true;
-                    if (!SyncPhysicsFromScene(error))
+                    if (!runtime_.SyncPhysics(error))
                         return false;
                     CharacterControllerState cs = controller_.CaptureState();
                     if (data.contains("position") && data["position"].is_array() && data["position"].size() >= 3)
@@ -525,7 +464,7 @@ public:
                     controller_.RestoreState(cs);
                     auto& cam = CameraComp();
                     cam.resolvedOrbitDistance_ = data.value("resolved_orbit_distance", cam.orbitDistance_);
-                    ApplyCameraCollisionToComponent(physicsWorld_, cam, 0.0f, false);
+                    ApplyCameraCollisionToComponent(runtime_.Physics(), cam, 0.0f, false);
                     PushCharacterToScene();
                     return true;
                 },
@@ -536,6 +475,44 @@ public:
     }
 
 private:
+    bool LoadDemo(const std::string& id, std::string& error)
+    {
+        if (!DemoSession::Load(demoDir_, id, baseline_, scene_, demo_, error))
+            return false;
+        renderer_.Particles().Reset();
+        SetRelativeMouseMode(false);
+        BindCharacterCallbacks();
+        UpdateCharacterMeshStats();
+        auto& pp = PostProcessComp();
+        if (options_.vizOverride) pp.visualizationMode_ = *options_.vizOverride;
+        if (options_.shadowOverride) pp.shadowMode_ = *options_.shadowOverride;
+        if (options_.rtaoOverride) pp.rtao_.enabled = *options_.rtaoOverride;
+        SetRenderVisualizationCVar(pp.visualizationMode_);
+        EnvComp().MarkEnvironmentDirty();
+        ResetCharacterState();
+        demo_.ApplyView(CameraComp(), demo_.view);
+        if (agentBridge_)
+            agentBridge_->ResetForNewScene();
+        inspector_.SelectNode(scene_.FindByPath("/Character")->Id());
+        return true;
+    }
+
+    void SelectView(size_t index)
+    {
+        auto& camera = CameraComp();
+        if (index == 0)
+        {
+            const auto* cc = CharComp();
+            camera.orbitTarget_ = camera.orbitGoalTarget_ = controller_.Position() +
+                Vector3f(0, 0, cc ? cc->targetAnchorHeight_ : 1.25f);
+        }
+        demo_.ApplyView(camera, index);
+        if (index == 0 && runtime_.Physics().IsInitialized())
+            ApplyCameraCollisionToComponent(runtime_.Physics(), camera, 0, true);
+        if (agentBridge_)
+            agentBridge_->NotifyExternalChange("demo.view");
+    }
+
     void BuildDefaultScene()
     {
         scene_.Clear(false);
@@ -624,17 +601,6 @@ private:
         return n.AddComponent<CameraComponent>();
     }
 
-    LightComponent& SunComp()
-    {
-        if (SceneNode* n = scene_.FindByPath("/SunLight"))
-            if (auto* l = n->GetComponent<LightComponent>())
-                return *l;
-        if (auto* l = scene_.FindFirstComponent<LightComponent>(false))
-            return *l;
-        SceneNode& n = scene_.CreateNode("SunLight", &scene_.Root(), SceneNodeFlags::Locked);
-        return n.AddComponent<LightComponent>();
-    }
-
     EnvironmentComponent& EnvComp()
     {
         if (auto* e = scene_.FindFirstComponent<EnvironmentComponent>(false))
@@ -658,28 +624,6 @@ private:
         return scene_.FindFirstComponent<CharacterControllerComponent>(false);
     }
 
-    std::shared_ptr<const TerrainCpuField> CurrentTerrainField(NodeId id) const
-    {
-        const auto* node = scene_.FindById(id);
-        return node && terrainRenderer_.IsInitialized() ? terrainRenderer_.GetCpuField(*node) : nullptr;
-    }
-
-    bool SyncPhysicsFromScene(std::string& error)
-    {
-        if (!physicsWorld_.IsInitialized())
-            return true;
-        return physicsWorld_.SyncFromScene(scene_, [this](NodeId id) { return CurrentTerrainField(id); }, &error);
-    }
-
-    bool SyncPhysicsFromScene()
-    {
-        std::string physErr;
-        const bool synced = SyncPhysicsFromScene(physErr);
-        if (!synced && !physErr.empty() && GLog)
-            GLog->Warning("CharacterSample PhysicsWorld sync warning: %s", physErr.c_str());
-        return synced;
-    }
-
     void ResetCharacterState()
     {
         auto* cc = CharComp();
@@ -688,22 +632,22 @@ private:
             cc->resetRequested_ = false;
             cc->positionDirty_ = false;
         }
-        SyncPhysicsFromScene();
-        Vector3f spawnPos = Vector3f::ZERO;
+        runtime_.SyncPhysics();
+        Vector3f spawnPos = demo_.spawn;
         float terrainZ = 0.0f;
-        if (physicsWorld_.IsInitialized() && physicsWorld_.SampleTerrainHeight(0.0f, 0.0f, terrainZ))
+        if (runtime_.Physics().IsInitialized() && runtime_.Physics().SampleTerrainHeight(spawnPos.x, spawnPos.y, terrainZ))
             spawnPos.z = terrainZ;
         const float anchor = cc ? cc->targetAnchorHeight_ : 1.25f;
-        controller_.Reset(spawnPos, -Mathf::HALF_PI);
+        controller_.Reset(spawnPos, demo_.yaw);
         locomotion_.Reset();
         auto& cam = CameraComp();
-        cam.orbitYaw_ = cam.orbitGoalYaw_ = -Mathf::HALF_PI;
+        cam.orbitYaw_ = cam.orbitGoalYaw_ = demo_.yaw;
         cam.orbitPitch_ = cam.orbitGoalPitch_ = 0.28f;
         cam.orbitDistance_ = cam.orbitTargetDistance_ = 4.4f;
         cam.orbitTarget_ = cam.orbitGoalTarget_ = controller_.Position() + Vector3f(0.0f, 0.0f, anchor);
         cam.SyncNodeFromRig();
-        if (physicsWorld_.IsInitialized())
-            ApplyCameraCollisionToComponent(physicsWorld_, cam, 0.0f, true);
+        if (runtime_.Physics().IsInitialized())
+            ApplyCameraCollisionToComponent(runtime_.Physics(), cam, 0.0f, true);
         input_.ClearAll();
         PushCharacterToScene();
     }
@@ -764,164 +708,6 @@ private:
         if (GLog)
             GLog->Error("%s", message.c_str());
         return false;
-    }
-
-    bool RebuildEnvironment(std::string& error)
-    {
-        auto& env = EnvComp();
-        EnvironmentSettings settings = env.settings_;
-        settings.sunDirection = SunComp().DirectionToLight();
-        if (settings.sunDirection.LengthSQ() > 1e-6f)
-            settings.sunDirection.Normalize();
-        if (!environment_.Create(settings, error))
-            return false;
-        env.ConsumeEnvironmentDirty();
-        if (hdrScene_)
-        {
-            hdrScene_.Reset();
-            if (!hdrScene_.Create(*assets_, environment_.Radiance(), error))
-                return false;
-        }
-        if (groundPass_)
-        {
-            groundPass_.Reset();
-            if (!groundPass_.Create(*assets_, environment_, error))
-                return false;
-        }
-        if (pbrShader_)
-        {
-            if (!CreateCharacterProgram(error))
-                return false;
-        }
-        return true;
-    }
-
-    bool CreateCharacterProgram(std::string& error)
-    {
-        auto prog = std::make_unique<ShaderProgram>();
-        if (!prog->Create(pbrShader_, error))
-            return false;
-
-        CVertexFactory vf;
-        vf.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
-        vf.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
-        vf.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0});
-        vf.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
-        vf.mStride = sizeof(GltfVertexData);
-        if (!prog->Prepare(vf))
-        {
-            error = "Character forward-pbr shader layout mismatch.";
-            return false;
-        }
-
-        charView_ = prog->MakeParameters(ShaderScope::View);
-        charMaterial_ = prog->MakeParameters(ShaderScope::Material);
-        charObject_ = prog->MakeParameters(ShaderScope::Draw);
-        if (!environment_.BindLighting(*prog, charView_, charMaterial_, error))
-            return false;
-
-        pViewProj_ = prog->Find(ShaderScope::View, "ViewProjection");
-        pLightDir_ = prog->Find(ShaderScope::View, "LightDirection");
-        pLightInt_ = prog->Find(ShaderScope::View, "LightIntensity");
-        pLightCol_ = prog->Find(ShaderScope::View, "LightColor");
-        pCamPos_ = prog->Find(ShaderScope::View, "CameraPosition");
-        pWorld_ = prog->Find(ShaderScope::Draw, "World");
-        pNormal_ = prog->Find(ShaderScope::Draw, "NormalTransform");
-        pbrHandles_.Find(*prog);
-        charShadow_.Find(*prog);
-        charFog_.Find(*prog);
-        charRtao_.Find(*prog);
-        charRtShadow_.Find(*prog);
-        charViz_.Find(*prog);
-
-        pbrProgram_ = std::move(prog);
-        return true;
-    }
-
-    void TryInitRayTracing()
-    {
-        std::string error;
-        auto gbufAsset = assets_->Load(RtaoPass::GBufferShaderId, error);
-        auto groundGbufAsset = assets_->Load(RtaoPass::GroundGBufferShaderId, error);
-        if (!gbufAsset || !groundGbufAsset)
-        {
-            rtaoStatusError_ = error.empty() ? "RTAO G-Buffer shaders missing." : error;
-            if (GLog)
-                GLog->Warning("RTAO disabled: %s", rtaoStatusError_.c_str());
-            return;
-        }
-
-        auto gbufProg = std::make_unique<ShaderProgram>();
-        if (!gbufProg->Create(gbufAsset, error) || !gbufProg->Prepare(model_.VertexFactory()))
-        {
-            rtaoStatusError_ = error.empty() ? "Failed to create rtao-gbuffer program." : error;
-            if (GLog)
-                GLog->Warning("RTAO disabled: %s", rtaoStatusError_.c_str());
-            return;
-        }
-        gbufView_ = gbufProg->MakeParameters(ShaderScope::View);
-        gbufMaterial_ = gbufProg->MakeParameters(ShaderScope::Material);
-        gbufObject_ = gbufProg->MakeParameters(ShaderScope::Draw);
-        gbufViewProj_ = gbufProg->Find(ShaderScope::View, "ViewProjection");
-        gbufWorld_ = gbufProg->Find(ShaderScope::Draw, "World");
-        gbufNormal_ = gbufProg->Find(ShaderScope::Draw, "NormalTransform");
-        gbufHandles_.Find(*gbufProg);
-
-        auto groundGbufProg = std::make_unique<ShaderProgram>();
-        CVertexFactory groundVf;
-        groundVf.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
-        groundVf.mStride = sizeof(Vector3f);
-        if (!groundGbufProg->Create(groundGbufAsset, error) || !groundGbufProg->Prepare(groundVf))
-        {
-            rtaoStatusError_ = error.empty() ? "Failed to create rtao-gbuffer-ground program." : error;
-            if (GLog)
-                GLog->Warning("RTAO disabled: %s", rtaoStatusError_.c_str());
-            return;
-        }
-        groundGbufView_ = groundGbufProg->MakeParameters(ShaderScope::View);
-        groundGbufMaterial_ = groundGbufProg->MakeParameters(ShaderScope::Material);
-        groundGbufObject_ = groundGbufProg->MakeParameters(ShaderScope::Draw);
-        groundGbufViewProj_ = groundGbufProg->Find(ShaderScope::View, "ViewProjection");
-        groundGbufWorld_ = groundGbufProg->Find(ShaderScope::Draw, "World");
-
-        RayTracingGeometryDesc charDesc{};
-        charDesc.geometry = model_.GeometryBuffer();
-        charDesc.vertexStride = model_.VertexFactory().GetStride();
-        charDesc.positionOffset = 0;
-        charDesc.vertexCount = model_.VertexCount();
-        charDesc.firstIndex = 0;
-        charDesc.indexCount = model_.TotalIndexCount();
-        charDesc.opaque = true;
-        charDesc.allowUpdate = true;
-        charBlas_ = GRenderDevice->CreateRayTracingBLAS(charDesc);
-
-        const auto* groundGeom = groundPass_.GeometryBuffer();
-        RayTracingGeometryDesc groundDesc{};
-        groundDesc.geometry = groundGeom;
-        groundDesc.vertexStride = sizeof(Vector3f);
-        groundDesc.positionOffset = 0;
-        groundDesc.vertexCount = groundGeom ? groundGeom->GetVertexCount() : 0;
-        groundDesc.firstIndex = 0;
-        groundDesc.indexCount = static_cast<uint32>(groundPass_.IndexCount());
-        groundDesc.opaque = true;
-        groundDesc.allowUpdate = false;
-        groundBlas_ = GRenderDevice->CreateRayTracingBLAS(groundDesc);
-
-        sceneTlas_ = GRenderDevice->CreateRayTracingTLAS(2);
-        if (!charBlas_ || !groundBlas_ || !sceneTlas_)
-        {
-            charBlas_.reset();
-            groundBlas_.reset();
-            sceneTlas_.reset();
-            rtaoStatusError_ = "Failed to build Vulkan ray tracing acceleration structures.";
-            if (GLog)
-                GLog->Warning("RTAO disabled: %s", rtaoStatusError_.c_str());
-            return;
-        }
-
-        gbufferProgram_ = std::move(gbufProg);
-        groundGBufferProgram_ = std::move(groundGbufProg);
-        rtaoStatusError_.clear();
     }
 
     bool LoadCharacterAndAnimations(const fs::path& exeDir, std::string& error)
@@ -1025,18 +811,15 @@ private:
     void TryInitProceduralGround(const fs::path& exeDir)
     {
         const bool vk = options_.renderer == RendererType::Vulkan;
-        const fs::path texPack = ResolveFirstExisting({
-            exeDir / (vk ? "texturegen.vulkan.shaderpack" : "texturegen.shaderpack"),
-            exeDir.parent_path() / (vk ? "texturegen.vulkan.shaderpack" : "texturegen.shaderpack"),
-        });
+        const auto texPack = FindShaderPack(exeDir, "texturegen", vk);
         if (texPack.empty())
             return;
 
-        dynamicRenderer_.SetTexturePackPath(texPack);
+        renderer_.Dynamic().SetTexturePackPath(texPack);
         try
         {
             textureGen_ = std::make_unique<TextureGenerator>(texPack);
-            dynamicRenderer_.SetTextureGenerator(textureGen_.get());
+            renderer_.SetTextureGenerator(textureGen_.get());
             TextureGraph g;
             auto fbm = g.FBM(5, 0.5f, 4);
             auto warped = g.Warp(g.Voronoi(6, 0.85f), fbm, 0.14f);
@@ -1066,7 +849,10 @@ private:
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_F1))
             showHud_ = !showHud_;
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_R))
+        {
             ResetCharacterState();
+            demo_.ApplyView(CameraComp(), demo_.view);
+        }
 
         const bool imguiWantsMouse = ImGui::GetCurrentContext() &&
             (ImGui::GetIO().WantCaptureMouse || ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow));
@@ -1116,7 +902,7 @@ private:
         GA_PROFILE_SCOPE_CAT("StepCharacterAndCamera", ProfileCategory::Update);
         // A failed deferred height source may leave the previous surface visible.
         // Do not integrate gravity or movement without its collision world.
-        if (!SyncPhysicsFromScene())
+        if (!runtime_.SyncPhysics())
             return;
         controller_.Update(move, dt);
         locomotion_.Update(controller_, dt);
@@ -1127,8 +913,8 @@ private:
             const float anchor = CharComp() ? CharComp()->targetAnchorHeight_ : 1.25f;
             cam.orbitGoalTarget_ = controller_.Position() + Vector3f(0.0f, 0.0f, anchor);
             cam.StepRig(dt);
-            if (physicsWorld_.IsInitialized())
-                ApplyCameraCollisionToComponent(physicsWorld_, cam, dt, false);
+            if (runtime_.Physics().IsInitialized())
+                ApplyCameraCollisionToComponent(runtime_.Physics(), cam, dt, false);
         }
     }
 
@@ -1148,438 +934,95 @@ private:
 
     bool DrawFrame(std::string& error)
     {
-        GA_PROFILE_SCOPE_CAT("CharacterSample::DrawFrame", ProfileCategory::Render);
-        auto& device = *GRenderDevice;
-        uint width = 0, height = 0;
-        device.GetFrameBufferSize(width, height);
-        if (!width || !height)
-        {
-            error = "Zero framebuffer size.";
-            return false;
-        }
-
-        if (EnvComp().IsEnvironmentDirty())
-        {
-            std::string envErr;
-            if (!RebuildEnvironment(envErr) && GLog)
-                GLog->Warning("Environment rebuild failed: %s", envErr.c_str());
-        }
         PullComponentOverrides();
-
-        const float aspect = static_cast<float>(width) / static_cast<float>(height);
-        ScopedSceneCounters counters(agentBridge_ != nullptr);
-        std::uint32_t characterDraws = 0;
-        ExtractedRenderScene extracted = ExtractRenderScene(scene_, aspect);
-        if (dynamicRenderer_.IsInitialized())
-        {
-            std::string dynErr;
-            dynamicRenderer_.Prepare(extracted, dynErr);
-        }
-        if (terrainRenderer_.IsInitialized())
-        {
-            std::string terrErr;
-            const bool syncTerrain = options_.Offscreen() || options_.headless;
-            if (!terrainRenderer_.Prepare(extracted, syncTerrain, terrErr) && GLog)
-                GLog->Warning("CharacterSample TerrainRenderer prepare failed: %s", terrErr.c_str());
-            if (!extracted.terrains.empty())
-                SyncPhysicsFromScene();
-        }
-
-        auto& pp = PostProcessComp();
-        const RenderVisualizationMode cvarViz = GetRenderVisualizationCVar();
-        const RenderVisualizationMode vizMode =
-            (pp.visualizationMode_ != RenderVisualizationMode::Lit) ? pp.visualizationMode_ : cvarViz;
-        const AnalyticLight sun = extracted.hasPrimaryLight ? extracted.primaryLight : SunComp().ToAnalyticLight();
-        const FogSettings fog = extracted.environment ? extracted.environment->fog_ : FogSettings{};
-        const InfiniteGroundSettings groundSettings = extracted.environment ? extracted.environment->ground_ : InfiniteGroundSettings{};
-
-        if (!model_.UpdateSkinning(skinningPass_, skinningShader_, locomotion_.JointMatrices(), error))
-            return false;
-
-        const Matrix4f charWorld = CharacterWorldMatrix();
-        const Matrix4f& viewProj = extracted.camera.viewProj;
-        Matrix4f invViewProj;
-        MatrixInverse(invViewProj, viewProj);
-        const Matrix4f& clipToSky = extracted.camera.clipToSky;
-        const Vector3f& eye = extracted.camera.eye;
-
-        RtaoFrame rtaoFrame{};
-        RtShadowFrame rtShadowFrame{};
-        rtaoActiveLastFrame_ = false;
-        rtShadowActiveLastFrame_ = false;
-        const bool rtReady = device.SupportsRayTracing() &&
-            charBlas_ && groundBlas_ && sceneTlas_ && gbufferProgram_ && groundGBufferProgram_;
-        // Flat groundBlas_ cannot represent sculpted heightfields; use DirectionalShadowPass when terrains are active.
-        const bool allowGroundRt = rtReady && extracted.terrains.empty();
-        const bool wantRtao = allowGroundRt && pp.rtao_.enabled;
-        const bool wantRtShadow = allowGroundRt && pp.shadowMode_ == SceneShadowMode::RayTraced;
-        if (wantRtao || wantRtShadow)
-        {
-            std::string rtErr;
-            RayTracingGeometryDesc charRefit{};
-            charRefit.geometry = model_.GeometryBuffer();
-            charRefit.vertexStride = model_.VertexFactory().GetStride();
-            charRefit.positionOffset = 0;
-            charRefit.vertexCount = model_.VertexCount();
-            charRefit.firstIndex = 0;
-            charRefit.indexCount = model_.TotalIndexCount();
-            charRefit.opaque = true;
-            charRefit.allowUpdate = true;
-
-            const Matrix4f groundWorld = InfiniteGroundPass::ComputeWorldMatrix(eye);
-            const std::array<RayTracingInstanceDesc, 2> instances{{
-                {charBlas_.get(), charWorld, 0u, 0xFFu, true},
-                {groundBlas_.get(), groundWorld, 1u, 0xFFu, true},
-            }};
-
-            if (device.UpdateRayTracingBLAS(*charBlas_, charRefit, true) &&
-                device.UpdateRayTracingTLAS(*sceneTlas_, instances.data(),
-                    static_cast<uint32>(instances.size()), true) &&
-                rtaoPass_.BeginGBufferPass(width, height, rtErr))
-            {
-                device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
-                const bool gbufGroundOk = extracted.terrains.empty()
-                    ? groundPass_.DrawGBuffer(*groundGBufferProgram_,
-                        groundGbufView_, groundGbufMaterial_, groundGbufObject_,
-                        groundGbufViewProj_, groundGbufWorld_, viewProj, eye)
-                    : (!terrainRenderer_.IsInitialized() || terrainRenderer_.DrawGBuffer(extracted, rtErr));
-                if (gbufViewProj_)
-                    gbufView_.Set(gbufViewProj_, viewProj);
-                const bool gbufCharOk = model_.DrawGBuffer(*gbufferProgram_,
-                    gbufView_, gbufMaterial_, gbufObject_,
-                    gbufHandles_, gbufWorld_, gbufNormal_, charWorld);
-                rtaoPass_.EndGBufferPass();
-
-                if (gbufGroundOk && gbufCharOk)
-                {
-                    if (wantRtao)
-                    {
-                        std::string rtaoErr;
-                        rtaoFrame = rtaoPass_.Execute(*assets_, *sceneTlas_, invViewProj,
-                            width, height, pp.rtao_, rtaoErr);
-                        rtaoActiveLastFrame_ = static_cast<bool>(rtaoFrame);
-                        if (!rtaoErr.empty())
-                            rtaoStatusError_ = rtaoErr;
-                        else if (rtaoActiveLastFrame_)
-                            rtaoStatusError_.clear();
-                    }
-
-                    if (wantRtShadow && rtaoPass_.DepthTarget() && rtaoPass_.NormalTarget())
-                    {
-                        std::string rtShadowErr;
-                        rtShadowFrame = rtShadowPass_.Execute(*assets_, *sceneTlas_,
-                            *rtaoPass_.DepthTarget(), *rtaoPass_.NormalTarget(),
-                            invViewProj, sun.directionToLight, width, height, pp.rtShadow_, rtShadowErr);
-                        rtShadowActiveLastFrame_ = static_cast<bool>(rtShadowFrame);
-                        if (!rtShadowErr.empty())
-                            rtShadowStatusError_ = rtShadowErr;
-                        else if (rtShadowActiveLastFrame_)
-                            rtShadowStatusError_.clear();
-                    }
-                }
-            }
-        }
-
-        // Stage 1 & 2: Same-frame Occluder Depth Pre-pass + Conservative Hi-Z Pyramid (top-level, outside any RenderPass)
-        bool depthPrepassActive = false;
-        const bool hasGpuDriven = dynamicRenderer_.IsInitialized() && dynamicRenderer_.HasGpuDrivenBatches();
-        const bool gpuFrozen = hasGpuDriven && dynamicRenderer_.GpuDriven().IsFrozenMainActive();
-        const bool wantDepthPrepass = hiZPass_.IsInitialized() && !gpuFrozen &&
-            (!extracted.terrains.empty() || hasGpuDriven);
-        if (wantDepthPrepass)
-        {
-            if (hasGpuDriven && dynamicRenderer_.GpuDriven().HasOccluderBatches())
-            {
-                std::string occCullErr;
-                dynamicRenderer_.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::OccluderPrepass,
-                    viewProj, eye, extracted.camera.fovRadians, extracted.camera.nearPlane,
-                    nullptr, 0u, 0u, 0u, false, occCullErr);
-            }
-            std::string hizErr;
-            if (hiZPass_.BeginDepthPrepass(width, height, hizErr))
-            {
-                if (terrainRenderer_.IsInitialized() && !extracted.terrains.empty())
-                {
-                    std::string terrDepthErr;
-                    terrainRenderer_.DrawDepth(extracted, terrDepthErr);
-                }
-                if (dynamicRenderer_.IsInitialized())
-                {
-                    std::string occErr;
-                    dynamicRenderer_.DrawDepthOccluders(extracted, occErr);
-                }
-                hiZPass_.EndDepthPrepass();
-                if (hiZPass_.BuildPyramid(hizErr))
-                    depthPrepassActive = true;
-                else if (GLog)
-                    GLog->Warning("CharacterSample HiZPass::BuildPyramid failed: %s", hizErr.c_str());
-            }
-            else if (GLog)
-            {
-                GLog->Warning("CharacterSample HiZPass::BeginDepthPrepass failed: %s", hizErr.c_str());
-            }
-        }
-
-        // Stage 3: Directional Shadow Pass (spatial off-frustum static casters + pre-render GPU shadow culling)
-        DirectionalShadowFrame shadowFrame;
-        const bool useShadowMap = (pp.shadowMode_ == SceneShadowMode::ShadowMap) ||
-            (pp.shadowMode_ == SceneShadowMode::RayTraced && !rtShadowActiveLastFrame_);
-        if (useShadowMap)
-        {
-            const Vector3f p = controller_.Position();
-            const bool hasTerrains = !extracted.terrains.empty();
-            const Vector3f shadowCenter(p.x, p.y, hasTerrains ? p.z : 0.0f);
-            const float zBelow = hasTerrains ? (std::max)(8.0f, extracted.shadowBoundsRadius) : 0.5f;
-            const float zAbove = hasTerrains ? (std::max)(12.0f, extracted.shadowBoundsRadius) : 4.5f;
-            const AABB characterBounds(
-                shadowCenter + Vector3f(-extracted.shadowBoundsRadius, -extracted.shadowBoundsRadius, -zBelow),
-                shadowCenter + Vector3f(extracted.shadowBoundsRadius, extracted.shadowBoundsRadius, zAbove));
-            const AABB shadowBounds = extracted.DirectionalShadowBounds(characterBounds);
-
-            std::vector<ShadowCasterDraw> casters = model_.BuildShadowCasters(charWorld);
-            if (dynamicRenderer_.IsInitialized())
-            {
-                const auto shadowOnlyModels = ExtractShadowOnlyModels(scene_, shadowBounds, extracted);
-                const auto dynCasters = dynamicRenderer_.CollectShadowCasters(extracted, &shadowOnlyModels);
-                casters.insert(casters.end(), dynCasters.begin(), dynCasters.end());
-            }
-            const bool hasTerrainShadow = terrainRenderer_.IsInitialized() && hasTerrains;
-            const bool hasGpuShadow = hasGpuDriven && dynamicRenderer_.GpuDriven().HasShadowBatches();
-            std::function<bool(const Matrix4f&)> preShadowCompute;
-            if (hasGpuShadow)
-            {
-                preShadowCompute = [&](const Matrix4f& lightWorldToClip) {
-                    std::string shadowCullErr;
-                    return dynamicRenderer_.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::ShadowPass,
-                        lightWorldToClip, eye, extracted.camera.fovRadians, extracted.camera.nearPlane,
-                        nullptr, 0u, 0u, 0u, false, shadowCullErr);
-                };
-            }
-            std::function<bool(const Matrix4f&)> extraShadowCasters;
-            if (hasTerrainShadow || hasGpuShadow)
-            {
-                extraShadowCasters = [&](const Matrix4f& lightWorldToClip) {
-                    bool ok = true;
-                    if (hasTerrainShadow)
-                    {
-                        std::string terrShadowErr;
-                        ok &= terrainRenderer_.DrawShadow(extracted, lightWorldToClip, terrShadowErr);
-                    }
-                    if (hasGpuShadow)
-                    {
-                        std::string gpuShadowErr;
-                        ok &= dynamicRenderer_.DrawGpuShadowCasters(lightWorldToClip, gpuShadowErr);
-                    }
-                    return ok;
-                };
-            }
-            if (!casters.empty() || hasTerrainShadow || hasGpuShadow)
-            {
-                std::string shadowErr;
-                shadowFrame = shadowPass_.Render(shadowCasterShader_, shadowBounds, sun.directionToLight,
-                    casters.data(), casters.size(), shadowErr, extracted.shadowTexelSnapping,
-                    instancedShadowCasterShader_, extraShadowCasters, preShadowCompute);
-                if (shadowFrame)
-                {
-                    shadowFrame.normalBias = extracted.shadowNormalBias;
-                    shadowFrame.depthBias = extracted.shadowDepthBias;
-                }
-            }
-        }
-
-        // Stage 4: Main View GPU Driven Frustum + Distance + LOD + Conservative Hi-Z Culling (top-level)
-        if (hasGpuDriven)
-        {
-            std::string mainCullErr;
-            if (!dynamicRenderer_.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::MainView,
-                    viewProj, eye, extracted.camera.fovRadians, extracted.camera.nearPlane,
-                    depthPrepassActive ? hiZPass_.PyramidTexture() : nullptr,
-                    depthPrepassActive ? hiZPass_.HiZWidth() : 0u,
-                    depthPrepassActive ? hiZPass_.HiZHeight() : 0u,
-                    depthPrepassActive ? hiZPass_.MipCount() : 0u,
-                    depthPrepassActive, mainCullErr,
-                    depthPrepassActive ? hiZPass_.DepthWidth() : 0u,
-                    depthPrepassActive ? hiZPass_.DepthHeight() : 0u) && GLog)
-            {
-                GLog->Warning("CharacterSample main GPU culling failed: %s", mainCullErr.c_str());
-            }
-        }
-
-        device.SetViewport(0, 0, width, height);
-        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER,
-            Color(0.0f, 0.0f, 0.0f, 1.0f));
-
-        const bool showSky = !extracted.environment || extracted.environment->showSky_;
-        const bool showGround = extracted.terrains.empty() &&
-            (!extracted.environment || extracted.environment->infiniteGroundEnabled_);
-        bool drawOk = true;
-        auto drawScene = [&]
-        {
-            std::string sceneErr;
-            const bool hdrOk = hdrScene_.Draw(width, height, showSky ? &clipToSky : nullptr,
-                pp.exposureEv_, pp.bloom_, vizMode, [&]
-            {
-                device.SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
-                if (showGround)
-                {
-                    if (!groundPass_.Draw(groundSettings, viewProj, eye, sun.directionToLight, sun.color,
-                            sun.intensity, shadowFrame, fog, rtaoFrame, rtShadowFrame, vizMode, sceneErr))
-                    {
-                        drawOk = false;
-                        error = sceneErr;
-                        return;
-                    }
-                }
-                if (terrainRenderer_.IsInitialized() && !extracted.terrains.empty())
-                {
-                    std::string terrErr;
-                    if (!terrainRenderer_.DrawOpaque(extracted, environment_, &shadowFrame, &fog,
-                            &rtaoFrame, &rtShadowFrame, vizMode, terrErr, depthPrepassActive))
-                    {
-                        drawOk = false;
-                        error = terrErr;
-                        return;
-                    }
-                }
-
-                if (depthPrepassActive)
-                    device.SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::LessEqual});
-
-                if (pViewProj_) charView_.Set(pViewProj_, viewProj);
-                if (pLightDir_) charView_.Set(pLightDir_, sun.directionToLight);
-                if (pLightInt_) charView_.Set(pLightInt_, sun.intensity);
-                if (pLightCol_) charView_.Set(pLightCol_, sun.color);
-                if (pCamPos_) charView_.Set(pCamPos_, eye);
-                extracted.lightRig.Bind(*pbrProgram_, charView_);
-                charShadow_.Apply(charView_, charMaterial_, shadowFrame);
-                charFog_.Apply(charView_, fog);
-                charRtao_.Apply(charView_, charMaterial_, rtaoFrame);
-                charRtShadow_.Apply(charView_, charMaterial_, rtShadowFrame);
-                charViz_.Apply(charView_, vizMode);
-
-                const auto beforeCharacter = counters.draws;
-                if (!model_.Draw(*pbrProgram_, charView_, charMaterial_, charObject_, pbrHandles_,
-                        pWorld_, pNormal_, charWorld))
-                {
-                    if (depthPrepassActive)
-                        device.SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::Less});
-                    drawOk = false;
-                    error = "Character PBR draw failed.";
-                    return;
-                }
-                characterDraws += counters.draws - beforeCharacter;
-
-                if (dynamicRenderer_.IsInitialized() && (!extracted.dynamicModels.empty() || hasGpuDriven))
-                {
-                    std::string dynErr;
-                    dynamicRenderer_.DrawOpaque(extracted, environment_, &shadowFrame, &fog, vizMode, dynErr);
-                }
-
-                if (depthPrepassActive)
-                    device.SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::Less});
-            }, sceneErr, depthPrepassActive ? hiZPass_.DepthTarget() : nullptr);
-            if (!hdrOk)
-            {
-                drawOk = false;
-                error = sceneErr;
-            }
-        };
-
-        std::string fxaaErr;
-        const bool useFxaa = pp.fxaaEnabled_ && vizMode == RenderVisualizationMode::Lit;
-        if (!(useFxaa && postProcess_ &&
-            postProcess_.TryDrawFxaa(width, height, {0, 0, width, height}, Color::BLACK, drawScene, fxaaErr)))
-        {
-            drawScene();
-        }
-        if (hasGpuDriven && drawOk)
-        {
-            const bool exactReadback = options_.Offscreen() || options_.headless;
-            dynamicRenderer_.UpdateGpuStatsReadback(exactReadback);
-        }
-        if (agentBridge_ && drawOk)
-        {
-            SceneFrameInfo info;
-            info.surfaceStats = dynamicRenderer_.SurfaceStats();
-            info.width = static_cast<int>(width);
-            info.height = static_cast<int>(height);
-            info.hdr = true;
-            info.hdrAvailable = static_cast<bool>(hdrScene_);
-            info.shadowMap = static_cast<bool>(shadowFrame);
-            info.rtShadow = rtShadowActiveLastFrame_;
-            info.rtao = rtaoActiveLastFrame_;
-            info.dynamicReceivesShadow = true;
-            info.infiniteGroundLightSlots = 1;
-            info.gpuDriven = dynamicRenderer_.GpuDriven().GetLastFrameStats();
-            info.spatialIndex = extracted.spatialStats;
-            if (hiZPass_.IsReady())
-            {
-                info.exportHiZ = [this](int mipLevel, std::vector<std::uint8_t>& outRgba, uint32& outW, uint32& outH,
-                    float& outMinD, float& outMaxD, std::string& outErr) {
-                    return hiZPass_.ExportDepthOrMipRgba8(mipLevel, outRgba, outW, outH, outMinD, outMaxD, outErr);
-                };
-            }
-            {
-                const auto texStats = dynamicRenderer_.GetTextureMemoryStats();
-                info.textureCount = texStats.cachedTextures + texStats.trackedExternalTextures;
-                info.compressedTextureCount = texStats.compressedTextures;
-                info.textureVramBytes = texStats.totalVramBytes;
-                model_.AccumulateTextureStats(info.textureCount, info.compressedTextureCount, info.textureVramBytes);
-                if (terrainRenderer_.IsInitialized())
-                {
-                    const auto terrStats = terrainRenderer_.GetLastFrameStats();
-                    info.terrainCount = terrStats.terrainCount;
-                    info.terrainVisiblePatches = terrStats.visiblePatches;
-                    info.terrainTriangles = terrStats.renderedTriangles;
-                    info.terrainVramBytes = terrStats.vramBytes;
-                    info.terrainUncompressedEquivalentBytes = terrStats.uncompressedEquivalentBytes;
-                    info.terrainBuildState = terrStats.buildState;
-                    info.terrainBuildProgress = terrStats.buildProgress;
-                    info.textureVramBytes += terrStats.vramBytes;
-                }
-            }
-            if (const SceneNode* charNode = scene_.FindByPath("/Character"))
-            {
-                ExternalNodeRenderState charState;
-                charState.nodeId = charNode->Id();
-                charState.pathType = "character_skinned";
-                charState.ready = model_.GeometryBuffer() != nullptr;
-                charState.draws = characterDraws;
-                charState.castsShadow = charState.ready && (info.shadowMap || info.rtShadow);
-                charState.receivesShadow = charState.castsShadow;
-                std::vector<Vector3f> corners;
-                model_.RestBounds().GetVertexPos(corners);
-                for (const auto& p : corners)
-                    charState.worldBounds.Merge(p * charWorld);
-                info.externalNodes.push_back(charState);
-            }
-            agentBridge_->Diagnostics().Publish(extracted, info, counters);
-        }
-        return drawOk;
+        uint width = 0, height = 0;
+        GRenderDevice->GetFrameBufferSize(width, height);
+        SceneViewRequest view(width, height);
+        view.exactGpuStats = view.synchronousTerrain = options_.Offscreen() || options_.headless;
+        view.observer = agentBridge_ ? &agentBridge_->Diagnostics() : nullptr;
+        const auto* actor = scene_.FindByPath("/Character");
+        const SceneSkin pose{actor ? actor->Id() : InvalidNodeId, model_, locomotion_.JointMatrices(),
+            CharacterWorldMatrix(), controller_.Position(), "character_skinned"};
+        lastFrame_ = renderer_.Render(scene_, view, &pose);
+        if (lastFrame_.status == FrameStatus::Skipped && !options_.Offscreen())
+            return true;
+        if (!lastFrame_)
+            error = lastFrame_.stage + ": " + lastFrame_.error;
+        return static_cast<bool>(lastFrame_);
     }
 
     void DrawHud()
     {
         GA_PROFILE_SCOPE_CAT("CharacterSample::DrawHud", ProfileCategory::UI);
         ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowBgAlpha(0.74f);
-        ImGui::Begin("CharacterSample (F1)", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-
+        ImGui::SetNextWindowBgAlpha(0.87f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14, 12));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+        ImGui::Begin("CharacterSample", nullptr, ImGuiWindowFlags_AlwaysAutoResize |
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::PopStyleVar(2);
         const float fps = smoothedMs_ > 0.01f ? 1000.0f / smoothedMs_ : 0.0f;
-        ImGui::Text("Backend: %s  |  %.1f FPS (%.2f ms)", options_.BackendName(), fps, smoothedMs_);
-        ImGui::Text("Mouse: %s", IsRelativeMouseMode()
-            ? "LOCKED (Esc / Alt to release)"
-            : "FREE (Click viewport to lock, or hold RMB)");
-        const auto& pos = controller_.Position();
-        ImGui::Text("State: %s | Grounded: %s | Speed: %.2f m/s | Pos: (%.2f, %.2f, %.2f)",
-            LocomotionStateName(locomotion_.State()), controller_.IsGrounded() ? "Yes" : "No",
-            controller_.HorizontalSpeed(), pos.x, pos.y, pos.z);
-        ImGui::Text("Slope: %.1f deg | Sliding: %s | CamDist: %.2f m",
-            controller_.SlopeAngleDeg(), controller_.IsSliding() ? "Yes" : "No",
-            CameraComp().resolvedOrbitDistance_);
-        ImGui::Text("WASD Move | Shift Run | Space Jump | Wheel Zoom | R Reset");
+        ImGui::TextColored(ImVec4(0.46f, 0.85f, 0.9f, 1), "AURORA   /   SCENE DEMO");
+        ImGui::SameLine(236);
+        ImGui::TextDisabled("%s   %.0f FPS", options_.BackendName(), fps);
+        ImGui::Separator();
+        ImGui::SetNextItemWidth(145);
+        if (ImGui::BeginCombo("##Demo", demo_.id.c_str()))
+        {
+            for (const char* name : DemoSession::Names)
+                if (ImGui::Selectable(name, demo_.id == name))
+                {
+                    demoError_.clear();
+                    LoadDemo(name, demoError_);
+                }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(145);
+        if (ImGui::BeginCombo("##Camera", demo_.view ? demo_.views[demo_.view - 1].name.c_str() : "Follow"))
+        {
+            if (ImGui::Selectable("Follow", !demo_.view))
+                SelectView(0);
+            for (size_t i = 0; i < demo_.views.size(); ++i)
+                if (ImGui::Selectable(demo_.views[i].name.c_str(), demo_.view == i + 1))
+                    SelectView(i + 1);
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reload"))
+        {
+            demoError_.clear();
+            LoadDemo(demo_.id, demoError_);
+        }
+        if (lastFrame_.recoverable)
+            ImGui::TextWrapped("%s", lastFrame_.error.c_str());
+        if (!demoError_.empty())
+            ImGui::TextWrapped("%s", demoError_.c_str());
+        ImGui::Text("%s   %.1f m/s   |   %s%s%s",
+            LocomotionStateName(locomotion_.State()), controller_.HorizontalSpeed(),
+            lastFrame_.rtShadow ? "RT shadows" : lastFrame_.shadowMap ? "Shadows" : "Unshadowed",
+            lastFrame_.rtao ? " + RTAO" : "", lastFrame_.hiZ ? " + Hi-Z" : "");
+        if (const auto& p = renderer_.Particles().Stats(); p.count)
+            ImGui::Text("Particles   %u    %.2f s    %u steps", p.count, p.time, p.steps);
+        ImGui::TextDisabled("WASD move   Shift run   Space jump   R reset");
+        ImGui::TextDisabled(IsRelativeMouseMode() ? "Esc / Alt release mouse   F1 hide" :
+            "RMB look   Wheel zoom   F1 hide");
+        ImGui::Separator();
         ImGui::Checkbox("Scene Inspector", &showInspector_);
-        if (proceduralGroundTex_)
+        ImGui::SameLine(184);
+        ImGui::Checkbox("Telemetry", &showDetails_);
+        if (showDetails_)
+        {
+            const auto& pos = controller_.Position();
+            ImGui::Text("Position     %.2f   %.2f   %.2f", pos.x, pos.y, pos.z);
+            ImGui::Text("Slope        %.1f deg    %s", controller_.SlopeAngleDeg(),
+                controller_.IsSliding() ? "Sliding" : controller_.IsGrounded() ? "Grounded" : "Airborne");
+            ImGui::Text("Camera       %.2f m   |   Frame %.2f ms", CameraComp().resolvedOrbitDistance_, smoothedMs_);
+            ImGui::Text("Post         %s   %s", lastFrame_.hdr ? "HDR" : "Direct", lastFrame_.fxaa ? "FXAA" : "");
+            if (!lastFrame_.shadowFallback.empty())
+                ImGui::TextWrapped("Shadow fallback  %s", lastFrame_.shadowFallback.c_str());
+        }
+        if (proceduralGroundTex_ && EnvComp().infiniteGroundEnabled_)
         {
             auto& ground = EnvComp().ground_;
             bool useTex = ground.proceduralTexture != nullptr && ground.textureBlend > 0.01f;
@@ -1718,57 +1161,24 @@ private:
 
     Options options_;
     Scene scene_;
+    DemoSession demo_;
+    fs::path demoDir_;
+    nlohmann::json baseline_;
+    std::string demoError_;
+    AgentServer* agentServer_ = nullptr;
     std::unique_ptr<SceneAgentBridge> agentBridge_;
     ScopedCheckpointProvider characterCheckpoint_;
     SceneInspectorUi inspector_;
 
     InputState input_;
-    PhysicsWorld physicsWorld_;
+    SceneRenderer renderer_;
+    SceneRuntime runtime_{scene_, renderer_};
     CharacterController controller_;
     CharacterLocomotion locomotion_;
 
     std::unique_ptr<IShaderAssetLibrary> assets_;
-    std::shared_ptr<const ShaderAsset> skinningShader_;
-    std::shared_ptr<const ShaderAsset> shadowCasterShader_;
-    std::shared_ptr<const ShaderAsset> instancedShadowCasterShader_;
-    std::shared_ptr<const ShaderAsset> pbrShader_;
-    std::unique_ptr<ShaderProgram> pbrProgram_;
-    ShaderProgram::Parameters charView_, charMaterial_, charObject_;
-    ShaderProgram::Parameter pViewProj_, pLightDir_, pLightInt_, pLightCol_, pCamPos_, pWorld_, pNormal_;
-    PbrMaterialBindingHandles pbrHandles_;
-    DirectionalShadowReceiver charShadow_;
-    AtmosphereFogReceiver charFog_;
-    RtaoReceiver charRtao_;
-    RtShadowReceiver charRtShadow_;
-    RenderVisualizationReceiver charViz_;
-    SceneDynamicRenderer dynamicRenderer_;
-    TerrainRenderer terrainRenderer_;
-    HiZPass hiZPass_;
-
-    RtaoPass rtaoPass_;
-    RtShadowPass rtShadowPass_;
-    std::unique_ptr<RayTracingBLAS> charBlas_;
-    std::unique_ptr<RayTracingBLAS> groundBlas_;
-    std::unique_ptr<RayTracingTLAS> sceneTlas_;
-    std::unique_ptr<ShaderProgram> gbufferProgram_;
-    ShaderProgram::Parameters gbufView_, gbufMaterial_, gbufObject_;
-    ShaderProgram::Parameter gbufViewProj_, gbufWorld_, gbufNormal_;
-    PbrMaterialBindingHandles gbufHandles_;
-    std::unique_ptr<ShaderProgram> groundGBufferProgram_;
-    ShaderProgram::Parameters groundGbufView_, groundGbufMaterial_, groundGbufObject_;
-    ShaderProgram::Parameter groundGbufViewProj_, groundGbufWorld_;
-    bool rtaoActiveLastFrame_ = false;
-    bool rtShadowActiveLastFrame_ = false;
-    std::string rtaoStatusError_;
-    std::string rtShadowStatusError_;
-
-    StudioEnvironment environment_;
-    HdrScene hdrScene_;
-    PostProcess postProcess_;
-    DirectionalShadowPass shadowPass_;
-    SkinningPass skinningPass_;
+    FrameResult lastFrame_;
     ProfilerOverlay profilerOverlay_;
-    InfiniteGroundPass groundPass_;
     SkinnedModel model_;
     std::vector<Animation::NamedAnimationClip> allClips_;
 
@@ -1777,6 +1187,7 @@ private:
     float smoothedMs_ = 16.67f;
     bool showHud_ = true;
     bool showInspector_ = false;
+    bool showDetails_ = false;
     fs::path loadedModelPath_;
     std::string lastError_;
 };
@@ -1812,6 +1223,12 @@ int wmain(int argc, wchar_t** argv)
                 if (v != L"dx11" && v != L"vulkan")
                     throw std::runtime_error("Expected --renderer dx11|vulkan.");
                 options.renderer = v == L"vulkan" ? RendererType::Vulkan : RendererType::DirectX11;
+            }
+            else if (arg == L"--demo")
+            {
+                options.demo = fs::path(nextValue()).u8string();
+                if (!DemoSession::IsKnown(options.demo))
+                    throw std::runtime_error("Unknown demo: " + options.demo);
             }
             else if (arg == L"--model")
                 options.modelPath = fs::absolute(nextValue());
@@ -1868,6 +1285,8 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--help")
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
+                             "  [--demo baseline|station|particles|ridge|depot|rt-flat]\n"
+                             "  Default: station for interactive use, baseline for automation and custom rigs.\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
                              "  [--terrain-preset flat|nordic_hills|alpine_ridge|canyon|plateau]\n"
                              "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n"
@@ -1881,6 +1300,15 @@ int wmain(int argc, wchar_t** argv)
             }
         }
 
+        // Preserve existing capture, scripted and custom-character launch contracts.
+        if (options.demo.empty())
+        {
+            const bool interactive = !options.Offscreen() && !options.headless && options.agentPipe.empty() &&
+                options.terrainPreset.empty() && options.modelPath.empty() && options.animDir.empty();
+            options.demo = interactive ? "station" : "baseline";
+        }
+        if (options.demo != "baseline" && !options.terrainPreset.empty())
+            throw std::runtime_error("--terrain-preset can only be used with the baseline demo.");
         AssetCatalog::Global().MountFromEnvironment();
         for (const auto& libDir : options.assetLibraries)
         {

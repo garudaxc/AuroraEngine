@@ -20,11 +20,15 @@ namespace Aurora
 {
 class PhysicsWorld;
 class SceneDiagnostics;
+class SceneRenderer;
 class TerrainComponent;
 struct TerrainCpuField;
 
 struct SceneAgentHooks
 {
+    // Bind after setting host restoration logic. The renderer outlives the bridge.
+    void BindRenderer(SceneRenderer& renderer);
+
     std::function<bool(SceneNode& node, const std::filesystem::path& path, std::string& error)> onLoadCustomModel;
     std::function<bool(const MeshGen::ProceduralMaterialSet& materials,
         std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
@@ -67,6 +71,7 @@ public:
     nlohmann::json CaptureUndoState() const;
     void CommitExternalEdit(nlohmann::json&& beforeSnapshot, std::string_view reason);
     void NotifyExternalChange(std::string_view reason);
+    void ResetForNewScene();
 
     bool Undo(std::string& error);
     bool Redo(std::string& error);

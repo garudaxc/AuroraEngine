@@ -1,0 +1,21 @@
+{
+  "spawn": [0, 0, 0],
+  "initial_view": 1,
+  "views": [
+    {
+      "name": "Ridge",
+      "eye": [0, 0, 5],
+      "target": [0, 50, 5],
+      "fov": 60
+    },
+    {
+      "name": "Valley",
+      "eye": [55, 0, 52],
+      "target": [0, 55, 4],
+      "fov": 55
+    }
+  ],
+  "PostProcess": {
+    "shadow_mode": "shadowmap"
+  }
+}

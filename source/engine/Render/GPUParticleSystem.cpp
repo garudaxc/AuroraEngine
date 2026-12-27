@@ -96,7 +96,7 @@ uint64 GPUParticleSystem::AllocatedBytes() const
 
 bool ParticleRenderer::Create(IRenderDevice& device, const ShaderAsset& program)
 {
-    static_assert(sizeof(ParticleCamera) == 96);
+    static_assert(sizeof(ParticleCamera) == 160);
     if (&device != GRenderDevice)
         return false;
     ParticleRenderer next;
@@ -131,7 +131,7 @@ bool ParticleRenderer::Draw(const GPUBuffer& instances, uint32 first, uint32 cou
     constexpr SamplerDesc sampler{TextureFilter::Linear, TextureAddress::Clamp,
         TextureAddress::Clamp, TextureAddress::Clamp};
     DepthStencilDesc depth{};
-    depth.depthEnable = false;
+    depth.depthFunc = CompareFunc::LessEqual;
     depth.depthWrite = false;
     if (!device_->SetRasterizerState({false, CullMode::None}) ||
         !device_->SetDepthStencilState(depth) ||

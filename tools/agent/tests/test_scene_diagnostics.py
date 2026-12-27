@@ -2,6 +2,7 @@
 
 AURORA_AGENT_TEST_EXE selects CharacterSample, AURORA_AGENT_TEST_FBX selects
 FBXViewer. Use AURORA_AGENT_TEST_RENDERER=vulkan (default) or dx11 for both.
+AURORA_AGENT_TEST_HUMAN optionally selects the Vulkan DigitalHuman executable.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ with patch.object(sys, "path", [str(AGENT_DIR), *sys.path]):
 
 CHARACTER = os.environ.get("AURORA_AGENT_TEST_EXE")
 FBX = os.environ.get("AURORA_AGENT_TEST_FBX")
+HUMAN = os.environ.get("AURORA_AGENT_TEST_HUMAN")
 RENDERER = os.environ.get("AURORA_AGENT_TEST_RENDERER", "vulkan")
 
 
@@ -38,6 +40,42 @@ class SceneDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(logs["count"], 0, logs["entries"])
             self.assertEqual(session.exit_code, 0)
             self.assertNotIn("Validation Error", "".join(session.read_output()))
+
+    @unittest.skipUnless(os.name == "nt" and HUMAN and RENDERER == "vulkan", "requires the Vulkan portrait sample")
+    def test_portrait_instances(self):
+        with self.sample(HUMAN) as (client, image):
+            client.step(2, 1 / 60)
+            client.render_refresh()
+            portrait = client.render_node_status(node="/PortraitSubject")["result"]["nodes"][0]
+            self.assertEqual(portrait["render_path"], "digital_human")
+            self.assertTrue(portrait["casts_shadow"] and portrait["draw_calls"] > 1)
+            client.screenshot(image, include_ui=False)
+            left, top, width, height = client.request("camera.frustum")["result"]["viewport"]
+            pixels = [[left + width * x, top + height / 2] for x in (.3125, .6875)]
+            points = [row["world"] for row in client.camera_unproject(pixels, depth=.95)["result"]["items"]]
+            projected = client.camera_project(points)["result"]["items"]
+            for actual, expected in zip(projected, pixels):
+                self.assertLess(math.dist(actual["pixel"], expected), .05)
+
+            # Two small markers between the camera and the portrait exercise
+            # indirect shadow and main draws alongside the transparent layers.
+            instances = dict(mode="explicit", explicit_instances=[dict(position=p) for p in points])
+            client.scene_batch([dict(op="create_node", name="Pair", primitive="box", size=[.009] * 3,
+                                     base_color=[.95, .03, .05, 1], emissive=[2, 0, 0],
+                                     components={"Instance": instances})])
+            first = image.with_name("first.png")
+            for mode, enabled in (("first", True), ("cpu", False), ("restored", True)):
+                client.cvar_set("r.GpuDriven.Enabled", enabled)
+                client.render_refresh()
+                current = image.with_name(mode + ".png")
+                client.screenshot(current, include_ui=False)
+                stats = client.render_stats(detail="full")["result"]
+                self.assertEqual(stats["gpu_driven"]["visible_instances"], 2 if enabled else 0)
+                self.assertTrue(stats["pipeline"]["shadow_map"])
+                pair = client.render_node_status(node="/Pair")["result"]["nodes"][0]
+                self.assertTrue(pair["casts_shadow"] and pair["instance_count"] == 2 and pair["draw_calls"] == 1)
+                self.assertGreater(compare_png(image, current)["mae"], .2)
+                self.assertLess(compare_png(first, current)["mae"], .02)
 
     def check_stats(self, client):
         caps = client.request("render.capabilities")["result"]

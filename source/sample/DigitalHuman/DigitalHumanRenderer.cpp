@@ -2,6 +2,8 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Render/Renderer.h"
+#include "Shader/ShaderPackPaths.h"
+#include "System/Platform.h"
 
 namespace DigitalHuman
 {
@@ -40,11 +42,7 @@ void SetVec3(ShaderProgram::Parameters& params, const ShaderProgram& program, co
 
 } // namespace
 
-DigitalHumanRenderer::DigitalHumanRenderer()
-    : shadowPass_(2048u)
-{
-}
-
+DigitalHumanRenderer::DigitalHumanRenderer() = default;
 DigitalHumanRenderer::~DigitalHumanRenderer() = default;
 
 bool DigitalHumanRenderer::PassShader::Load(IShaderAssetLibrary& assets, const char* id, std::string& error)
@@ -88,7 +86,7 @@ void DigitalHumanRenderer::PassShader::BindCommonView(const Matrix4f& vp, const 
 }
 
 bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> assets,
-    const std::filesystem::path& hdrPath, std::string& error)
+    Scene& scene, std::string& error)
 {
     error.clear();
     Reset();
@@ -102,15 +100,23 @@ bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> asset
     if (!skinSssLut_.Create(error))
         return false;
 
-    currentHdrPath_ = hdrPath;
-    if (!RebuildEnvironment(hdrPath.empty() ? SceneEnvironmentMode::Studio : SceneEnvironmentMode::Hdri, hdrPath, error))
-        return false;
-
-    shadowCasterShader_ = assets_->Load(DirectionalShadowPass::CasterShaderId, error);
-    if (!shadowCasterShader_)
-        return false;
-    std::string instShadowErr;
-    instancedShadowCasterShader_ = assets_->Load(DirectionalShadowPass::InstancedCasterShaderId, instShadowErr);
+    RendererConfig config;
+    config.shadowSize = 2048;
+    config.terrain = config.ground = config.hiZ = false;
+    config.useVisualizationCVar = false;
+    config.texturePack = FindShaderPack(GetExecutableDirectory(), "texturegen", true);
+    config.buildEnvironment = [](StudioEnvironment& env, const ExtractedRenderScene& frame, std::string& err) {
+        const auto* e = frame.environment;
+        if (e && e->mode_ == SceneEnvironmentMode::Hdri && !e->hdrPath_.empty())
+        {
+            if (env.CreateFromHdr(std::filesystem::u8path(e->hdrPath_), err)) return true;
+            if (GLog) GLog->Warning("HDRI load failed (%s), using studio lighting.", err.c_str());
+            err.clear();
+        }
+        return env.Create(e && e->mode_ == SceneEnvironmentMode::OutdoorDay ?
+            EnvironmentPreset::OutdoorDay : EnvironmentPreset::Studio, err);
+    };
+    if (!renderer_.Initialize(*assets_, scene, error, config)) return false;
 
     if (!skinShader_.Load(*assets_, "digital-human-skin", error) ||
         !teethShader_.Load(*assets_, "digital-human-teeth", error) ||
@@ -120,14 +126,6 @@ bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> asset
         !hairCoreShader_.Load(*assets_, "digital-human-hair-core", error) ||
         !hairFringeShader_.Load(*assets_, "digital-human-hair-fringe", error))
         return false;
-
-    std::string dynErr;
-    if (!dynamicRenderer_.Initialize(*assets_, dynErr) && GLog)
-        GLog->Warning("DigitalHuman SceneDynamicRenderer unavailable: %s", dynErr.c_str());
-
-    std::string postErr;
-    if (!postProcess_.Create(*assets_, postErr) && GLog)
-        GLog->Warning("DigitalHuman FXAA unavailable: %s", postErr.c_str());
 
     return true;
 }
@@ -141,80 +139,24 @@ void DigitalHumanRenderer::Reset()
     eyeWetnessShader_.Reset();
     hairCoreShader_.Reset();
     hairFringeShader_.Reset();
-    dynamicRenderer_.Reset();
-    postProcess_.Reset();
-    hdrScene_.Reset();
-    shadowPass_.Reset();
+    renderer_.Reset();
     skinSssLut_.Reset();
-    environment_.Reset();
-    shadowCasterShader_.reset();
-    instancedShadowCasterShader_.reset();
     assets_.reset();
 }
 
-bool DigitalHumanRenderer::RebuildEnvironment(SceneEnvironmentMode mode,
-    const std::filesystem::path& hdrPath, std::string& error)
-{
-    error.clear();
-    bool ok = false;
-    if (mode == SceneEnvironmentMode::Hdri && !hdrPath.empty() && std::filesystem::exists(hdrPath))
-    {
-        ok = environment_.CreateFromHdr(hdrPath, error);
-        if (!ok && GLog)
-            GLog->Warning("HDRI load failed (%s); falling back to procedural studio.", error.c_str());
-    }
-    if (!ok)
-    {
-        const auto preset = (mode == SceneEnvironmentMode::OutdoorDay)
-            ? EnvironmentPreset::OutdoorDay
-            : EnvironmentPreset::Studio;
-        if (!environment_.Create(preset, error))
-            return false;
-    }
-    hdrScene_.Reset();
-    if (!hdrScene_.Create(*assets_, environment_.Radiance(), error))
-        return false;
-    currentEnvMode_ = mode;
-    currentHdrPath_ = hdrPath;
-    return true;
-}
-
-bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
-    const DigitalHumanModel& model,
-    const DigitalHumanMaterialComponent& matParams,
-    ExtractedRenderScene& extracted,
-    std::string& error)
+bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& view,
+    const DigitalHumanModel& model, const DigitalHumanMaterialComponent& matParams, std::string& error)
 {
     GA_PROFILE_SCOPE_CAT("DigitalHumanRenderer::RenderFrame", ProfileCategory::Render);
     error.clear();
-    if (!GRenderDevice || !model.IsLoaded() || width == 0 || height == 0 || !extracted.hasCamera)
-        return true;
-
-    if (extracted.environment)
+    if (!model.IsLoaded() || !matParams.Owner())
     {
-        const std::filesystem::path desiredHdr = extracted.environment->hdrPath_.empty()
-            ? currentHdrPath_
-            : std::filesystem::u8path(extracted.environment->hdrPath_);
-        const bool dirty = extracted.mutableEnvironment && extracted.mutableEnvironment->ConsumeEnvironmentDirty();
-        if (dirty || extracted.environment->mode_ != currentEnvMode_ || desiredHdr != currentHdrPath_)
-        {
-            if (!RebuildEnvironment(extracted.environment->mode_, desiredHdr, error))
-                return false;
-        }
+        error = "Portrait geometry or material owner unavailable.";
+        return false;
     }
-
-    if (dynamicRenderer_.IsInitialized())
-    {
-        std::string dynErr;
-        dynamicRenderer_.Prepare(extracted, dynErr);
-    }
-
-    const LightRig& rig = extracted.lightRig;
-    const AnalyticLight& key = extracted.hasPrimaryLight ? extracted.primaryLight : AnalyticLight{};
-    const PostProcessComponent defaultPp;
-    const PostProcessComponent& pp = extracted.postProcess ? *extracted.postProcess : defaultPp;
-    const bool shadowsEnabled = pp.shadowMode_ != SceneShadowMode::Off && extracted.primaryLightCastsShadow;
-
+    const auto* node = matParams.Owner();
+    const auto* component = node->GetComponent<ModelComponent>();
+    const bool visible = component && node->IsActiveInHierarchy() && component->IsEnabled() && component->visible_;
     const Matrix4f subjectWorld = matParams.Owner() ? matParams.Owner()->WorldMatrix() : Matrix4f::IDENTITY;
     Matrix4f subjectNormal = Matrix4f::IDENTITY;
     {
@@ -237,59 +179,46 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         }
     }
 
-    // 1. Tight-fitted 2048x2048 portrait shadow map (+ dynamic casters).
-    DirectionalShadowFrame shadowFrame{};
-    if (shadowsEnabled && shadowCasterShader_)
+    SceneDrawSource source;
+    source.node.nodeId = node->Id();
+    source.node.pathType = "digital_human";
+    source.node.ready = true;
+    source.node.castsShadow = visible && component->castShadow_;
+    source.node.receivesShadow = visible && component->receiveShadow_;
+    std::vector<Vector3f> corners;
+    model.Bounds().GetVertexPos(corners);
+    for (const auto& p : corners) source.node.worldBounds.Merge(p * subjectWorld);
+    if (source.node.castsShadow)
     {
-        std::vector<ShadowCasterDraw> casters = model.BuildShadowCasters();
-        for (auto& c : casters)
-            c.world = subjectWorld;
-        if (dynamicRenderer_.IsInitialized())
-        {
-            const auto dynCasters = dynamicRenderer_.CollectShadowCasters(extracted);
-            casters.insert(casters.end(), dynCasters.begin(), dynCasters.end());
-        }
-        if (!casters.empty())
-        {
-            AABB bounds;
-            std::vector<Vector3f> corners;
-            model.Bounds().GetVertexPos(corners);
-            for (const auto& p : corners)
-                bounds.Merge(p * subjectWorld);
-            bounds.Merge(extracted.sceneBounds);
-            std::string shErr;
-            shadowFrame = shadowPass_.Render(shadowCasterShader_, bounds,
-                key.directionToLight, casters.data(), casters.size(), shErr, extracted.shadowTexelSnapping,
-                instancedShadowCasterShader_);
-            if (!shErr.empty() && GLog)
-                GLog->Warning("Portrait shadow pass: %s", shErr.c_str());
-        }
+        source.casters = model.BuildShadowCasters();
+        for (auto& caster : source.casters) caster.world = subjectWorld;
     }
 
-    const Matrix4f& vp = extracted.camera.viewProj;
-    const Matrix4f& clipToSky = extracted.camera.clipToSky;
-    const Vector3f& eye = extracted.camera.eye;
     const float debugModeVal = static_cast<float>(matParams.debugView_);
+    const auto bind = [&](const SceneDrawContext& context, PassShader& shader) {
+        const auto& frame = context.scene;
+        shader.BindCommonView(frame.camera.viewProj, frame.camera.eye, frame.primaryLight,
+            frame.lightRig, subjectWorld, subjectNormal);
+        if (!context.environment.BindLighting(shader.program, shader.view, shader.material, context.error))
+            return false;
+        if (shader.shadow)
+            shader.shadow.Apply(shader.view, shader.material,
+                source.node.receivesShadow ? context.shadow : DirectionalShadowFrame{});
+        return true;
+    };
+    const auto draw = [&](const SceneDrawContext& context, PassShader& shader, const auto& item) {
+        if (shader.program.Draw(model.MakeDrawOp(item), shader.view, shader.material, shader.object))
+            return true;
+        context.error = "Could not draw portrait submesh " + item.name;
+        return false;
+    };
 
-    auto drawSceneContents = [&]() {
-        // ---- Opaque Sub-Stage ----
-        GRenderDevice->SetBlendState(BlendDesc{});
-        GRenderDevice->SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::Less, false});
-        GRenderDevice->SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
-
-        auto logDrawFail = [&](const char* pass, const std::string& itemName) {
-            if (GLog)
-                GLog->Error("DigitalHuman draw failed in %s for '%s'", pass, itemName.c_str());
-        };
-
+    source.beforeDynamic = [&](const SceneDrawContext& context) {
+        if (!visible) return true;
         // Skin
         if (!model.SkinDraws().empty())
         {
-            skinShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
-            std::string bindErr;
-            if (!environment_.BindLighting(skinShader_.program, skinShader_.view, skinShader_.material, bindErr) && GLog)
-                GLog->Error("Skin BindLighting failed: %s", bindErr.c_str());
-            skinShader_.shadow.Apply(skinShader_.view, skinShader_.material, shadowFrame);
+            if (!bind(context, skinShader_)) return false;
             BindTex(skinShader_.material, skinShader_.program, "SkinSssLut", skinSssLut_.Lut());
             BindSamp(skinShader_.material, skinShader_.program, "BaseSampler", &AnisoWrapSampler);
             for (const auto& item : model.SkinDraws())
@@ -315,35 +244,28 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
                 SetFloat(skinShader_.material, skinShader_.program, "RoughnessMultiplier", matParams.roughnessMultiplier_);
                 SetFloat(skinShader_.material, skinShader_.program, "DebugViewMode", debugModeVal);
                 SetVec3(skinShader_.material, skinShader_.program, "BaseTint", Vector3f(1.0f, 1.0f, 1.0f));
-                if (!skinShader_.program.Draw(model.MakeDrawOp(item), skinShader_.view, skinShader_.material, skinShader_.object))
-                    logDrawFail("skin", item.name);
+                if (!draw(context, skinShader_, item)) return false;
             }
         }
 
         // Teeth / Oral
         if (!model.OralDraws().empty())
         {
-            teethShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
-            std::string bindErr;
-            environment_.BindLighting(teethShader_.program, teethShader_.view, teethShader_.material, bindErr);
-            teethShader_.shadow.Apply(teethShader_.view, teethShader_.material, shadowFrame);
+            if (!bind(context, teethShader_)) return false;
             BindSamp(teethShader_.material, teethShader_.program, "BaseSampler", &AnisoClampSampler);
             for (const auto& item : model.OralDraws())
             {
                 const auto& mat = model.GetMaterial(item.materialIndex);
                 BindTex(teethShader_.material, teethShader_.program, "BaseTexture", mat.base);
                 BindTex(teethShader_.material, teethShader_.program, "AmbientOcclusionMap", mat.ao);
-                teethShader_.program.Draw(model.MakeDrawOp(item), teethShader_.view, teethShader_.material, teethShader_.object);
+                if (!draw(context, teethShader_, item)) return false;
             }
         }
 
         // Inner Eye
         if (!model.EyeInnerDraws().empty())
         {
-            eyeInnerShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
-            std::string bindErr;
-            environment_.BindLighting(eyeInnerShader_.program, eyeInnerShader_.view, eyeInnerShader_.material, bindErr);
-            eyeInnerShader_.shadow.Apply(eyeInnerShader_.view, eyeInnerShader_.material, shadowFrame);
+            if (!bind(context, eyeInnerShader_)) return false;
             BindSamp(eyeInnerShader_.material, eyeInnerShader_.program, "BaseSampler", &AnisoClampSampler);
             for (const auto& item : model.EyeInnerDraws())
             {
@@ -361,27 +283,19 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
                 SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "IrisBrightness", p.irisBrightness);
                 SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "EyelidShadowStrength", p.eyelidShadowStrength);
                 SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "DebugViewMode", debugModeVal);
-                eyeInnerShader_.program.Draw(model.MakeDrawOp(item), eyeInnerShader_.view, eyeInnerShader_.material, eyeInnerShader_.object);
+                if (!draw(context, eyeInnerShader_, item)) return false;
             }
         }
+        return true;
+    };
 
-        // Dynamic scene primitives / glTF props
-        if (dynamicRenderer_.IsInitialized() && !extracted.dynamicModels.empty())
-        {
-            std::string dynErr;
-            dynamicRenderer_.DrawOpaque(extracted, environment_, &shadowFrame,
-                extracted.environment ? &extracted.environment->fog_ : nullptr,
-                pp.visualizationMode_, dynErr);
-        }
-
+    source.afterDynamic = [&](const SceneDrawContext& context) {
+        if (!visible) return true;
         // Hair Core (Pass 1)
         if (!model.HairCoreDraws().empty())
         {
             GRenderDevice->SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
-            hairCoreShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
-            std::string bindErr;
-            environment_.BindLighting(hairCoreShader_.program, hairCoreShader_.view, hairCoreShader_.material, bindErr);
-            hairCoreShader_.shadow.Apply(hairCoreShader_.view, hairCoreShader_.material, shadowFrame);
+            if (!bind(context, hairCoreShader_)) return false;
             BindSamp(hairCoreShader_.material, hairCoreShader_.program, "BaseSampler", &AnisoClampSampler);
             for (const auto& item : model.HairCoreDraws())
             {
@@ -399,11 +313,14 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
                 SetFloat(hairCoreShader_.material, hairCoreShader_.program, "TransmissionStrength", matParams.hairTransmission_);
                 SetFloat(hairCoreShader_.material, hairCoreShader_.program, "DebugViewMode", debugModeVal);
                 SetVec3(hairCoreShader_.material, hairCoreShader_.program, "HairTint", Vector3f(1.0f, 1.0f, 1.0f));
-                hairCoreShader_.program.Draw(model.MakeDrawOp(item), hairCoreShader_.view, hairCoreShader_.material, hairCoreShader_.object);
+                if (!draw(context, hairCoreShader_, item)) return false;
             }
         }
+        return true;
+    };
 
-        // ---- Translucent Sub-Stage ----
+    source.transparent = [&](const SceneDrawContext& context) {
+        if (!visible) return true;
         BlendDesc premulBlend{};
         premulBlend.blendEnable = true;
         premulBlend.srcBlend = BlendFactor::One;
@@ -418,16 +335,14 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         if (!model.EyeCorneaDraws().empty())
         {
             GRenderDevice->SetRasterizerState(RasterizerDesc{true, CullMode::Back, FillMode::Solid});
-            eyeCorneaShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
-            std::string bindErr;
-            environment_.BindLighting(eyeCorneaShader_.program, eyeCorneaShader_.view, eyeCorneaShader_.material, bindErr);
+            if (!bind(context, eyeCorneaShader_)) return false;
             for (const auto& item : model.EyeCorneaDraws())
             {
                 const auto& mat = model.GetMaterial(item.materialIndex);
                 SetFloat(eyeCorneaShader_.material, eyeCorneaShader_.program, "Roughness", mat.params.roughness);
                 SetFloat(eyeCorneaShader_.material, eyeCorneaShader_.program, "ReflectionStrength", mat.params.reflectionStrength);
                 SetFloat(eyeCorneaShader_.material, eyeCorneaShader_.program, "CatchlightStrength", matParams.corneaCatchlight_);
-                eyeCorneaShader_.program.Draw(model.MakeDrawOp(item), eyeCorneaShader_.view, eyeCorneaShader_.material, eyeCorneaShader_.object);
+                if (!draw(context, eyeCorneaShader_, item)) return false;
             }
         }
 
@@ -435,16 +350,14 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         if (!model.EyeWetnessDraws().empty())
         {
             GRenderDevice->SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
-            eyeWetnessShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
-            std::string bindErr;
-            environment_.BindLighting(eyeWetnessShader_.program, eyeWetnessShader_.view, eyeWetnessShader_.material, bindErr);
+            if (!bind(context, eyeWetnessShader_)) return false;
             for (const auto& item : model.EyeWetnessDraws())
             {
                 const auto& mat = model.GetMaterial(item.materialIndex);
                 SetFloat(eyeWetnessShader_.material, eyeWetnessShader_.program, "Roughness", mat.params.roughness);
                 SetFloat(eyeWetnessShader_.material, eyeWetnessShader_.program, "Opacity", mat.params.opacity);
                 SetFloat(eyeWetnessShader_.material, eyeWetnessShader_.program, "Intensity", mat.params.intensity);
-                eyeWetnessShader_.program.Draw(model.MakeDrawOp(item), eyeWetnessShader_.view, eyeWetnessShader_.material, eyeWetnessShader_.object);
+                if (!draw(context, eyeWetnessShader_, item)) return false;
             }
         }
 
@@ -452,10 +365,7 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
         if (!model.LashesDraws().empty() && matParams.debugView_ == DebugViewMode::Lit)
         {
             GRenderDevice->SetRasterizerState(RasterizerDesc{false, CullMode::None, FillMode::Solid});
-            hairFringeShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
-            std::string bindErr;
-            environment_.BindLighting(hairFringeShader_.program, hairFringeShader_.view, hairFringeShader_.material, bindErr);
-            hairFringeShader_.shadow.Apply(hairFringeShader_.view, hairFringeShader_.material, shadowFrame);
+            if (!bind(context, hairFringeShader_)) return false;
             BindSamp(hairFringeShader_.material, hairFringeShader_.program, "BaseSampler", &AnisoClampSampler);
             for (const auto& item : model.LashesDraws())
             {
@@ -472,17 +382,14 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
                 SetFloat(hairFringeShader_.material, hairFringeShader_.program, "TransmissionStrength", 0.2f);
                 SetFloat(hairFringeShader_.material, hairFringeShader_.program, "DebugViewMode", debugModeVal);
                 SetVec3(hairFringeShader_.material, hairFringeShader_.program, "HairTint", Vector3f(0.45f, 0.35f, 0.30f));
-                hairFringeShader_.program.Draw(model.MakeDrawOp(item), hairFringeShader_.view, hairFringeShader_.material, hairFringeShader_.object);
+                if (!draw(context, hairFringeShader_, item)) return false;
             }
         }
 
         // Hair Fringe (Pass 2)
         if (!model.HairFringeDraws().empty() && matParams.hairFringeTwoPass_ && matParams.debugView_ == DebugViewMode::Lit)
         {
-            hairFringeShader_.BindCommonView(vp, eye, key, rig, subjectWorld, subjectNormal);
-            std::string bindErr;
-            environment_.BindLighting(hairFringeShader_.program, hairFringeShader_.view, hairFringeShader_.material, bindErr);
-            hairFringeShader_.shadow.Apply(hairFringeShader_.view, hairFringeShader_.material, shadowFrame);
+            if (!bind(context, hairFringeShader_)) return false;
             BindSamp(hairFringeShader_.material, hairFringeShader_.program, "BaseSampler", &AnisoClampSampler);
             const CullMode passes[2] = {CullMode::Front, CullMode::Back};
             for (CullMode cull : passes)
@@ -504,35 +411,23 @@ bool DigitalHumanRenderer::RenderFrame(unsigned width, unsigned height,
                     SetFloat(hairFringeShader_.material, hairFringeShader_.program, "TransmissionStrength", matParams.hairTransmission_);
                     SetFloat(hairFringeShader_.material, hairFringeShader_.program, "DebugViewMode", debugModeVal);
                     SetVec3(hairFringeShader_.material, hairFringeShader_.program, "HairTint", Vector3f(1.0f, 1.0f, 1.0f));
-                    hairFringeShader_.program.Draw(model.MakeDrawOp(item), hairFringeShader_.view, hairFringeShader_.material, hairFringeShader_.object);
+                    if (!draw(context, hairFringeShader_, item)) return false;
                 }
             }
         }
-
-        GRenderDevice->SetBlendState(BlendDesc{});
-        GRenderDevice->SetDepthStencilState(DepthStencilDesc{});
-        GRenderDevice->SetRasterizerState(RasterizerDesc{});
+        return true;
     };
 
-    const Color clear(extracted.camera.clearColor.x, extracted.camera.clearColor.y,
-        extracted.camera.clearColor.z, 1.0f);
-    GRenderDevice->SetViewport(0, 0, width, height);
-    GRenderDevice->Clear(IRenderDevice::CLEAR_FRAME_BUFFER | IRenderDevice::CLEAR_DEPTH_BUFFER, clear, 1.0f);
-
-    const bool showSky = !extracted.environment || extracted.environment->showSky_;
-    const Matrix4f* skyPtr = showSky ? &clipToSky : nullptr;
-    if (pp.fxaaEnabled_ && postProcess_)
+    auto request = view;
+    if (const auto* camera = scene.FindPrimaryCamera())
     {
-        const PostProcess::Viewport vpRect{0u, 0u, width, height};
-        std::string fxErr;
-        const bool ok = postProcess_.TryDrawFxaa(width, height, vpRect, clear, [&]() {
-            hdrScene_.Draw(width, height, skyPtr, pp.exposureEv_, pp.bloom_, drawSceneContents, error);
-        }, fxErr);
-        if (ok)
-            return error.empty();
+        const auto& color = camera->clearColor_;
+        request.clearColor = Color(color.x, color.y, color.z, 1.0f);
     }
-
-    return hdrScene_.Draw(width, height, skyPtr, pp.exposureEv_, pp.bloom_, drawSceneContents, error);
+    const auto result = renderer_.Render(scene, request, nullptr, &source);
+    if (result.status == FrameStatus::Skipped) return true;
+    if (!result) error = result.stage + ": " + result.error;
+    return static_cast<bool>(result);
 }
 
 } // namespace DigitalHuman

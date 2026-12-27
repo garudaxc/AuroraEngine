@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Animation/SkeletalAnimation.h"
-#include "CharacterController.h"
+#include "Physics/CharacterController.h"
 #include "Resource/FbxAnimationLoader.h"
 
 #include <memory>
@@ -46,7 +46,7 @@ public:
     void BindClips(const std::vector<Aurora::Animation::NamedAnimationClip>& clips,
         const std::shared_ptr<const Aurora::Animation::Skeleton>& fallbackSkeleton);
     void Reset();
-    void Update(const CharacterController& controller, float dt);
+    void Update(const Aurora::CharacterController& controller, float dt);
 
     LocomotionState State() const { return state_; }
     const LocomotionClips& Clips() const { return clips_; }

@@ -101,6 +101,10 @@ struct ExtractedRenderScene
     EnvironmentComponent* mutableEnvironment = nullptr;
     const PostProcessComponent* postProcess = nullptr;
     const ParticleSystemComponent* particles = nullptr;
+    ParticleSystemComponent* mutableParticles = nullptr;
+    NodeId particleNode = InvalidNodeId;
+    Matrix4f particleWorld = Matrix4f::IDENTITY;
+    unsigned particleSystems = 0;
     const ProceduralAssetLibrary* proceduralAssets = nullptr;
 
     std::vector<ExtractedModelDraw> dynamicModels;  // Primitive, GltfStatic, Procedural & CatalogAsset
@@ -118,6 +122,7 @@ struct ExtractedRenderScene
 struct ExtractRenderOptions
 {
     bool enableFrustumCulling = true;
+    const ExtractedCamera* fallbackCamera = nullptr;
 };
 
 ExtractedRenderScene ExtractRenderScene(Scene& scene, float viewportAspect);

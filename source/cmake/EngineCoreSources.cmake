@@ -45,6 +45,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneSpatialIndex.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneNode.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneRuntime.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAssetLibrary.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAgent.cpp
@@ -82,6 +83,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Physics/ColliderLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Physics/PhysicsWorld.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Physics/CharacterPhysics.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Physics/CharacterController.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Physics/CameraCollision.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/AsyncBlockCompressor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/AtmosphereFog.cpp
@@ -94,6 +96,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/GpuDrivenScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GpuTextureCache.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GPUParticleSystem.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneParticlePass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HiZPass.cpp
@@ -136,6 +139,9 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/SceneDiagnostics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SceneInspectorUi.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SceneRenderExtractor.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneRenderer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneSkinnedPass.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/FrameComposer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinSssLut.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinnedModel.cpp

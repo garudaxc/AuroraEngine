@@ -572,11 +572,12 @@ Plan TextureGen::CompileGraph(const Json& nodes, const std::map<std::string, std
         done.insert(id);
         steps.push_back(std::move(step));
     };
-    for (const auto& [channel, id] : roots)
+    for (const auto& entry : roots)
     {
+        const auto& id = entry.second;
         visit(visit, id);
         const auto root = std::find_if(steps.begin(), steps.end(), [&](auto& step){return step.name == id;});
-        plan.roots.emplace(channel, size_t(root - steps.begin()));
+        plan.roots.emplace(entry.first, size_t(root - steps.begin()));
     }
     const size_t active = steps.size();
     // Check unused declarations for typos and cycles, but never schedule them.

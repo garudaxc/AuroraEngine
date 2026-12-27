@@ -1947,8 +1947,19 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
     }
 
     std::string gpuSyncErr;
-    if (!SyncGpuDriven(extracted, gpuSyncErr) && GLog)
-        GLog->Warning("SceneDynamicRenderer::SyncGpuDriven warning: %s", gpuSyncErr.c_str());
+    if (!SyncGpuDriven(extracted, gpuSyncErr))
+    {
+        // The previous managed set and its indirect arguments are stale.
+        // Clear it before selecting the CPU fallback for this frame.
+        std::string resetError;
+        if (!gpuDriven_.SyncInputs({}, resetError))
+        {
+            error = resetError.empty() ? gpuSyncErr : resetError;
+            return false;
+        }
+        if (GLog)
+            GLog->Warning("GPU-driven batches unavailable, using CPU instances: %s", gpuSyncErr.c_str());
+    }
 
     // Populate CPU fallback instance buffers for any instanced node not managed by GpuDrivenScene
     // (e.g., r.GpuDriven.Enabled=false or instances exceeding the global GPU budget).

@@ -7,8 +7,7 @@
 #include "Math/Matrix.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/FrameReadback.h"
-#include "Render/HdrScene.h"
-#include "Render/PostProcess.h"
+#include "Render/SceneRenderer.h"
 #include "Render/SceneDynamicRenderer.h"
 #include "Render/SceneRenderExtractor.h"
 #include "Render/SkinningPass.h"
@@ -101,15 +100,12 @@ struct PreviewFrameResult
     bool rendered = false;
     Aurora::Matrix4f view = Aurora::Matrix4f::IDENTITY;
     PreviewDrawView drawView{};
-    std::uint32_t modelDraws = 0;
-    bool shadowMap = false;
-    bool hdr = false;
 };
 
 class PreviewRenderer
 {
 public:
-    bool Initialize(PreviewShaders& settings, const PreviewStyle& style, bool interactive,
+    bool Initialize(Aurora::Scene& scene, PreviewShaders& settings, const PreviewStyle& style, bool interactive,
         const Aurora::CVertexFactory& meshFactory, std::string& error);
     void Shutdown();
 
@@ -117,11 +113,11 @@ public:
     void ResetModelState();
     void ClearDirections();
 
-    PreviewFrameResult RenderFrame(PreviewSession& session, Aurora::ExtractedRenderScene& extracted,
-        const PreviewRenderRequest& request, std::string& errorOut);
+    PreviewFrameResult RenderFrame(PreviewSession& session, Aurora::Scene& scene,
+        const PreviewRenderRequest& request, Aurora::SceneFrameObserver* observer, std::string& errorOut);
 
-    bool HasHdrScene() const { return static_cast<bool>(hdrScene_); }
-    Aurora::SceneDynamicRenderer& DynamicRenderer() { return dynamicRenderer_; }
+    bool HasHdrScene() const { return renderer_.HdrAvailable(); }
+    Aurora::SceneRenderer& Renderer() { return renderer_; }
     bool SupportsWireframe() const { return supportsWireframe_; }
     bool SupportsNormalMaps() const { return currentMaterial_ && currentMaterial_->SupportsNormalMaps(); }
     bool HasPbrMaps() const { return currentMaterial_ && (currentMaterial_->SupportsRoutedTextures() || currentMaterial_->pbrMaps); }
@@ -143,33 +139,22 @@ private:
     Aurora::RenderOperator ModelTriangles(const PreviewSession& session, const PreviewModel& model,
         std::size_t first, std::size_t count) const;
     void ExecuteSkinning(PreviewSession& session, const PreviewModel& model, bool interactive, std::string& errorOut);
-    Aurora::DirectionalShadowFrame RenderShadows(const PreviewSession& session, const PreviewModel& model,
-        const PreviewDrawView& view, const PreviewShaders& settings, bool routed);
     PreviewProgram& SurfaceProgram(const PreviewStyle& style, bool interactive) const;
     void DrawModel(const PreviewSession& session, const PreviewModel& model, const PreviewDrawView& view,
-        PreviewProgram& shader, const PreviewRenderRequest& request, std::string& errorOut);
-    bool DrawWithFxaa(const PreviewRenderRequest& request, const std::function<void()>& drawScene);
+        PreviewProgram& shader, const PreviewRenderRequest& request, const Aurora::DirectionalShadowFrame& shadow,
+        std::string& errorOut);
     void UploadDirections(const PreviewModel& model, std::size_t nodeIndex, const UvSet* set);
     void DrawDirections(const PreviewModel& model, const PreviewDrawView& view, const PreviewRenderRequest& request,
         std::string& errorOut);
 
     std::unique_ptr<Aurora::IShaderAssetLibrary> assets_;
-    Aurora::StudioEnvironment environment_;
-    Aurora::HdrScene hdrScene_;
-    Aurora::PostProcess postProcess_;
-    Aurora::SceneDynamicRenderer dynamicRenderer_;
-    Aurora::uint64 fxaaDeviceGeneration_ = 0;
+    Aurora::SceneRenderer renderer_;
     std::string fxaaError_;
     Aurora::SkinningPass skinningPass_;
     std::shared_ptr<const Aurora::ShaderAsset> skinningShader_;
     std::string skinningError_;
-    Aurora::DirectionalShadowPass shadowPass_;
-    std::shared_ptr<const Aurora::ShaderAsset> shadowCaster_;
-    std::shared_ptr<const Aurora::ShaderAsset> maskedShadowCaster_;
     std::unique_ptr<Aurora::Texture> flatNormal_;
     std::uint64_t flatNormalGeneration_ = 0;
-    bool shadowAssetLoadAttempted_ = false;
-    std::string shadowAssetLoadError_;
     std::string shadowError_;
     std::unordered_map<std::string, std::unique_ptr<PreviewProgram>> programs_;
     PreviewProgram* solid_ = nullptr;
@@ -179,8 +164,6 @@ private:
     PreviewProgram* checkerMaterial_ = nullptr;
     PreviewProgram* directions_ = nullptr;
     bool shaderDrawFailed_ = false;
-    std::uint32_t modelDraws_ = 0;
-    bool modelShadowMap_ = false;
     bool supportsWireframe_ = true;
     int materialPreset_ = 2;
     Aurora::CVertexFactory directionFactory_;

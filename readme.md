@@ -10,8 +10,9 @@
 |---|---|---|---|
 | E | Engine | Engine | 引擎静态库及其依赖库 |
 | F | FBXViewer | FBX | FBX 查看器和对应后端的着色器包 |
-| P | ParticleViewer | Particle | 粒子示例的完整发布目录 |
-| C | CharacterSample | Character | 第三人称角色走跑跳示例的完整发布目录（含 Mixamo 兼容动作） |
+| C | CharacterSample | Character | 综合验收 Demo，含第三人称角色、货场、地形、实例、材质和粒子 |
+| D | DigitalHuman | DigitalHuman | Vulkan 数字人专项 |
+| I | AssetIngest | AssetIngest | 离线资产摄入工具 |
 | T | TextureGen | TexGen | 程序化纹理着色器包 |
 | S | ShaderTools | Shader | 对应后端的着色器打包工具 |
 | U | Tests | Tests | 单元测试和 GPU 验证程序 |
@@ -20,11 +21,11 @@
 
 ```powershell
 .\build.bat
-.\build.bat -Modules "FBXViewer,ParticleViewer" -Config Release -Backend Vulkan
+.\build.bat -Modules "FBXViewer,CharacterSample" -Config Release -Backend Vulkan
 .\build.bat -Modules "Engine,Tests" -Config Debug -Backend DX11
 ```
 
-各模块的产物直接发布到 `Binaries/<模块>-<后端>-<配置>`。后端缩写为 `dx11` 或 `vk`，配置为 `debug` 或 `release`。例如上述 Vulkan Release 命令会生成 `Binaries/FBX-vk-release/FBXViewer.exe` 和 `Binaries/Particle-vk-release/ParticleViewer.exe`。增量编译缓存位于 `intermediate/windows`，CTest 也从相应构建目录运行。两个示例的源码位于 [FBXViewer](source/sample/FBXViewer) 和 [ParticleViewer](source/sample/ParticleViewer)。
+各模块发布到 `Binaries/<模块>-<后端>-<配置>`。后端缩写为 `dx11` 或 `vk`，配置为 `debug` 或 `release`。例如 Vulkan Release 会生成 `Binaries/FBX-vk-release/FBXViewer.exe` 和 `Binaries/Character-vk-release/CharacterSample.exe`。增量编译缓存位于 `intermediate/windows`，CTest 也从相应构建目录运行。DX11 全选自动跳过 Vulkan 专用的 DigitalHuman。
 
 `build_engine.bat` 和 `build_fbxviewer.bat` 的命令行参数和已有发布路径仍可使用。通过旧菜单构建时，同样会等待按键退出。
 
@@ -253,3 +254,27 @@ $publish = '.\Binaries\FBXViewer\Publish'
 ## HarmonyOS 构建
 
 鸿蒙版 FBXViewer 的平台接口、ARM64 原生构建、HAP 打包和设备验证见 [harmonyos/README.md](harmonyos/README.md)。
+
+## 综合 Demo 与回归
+
+普通启动 [CharacterSample](source/sample/CharacterSample) 进入 `station`。用 WASD 移动、Shift 冲刺、空格跳跃、滚轮缩放、右键旋转。单击视口锁定鼠标，Esc 或 Alt 释放。左上角选择场景和机位，R 重置角色，Reload 重载场景，F1 隐藏面板。
+
+无界面、Agent、冒烟测试、姿态或截图、指定地形及自定义角色资源的启动默认沿用 `baseline`。显式传 `--demo` 可覆盖默认选择。每次只加载选中的[场景配方](dev/data/sample/character/demos)。可从空工作目录使用整个发布包。
+
+| 场景 | 主要验收点 |
+|---|---|
+| `station` | 角色穿行货场、地形碰撞、货箱换色、信标粒子与遮挡 |
+| `baseline` | 原始角色、相机、输入和检查点 |
+| `particles` | 20 万 GPU 粒子，固定步、暂停、重置及重放 |
+| `ridge` | 10.2 万实例，Hi-Z、LOD 与 CPU/GPU 切换 |
+| `depot` | 1,000 组货箱布置、材质烘焙与几何复用 |
+| `rt-flat` | 支持时使用 RTAO 和光追阴影，其他设备回退到阴影贴图 |
+
+```powershell
+.\Binaries\Character-vk-release\CharacterSample.exe --renderer vulkan
+.\Binaries\Character-vk-release\CharacterSample.exe --renderer vulkan --demo particles
+python .\tools\agent\aurora_cli.py verify --suite demo --renderer vulkan --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\demo_vk
+python .\tools\agent\aurora_cli.py verify --suite demo --renderer dx11 --character-sample .\Binaries\Character-dx11-release\CharacterSample.exe --scenario ridge --out-dir .\tools\out\demo_dx11_ridge
+```
+
+`demo` 默认依次验收 baseline、station、particles。用 `--scenario` 指定任一场景单跑。输出含 `report.json`、固定机位截图和运行日志。实景修改仍须按[分层验证指南](docs/agent/skills/build-and-test.md)补充 CPU、GPU 和相关专项。FBXViewer 保留模型预览工具，DigitalHuman 负责数字人材质，ScenePlayer 用于关闭 Agent 的独立场景发布。公共渲染入口见 [SceneRenderer](source/engine/Render/SceneRenderer.h)。

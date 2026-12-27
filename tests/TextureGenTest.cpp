@@ -5,7 +5,6 @@
 #include "Render/FrameReadback.h"
 #include "Shader/ShaderProgram.h"
 #include "PlatformWin.h"
-#include "FbxPreview.h"
 #include "stb/stb_image.h"
 #include <DirectXPackedVector.h>
 #include <chrono>
@@ -536,7 +535,7 @@ void Examples(TextureGenerator& gen, const fs::path& recipes, const fs::path& ou
                 }
             FramePixels frame{size, size, std::move(data)};
             std::string error;
-            if (!FbxViewer::SavePreviewPng(frame, output / (name + "-" + std::to_string(size) + ".png"), error))
+            if (!SaveFramePixelsPng(frame, output / (name + "-" + std::to_string(size) + ".png"), error))
                 throw std::runtime_error("PNG: " + error);
         }
 }

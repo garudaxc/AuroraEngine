@@ -264,6 +264,7 @@ struct SceneDiagnostics::Snapshot
             {"instanced_instances", instances}, {"texture_count", info.textureCount},
             {"compressed_texture_count", info.compressedTextureCount},
             {"texture_vram_bytes", info.textureVramBytes},{"procedural_surfaces",info.surfaceStats},
+            {"particles", info.particleStats}, {"pipeline", info.pipeline},
             {"terrain", {{"count", info.terrainCount}, {"visible_patches", info.terrainVisiblePatches},
                 {"triangles", info.terrainTriangles}, {"vram_bytes", info.terrainVramBytes},
                 {"uncompressed_equivalent_bytes", info.terrainUncompressedEquivalentBytes},
@@ -387,6 +388,11 @@ struct SceneDiagnostics::Snapshot
     AgentResponse Query(const std::string& cmd, const json& p, AgentDetailLevel detail) const;
 };
 
+void SceneDiagnostics::Invalidate()
+{
+    frame_.reset();
+}
+
 void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const SceneFrameInfo& info,
     const ScopedSceneCounters& counters)
 {
@@ -396,20 +402,20 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
     snap.info = info;
     if (extracted.hasCamera)
     {
-        snap.view = {extracted.camera.viewProj, static_cast<float>(info.left), 0,
+        snap.view = {extracted.camera.viewProj, static_cast<float>(info.left), static_cast<float>(info.top),
             static_cast<float>(info.width), static_cast<float>(info.height), extracted.camera.eye};
         snap.cameraId = extracted.camera.nodeId;
     }
     else
     {
-        snap.view = {Matrix4f::ZERO, static_cast<float>(info.left), 0,
+        snap.view = {Matrix4f::ZERO, static_cast<float>(info.left), static_cast<float>(info.top),
             static_cast<float>(info.width), static_cast<float>(info.height), std::nullopt};
         snap.cameraId = InvalidNodeId;
     }
     snap.frame = SimulationControl::Get().FrameIndex();
     snap.sceneRevision = scene_.Revision();
     snap.agentRevision = server_.Revision();
-    ++snap.serial;
+    snap.serial = ++serial_;
     snap.passes = counters.passes;
     snap.candidates = extracted.rankedLights.size();
     snap.nodes.clear();
@@ -885,8 +891,10 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
             {
                 {
                     ScopedSurfacePreparation all(scope=="all");
-                    if (!server_.RenderDiagnosticFrame(error) || !frame_)
-                        return AgentResponse::Fail("refresh_failed",error);
+                    const auto previous = serial_;
+                    if (!server_.RenderDiagnosticFrame(error) || !frame_ || serial_ == previous)
+                        return AgentResponse::Fail("refresh_failed",error.empty() ?
+                            "Texture wait requires a newly published frame." : error);
                 }
                 if (frame_->sceneRevision!=sceneRevision || frame_->agentRevision!=ctx.currentRevision)
                     return AgentResponse::Fail("stale_revision","Scene changed during texture wait");
@@ -972,10 +980,15 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
             std::string error;
             if (!server_.HasRenderDiagnosticFrame())
                 return AgentResponse::Fail("unavailable", "Host does not provide diagnostic frame rendering.");
-            GpuDrivenScene::RequestExactReadbackOnce();
+            const auto previous = serial_;
+            struct ExactReadback
+            {
+                ExactReadback() { GpuDrivenScene::RequestExactReadbackOnce(); }
+                ~ExactReadback() { GpuDrivenScene::ConsumeExactReadbackRequest(); }
+            } exact;
             if (!server_.RenderDiagnosticFrame(error))
                 return AgentResponse::Fail("refresh_failed", error.empty() ? "Diagnostic render refresh failed." : error);
-            if (!frame_)
+            if (!frame_ || serial_ == previous)
                 return AgentResponse::Fail("frame_unavailable", "Refresh completed without publishing a scene diagnostics snapshot.");
             return AgentResponse::Ok(json{
                 {"refreshed", true},

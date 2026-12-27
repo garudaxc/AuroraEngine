@@ -5,15 +5,9 @@
 #include "Core/EngineCVars.h"
 #include "Core/Log.h"
 #include "PlatformWin.h"
-#include "Render/DirectionalShadow.h"
 #include "Render/FrameReadback.h"
-#include "Render/HdrScene.h"
-#include "Render/InfiniteGround.h"
-#include "Render/PostProcess.h"
-#include "Render/RenderVisualization.h"
 #include "Render/SceneDynamicRenderer.h"
-#include "Render/SceneRenderExtractor.h"
-#include "Render/StudioEnvironment.h"
+#include "Render/SceneRenderer.h"
 #include "Render/TextureGen/MaterialTextureStatus.h"
 #include "Resource/AssetCatalog.h"
 #include "Scene/InputState.h"
@@ -74,19 +68,11 @@ public:
         const auto suffix=vk?".vulkan.shaderpack":".shaderpack";
         assets_=OpenShaderAssets({},root/(std::string("fbxviewer")+suffix),error);
         Require(bool(assets_),error);
-        auto settings=frame.environment->settings_;
-        settings.sunDirection=frame.primaryLight.directionToLight;
-        settings.sunDirection.Normalize();
-        Require(environment_.Create(settings,error),error);
-        Require(hdr_.Create(*assets_,environment_.Radiance(),error),error);
-        Require(ground_.Create(*assets_,environment_,error),error);
-        Require(post_.Create(*assets_,error),error);
-        caster_=assets_->Load(DirectionalShadowPass::CasterShaderId,error);
-        instances_=assets_->Load(DirectionalShadowPass::InstancedCasterShaderId,error);
-        Require(caster_ && instances_,error);
-        Require(renderer_.Initialize(*assets_,error),error);
-        renderer_.SetTexturePackPath(root/(std::string("texturegen")+suffix));
-        auto* baker=renderer_.ResolveSurfaceBaker();
+        RendererConfig config;
+        config.hiZ = config.terrain = false;
+        config.texturePack = root/(std::string("texturegen")+suffix);
+        Require(renderer_.Initialize(*assets_,scene_,error,config),error);
+        auto* baker=renderer_.Dynamic().ResolveSurfaceBaker();
         Require(baker!=nullptr,"Unavailable texture generator");
         auto budget=baker->Settings();
         if (doc.at("prebaked").size()) budget.storage.library=root/"surfaces";
@@ -105,19 +91,13 @@ public:
     {
         input_.Detach();
         renderer_.Reset();
-        shadow_.Reset();
-        post_.Reset();
-        ground_.Reset();
-        hdr_.Reset();
-        environment_.Reset();
-        caster_.reset();
-        instances_.reset();
         assets_.reset();
     }
 
     void OnUpdate(float dt) override
     {
         if (options_.Capture()) return;
+        renderer_.Update(dt);
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_ESCAPE)) PostQuitMessage(0);
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_R)) camera_->SetWorldTransform(initial_);
         auto forward=camera_->WorldForward();
@@ -158,7 +138,7 @@ public:
         {
             Require(++frames<=4096 && Clock::now()-start<std::chrono::seconds(120),"Material preparation timed out");
             auto frame=ExtractRenderScene(scene_,Aspect(),{false});
-            Require(renderer_.Prepare(frame,error),error);
+            Require(renderer_.Dynamic().Prepare(frame,error),error);
             ready=true;
             sets=json::object();
             for (const auto& draw:frame.dynamicModels)
@@ -189,7 +169,7 @@ public:
         {
             std::ofstream out(options_.report);
             out<<json{{"agent_enabled",bool(GA_ENABLE_AGENT_RUNTIME)},{"ready",true},{"frames",frames},
-                      {"sets",sets},{"resources",renderer_.SurfaceStats()},{"prepare_ms",elapsed}}.dump(2);
+                      {"sets",sets},{"resources",renderer_.Dynamic().SurfaceStats()},{"prepare_ms",elapsed}}.dump(2);
             out.close();
             Require(bool(out),"Cannot write the preparation report");
         }
@@ -215,59 +195,13 @@ private:
 
     void Draw()
     {
-        std::string error;
         uint32 width=0,height=0;
-        auto& device=*GRenderDevice;
-        device.GetFrameBufferSize(width,height);
-        if (!width || !height) return;
-        auto frame=ExtractRenderScene(scene_,Aspect());
-        Require(renderer_.Prepare(frame,error),error);
-        const auto& cam=frame.camera;
-        const auto& sun=frame.primaryLight;
-        const auto& pp=*frame.postProcess;
-        const auto& env=*frame.environment;
-        using Pass=GpuDrivenScene::CullPassKind;
-        const bool gpu=renderer_.HasGpuDrivenBatches();
-        auto cull=[&](Pass pass,const Matrix4f& vp){
-            return renderer_.ExecuteGpuCulling(pass,vp,cam.eye,cam.fovRadians,cam.nearPlane,nullptr,0,0,0,false,error);
-        };
-
-        DirectionalShadowFrame shadows;
-        if (pp.shadowMode_==SceneShadowMode::ShadowMap && frame.primaryLightCastsShadow)
-        {
-            const auto bounds=frame.DirectionalShadowBounds();
-            const auto offscreen=ExtractShadowOnlyModels(scene_,bounds,frame);
-            auto casters=renderer_.CollectShadowCasters(frame,&offscreen);
-            const bool indirect=gpu && renderer_.GpuDriven().HasShadowBatches();
-            if (indirect || !casters.empty())
-            {
-                shadows=shadow_.Render(caster_,bounds,sun.directionToLight,casters.data(),casters.size(),error,
-                    frame.shadowTexelSnapping,instances_,
-                    [&](const Matrix4f& vp){return !indirect || renderer_.DrawGpuShadowCasters(vp,error);},
-                    [&](const Matrix4f& vp){return !indirect || cull(Pass::ShadowPass,vp);});
-                Require(bool(shadows),error);
-                shadows.normalBias=frame.shadowNormalBias;
-                shadows.depthBias=frame.shadowDepthBias;
-            }
-        }
-        if (gpu) Require(cull(Pass::MainView,cam.viewProj),error);
-        device.SetViewport(0,0,width,height);
-        device.Clear(IRenderDevice::CLEAR_FRAME_BUFFER|IRenderDevice::CLEAR_DEPTH_BUFFER,Color::BLACK);
-        bool ok=true;
-        auto draw=[&]{
-            const bool drawn=hdr_.Draw(width,height,env.showSky_?&cam.clipToSky:nullptr,pp.exposureEv_,pp.bloom_,
-                RenderVisualizationMode::Lit,[&] {
-                    device.SetRasterizerState({true,CullMode::Back,FillMode::Solid});
-                    if (env.infiniteGroundEnabled_)
-                        ok=ground_.Draw(env.ground_,cam.viewProj,cam.eye,sun.directionToLight,sun.color,sun.intensity,
-                                        shadows,env.fog_,error);
-                    if (ok) ok=renderer_.DrawOpaque(frame,environment_,&shadows,&env.fog_,RenderVisualizationMode::Lit,error);
-                },error);
-            ok=ok && drawn;
-        };
-        if (!pp.fxaaEnabled_ || !post_.TryDrawFxaa(width,height,{0,0,width,height},Color::BLACK,draw,error))
-            draw();
-        Require(ok,error);
+        GRenderDevice->GetFrameBufferSize(width,height);
+        SceneViewRequest request(width,height);
+        request.exactGpuStats = options_.Capture();
+        const auto result = renderer_.Render(scene_,request);
+        if (result.status == FrameStatus::Skipped && !options_.Capture()) return;
+        Require(bool(result),result.stage + ": " + result.error);
     }
 
     Options options_;
@@ -275,14 +209,8 @@ private:
     SceneNode* camera_=nullptr;
     Transform initial_;
     InputState input_;
-    SceneDynamicRenderer renderer_;
-    StudioEnvironment environment_;
-    HdrScene hdr_;
-    InfiniteGroundPass ground_;
-    PostProcess post_;
-    DirectionalShadowPass shadow_;
     std::unique_ptr<IShaderAssetLibrary> assets_;
-    std::shared_ptr<const ShaderAsset> caster_,instances_;
+    SceneRenderer renderer_;
 };
 } // namespace
 

@@ -321,27 +321,46 @@ if(TARGET FBXViewerPublish AND TARGET TextureGenPublish)
     add_dependencies(FBXViewer FBXViewerTextureGenAssets)
     add_dependencies(FBXViewerPublish FBXViewerTextureGenAssets)
 endif()
-include(cmake/ParticleViewer.cmake)
 include(cmake/CharacterSample.cmake)
+if(WIN32 AND TARGET ViewerShaderPacks)
+    foreach(test IN ITEMS ParticleGpuTests SceneRendererGpuTests)
+        add_executable(${test} WIN32 ${CMAKE_CURRENT_SOURCE_DIR}/../tests/${test}.cpp)
+        target_compile_options(${test} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+        target_link_options(${test} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/ENTRY:wmainCRTStartup>)
+        target_link_libraries(${test} PRIVATE engine winmm)
+        add_dependencies(${test} ViewerShaderPacks)
+        if(BUILD_TESTING)
+            foreach(backend IN ITEMS dx11 vulkan)
+                if((backend STREQUAL "dx11" AND USE_DX11) OR (backend STREQUAL "vulkan" AND USE_VULKAN))
+                    add_test(NAME ${test}_${backend} COMMAND ${test} ${backend})
+                    set_tests_properties(${test}_${backend} PROPERTIES LABELS "gpu" RUN_SERIAL TRUE TIMEOUT 60)
+                endif()
+            endforeach()
+        endif()
+    endforeach()
+endif()
 include(cmake/ScenePlayer.cmake)
 include(cmake/DigitalHuman.cmake)
 include(cmake/AssetIngest.cmake)
 
 add_executable(GaUnitTests
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/CameraProjectionTests.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/SceneFrameTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/MeshGenTests.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/sample/CharacterSample/CharacterController.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp)
 target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
-target_include_directories(GaUnitTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sample/CharacterSample)
 target_compile_definitions(GaUnitTests PRIVATE
     "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\""
     "GA_CHARACTER_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character\""
     "GA_DIGITALHUMAN_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/digitalhuman\"")
 target_link_libraries(GaUnitTests PRIVATE engine)
 if(TARGET ga_fbxviewer_core)
-    target_compile_definitions(GaUnitTests PRIVATE GA_HAS_FBXVIEWER_CORE=1)
-    target_link_libraries(GaUnitTests PRIVATE ga_fbxviewer_core)
+    add_executable(FBXViewerCoreTests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/FBXViewerCoreTests.cpp)
+    target_compile_options(FBXViewerCoreTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    target_compile_definitions(FBXViewerCoreTests PRIVATE "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\"")
+    target_link_libraries(FBXViewerCoreTests PRIVATE ga_fbxviewer_core engine)
+    add_test(NAME FBXViewerCoreTests COMMAND FBXViewerCoreTests)
+    set_tests_properties(FBXViewerCoreTests PROPERTIES LABELS "cpu")
 endif()
 
 # CTest registrations

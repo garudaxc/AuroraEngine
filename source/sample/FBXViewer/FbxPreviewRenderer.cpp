@@ -13,9 +13,8 @@
 #include <limits>
 #include <utility>
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
+#include "Shader/ShaderPackPaths.h"
+#include "System/Platform.h"
 
 namespace FbxViewer
 {
@@ -172,7 +171,7 @@ void PreviewProgram::SetSurface(const Vector4f& color, float displayPattern, Tex
     material.SetTexture(texture, image);
 }
 
-bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& style, bool interactive,
+bool PreviewRenderer::Initialize(Aurora::Scene& scene, PreviewShaders& settings, const PreviewStyle& style, bool interactive,
     const CVertexFactory& meshFactory, std::string& error)
 {
     std::filesystem::path root = settings.sourceRoot;
@@ -191,31 +190,21 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
         std::cerr << "error: " << error << '\n';
         return false;
     }
-    // A legacy Shader root or pack may predate both fullscreen passes.
-    if (assets_->Contains(HdrScene::SkyShaderId) || assets_->Contains(HdrScene::TonemapShaderId))
+    RendererConfig config;
+    config.ground = config.terrain = config.hiZ = false;
+    config.requireHdr = config.followEnvironment = config.useVisualizationCVar = false;
+    config.buildEnvironment = [](StudioEnvironment& env, const ExtractedRenderScene&, std::string& err) {
+        return env.Create(err);
+    };
+#if defined(_WIN32)
+    config.texturePack = FindShaderPack(GetExecutableDirectory(), "texturegen", GActiveRendererType == RendererType::Vulkan);
+#endif
     {
-        if (!environment_.Create(error))
-        {
-            if (GLog)
-                GLog->Error("PreviewRenderer::Initialize StudioEnvironment failed: %s", error.c_str());
-            std::cerr << "error: " << error << '\n';
-            return false;
-        }
-        bool hdrCreated = false;
-        {
-            GA_STARTUP_SCOPE("fbx.hdr_scene_create", "shader");
-            hdrCreated = hdrScene_.Create(*assets_, *environment_.Radiance(), error);
-        }
-        if (!hdrCreated)
-        {
-            if (GLog)
-                GLog->Error("PreviewRenderer::Initialize HdrScene failed: %s", error.c_str());
-            std::cerr << "error: " << error << '\n';
-            return false;
-        }
-        if (!settings.lightIntensity)
-            settings.lightIntensity = 2.5f;
+        GA_STARTUP_SCOPE("fbx.hdr_scene_create", "shader");
+        if (!renderer_.Initialize(*assets_, scene, error, config)) return false;
     }
+    if (renderer_.HdrAvailable() && !settings.lightIntensity)
+        settings.lightIntensity = 2.5f;
     GA_STARTUP_SCOPE("fbx.load_preview_programs", "shader");
     skinningShader_ = assets_->Load(SkinningPass::ShaderId, error);
     if (!skinningShader_)
@@ -281,51 +270,20 @@ bool PreviewRenderer::Initialize(PreviewShaders& settings, const PreviewStyle& s
         if (!directions_)
             return false;
     }
-    {
-        const bool vk = GActiveRendererType == RendererType::Vulkan;
-        const char* texPackName = vk ? "texturegen.vulkan.shaderpack" : "texturegen.shaderpack";
-        std::error_code ec;
-        std::filesystem::path exeDir;
-#if defined(_WIN32)
-        wchar_t buf[MAX_PATH * 4]{};
-        const DWORD len = ::GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
-        if (len > 0 && len < sizeof(buf) / sizeof(buf[0]))
-            exeDir = std::filesystem::path(buf).parent_path();
-#endif
-        if (!exeDir.empty())
-        {
-            const auto p1 = exeDir / texPackName;
-            const auto p2 = exeDir.parent_path() / texPackName;
-            if (std::filesystem::exists(p1, ec))
-                dynamicRenderer_.SetTexturePackPath(p1);
-            else if (std::filesystem::exists(p2, ec))
-                dynamicRenderer_.SetTexturePackPath(p2);
-        }
-        std::string dynErr;
-        dynamicRenderer_.Initialize(*assets_, dynErr);
-    }
     return true;
 }
 
 void PreviewRenderer::Shutdown()
 {
     ClearDirections();
-    dynamicRenderer_.Reset();
     skinningPass_.Reset();
     skinningShader_.reset();
-    shadowPass_.Reset();
-    shadowCaster_.reset();
-    maskedShadowCaster_.reset();
-    shadowAssetLoadAttempted_ = false;
-    shadowAssetLoadError_.clear();
+    shadowError_.clear();
     flatNormal_.reset();
     flatNormalGeneration_ = 0;
     programs_.clear();
-    postProcess_.Reset();
-    fxaaDeviceGeneration_ = 0;
     fxaaError_.clear();
-    hdrScene_.Reset();
-    environment_.Reset();
+    renderer_.Reset();
     assets_.reset();
     solid_ = nullptr;
     vertexColor_ = nullptr;
@@ -374,12 +332,12 @@ PreviewProgram* PreviewRenderer::LoadProgram(const std::string& id, const char* 
     GA_STARTUP_SCOPE("fbx.load_program", "shader");
     auto asset = assets_->Load(id, error);
     auto program = std::make_unique<PreviewProgram>();
-    if (asset && asset->pass == HdrForwardPass && !hdrScene_)
+    if (asset && asset->pass == HdrForwardPass && !renderer_.HdrAvailable())
     {
         std::cerr << "error: " << id << " requires the studio-sky and tonemap Shader assets.\n";
         return nullptr;
     }
-    if (!asset || !program->Create(asset, pass, factory, environment_, error))
+    if (!asset || !program->Create(asset, pass, factory, renderer_.Environment(), error))
     {
         std::cerr << "error: " << error << '\n';
         return nullptr;
@@ -410,8 +368,7 @@ bool PreviewRenderer::DrawWith(PreviewProgram& shader, const RenderOperator& op,
 void PreviewRenderer::DrawTriangles(PreviewProgram& shader, const PreviewSession& session, const PreviewModel& model,
     std::size_t first, std::size_t count, std::string& errorOut)
 {
-    if (DrawWith(shader, ModelTriangles(session, model, first, count), errorOut))
-        ++modelDraws_;
+    DrawWith(shader, ModelTriangles(session, model, first, count), errorOut);
 }
 
 RenderOperator PreviewRenderer::ModelTriangles(const PreviewSession& session, const PreviewModel& model,
@@ -444,55 +401,6 @@ void PreviewRenderer::ExecuteSkinning(PreviewSession& session, const PreviewMode
         ReportDrawFailure(skinningError_, errorOut);
 }
 
-DirectionalShadowFrame PreviewRenderer::RenderShadows(const PreviewSession& session, const PreviewModel& model,
-    const PreviewDrawView& view, const PreviewShaders& settings, bool routed)
-{
-    GA_PROFILE_SCOPE_CAT("PreviewRenderer::RenderShadows", ProfileCategory::Shadow);
-    if (!shadowAssetLoadAttempted_)
-    {
-        GA_STARTUP_SCOPE("fbx.shadow_init", "shader");
-        shadowAssetLoadAttempted_ = true;
-        shadowCaster_ = assets_->Load(DirectionalShadowPass::CasterShaderId, shadowAssetLoadError_);
-    }
-
-    DirectionalShadowFrame frame;
-    std::string error;
-    const bool masked = routed && std::any_of(model.routedDraws.begin(), model.routedDraws.end(),
-        [](const PreviewRoutedDraw& draw) { return draw.cutoff > 0.0f; });
-    if (masked)
-    {
-        if (!maskedShadowCaster_)
-        maskedShadowCaster_ = assets_->Load("directional-shadow-caster-mask", error);
-        if (maskedShadowCaster_)
-        {
-            std::vector<ShadowCasterDraw> casters;
-            casters.reserve(model.scene.ranges.size());
-            for (std::size_t i = 0; i < model.scene.ranges.size() && i < model.routedDraws.size(); ++i)
-            {
-                const auto& range = model.scene.ranges[i];
-                const auto& draw = model.routedDraws[i];
-                casters.push_back({ModelTriangles(session, model, range.firstIndex, range.indexCount), view.world,
-                    draw.images[RouteBase].get(), draw.cutoff});
-            }
-            frame = shadowPass_.Render(maskedShadowCaster_, view.bounds, Vector3f(settings.lightDirection.data()),
-                casters.data(), casters.size(), error);
-        }
-    }
-    else if (shadowCaster_)
-    {
-        const ShadowCasterDraw caster{ModelTriangles(session, model, 0, model.scene.indices.size()), view.world};
-        frame = shadowPass_.Render(shadowCaster_, view.bounds,
-            Vector3f(settings.lightDirection.data()), &caster, 1, error);
-    }
-    else
-        error = shadowAssetLoadError_;
-
-    if (!error.empty() && error != shadowError_)
-        GLog->Warning("Shadows unavailable: %s", error.c_str());
-    shadowError_ = std::move(error);
-    return frame;
-}
-
 PreviewProgram& PreviewRenderer::SurfaceProgram(const PreviewStyle& style, bool interactive) const
 {
     if (supportsWireframe_ && style.wireframe == WireframeMode::Only)
@@ -506,7 +414,8 @@ PreviewProgram& PreviewRenderer::SurfaceProgram(const PreviewStyle& style, bool 
 }
 
 void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewModel& model, const PreviewDrawView& view,
-    PreviewProgram& shader, const PreviewRenderRequest& request, std::string& errorOut)
+    PreviewProgram& shader, const PreviewRenderRequest& request, const DirectionalShadowFrame& shadow,
+    std::string& errorOut)
 {
     GA_PROFILE_SCOPE_CAT("PreviewRenderer::DrawModel", ProfileCategory::Render);
     const bool wireOnly = supportsWireframe_ && request.style.wireframe == WireframeMode::Only;
@@ -520,27 +429,8 @@ void PreviewRenderer::DrawModel(const PreviewSession& session, const PreviewMode
 
     const bool checker = request.style.surface == SurfaceMode::Checker;
     const bool routed = !checker && shader.SupportsRoutedTextures();
-    const auto shadow = request.shadowsEnabled && shader.shadow
-        ? RenderShadows(session, model, view, request.settings, routed)
-        : DirectionalShadowFrame{};
     shader.SetView(view, request.settings);
-    modelShadowMap_ = static_cast<bool>(shadow);
     shader.shadow.Apply(shader.view, shader.material, shadow);
-    if (routed && !request.normalMapsEnabled &&
-        (!flatNormal_ || flatNormalGeneration_ != GRenderDevice->GetDeviceGeneration()))
-    {
-        Texture::Desc desc{};
-        desc.nWidth = desc.nHeight = desc.nDepth = desc.nMipLevels = 1;
-        desc.nFormat = Surface::FMT_R8G8B8A8;
-        constexpr std::uint8_t pixels[]{128, 128, 255, 255};
-        flatNormal_ = GRenderDevice->CreateTexture2D(desc, {pixels, sizeof(pixels), sizeof(pixels)});
-        flatNormalGeneration_ = GRenderDevice->GetDeviceGeneration();
-        if (!flatNormal_)
-        {
-            ReportDrawFailure("Could not upload the neutral normal texture.", errorOut);
-            return;
-        }
-    }
     for (std::size_t i = 0; i < model.scene.ranges.size(); ++i)
     {
         const auto& range = model.scene.ranges[i];
@@ -683,44 +573,12 @@ void PreviewRenderer::DrawDirections(const PreviewModel& model, const PreviewDra
         0, 0, directionCount_, &directionFactory_), errorOut);
 }
 
-bool PreviewRenderer::DrawWithFxaa(const PreviewRenderRequest& request, const std::function<void()>& drawScene)
-{
-    GA_PROFILE_SCOPE_CAT("PreviewRenderer::DrawWithFxaa", ProfileCategory::PostProcess);
-    std::string error;
-    const auto generation = GRenderDevice->GetDeviceGeneration();
-    if (fxaaDeviceGeneration_ != generation)
-    {
-        GA_STARTUP_SCOPE("fbx.fxaa_init", "shader");
-        postProcess_.Reset();
-        fxaaError_.clear();
-        fxaaDeviceGeneration_ = generation;
-        postProcess_.Create(*assets_, error);
-    }
-
-    const PostProcess::Viewport viewport{static_cast<unsigned>(request.sidebar), 0,
-        request.width - request.sidebar, request.viewHeight};
-    if (postProcess_ && postProcess_.TryDrawFxaa(request.width, request.height, viewport, request.clearColor,
-            drawScene, error))
-    {
-        fxaaError_.clear();
-        return true;
-    }
-    if (fxaaError_.empty() && !error.empty())
-    {
-        fxaaError_ = std::move(error);
-        if (GLog)
-            GLog->Warning("FXAA unavailable: %s", fxaaError_.c_str());
-        std::cerr << "warning: FXAA unavailable: " << fxaaError_ << '\n';
-    }
-    return false;
-}
-
-PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, ExtractedRenderScene& extracted,
-    const PreviewRenderRequest& request, std::string& errorOut)
+PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Aurora::Scene& scene,
+    const PreviewRenderRequest& request, SceneFrameObserver* observer, std::string& errorOut)
 {
     GA_PROFILE_SCOPE_CAT("PreviewRenderer::RenderFrame", ProfileCategory::Render);
-    modelDraws_ = 0;
-    modelShadowMap_ = false;
+    if (request.sidebar < 0 || static_cast<unsigned>(request.sidebar) >= request.width || !request.viewHeight)
+        return {};
     const auto* model = session.Model();
     if (model && model->NeedsSkinning())
         ExecuteSkinning(session, *model, request.interactive, errorOut);
@@ -747,118 +605,131 @@ PreviewFrameResult PreviewRenderer::RenderFrame(PreviewSession& session, Extract
         }
     }
 
-    GRenderDevice->SetViewport(request.sidebar, 0, request.width - request.sidebar, request.viewHeight);
-    const float aspect = static_cast<float>(request.width - request.sidebar) / request.viewHeight;
+    SceneViewRequest view(request.width, request.height);
+    view.viewport = {static_cast<unsigned>(request.sidebar), 0,
+        request.width - static_cast<unsigned>(request.sidebar), request.viewHeight};
+    view.hdr = HdrPolicy::Automatic;
+    view.clearColor = request.clearColor;
+    view.clearOutput = false; // Controller clears the entire window, including UV pages.
+    view.exactGpuStats = !request.interactive;
+    view.showSky = request.settings.showSky;
+    view.observer = observer;
 
-    Matrix4f view = extracted.camera.view;
-    Matrix4f projection = extracted.camera.proj;
-    Vector3f eye = extracted.camera.eye;
-    if (!extracted.hasCamera)
+    ExtractedCamera fallback;
+    if (!scene.FindPrimaryCamera())
     {
+        const float aspect = static_cast<float>(view.viewport.width) / view.viewport.height;
         const auto& orbit = session.orbit;
-        const float fov = Mathf::PI / 3.0f;
-        const float distance = orbit.Distance(fov, aspect);
-        eye = orbit.Eye(distance);
+        const float distance = orbit.Distance(fallback.fovRadians, aspect);
         const bool useOrbitUp = orbit.axis || std::abs(orbit.elevation) > Mathf::HALF_PI - 0.01f;
         const auto up = useOrbitUp ? orbit.Axes().up : Vector3f::UNIT_Z;
-        view = Matrix4f::LookAtRH(eye, orbit.target, up);
-        const auto clip = model ? PreviewClipPlanes(clipBounds, view, distance) : Vector2f{0.1f, 100.0f};
-        projection = Matrix4f::PerspectiveFovRH(fov, aspect, clip.x, clip.y);
-        extracted.camera.view = view;
-        extracted.camera.proj = projection;
-        MatrixMultiply(extracted.camera.viewProj, view, projection);
-        extracted.camera.eye = eye;
-        extracted.camera.fovRadians = fov;
-        extracted.camera.nearPlane = clip.x;
-        extracted.camera.farPlane = clip.y;
-        extracted.hasCamera = true;
+        fallback.eye = orbit.Eye(distance);
+        fallback.view = Matrix4f::LookAtRH(fallback.eye, orbit.target, up);
+        const auto clip = model ? PreviewClipPlanes(clipBounds, fallback.view, distance) : Vector2f{0.1f, 100.0f};
+        fallback.nearPlane = clip.x;
+        fallback.farPlane = clip.y;
+        fallback.proj = Matrix4f::PerspectiveFovRH(fallback.fovRadians, aspect, clip.x, clip.y);
+        const auto& m = fallback.view;
+        fallback.right = Vector3f(m._11, m._21, m._31);
+        fallback.up = Vector3f(m._12, m._22, m._32);
+        fallback.forward = Vector3f(-m._13, -m._23, -m._33);
+        MatrixMultiply(fallback.viewProj, m, fallback.proj);
+        fallback.clipToSky = Matrix4f(
+            m._11 / fallback.proj._11, m._21 / fallback.proj._11, m._31 / fallback.proj._11, 0.0f,
+            m._12 / fallback.proj._22, m._22 / fallback.proj._22, m._32 / fallback.proj._22, 0.0f,
+            0.0f, 0.0f, 0.0f, 0.0f, -m._13, -m._23, -m._33, 1.0f);
+        view.fallbackCamera = &fallback;
     }
 
-    if (dynamicRenderer_.IsInitialized())
+    SceneDrawSource source;
+    const auto* node = scene.FindByPath("/Model");
+    const auto* component = node ? node->GetComponent<ModelComponent>() : nullptr;
+    const bool visible = model && component && node->IsActiveInHierarchy() && component->IsEnabled() && component->visible_;
+    source.node.nodeId = node ? node->Id() : InvalidNodeId;
+    source.node.pathType = "fbx_preview";
+    source.node.ready = model != nullptr;
+    source.node.worldBounds = bounds;
+    auto* surface = visible ? &SurfaceProgram(request.style, request.interactive) : nullptr;
+    const bool receives = surface && request.shadowsEnabled && surface->shadow;
+    source.node.castsShadow = receives && component->castShadow_;
+    source.node.receivesShadow = receives && component->receiveShadow_;
+
+    const bool routed = surface && request.style.surface != SurfaceMode::Checker && surface->SupportsRoutedTextures();
+    if (source.node.castsShadow)
     {
-        std::string dynErr;
-        dynamicRenderer_.Prepare(extracted, dynErr);
-        if (dynamicRenderer_.HasGpuDrivenBatches() && extracted.hasCamera)
+        const bool masked = routed && std::any_of(model->routedDraws.begin(), model->routedDraws.end(),
+            [](const PreviewRoutedDraw& draw) { return draw.cutoff > 0.0f; });
+        if (masked)
         {
-            std::string cullErr;
-            dynamicRenderer_.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::MainView,
-                extracted.camera.viewProj, extracted.camera.eye,
-                extracted.camera.fovRadians, extracted.camera.nearPlane,
-                nullptr, 0u, 0u, 0u, false, cullErr);
-        }
-    }
-
-    const PreviewDrawView frame{world, bounds, extracted.camera.viewProj, eye};
-    auto* surface = model ? &SurfaceProgram(request.style, request.interactive) : nullptr;
-    const bool hdrSurface = surface && surface->linearHdr;
-    const bool hasDynamic = dynamicRenderer_.IsInitialized() &&
-        (!extracted.dynamicModels.empty() || dynamicRenderer_.HasGpuDrivenBatches());
-    const RenderVisualizationMode vizMode = extracted.postProcess
-        ? extracted.postProcess->visualizationMode_
-        : RenderVisualizationMode::Lit;
-    const bool showSky = hdrScene_ && request.settings.showSky;
-
-    if (surface)
-        extracted.lightRig.Bind(surface->program, surface->view);
-
-    const bool useHdrPass = static_cast<bool>(hdrScene_) && (showSky || hdrSurface || hasDynamic);
-    const auto drawScene = [&]
-    {
-        if (useHdrPass)
-        {
-            const Matrix4f clipToSky(
-                view._11 / projection._11, view._21 / projection._11, view._31 / projection._11, 0.0f,
-                view._12 / projection._22, view._22 / projection._22, view._32 / projection._22, 0.0f,
-                0.0f, 0.0f, 0.0f, 0.0f,
-                -view._13, -view._23, -view._33, 1.0f);
-            std::function<void()> opaque;
-            if (hdrSurface || hasDynamic)
+            if (model->routedDraws.size() != model->scene.ranges.size())
             {
-                opaque = [&] {
-                    if (hdrSurface && model)
-                        DrawModel(session, *model, frame, *surface, request, errorOut);
-                    if (hasDynamic)
-                    {
-                        std::string dynErr;
-                        dynamicRenderer_.DrawOpaque(extracted, environment_, nullptr, nullptr,
-                            vizMode, dynErr);
-                    }
-                };
+                ReportDrawFailure("Missing texture route for a masked shadow caster.", errorOut);
+                return {};
             }
-            std::string error;
-            if (!hdrScene_.Draw(request.width, request.height, showSky ? &clipToSky : nullptr,
-                    request.settings.exposureEv, request.settings.bloom, vizMode, opaque, error))
-                ReportDrawFailure(error, errorOut);
+            for (std::size_t i = 0; i < model->scene.ranges.size(); ++i)
+            {
+                const auto& range = model->scene.ranges[i];
+                const auto& draw = model->routedDraws[i];
+                source.casters.push_back({ModelTriangles(session, *model, range.firstIndex, range.indexCount),
+                    world, draw.images[RouteBase].get(), draw.cutoff});
+            }
         }
         else
-        {
-            if (surface && hdrSurface && model)
-                DrawModel(session, *model, frame, *surface, request, errorOut);
-            if (hasDynamic)
-            {
-                std::string dynErr;
-                dynamicRenderer_.DrawOpaque(extracted, environment_, nullptr, nullptr,
-                    vizMode, dynErr);
-            }
-        }
-        if (surface && !hdrSurface && model)
-            DrawModel(session, *model, frame, *surface, request, errorOut);
-    };
-    if (!request.settings.fxaa || !DrawWithFxaa(request, drawScene))
-        drawScene();
-    if (dynamicRenderer_.HasGpuDrivenBatches())
-        dynamicRenderer_.UpdateGpuStatsReadback(!request.interactive);
-    if (model && supportsWireframe_ && wireOverlay_ && request.style.wireframe == WireframeMode::Overlay)
-    {
-        GA_PROFILE_SCOPE_CAT("PreviewRenderer::WireframeOverlay", ProfileCategory::Render);
-        GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
-        wireOverlay_->SetView(frame, request.settings);
-        DrawTriangles(*wireOverlay_, session, *model, 0, model->scene.indices.size(), errorOut);
+            source.casters.push_back({ModelTriangles(session, *model, 0, model->scene.indices.size()), world});
     }
-    if (request.interactive && model)
-        DrawDirections(*model, frame, request, errorOut);
+    if (routed && !request.normalMapsEnabled &&
+        (!flatNormal_ || flatNormalGeneration_ != GRenderDevice->GetDeviceGeneration()))
+    {
+        Texture::Desc desc{};
+        desc.nWidth = desc.nHeight = desc.nDepth = desc.nMipLevels = 1;
+        desc.nFormat = Surface::FMT_R8G8B8A8;
+        constexpr std::uint8_t pixels[]{128, 128, 255, 255};
+        flatNormal_ = GRenderDevice->CreateTexture2D(desc, {pixels, sizeof(pixels), sizeof(pixels)});
+        flatNormalGeneration_ = GRenderDevice->GetDeviceGeneration();
+        if (!flatNormal_)
+        {
+            ReportDrawFailure("Could not upload the neutral normal texture.", errorOut);
+            return {};
+        }
+    }
 
-    return PreviewFrameResult{true, view, frame, modelDraws_, modelShadowMap_, useHdrPass};
+    PreviewFrameResult output;
+    if (surface)
+    {
+        auto submit = [&](const SceneDrawContext& context) {
+            const auto& cam = context.scene.camera;
+            output.view = cam.view;
+            output.drawView = {world, bounds, cam.viewProj, cam.eye};
+            context.scene.lightRig.Bind(surface->program, surface->view);
+            DrawModel(session, *model, output.drawView, *surface, request,
+                source.node.receivesShadow ? context.shadow : DirectionalShadowFrame{}, context.error);
+            return !shaderDrawFailed_;
+        };
+        if (surface->linearHdr) source.beforeDynamic = submit;
+        else source.display = submit;
+        source.overlay = [&](const SceneDrawContext& context) {
+            if (supportsWireframe_ && wireOverlay_ && request.style.wireframe == WireframeMode::Overlay)
+            {
+                GA_PROFILE_SCOPE_CAT("PreviewRenderer::WireframeOverlay", ProfileCategory::Render);
+                GRenderDevice->SetRasterizerState(WireOverlayRasterizer);
+                wireOverlay_->SetView(output.drawView, request.settings);
+                DrawTriangles(*wireOverlay_, session, *model, 0, model->scene.indices.size(), context.error);
+            }
+            if (request.interactive)
+                DrawDirections(*model, output.drawView, request, context.error);
+            return !shaderDrawFailed_;
+        };
+    }
+    const auto result = renderer_.Render(scene, view, nullptr, &source);
+    fxaaError_ = result.fxaaFallback;
+    shadowError_ = result.shadowFallback;
+    if (result.status == FrameStatus::Failed)
+    {
+        errorOut = result.stage + ": " + result.error;
+        ReportDrawFailure(errorOut, errorOut);
+    }
+    output.rendered = static_cast<bool>(result) && visible;
+    return output;
 }
 
 } // namespace FbxViewer
