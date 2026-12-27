@@ -18,8 +18,9 @@ $moduleTargets = [ordered]@{
     DigitalHuman = @('DigitalHumanPublish')
     TextureGen = @('TextureGenPublish')
     ShaderTools = @('ShaderPackDX11')
+    AudioProbe = @('AudioProbe')
     AssetIngest = @('AssetIngest')
-    Tests = @('GaUnitTests', 'AssetIngestTests', 'AssetIngest', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer', 'CharacterSample')
+    Tests = @('GaUnitTests', 'P4Tests', 'AssetIngestTests', 'AssetIngest', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleViewer', 'CharacterSample')
 }
 $moduleNames = @($moduleTargets.Keys)
 $moduleTags = @{
@@ -30,6 +31,7 @@ $moduleTags = @{
     DigitalHuman = 'DigitalHuman'
     TextureGen = 'TexGen'
     ShaderTools = 'Shader'
+    AudioProbe = 'Audio'
     AssetIngest = 'AssetIngest'
     Tests = 'Tests'
 }
@@ -41,6 +43,7 @@ $moduleKeys = [ordered]@{
     D = 'DigitalHuman'
     T = 'TextureGen'
     S = 'ShaderTools'
+    O = 'AudioProbe'
     I = 'AssetIngest'
     U = 'Tests'
 }
@@ -93,7 +96,7 @@ function Select-BuildModules {
         Write-Host '  B  Build selected'
         Write-Host '  Q  Quit'
 
-        $key = Select-BuildKey 'Select' 'EFPCDTSIUABQ'
+        $key = Select-BuildKey 'Select' (($moduleKeys.Keys -join '') + 'ABQ')
         if ($key -eq 'Q') { return }
         if ($key -eq 'B') {
             if ($selected.Count) { return $selected }
@@ -173,11 +176,12 @@ function Publish-BuildModules {
             'ShaderTools' {
                 if ($RenderBackend -eq 'Vulkan') { 'ShaderPackVulkan.exe' } else { 'ShaderPackDX11.exe' }
             }
+            'AudioProbe' { 'AudioProbe.exe' }
             'AssetIngest' {
                 'AssetIngest.exe'
             }
             'Tests' {
-                'GaUnitTests.exe', 'AssetIngestTests.exe', 'AssetIngest.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleViewer.exe', 'particle-clouds.json'
+                'GaUnitTests.exe', 'P4Tests.exe', 'AssetIngestTests.exe', 'AssetIngest.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleViewer.exe', 'particle-clouds.json'
                 $packs
                 $texturePacks
                 if ($RenderBackend -eq 'Vulkan') { 'fbxviewer.vulkan', 'vulkan-rhi-test' }

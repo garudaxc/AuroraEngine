@@ -1,4 +1,6 @@
 #include "Scene/SceneComponent.h"
+#include "Motion/Motion.h"
+#include "Scene/AudioSource.h"
 #include "Scene/ColliderComponent.h"
 #include "Scene/ProceduralPrefab.h"
 #include "Scene/InstanceComponent.h"
@@ -180,6 +182,8 @@ void RegisterBuiltinSceneComponents(SceneComponentRegistry* registry)
         RegisterSceneComponent<CameraComponent>(&target);
         RegisterSceneComponent<LightComponent>(&target);
         RegisterSceneComponent<PrefabInstance>(&target);
+        RegisterSceneComponent<Motion::Binding>(&target);
+        RegisterSceneComponent<AudioSource>(&target);
         RegisterSceneComponent<ModelComponent>(&target);
         RegisterSceneComponent<EnvironmentComponent>(&target);
         RegisterSceneComponent<PostProcessComponent>(&target);

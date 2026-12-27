@@ -19,6 +19,8 @@ enum class ColliderMode : std::uint8_t
     Mesh = 6,
 };
 
+enum class ColliderMotion : std::uint8_t { Static, Kinematic };
+
 class ColliderComponent final : public SceneComponent
 {
 public:
@@ -30,6 +32,8 @@ public:
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 
+    ColliderMotion motion_ = ColliderMotion::Static;
+    std::string surfaceId_;
     ColliderMode mode_ = ColliderMode::Auto;
     bool includeInstances_ = true;
     bool isTrigger_ = false;

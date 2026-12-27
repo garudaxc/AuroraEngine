@@ -148,6 +148,7 @@ bool ParseLayerMask(const json& params, std::uint32_t defaultMask, std::uint32_t
         const std::string name = ToLowerAscii(item.get<std::string>());
         if (name == "terrain") mask |= kPhysicsMaskTerrain;
         else if (name == "static" || name == "static_prop" || name == "prop") mask |= kPhysicsMaskStatic;
+        else if (name == "kinematic") mask |= kPhysicsMaskKinematic;
         else if (name == "character") mask |= kPhysicsMaskCharacter;
         else if (name == "world") mask |= kPhysicsMaskWorld;
         else if (name == "all") mask |= kPhysicsMaskAll;
@@ -1087,6 +1088,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 {"has_default_ground_plane", st.hasDefaultGroundPlane},
                 {"terrain_body_count", st.terrainBodyCount},
                 {"terrain_sample_resolution", st.terrainSampleResolution},
+                {"kinematic_body_count", st.kinematicBodyCount},
                 {"static_body_count", st.staticBodyCount},
                 {"instance_collider_count", st.instanceColliderCount},
                 {"shared_asset_shape_count", st.sharedAssetShapeCount},

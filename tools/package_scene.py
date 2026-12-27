@@ -198,7 +198,8 @@ def verify(stage, out, expected, width, height):
     return status
 
 
-def package(scene, output, backend, *, prebaked=(), library=None, width=1440, height=900):
+def package(scene, output, backend, *, prebaked=(), library=None, width=1440, height=900,
+            audio_library=None, audio_cues=()):
     backend = backend.lower()
     if backend not in ("dx11", "vulkan"):
         raise ValueError("Expected dx11 or vulkan")
@@ -236,6 +237,14 @@ def package(scene, output, backend, *, prebaked=(), library=None, width=1440, he
         for name, src in catalog_files(inputs, library):
             add(name, src, "inputs")
 
+        if audio_library:
+            from agent.audio_library import dependencies as audio_dependencies, package_files
+            cues = audio_dependencies(doc) | set(audio_cues)
+            for name, src in package_files(audio_library, cues):
+                add(name, src, "audio")
+        elif audio_cues:
+            raise ValueError("Pass --audio-library when selecting dynamic cues")
+
         groups = set()
         for index in prebaked:
             for name, src in archive_files(Path(index)):
@@ -248,11 +257,14 @@ def package(scene, output, backend, *, prebaked=(), library=None, width=1440, he
         result = verify(root, output / "verification", groups, width, height)
 
         stats = {name: dict(bytes=0, deflated_bytes=0) for name in
-                 ("executable", "shaders", "recipes", "inputs", "prebaked")}
+                 ("executable", "shaders", "recipes", "inputs", "prebaked", "audio")}
         archive = output / f"ScenePlayer-{backend}.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
             for name, group in sorted(categories.items()):
-                bundle.write(root / name, name)
+                if group == "audio":
+                    bundle.write(root / name, name, compress_type=zipfile.ZIP_STORED)
+                else:
+                    bundle.write(root / name, name)
                 entry = bundle.getinfo(name)
                 stats[group]["bytes"] += entry.file_size
                 stats[group]["deflated_bytes"] += entry.compress_size
@@ -272,11 +284,14 @@ def main():
     parser.add_argument("--backend", choices=("dx11", "vulkan"), required=True)
     parser.add_argument("--prebaked", type=Path, action="append", default=[], help="texture.bake manifest, repeatable")
     parser.add_argument("--library", type=Path, help="Mounted asset catalog used as texture input")
+    parser.add_argument("--audio-library", type=Path, help="Root containing audio/catalog.json")
+    parser.add_argument("--audio-cue", action="append", default=[], help="Additional runtime cue to include")
     parser.add_argument("--width", type=int, default=1440)
     parser.add_argument("--height", type=int, default=900)
     args = parser.parse_args()
     print(json.dumps(package(args.scene, args.out, args.backend, prebaked=args.prebaked, library=args.library,
-                             width=args.width, height=args.height), indent=2))
+                             width=args.width, height=args.height, audio_library=args.audio_library,
+                             audio_cues=args.audio_cue), indent=2))
 
 
 if __name__ == "__main__":

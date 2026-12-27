@@ -5,6 +5,33 @@ namespace Aurora
 namespace
 {
 using nlohmann::json;
+
+bool TryCapture(const std::string& domain, const CheckpointProvider& provider, json& data, std::string& error)
+{
+    try
+    {
+        data = provider.save();
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        error = "Failed to save checkpoint domain '" + domain + "': " + e.what();
+        return false;
+    }
+}
+
+bool TryRestore(const CheckpointProvider& provider, const json& data, std::string& error)
+{
+    try
+    {
+        return provider.restore(data, error);
+    }
+    catch (const std::exception& e)
+    {
+        error = e.what();
+        return false;
+    }
+}
 } // namespace
 
 CheckpointRegistry& CheckpointRegistry::Get()
@@ -46,7 +73,8 @@ bool CheckpointRegistry::Save(const std::string& id, std::uint64_t frameIndex, s
     json domains = json::array();
     for (const auto& [domain, provider] : providers_)
     {
-        stored.domainData[domain] = provider.save();
+        if (!TryCapture(domain, provider, stored.domainData[domain], error))
+            return false;
         domains.push_back(domain);
     }
 
@@ -73,28 +101,51 @@ bool CheckpointRegistry::Restore(const std::string& id, json& outSummary, std::s
     json restoredDomains = json::array();
     json skippedDomains = json::array();
 
+    struct RestoreStep
+    {
+        std::string domain;
+        CheckpointProvider provider;
+        const json* saved;
+        json before;
+    };
+    std::vector<RestoreStep> steps;
     using Phase = CheckpointProvider::Phase;
     for (const Phase phase : {Phase::Primary, Phase::Dependent})
     {
         for (const auto& [domain, data] : stored.domainData)
         {
-            const auto provIt = providers_.find(domain);
-            if (provIt == providers_.end())
+            const auto it = providers_.find(domain);
+            if (it == providers_.end())
             {
                 if (phase == Phase::Primary)
                     skippedDomains.push_back(domain);
                 continue;
             }
-            if (provIt->second.restorePhase != phase)
+            if (it->second.restorePhase != phase)
                 continue;
-            std::string restoreError;
-            if (!provIt->second.restore(data, restoreError))
-            {
-                error = "Failed to restore checkpoint domain '" + domain + "': " + restoreError;
+            steps.push_back({domain, it->second, &data, {}});
+            if (!TryCapture(domain, it->second, steps.back().before, error))
                 return false;
-            }
-            restoredDomains.push_back(domain);
         }
+    }
+
+    for (const auto& step : steps)
+    {
+        std::string reason;
+        if (!TryRestore(step.provider, *step.saved, reason))
+        {
+            error = "Failed to restore checkpoint domain '" + step.domain + "': " + reason;
+            // Replacing a primary scene can invalidate *all* dependent caches,
+            // including providers we had not reached. Rebind them after the scene.
+            for (const auto& original : steps)
+            {
+                std::string failure;
+                if (!TryRestore(original.provider, original.before, failure))
+                    error += " | rollback failed for '" + original.domain + "': " + failure;
+            }
+            return false;
+        }
+        restoredDomains.push_back(step.domain);
     }
 
     outSummary = json{

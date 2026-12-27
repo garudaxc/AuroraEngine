@@ -1,0 +1,567 @@
+{
+  "materials": {
+    "patrol_amber": {"base_color":[0.95,0.385,0.038,1],"roughness":0.27,"metallic":0.32},
+    "patrol_slate": {"base_color":[0.095,0.132,0.16,1],"roughness":0.33,"metallic":0.65},
+    "patrol_rubber": {"base_color":[0.037,0.053,0.064,1],"roughness":0.81,"metallic":0.04},
+    "patrol_porcelain": {"base_color":[0.82,0.83,0.748,1],"roughness":0.33,"metallic":0.29},
+    "patrol_sensor": {"base_color":[0.08,0.8,0.98,1],"roughness":0.12,"metallic":0.17}
+  },
+  "meshes": {
+    "patrol_plate": {
+      "parameters": {"size":[1,1,1],"bevel":0.012},
+      "nodes": {
+        "bar": {"op":"mesh_beveled_box","size":{"$param":"size"},"bevel":{"$param":"bevel"},"bevel_segments":2},
+        "edge": {"op":"mesh_curvature_mask","source":"bar","angle_deg":70},
+        "uv": {"op":"uv_map","mode":"triplanar_box","source":"edge"}
+      },
+      "output": "uv"
+    },
+    "patrol_motor": {
+      "parameters": {"size":0.08,"span":0.1},
+      "nodes": {
+        "drum": {"op":"mesh_beveled_cylinder","height":{"$param":"span"},"radius":{"$param":"size"},"bevel":0.005,"segments":20},
+        "uv": {"op":"uv_map","mode":"triplanar_box","source":"drum"}
+      },
+      "output": "uv"
+    }
+  },
+  "prefabs": {
+    "patrol_unit": {
+      "schema_version": 1,
+      "parts": [
+        {
+          "id": "hull",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0,0,0.635],
+          "params": {"size":[0.412,0.778,0.206],"bevel":0.043}
+        },
+        {
+          "id": "roof",
+          "mesh": "patrol_plate",
+          "material": "patrol_amber",
+          "position": [0,-0.02,0.731],
+          "params": {"size":[0.398,0.683,0.124],"bevel":0.04}
+        },
+        {
+          "id": "battery",
+          "mesh": "patrol_plate",
+          "material": "patrol_rubber",
+          "position": [0,-0.13,0.788],
+          "params": {"size":[0.235,0.324,0.068],"bevel":0.021}
+        },
+        {
+          "id": "deck",
+          "mesh": "patrol_plate",
+          "material": "patrol_porcelain",
+          "position": [0,-0.129,0.815],
+          "params": {"size":[0.218,0.303,0.035],"bevel":0.012}
+        },
+        {
+          "id":"neck","mesh":"patrol_motor","material":"patrol_slate",
+          "position":[0,0.217,0.822],"params":{"size":0.072,"span":0.2},
+          "mesh_offset":[0,0,-0.07], "mobility":"joint",
+          "joint":{"type":"slider","axis":[0,0,1],"limits_m":[0,0.14]},
+          "anchors":{"pivot":{"position":[0,0,0]}}
+        },
+        {
+          "id": "sensor",
+          "mesh": "patrol_plate",
+          "material": "patrol_amber",
+          "position": [0,0,0.071],
+          "attach": "neck.pivot",
+          "params": {"size":[0.265,0.194,0.12],"bevel":0.032},
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[0,0,1],"limits_deg":[-82,82]},
+          "anchors": {"head":{"position":[0,0,0]}}
+        },
+        {
+          "id": "visor",
+          "mesh": "patrol_plate",
+          "material": "patrol_rubber",
+          "position": [0,0.09,0.005],
+          "params": {"size":[0.245,0.043,0.097],"bevel":0.02},
+          "attach": "sensor.head"
+        },
+        {
+          "id": "eye0",
+          "mesh": "patrol_motor",
+          "material": "patrol_sensor",
+          "position": [-0.063,0.114,0.004],
+          "params": {"size":0.03,"span":0.016},
+          "attach": "sensor.head",
+          "rotation_euler_deg": [90,0,0]
+        },
+        {
+          "id": "sill0",
+          "mesh": "patrol_plate",
+          "material": "patrol_porcelain",
+          "position": [-0.205,0,0.632],
+          "params": {"size":[0.04,0.344,0.103],"bevel":0.016}
+        },
+        {
+          "id": "lamp0",
+          "mesh": "patrol_plate",
+          "material": "patrol_sensor",
+          "position": [-0.108,0.39,0.652],
+          "params": {"size":[0.1,0.017,0.022],"bevel":0.005}
+        },
+        {
+          "id": "eye2",
+          "mesh": "patrol_motor",
+          "material": "patrol_sensor",
+          "position": [0.063,0.114,0.004],
+          "params": {"size":0.03,"span":0.016},
+          "attach": "sensor.head",
+          "rotation_euler_deg": [90,0,0]
+        },
+        {
+          "id": "sill2",
+          "mesh": "patrol_plate",
+          "material": "patrol_porcelain",
+          "position": [0.205,0,0.632],
+          "params": {"size":[0.04,0.344,0.103],"bevel":0.016}
+        },
+        {
+          "id": "lamp2",
+          "mesh": "patrol_plate",
+          "material": "patrol_sensor",
+          "position": [0.108,0.39,0.652],
+          "params": {"size":[0.1,0.017,0.022],"bevel":0.005}
+        },
+        {
+          "id": "vent0",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [-0.06,-0.16,0.834],
+          "params": {"size":[0.02,0.145,0.009],"bevel":0.003}
+        },
+        {
+          "id": "vent1",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [-0.02,-0.16,0.834],
+          "params": {"size":[0.02,0.145,0.009],"bevel":0.003}
+        },
+        {
+          "id": "vent2",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0.02,-0.16,0.834],
+          "params": {"size":[0.02,0.145,0.009],"bevel":0.003}
+        },
+        {
+          "id": "vent3",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0.06,-0.16,0.834],
+          "params": {"size":[0.02,0.145,0.009],"bevel":0.003}
+        },
+        {
+          "id": "FL_hip",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [-0.234,0.266,0.625],
+          "params": {"size":[0.148,0.172,0.156],"bevel":0.041},
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[0,1,0],"limits_deg":[-44,44]},
+          "anchors": {"hinge":{"position":[0,0,0]}}
+        },
+        {
+          "id": "FL_thigh",
+          "mesh": "patrol_plate",
+          "material": "patrol_amber",
+          "position": [0,0,0],
+          "params": {"size":[0.096,0.116,0.371],"bevel":0.029},
+          "attach": "FL_hip.hinge",
+          "mesh_offset": [0,0,-0.19],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-100,100]},
+          "anchors": {"motor":{"position":[0,0,0]},"knee":{"position":[0,0,-0.398]}}
+        },
+        {
+          "id": "FL_thigh_cap",
+          "mesh": "patrol_motor",
+          "material": "patrol_porcelain",
+          "position": [0,0,0],
+          "params": {"size":0.09,"span":0.183},
+          "attach": "FL_thigh.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "FL_thigh_disc",
+          "mesh": "patrol_motor",
+          "material": "patrol_slate",
+          "position": [-0.096,0,0],
+          "params": {"size":0.055,"span":0.014},
+          "attach": "FL_thigh.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "FL_knee",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0,0,0],
+          "params": {"size":[0.068,0.075,0.364],"bevel":0.018},
+          "attach": "FL_thigh.knee",
+          "mesh_offset": [0,0,-0.184],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-152,152]},
+          "anchors": {"motor":{"position":[0,0,0]},"ankle":{"position":[0,0,-0.398]}}
+        },
+        {
+          "id": "FL_knee_cap",
+          "mesh": "patrol_motor",
+          "material": "patrol_rubber",
+          "position": [0,0,0],
+          "params": {"size":0.068,"span":0.128},
+          "attach": "FL_knee.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "FL_knee_disc",
+          "mesh": "patrol_motor",
+          "material": "patrol_amber",
+          "position": [-0.065,0,0],
+          "params": {"size":0.046,"span":0.016},
+          "attach": "FL_knee.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "FL_knee_shin",
+          "mesh": "patrol_plate",
+          "material": "patrol_porcelain",
+          "position": [0,0,-0.186],
+          "params": {"size":[0.079,0.084,0.168],"bevel":0.014},
+          "attach": "FL_knee.motor"
+        },
+        {
+          "id": "FL_pad",
+          "mesh": "patrol_plate",
+          "material": "patrol_rubber",
+          "position": [0,0,0],
+          "params": {"size":[0.13,0.159,0.066],"bevel":0.022},
+          "attach": "FL_knee.ankle",
+          "mesh_offset": [0,0,0.033],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-140,140]},
+          "anchors": {"sole":{"position":[0,0,0]}}
+        },
+        {
+          "id": "RR_hip",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0.234,-0.266,0.625],
+          "params": {"size":[0.148,0.172,0.156],"bevel":0.041},
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[0,1,0],"limits_deg":[-44,44]},
+          "anchors": {"hinge":{"position":[0,0,0]}}
+        },
+        {
+          "id": "RR_thigh",
+          "mesh": "patrol_plate",
+          "material": "patrol_amber",
+          "position": [0,0,0],
+          "params": {"size":[0.096,0.116,0.371],"bevel":0.029},
+          "attach": "RR_hip.hinge",
+          "mesh_offset": [0,0,-0.19],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-100,100]},
+          "anchors": {"motor":{"position":[0,0,0]},"knee":{"position":[0,0,-0.398]}}
+        },
+        {
+          "id": "RR_thigh_cap",
+          "mesh": "patrol_motor",
+          "material": "patrol_porcelain",
+          "position": [0,0,0],
+          "params": {"size":0.09,"span":0.183},
+          "attach": "RR_thigh.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "RR_thigh_disc",
+          "mesh": "patrol_motor",
+          "material": "patrol_slate",
+          "position": [0.096,0,0],
+          "params": {"size":0.055,"span":0.014},
+          "attach": "RR_thigh.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "RR_knee",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0,0,0],
+          "params": {"size":[0.068,0.075,0.364],"bevel":0.018},
+          "attach": "RR_thigh.knee",
+          "mesh_offset": [0,0,-0.184],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-152,152]},
+          "anchors": {"motor":{"position":[0,0,0]},"ankle":{"position":[0,0,-0.398]}}
+        },
+        {
+          "id": "RR_knee_cap",
+          "mesh": "patrol_motor",
+          "material": "patrol_rubber",
+          "position": [0,0,0],
+          "params": {"size":0.068,"span":0.128},
+          "attach": "RR_knee.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "RR_knee_disc",
+          "mesh": "patrol_motor",
+          "material": "patrol_amber",
+          "position": [0.065,0,0],
+          "params": {"size":0.046,"span":0.016},
+          "attach": "RR_knee.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "RR_knee_shin",
+          "mesh": "patrol_plate",
+          "material": "patrol_porcelain",
+          "position": [0,0,-0.186],
+          "params": {"size":[0.079,0.084,0.168],"bevel":0.014},
+          "attach": "RR_knee.motor"
+        },
+        {
+          "id": "RR_pad",
+          "mesh": "patrol_plate",
+          "material": "patrol_rubber",
+          "position": [0,0,0],
+          "params": {"size":[0.13,0.159,0.066],"bevel":0.022},
+          "attach": "RR_knee.ankle",
+          "mesh_offset": [0,0,0.033],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-140,140]},
+          "anchors": {"sole":{"position":[0,0,0]}}
+        },
+        {
+          "id": "FR_hip",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0.234,0.266,0.625],
+          "params": {"size":[0.148,0.172,0.156],"bevel":0.041},
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[0,1,0],"limits_deg":[-44,44]},
+          "anchors": {"hinge":{"position":[0,0,0]}}
+        },
+        {
+          "id": "FR_thigh",
+          "mesh": "patrol_plate",
+          "material": "patrol_amber",
+          "position": [0,0,0],
+          "params": {"size":[0.096,0.116,0.371],"bevel":0.029},
+          "attach": "FR_hip.hinge",
+          "mesh_offset": [0,0,-0.19],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-100,100]},
+          "anchors": {"motor":{"position":[0,0,0]},"knee":{"position":[0,0,-0.398]}}
+        },
+        {
+          "id": "FR_thigh_cap",
+          "mesh": "patrol_motor",
+          "material": "patrol_porcelain",
+          "position": [0,0,0],
+          "params": {"size":0.09,"span":0.183},
+          "attach": "FR_thigh.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "FR_thigh_disc",
+          "mesh": "patrol_motor",
+          "material": "patrol_slate",
+          "position": [0.096,0,0],
+          "params": {"size":0.055,"span":0.014},
+          "attach": "FR_thigh.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "FR_knee",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0,0,0],
+          "params": {"size":[0.068,0.075,0.364],"bevel":0.018},
+          "attach": "FR_thigh.knee",
+          "mesh_offset": [0,0,-0.184],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-152,152]},
+          "anchors": {"motor":{"position":[0,0,0]},"ankle":{"position":[0,0,-0.398]}}
+        },
+        {
+          "id": "FR_knee_cap",
+          "mesh": "patrol_motor",
+          "material": "patrol_rubber",
+          "position": [0,0,0],
+          "params": {"size":0.068,"span":0.128},
+          "attach": "FR_knee.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "FR_knee_disc",
+          "mesh": "patrol_motor",
+          "material": "patrol_amber",
+          "position": [0.065,0,0],
+          "params": {"size":0.046,"span":0.016},
+          "attach": "FR_knee.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "FR_knee_shin",
+          "mesh": "patrol_plate",
+          "material": "patrol_porcelain",
+          "position": [0,0,-0.186],
+          "params": {"size":[0.079,0.084,0.168],"bevel":0.014},
+          "attach": "FR_knee.motor"
+        },
+        {
+          "id": "FR_pad",
+          "mesh": "patrol_plate",
+          "material": "patrol_rubber",
+          "position": [0,0,0],
+          "params": {"size":[0.13,0.159,0.066],"bevel":0.022},
+          "attach": "FR_knee.ankle",
+          "mesh_offset": [0,0,0.033],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-140,140]},
+          "anchors": {"sole":{"position":[0,0,0]}}
+        },
+        {
+          "id": "RL_hip",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [-0.234,-0.266,0.625],
+          "params": {"size":[0.148,0.172,0.156],"bevel":0.041},
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[0,1,0],"limits_deg":[-44,44]},
+          "anchors": {"hinge":{"position":[0,0,0]}}
+        },
+        {
+          "id": "RL_thigh",
+          "mesh": "patrol_plate",
+          "material": "patrol_amber",
+          "position": [0,0,0],
+          "params": {"size":[0.096,0.116,0.371],"bevel":0.029},
+          "attach": "RL_hip.hinge",
+          "mesh_offset": [0,0,-0.19],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-100,100]},
+          "anchors": {"motor":{"position":[0,0,0]},"knee":{"position":[0,0,-0.398]}}
+        },
+        {
+          "id": "RL_thigh_cap",
+          "mesh": "patrol_motor",
+          "material": "patrol_porcelain",
+          "position": [0,0,0],
+          "params": {"size":0.09,"span":0.183},
+          "attach": "RL_thigh.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "RL_thigh_disc",
+          "mesh": "patrol_motor",
+          "material": "patrol_slate",
+          "position": [-0.096,0,0],
+          "params": {"size":0.055,"span":0.014},
+          "attach": "RL_thigh.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "RL_knee",
+          "mesh": "patrol_plate",
+          "material": "patrol_slate",
+          "position": [0,0,0],
+          "params": {"size":[0.068,0.075,0.364],"bevel":0.018},
+          "attach": "RL_thigh.knee",
+          "mesh_offset": [0,0,-0.184],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-152,152]},
+          "anchors": {"motor":{"position":[0,0,0]},"ankle":{"position":[0,0,-0.398]}}
+        },
+        {
+          "id": "RL_knee_cap",
+          "mesh": "patrol_motor",
+          "material": "patrol_rubber",
+          "position": [0,0,0],
+          "params": {"size":0.068,"span":0.128},
+          "attach": "RL_knee.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "RL_knee_disc",
+          "mesh": "patrol_motor",
+          "material": "patrol_amber",
+          "position": [-0.065,0,0],
+          "params": {"size":0.046,"span":0.016},
+          "attach": "RL_knee.motor",
+          "rotation_euler_deg": [0,90,0]
+        },
+        {
+          "id": "RL_knee_shin",
+          "mesh": "patrol_plate",
+          "material": "patrol_porcelain",
+          "position": [0,0,-0.186],
+          "params": {"size":[0.079,0.084,0.168],"bevel":0.014},
+          "attach": "RL_knee.motor"
+        },
+        {
+          "id": "RL_pad",
+          "mesh": "patrol_plate",
+          "material": "patrol_rubber",
+          "position": [0,0,0],
+          "params": {"size":[0.13,0.159,0.066],"bevel":0.022},
+          "attach": "RL_knee.ankle",
+          "mesh_offset": [0,0,0.033],
+          "mobility": "joint",
+          "joint": {"type":"hinge","axis":[1,0,0],"limits_deg":[-140,140]},
+          "anchors": {"sole":{"position":[0,0,0]}}
+        }
+      ]
+    }
+  },
+  "motions": {
+    "cargo_motion": {
+      "schema_version": 1,
+      "rig": {"prefab":"cargo_box"},
+      "controls": {"open":{"range":[0,1],"default":0}},
+      "drivers": [
+        {
+          "id": "swing",
+          "joint": "door",
+          "input": "open",
+          "map_deg": [0,-105],
+          "response": {"type":"spring","frequency_hz":2.5,"damping_ratio":1,"max_speed_deg_s":120},
+          "collision": {"motion":"kinematic","on_block":"hold_and_resume"}
+        }
+      ],
+      "events": [{"id":"latched","source":"swing","when":"settled_closed","cue":"metal_latch","anchor":"door.face","stable_ticks":3}]
+    },
+    "patrol_motion": {
+      "schema_version": 1,
+      "rig": {"prefab":"patrol_unit"},
+      "controls": {"look":{"range":[-1,1],"default":0},"extend":{"range":[0,1],"default":0}},
+      "drivers": [
+        {"id":"mast","joint":"neck","input":"extend","map_m":[0,0.14],
+         "curve":[[0,0],[0.5,0.3],[1,1]],"response":{"type":"linear","duration_s":0.32,"max_speed_m_s":0.45}},
+        {"id":"scan","joint":"sensor","input":"look","map_deg":[-78,78],"response":{"type":"smooth","duration_s":0.45}}
+      ],
+      "quadruped": {
+        "radius_m": 0.32,
+        "height_m": 0.94,
+        "speed_m_s": 0.62,
+        "yaw_deg_s": 72,
+        "step_m": 0.15,
+        "lift_m": 0.12,
+        "period_s": 0.8,
+        "legs": [
+          {"name":"FL","hip":"FL_hip","thigh":"FL_thigh","knee":"FL_knee","pad":"FL_pad","tip":"FL_pad.sole","bend":-1,"rest_m":[-0.312,0.314,0]},
+          {"name":"RR","hip":"RR_hip","thigh":"RR_thigh","knee":"RR_knee","pad":"RR_pad","tip":"RR_pad.sole","bend":1,"rest_m":[0.312,-0.314,0]},
+          {"name":"FR","hip":"FR_hip","thigh":"FR_thigh","knee":"FR_knee","pad":"FR_pad","tip":"FR_pad.sole","bend":-1,"rest_m":[0.312,0.314,0]},
+          {"name":"RL","hip":"RL_hip","thigh":"RL_thigh","knee":"RL_knee","pad":"RL_pad","tip":"RL_pad.sole","bend":1,"rest_m":[-0.312,-0.314,0]}
+        ]
+      }
+    }
+  },
+  "ops": []
+}

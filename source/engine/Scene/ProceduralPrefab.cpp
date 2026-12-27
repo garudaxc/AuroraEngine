@@ -36,6 +36,7 @@ std::unique_ptr<SceneComponent> PrefabInstance::Clone() const
 json PrefabInstance::Serialize(AgentDetailLevel detail) const
 {
     json obj = {{"asset", asset}, {"seed", seed}, {"angles", angles}, {"params", params}};
+    if (!offsets.empty()) obj["offsets"]=offsets;
     if (sourceId) obj["source_id"]=sourceId;
     if (serialStart) obj["serial_start"]=serialStart;
     if (!materialVariant.empty()) obj["variant"]=materialVariant;
@@ -95,6 +96,7 @@ bool PrefabInstance::Deserialize(const json& data, std::string& error)
     }
     excluded = data.value("excluded", std::set<std::uint32_t>{});
     params = data.value("params", json::object());
+    offsets = data.value("offsets", json::object());
     angles = data.value("angles", json::object());
     instances = data.value("instances", json(nullptr));
     return true;
@@ -246,6 +248,7 @@ SceneNode* PrefabInstance::Extract(std::uint32_t index, const std::string& name,
     detached.asset = asset;
     detached.params = params;
     detached.angles = angles;
+    detached.offsets = offsets;
     detached.seed = seed;
     detached.forcedLod = forcedLod;
     const auto& r = placements[index];
@@ -373,10 +376,18 @@ bool PrefabInstance::Rebuild(std::string& error)
         return child;
     };
 
-    // Instance matrices are local to their own model, so precompose the joint before each placement.
+    // Factor a single placement into the node. Keep its tint/instance identity in
+    // the existing stream. This also covers extract_prefab with one explicit row.
+    plan.single = records.size() == 1;
+    if (plan.single)
+        plan.placement = Transform::FromMatrix(BuildInstanceLocalMatrix(records.front()));
+    auto output = [&](SceneNode& child, const std::string& owner, const Transform& offset, bool proxy) {
+        if (plan.single && !owner.empty())
+            plan.outputs.push_back({plan.jointIndices.at(owner), child.Id(), offset, proxy});
+    };
     auto place = [&](SceneNode& child, const Transform& local, Vector4f tint, bool tintable, const std::string* variant=nullptr)
     {
-        const Transform wanted = instances.is_null() ? local : Transform{};
+        const Transform wanted = plan.single ? Transform::FromMatrix(local.GetMatrix() * plan.placement.GetMatrix()) : Transform{};
         auto current = child.LocalTransform().GetMatrix();
         auto desired = wanted.GetMatrix();
         if (std::memcmp(&current, &desired, sizeof(current)) != 0)
@@ -400,7 +411,13 @@ bool PrefabInstance::Rebuild(std::string& error)
         };
         for (auto& r : placed)
         {
-            if (!instances.is_null())
+            if (plan.single)
+            {
+                r.position = Vector3f::ZERO;
+                r.rotation = Quaternionf::IDENTITY;
+                r.scale = Vector3f(1, 1, 1);
+            }
+            else if (!instances.is_null())
             {
                 auto t = Transform::FromMatrix(local.GetMatrix() * BuildInstanceLocalMatrix(r));
                 r.position = t.GetTranslation();
@@ -444,12 +461,14 @@ bool PrefabInstance::Rebuild(std::string& error)
         model.prefabMaterialVariant_=draw.variant;
         const bool partition=plan.variants.size()>1 &&
             (draw.name!=g.name || std::any_of(draws.begin(),draws.end(),[&](auto& d){return d.group==&g && d.name!=g.name;}));
+        output(child, g.owner, {}, false);
         place(child,g.transform,g.tint,g.tintable,partition?&draw.variant:nullptr);
     }
     for (const auto& block:plan.blocks)
     {
         auto& child=acquire(block.name);
         child.SetLocalTransform(block.local);
+        output(child, block.owner, {}, false);
         auto& model=child.AddComponent<ModelComponent>();
         if (model.prefabGeometry_!=block.geometry)
         {
@@ -477,6 +496,7 @@ bool PrefabInstance::Rebuild(std::string& error)
             collider = desired;
             collider.MarkColliderDirty();
         }
+        output(child, p.owner, p.offset, true);
         place(child, p.transform, Vector4f(1, 1, 1, 1), false);
     }
     for (const auto& removed : previous)

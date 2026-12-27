@@ -141,10 +141,15 @@ std::string SceneNode::Path() const
 
 void SceneNode::SetLocalTransform(const Transform& transform)
 {
-    localTransform_ = transform;
-    MarkTransformDirty();
+    SetSimulatedLocalTransform(transform);
     if (scene_)
         scene_->BumpRevision("node.transform");
+}
+
+void SceneNode::SetSimulatedLocalTransform(const Transform& transform)
+{
+    localTransform_ = transform;
+    MarkTransformDirty();
 }
 
 void SceneNode::SetLocalPosition(const Vector3f& position)

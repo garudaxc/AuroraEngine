@@ -69,6 +69,8 @@ def _help_tree() -> Dict[str, Any]:
             "diff-png": "Compare two PNG images (MAE/PSNR/changed_ratio).",
             "rhi": "Capture RHI frame model, inspect draws/dispatches, dump pass targets, or pick pixels.",
             "asset": "Ingest scanned assets offline or query/inspect/recommend/reload/validate/patch catalog assets.",
+            "audio": "Ingest and package local sounds, inspect playback, control voices and export WAV.",
+            "motion": "Inspect, preview, drive and query motion events in a mounted runtime.",
             "terrain": "Inspect, sample, configure recipe, sculpt, or flush CDLOD terrain nodes.",
             "physics": "Inspect Jolt physics status, raycast, shape sweep, or multi-point drop-to-ground placement.",
             "mesh": "Schema, validate, diagnose, define, list, inspect, delete, export GLB, sample-field, sample-surface, preview PNG, scatter-instances.",
@@ -1029,6 +1031,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_terr.add_argument("--async", dest="sync", action="store_false", help="Queue rebuild asynchronously")
     p_terr.add_argument("--expected-revision", type=int, help="Optimistic concurrency guard")
 
+    for domain, actions in {
+        "motion": ["schema", "status", "validate", "inspect", "preview", "events", "input", "release"],
+        "audio": ["ingest", "package", "schema", "status", "validate", "search", "inspect", "voices",
+                  "streams", "preview", "export", "play", "pause", "resume", "stop", "seek",
+                  "crossfade", "set-bus", "reload", "audition"],
+    }.items():
+        p = sub.add_parser(domain, help=f"Control {domain} with --json or --file")
+        _add_target_args(p, required=domain != "audio")
+        p.add_argument("action", choices=actions)
+        body = p.add_mutually_exclusive_group()
+        body.add_argument("--json", dest="payload")
+        body.add_argument("--file", help="JSON command parameters or - for stdin")
+        p.add_argument("--detail", choices=["summary", "full"], default="summary")
+        p.add_argument("--expected-revision", type=int)
+        if domain == "motion":
+            p.add_argument("--instance", help="Stable motion instance ID")
+            p.add_argument("--forward", type=float)
+            p.add_argument("--turn", type=float)
+            p.add_argument("--ticks", type=int)
+        else:
+            p.add_argument("--src", type=Path)
+            p.add_argument("--library", type=Path)
+            p.add_argument("--out", type=Path, help="New publication directory or .zip with seekable audio")
+            p.add_argument("--tool", type=Path, help="Path to the AudioProbe executable")
+            p.add_argument("--id")
+            p.add_argument("--load", choices=["auto", "resident", "stream"], default="auto")
+            p.add_argument("--loop-frames", type=int, nargs=2, metavar=("BEGIN", "END"))
+            p.add_argument("--replace", action="store_true")
+            p.add_argument("--cue", action="append", help="Repeatable for offline packaging")
+            p.add_argument("--handle", type=int)
+
     p_phys = sub.add_parser("physics", help="Jolt physics status, raycast, shape sweep and multi-point drop-to-ground")
     _add_target_args(p_phys)
     p_phys.add_argument("action", choices=["status", "raycast", "sweep", "drop-to-ground"])
@@ -1141,6 +1174,18 @@ def main() -> int:
                     run_particle_playthrough(args.particle_viewer, args.renderer, args.out_dir)
             return 0
 
+        if args.subcommand == "audio" and args.action in ("ingest", "package"):
+            import audio_library
+            _assert(bool(args.library), "--library is required")
+            if args.action == "ingest":
+                _assert(bool(args.src), "--src is required")
+                result = audio_library.ingest(args.src, args.library, key=args.id, policy=args.load,
+                                              loop=args.loop_frames, replace=args.replace, tool=args.tool)
+            else:
+                _assert(bool(args.out), "--out is required")
+                result = audio_library.publish(args.library, args.out, args.cue, args.tool)
+            _print_json(result)
+            return 0
         if args.subcommand == "asset":
             if args.action == "ingest":
                 return _run_asset_ingest_cli(args)
@@ -1161,6 +1206,26 @@ def main() -> int:
             payload = _procedural_payload(command, args)
         ctx, client = _open_target(args)
         with ctx:
+            if args.subcommand in ("motion", "audio"):
+                payload = _load_optional_json_object(args.payload, args.file)
+                if args.subcommand == "motion":
+                    for key, value in (("instance_id", args.instance), ("forward", args.forward),
+                                       ("turn", args.turn), ("ticks", args.ticks)):
+                        if value is not None:
+                            payload[key] = value
+                else:
+                    if args.cue:
+                        _assert(len(args.cue) == 1, "Playback expects one --cue")
+                        payload["cue"] = args.cue[0]
+                    if args.handle is not None:
+                        payload["handle"] = args.handle
+                    if args.id:
+                        payload["id"] = args.id
+                    if args.out:
+                        payload["path"] = str(args.out)
+                _print_json(client.request(args.subcommand + "." + args.action.replace("-", "_"), payload,
+                                           detail=args.detail, expected_revision=args.expected_revision))
+                return 0
             if args.subcommand in ("mesh", "texture", "instance", "prefab"):
                 # Both command segments are constrained by argparse and _PROCEDURAL_FIELDS.
                 _print_json(getattr(client, command.replace(".", "_"))(**payload))

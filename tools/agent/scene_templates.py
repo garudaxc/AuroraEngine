@@ -448,9 +448,10 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
         document, base_dir = _read(path), path.parent
     if isinstance(document, list):
         document = {"ops": document}
-    _object(document, "scene document", {"templates", "materials", "meshes", "prefabs", "ops"})
-    ops = document.get("ops")
-    if not isinstance(ops, list) or not ops:
+    _object(document, "scene document", {"templates", "materials", "meshes", "prefabs", "motions", "ops"})
+    ops = document.get("ops", [])
+    definitions = any(document.get(kind) for kind in ("materials", "meshes", "prefabs", "motions"))
+    if not isinstance(ops, list) or (not ops and not definitions):
         raise ValueError("Expected a non-empty ops array")
     templates = {}
     for key, value in _object(document.get("templates", {}), "templates").items():
@@ -507,6 +508,11 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
         _name(prefab_name, "prefab name")
         _object(definition, f"prefab {prefab_name}")
         emit({"op": "define_prefab", "name": prefab_name, "definition": definition})
+
+    for motion_name, definition in _object(document.get("motions", {}), "motions").items():
+        _name(motion_name, "motion name")
+        _object(definition, f"motion {motion_name}")
+        emit({"op": "define_motion", "name": motion_name, "definition": definition})
 
     def emit_tree(node, parent, ref=None, depth=0):
         _check_depth(depth, "template hierarchy")

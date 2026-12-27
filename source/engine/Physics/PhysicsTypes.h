@@ -79,7 +79,8 @@ enum class PhysicsLayer : std::uint8_t
     StaticProp = 1,
     Character = 2,
     CameraQuery = 3,
-    Count = 4,
+    Kinematic = 4,
+    Count = 5,
 };
 
 inline constexpr JPH::ObjectLayer ToJoltLayer(PhysicsLayer layer)
@@ -95,8 +96,9 @@ inline constexpr std::uint32_t PhysicsLayerBit(PhysicsLayer layer)
 inline constexpr std::uint32_t kPhysicsMaskTerrain = PhysicsLayerBit(PhysicsLayer::Terrain);
 inline constexpr std::uint32_t kPhysicsMaskStatic = PhysicsLayerBit(PhysicsLayer::StaticProp);
 inline constexpr std::uint32_t kPhysicsMaskCharacter = PhysicsLayerBit(PhysicsLayer::Character);
-inline constexpr std::uint32_t kPhysicsMaskWorld = kPhysicsMaskTerrain | kPhysicsMaskStatic;
-inline constexpr std::uint32_t kPhysicsMaskAll = kPhysicsMaskTerrain | kPhysicsMaskStatic | kPhysicsMaskCharacter;
+inline constexpr std::uint32_t kPhysicsMaskKinematic = PhysicsLayerBit(PhysicsLayer::Kinematic);
+inline constexpr std::uint32_t kPhysicsMaskWorld = kPhysicsMaskTerrain | kPhysicsMaskStatic | kPhysicsMaskKinematic;
+inline constexpr std::uint32_t kPhysicsMaskAll = kPhysicsMaskWorld | kPhysicsMaskCharacter;
 
 inline const char* PhysicsLayerName(PhysicsLayer layer)
 {
@@ -104,6 +106,7 @@ inline const char* PhysicsLayerName(PhysicsLayer layer)
     {
     case PhysicsLayer::Terrain: return "terrain";
     case PhysicsLayer::StaticProp: return "static";
+    case PhysicsLayer::Kinematic: return "kinematic";
     case PhysicsLayer::Character: return "character";
     case PhysicsLayer::CameraQuery: return "camera";
     default: return "unknown";
@@ -129,6 +132,7 @@ public:
         case PhysicsLayer::Terrain:
         case PhysicsLayer::StaticProp:
             return PhysicsBroadPhaseLayers::NonMoving;
+        case PhysicsLayer::Kinematic:
         case PhysicsLayer::Character:
         case PhysicsLayer::CameraQuery:
         default:
@@ -159,6 +163,7 @@ public:
         case PhysicsLayer::Terrain:
         case PhysicsLayer::StaticProp:
             return inLayer2 == PhysicsBroadPhaseLayers::Moving;
+        case PhysicsLayer::Kinematic:
         case PhysicsLayer::Character:
         case PhysicsLayer::CameraQuery:
             return true;
@@ -179,11 +184,12 @@ public:
         {
         case PhysicsLayer::Terrain:
         case PhysicsLayer::StaticProp:
+        case PhysicsLayer::Kinematic:
             return b == PhysicsLayer::Character || b == PhysicsLayer::CameraQuery;
         case PhysicsLayer::Character:
-            return b == PhysicsLayer::Terrain || b == PhysicsLayer::StaticProp || b == PhysicsLayer::Character;
+            return b == PhysicsLayer::Terrain || b == PhysicsLayer::StaticProp || b == PhysicsLayer::Kinematic || b == PhysicsLayer::Character;
         case PhysicsLayer::CameraQuery:
-            return b == PhysicsLayer::Terrain || b == PhysicsLayer::StaticProp;
+            return b == PhysicsLayer::Terrain || b == PhysicsLayer::StaticProp || b == PhysicsLayer::Kinematic;
         default:
             return false;
         }
@@ -254,6 +260,7 @@ struct PhysicsWorldStats
     bool hasDefaultGroundPlane = false;
     std::uint32_t terrainBodyCount = 0;
     std::uint32_t terrainSampleResolution = 0;
+    std::uint32_t kinematicBodyCount = 0;
     std::uint32_t staticBodyCount = 0;
     std::uint32_t instanceColliderCount = 0;
     std::uint32_t sharedAssetShapeCount = 0;

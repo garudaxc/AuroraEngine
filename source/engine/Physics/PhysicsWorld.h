@@ -83,7 +83,15 @@ public:
         float maxDistance,
         std::uint32_t layerMask,
         PhysicsHit& outHit,
-        NodeId ignoreNodeId = InvalidNodeId) const;
+        NodeId ignoreNodeId = InvalidNodeId, bool solidsOnly = false,
+        const std::vector<NodeId>* ignored = nullptr) const;
+
+    // Tests a full oriented solid volume, even with zero translation.
+    bool OverlapBox(const Vector3f& center, const Quaternionf& rotation, const Vector3f& extents,
+        const std::vector<NodeId>& ignored, PhysicsHit& hit) const;
+    bool SetKinematicPose(NodeId node, const Transform& world);
+    std::uint32_t KinematicBodyId(NodeId node) const;
+    std::string SurfaceAt(const Scene& scene, const PhysicsHit& hit) const;
 
     bool Sweep(const PhysicsSweepShape& shape,
         const Vector3f& from,
@@ -140,6 +148,7 @@ private:
     {
         std::uint64_t signature = 0;
         std::vector<JPH::BodyID> bodyIds;
+        bool isKinematic = false;
         bool isTerrain = false;
         std::uint32_t terrainResolution = 0;
         std::uint32_t instanceCount = 0;
