@@ -1,0 +1,2 @@
+# Preserve the upstream distribution, including its existing trailing spaces.
+miniaudio.h -text whitespace=-blank-at-eol
