@@ -5,14 +5,19 @@
 #include "Core/Profiler.h"
 #include "Render/FrameComposer.h"
 #include "Render/HdrScene.h"
+#include "Render/PhysicalSky.h"
 #include "Render/HiZPass.h"
+#include "Render/CloudBake.h"
+#include "Render/AtmosphereLayout.h"
 #include "Render/SceneDynamicRenderer.h"
 #include "Render/SceneParticlePass.h"
 #include "Render/SceneSkinnedPass.h"
 #include "Render/TerrainRenderer.h"
+#include "Render/ViewTimings.h"
 
 #include <algorithm>
 #include <limits>
+#include <cmath>
 
 namespace Aurora
 {
@@ -40,6 +45,9 @@ struct RenderFrame
     RenderVisualizationMode viz;
     ExternalNodeRenderState actor, external;
     DirectionalShadowFrame shadow;
+    ShadowCascadeSet cascadeFit;
+    std::vector<ExtractedModelDraw> cascadeOnly;
+    std::string cascadeFallback;
     RtaoFrame ao;
     RtShadowFrame rt;
     bool visible = false, showGround = false, showSky = false;
@@ -85,6 +93,7 @@ struct SceneRenderer::State
     std::uint64_t generation = 0;
     // A snapshot can outlive this State. Check the weak token before using any pass.
     std::shared_ptr<std::uint64_t> current = std::make_shared<std::uint64_t>(0);
+    PhysicalSky sky;
     std::unique_ptr<SceneLighting> lighting;
     std::unique_ptr<DirectionalShadowPass> shadows;
     std::shared_ptr<const ShaderAsset> caster, instancedCaster;
@@ -93,6 +102,9 @@ struct SceneRenderer::State
     TerrainRenderer terrain;
     SceneParticlePass particles;
     HiZPass hiZ;
+    CloudBake clouds;
+    ViewTimings timings;
+    ClusteredLighting clusters;
     PostProcess post;
     std::string fxaaError, hiZError;
 
@@ -105,6 +117,8 @@ struct SceneRenderer::State
         dynamic.Reset();
     }
 
+    // Hosts with a custom environment or private PBR shaders retain their own bindings.
+    bool UsesSceneLighting() const { return config.followEnvironment && !config.buildEnvironment; }
     bool Rebuild(const ExtractedRenderScene& scene, SkinnedModel* model, std::string& error);
     bool Prepare(Scene& scene, RenderFrame& frame);
     void Depth(RenderFrame& frame);
@@ -154,6 +168,7 @@ bool SceneRenderer::State::Rebuild(const ExtractedRenderScene& scene, SkinnedMod
             return false;
     }
     lighting.swap(next);
+    sky.Invalidate();
     if (config.followEnvironment && scene.mutableEnvironment)
         scene.mutableEnvironment->ConsumeEnvironmentDirty();
     return true;
@@ -225,7 +240,35 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
     std::string error;
     if (config.useVisualizationCVar && f.viz == RenderVisualizationMode::Lit)
         f.viz = GetRenderVisualizationCVar();
-    if (dynamic.IsInitialized() && !dynamic.Prepare(frame, error))
+    const unsigned quality = ShadowCascadeQuality();
+    if (f.post.csm_.enabled)
+    {
+        if (f.post.shadowMode_ == SceneShadowMode::Off) f.cascadeFallback = "shadow_off";
+        else if (!frame.primaryLightCastsShadow) f.cascadeFallback = "no_shadow_sun";
+        else if (!UsesSceneLighting()) f.cascadeFallback = "custom_environment";
+        else if (!quality) f.cascadeFallback = "quality_disabled";
+        else if (!f.view.FullViewport()) f.cascadeFallback = "subviewport";
+        else if (f.view.hdr == HdrPolicy::Disabled || !lighting->hdr) f.cascadeFallback = "no_hdr";
+        else if (f.viz != RenderVisualizationMode::Lit && f.viz != RenderVisualizationMode::Shadow &&
+                 f.viz != RenderVisualizationMode::CsmLevel && f.viz != RenderVisualizationMode::CsmBlend &&
+                 f.viz != RenderVisualizationMode::DirectLighting) f.cascadeFallback = "visualization";
+        else
+        {
+            const bool low = quality == 1;
+            const float distance = low ? (std::min)(100.0f, f.post.csm_.distanceM) : f.post.csm_.distanceM;
+            if (!FitShadowCascades(frame.camera, frame.primaryLight.directionToLight, distance,
+                    low ? 2u : 4u, low ? 1024u : 2048u, f.cascadeFit))
+                f.cascadeFallback = "invalid_shadow_frustum";
+            else
+            {
+                f.cascadeFit.debugMode = f.viz == RenderVisualizationMode::CsmLevel ? 1u :
+                    f.viz == RenderVisualizationMode::CsmBlend ? 2u :
+                    f.viz == RenderVisualizationMode::Lit ? ShadowCascadeDebugMode() : 0u;
+                f.cascadeOnly = ExtractShadowOnlyModels(scene, f.cascadeFit.casterBounds, frame);
+            }
+        }
+    }
+    if (dynamic.IsInitialized() && !dynamic.Prepare(frame, error, &f.cascadeOnly))
         return f.Fail("dynamic", error);
     if (!dynamic.IsInitialized() && !frame.dynamicModels.empty())
         return f.Fail("dynamic", "Dynamic scene shaders are missing.");
@@ -283,6 +326,10 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
         if (f.post.rtao_.enabled) result.aoFallback = reason;
         if (f.post.shadowMode_ == SceneShadowMode::RayTraced) result.shadowFallback = reason;
     }
+    timings.Begin(f.result.requestId);
+    if (!sky.Prepare(*assets, frame, result.hdr && UsesSceneLighting() && f.view.FullViewport(), error, &timings))
+        return f.Fail("lighting_update_failed", error);
+    lighting->environment.SetPhysicalSky(sky.Active() ? &sky : nullptr);
     return true;
 }
 
@@ -314,11 +361,14 @@ bool SceneRenderer::State::Shadows(Scene& scene, RenderFrame& f)
 {
     GA_PROFILE_SCOPE_CAT("SceneRenderer::Shadows", ProfileCategory::Shadow);
     const auto& frame = f.scene;
-    if (f.post.shadowMode_ == SceneShadowMode::Off || f.result.rtShadow || !frame.primaryLightCastsShadow)
+    if (f.result.rtShadow && f.post.csm_.enabled) f.cascadeFallback = "rt_shadow_active";
+    if (f.post.shadowMode_ == SceneShadowMode::Off || f.result.rtShadow || !frame.primaryLightCastsShadow ||
+        f.cascadeFallback == "invalid_shadow_frustum")
         return true;
     if (!caster)
     {
         f.result.shadowFallback = "missing_shadow_shader";
+        if (f.post.csm_.enabled) f.cascadeFallback = f.result.shadowFallback;
         return !config.requireHdr || f.Fail("shadow", f.result.shadowFallback);
     }
     const bool hasTerrain = !frame.terrains.empty();
@@ -344,11 +394,16 @@ bool SceneRenderer::State::Shadows(Scene& scene, RenderFrame& f)
     const auto bounds = frame.DirectionalShadowBounds(external);
     if (dynamic.IsInitialized())
     {
-        const auto outside = ExtractShadowOnlyModels(scene, bounds, frame);
-        const auto more = dynamic.CollectShadowCasters(frame, &outside);
+        if (!f.cascadeFit.count)
+            f.cascadeOnly = ExtractShadowOnlyModels(scene, bounds, frame);
+        const auto more = dynamic.CollectShadowCasters(frame, &f.cascadeOnly);
         casters.insert(casters.end(), more.begin(), more.end());
     }
-    if (casters.empty() && !hasTerrain && !gpu) return true;
+    if (casters.empty() && !hasTerrain && !gpu)
+    {
+        if (f.cascadeFit.count) f.cascadeFallback = "no_casters";
+        return true;
+    }
 
     std::string error, passError;
     for (auto& item : casters)
@@ -366,13 +421,36 @@ bool SceneRenderer::State::Shadows(Scene& scene, RenderFrame& f)
         return !gpu || dynamic.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::ShadowPass, vp,
             camera.eye, camera.fovRadians, camera.nearPlane, nullptr, 0, 0, 0, false, error);
     };
+    unsigned cascade = 0;
     const auto draw = [&](const Matrix4f& vp) {
-        return (!hasTerrain || terrain.DrawShadow(frame, vp, error)) &&
+        const auto index = cascade++;
+        const auto texel = f.cascadeFit.count ? f.cascadeFit.levels[index].texelWorldSize : 0.0f;
+        return (!hasTerrain || terrain.DrawShadow(frame, vp, error, index, texel)) &&
             (!gpu || dynamic.DrawGpuShadowCasters(vp, error));
     };
-    f.shadow = shadows->Render(caster, bounds, frame.primaryLight.directionToLight,
-        casters.data(), casters.size(), passError, frame.shadowTexelSnapping, instancedCaster, draw, before);
-    if (!f.shadow) return f.Fail("shadow", error.empty() ? passError : error);
+    if (f.cascadeFit.count)
+    {
+        f.shadow = shadows->Render(caster, bounds, frame.primaryLight.directionToLight,
+            casters.data(), casters.size(), passError, true, instancedCaster, draw, before, &f.cascadeFit);
+        if (!f.shadow)
+        {
+            f.cascadeFallback = error.empty() ? passError : error;
+            if (f.cascadeFallback.empty()) f.cascadeFallback = "cascade_render_failed";
+            f.cascadeFit.count = 0;
+            error.clear();
+            cascade = 0;
+        }
+    }
+    if (!f.shadow)
+        f.shadow = shadows->Render(caster, bounds, frame.primaryLight.directionToLight,
+            casters.data(), casters.size(), passError, frame.shadowTexelSnapping, instancedCaster, draw, before);
+    if (!f.shadow)
+    {
+        if (!f.post.csm_.enabled) return f.Fail("shadow", error.empty() ? passError : error);
+        f.result.shadowFallback = error.empty() ? passError : error;
+        if (f.result.shadowFallback.empty()) f.result.shadowFallback = "no_shadow_map";
+        return true;
+    }
     f.shadow.normalBias = frame.shadowNormalBias;
     f.shadow.depthBias = frame.shadowDepthBias;
     f.result.shadowMap = true;
@@ -419,7 +497,7 @@ bool SceneRenderer::State::DrawObjects(RenderFrame& f)
     {
         const auto settings = frame.environment ? frame.environment->ground_ : InfiniteGroundSettings{};
         if (!lighting->ground.Draw(settings, camera.viewProj, camera.eye, sun.directionToLight,
-                sun.color, sun.intensity, f.shadow, fog, f.ao, f.rt, f.viz, error))
+                sun.color, sun.intensity, f.shadow, fog, f.ao, f.rt, f.viz, error, &frame))
             return f.Fail("ground", error);
     }
     if (!frame.terrains.empty() && !terrain.DrawOpaque(frame, lighting->environment,
@@ -447,7 +525,17 @@ bool SceneRenderer::State::DrawObjects(RenderFrame& f)
             return f.Fail("dynamic_draw", error);
     }
     if (f.source && (!Submit(f, f.source->afterDynamic) || !Submit(f, f.source->transparent))) return false;
-    if (f.viz == RenderVisualizationMode::Lit && !particles.Draw(error))
+    ParticleAtmosphere air;
+    if (sky.Active() && frame.particles)
+    {
+        const float tx = 1.0f / camera.proj._11;
+        const float ty = 1.0f / camera.proj._22;
+        air.aerial = sky.Aerial();
+        air.view = {1.0f/f.view.width, 1.0f/f.view.height, tx, ty};
+        air.inverseFar = 1.0f / AtmosphereLayout::FarCorner(camera.farPlane,tx,ty);
+        air.slices = float(air.aerial->GetDesc().nWidth / 8u - 2u);
+    }
+    if (f.viz == RenderVisualizationMode::Lit && !particles.Draw(error,air))
         return f.Fail("particles_draw", error);
     return true;
 }
@@ -481,7 +569,7 @@ bool SceneRenderer::State::Compose(RenderFrame& f)
             // depth. Replay against the cleared active depth, without re-culling.
             auto* depth = result.hiZ && !result.replayed ? hiZ.DepthTarget() : nullptr;
             if (!lighting->hdr.Draw(v.width, v.height, sky, f.post.exposureEv_, f.post.bloom_,
-                    f.viz, objects, error, depth))
+                    f.viz, objects, error, depth, &this->sky))
                 return ok ? f.Fail("hdr_draw", error) : false;
         }
         else
@@ -526,7 +614,9 @@ void SceneRenderer::State::Publish(RenderFrame& f)
     info.rtShadow = result.rtShadow;
     info.rtao = result.rtao;
     info.dynamicReceivesShadow = true;
-    info.infiniteGroundLightSlots = f.showGround ? 1 : 0;
+    const auto& lightInfo = f.scene.lighting;
+    info.infiniteGroundLightSlots = !f.showGround ? 0u : lightInfo.modern ?
+        lightInfo.directionalCount + lightInfo.localCount : 1u;
     info.gpuDriven = dynamic.GpuDriven().GetLastFrameStats();
     info.spatialIndex = f.scene.spatialStats;
     info.surfaceStats = dynamic.SurfaceStats();
@@ -541,6 +631,71 @@ void SceneRenderer::State::Publish(RenderFrame& f)
             {"rt_shadow", f.post.shadowMode_ == SceneShadowMode::RayTraced}}},
         {"fallback", {{"depth", result.depthFallback}, {"shadow", result.shadowFallback}, {"rtao", result.aoFallback},
             {"fxaa", result.fxaaFallback}, {"environment", result.environmentFallback}}}};
+    const auto& grid = lightInfo.grid;
+    info.pipeline["requested"]["forward_plus"] = lightInfo.requested;
+    info.pipeline["supported"]["forward_plus"] = lightInfo.supported;
+    info.pipeline["fallback"]["forward_plus"] = lightInfo.fallback;
+    info.pipeline["lighting_path"] = lightInfo.active ? "clustered_forward_plus" :
+        (lightInfo.modern ? "sun_four" : "legacy_four");
+    auto& clusterStats = info.pipeline["forward_plus"];
+    clusterStats = {{"requested", lightInfo.requested}, {"active", lightInfo.active},
+        {"supported", lightInfo.supported}, {"fallback", lightInfo.fallback},
+        {"sun_id", lightInfo.sunId}, {"invalid_sun", lightInfo.invalidSun},
+        {"directional_count", lightInfo.directionalCount}, {"directional_capacity", LightRig::MaxLights},
+        {"local_capacity", lightInfo.Capacity()}, {"local_count", lightInfo.localCount},
+        {"visible_local", lightInfo.visibleLocal}, {"local_shadow_unsupported", lightInfo.localShadows},
+        {"truncated_local", lightInfo.modern ? lightInfo.visibleLocal - lightInfo.localCount : 0u},
+        {"tile_size", grid.tile}, {"grid", {grid.columns, grid.rows, grid.slices}},
+        {"mask_words", grid.words}, {"quality", lightInfo.low ? "low" : "standard"},
+        {"table_format", "rgba32f"}, {"max_cluster_lights", nullptr}};
+    if (lightInfo.invalidSun)
+        for (const auto& item : lightInfo.candidates)
+            if (!item.visible && item.light.type == LightType::Directional)
+                clusterStats["suppressed_sun_id"] = item.id;
+    if (lightInfo.maxClusterLights >= 0) clusterStats["max_cluster_lights"] = lightInfo.maxClusterLights;
+    if (lightInfo.active && lightInfo.localCount)
+    {
+        const std::weak_ptr<std::uint64_t> token = current;
+        info.exportTargets["cluster_heatmap"] = [this, token, id = result.requestId](
+            std::vector<std::uint8_t>& rgba, uint32& w, uint32& h, float& minimum, float& maximum, std::string& error) {
+            const auto active = token.lock();
+            if (!active || *active != id || !GRenderDevice || GRenderDevice->GetDeviceGeneration() != generation)
+            {
+                error = "This cluster mask belongs to an expired render request.";
+                return false;
+            }
+            return clusters.Export(rgba, w, h, minimum, maximum, error);
+        };
+    }
+    const auto& csm = f.shadow.cascades;
+    info.pipeline["requested"]["csm"] = f.post.csm_.enabled;
+    info.pipeline["supported"]["csm"] = UsesSceneLighting() && caster != nullptr && static_cast<bool>(lighting->hdr);
+    info.pipeline["fallback"]["csm"] = f.cascadeFallback;
+    auto& diagnostics = info.pipeline["csm"];
+    diagnostics = {{"active", csm.count > 0}, {"count", csm.count}, {"tile_size", csm.tileSize},
+        {"atlas_size", csm.tileSize * 2}, {"quality", ShadowCascadeQuality()}, {"debug", csm.debugMode},
+        {"levels", nlohmann::json::array()}};
+    for (unsigned i = 0; i < csm.count; ++i)
+    {
+        const auto& level = csm.levels[i];
+        diagnostics["levels"].push_back({{"index", i}, {"near_m", level.start}, {"far_m", level.end},
+            {"blend_start_m", level.blendStart}, {"texel_m", level.texelWorldSize}, {"span_m", level.depthSpan},
+            {"cpu_caster_draws", level.submitted}, {"tile", {i % 2, i / 2}}});
+        const std::weak_ptr<std::uint64_t> token = current;
+        info.exportTargets["csm" + std::to_string(i)] = [this, token, i, id = result.requestId](
+            std::vector<std::uint8_t>& rgba, uint32& w, uint32& h, float& minD, float& maxD, std::string& error) {
+            const auto active = token.lock();
+            if (!active || *active != id || !GRenderDevice || GRenderDevice->GetDeviceGeneration() != generation)
+            {
+                error = "This cascade belongs to an expired render request.";
+                return false;
+            }
+            return shadows->ExportTile(i, rgba, w, h, minD, maxD, error);
+        };
+    }
+    info.pipeline["atmosphere"] = sky.Stats();
+    if (sky.Active() && f.source && f.source->transparent)
+        info.pipeline["atmosphere"]["transparent_fallback"] = "external_transparency";
     if (result.hiZ && hiZ.IsReady())
     {
         const std::weak_ptr<std::uint64_t> token = current;
@@ -555,6 +710,74 @@ void SceneRenderer::State::Publish(RenderFrame& f)
             return hiZ.ExportDepthOrMipRgba8(mip, rgba, w, h, minD, maxD, error);
         };
     }
+    info.pipeline["clouds"] = clouds.Stats();
+    info.pipeline["gpu_timing"] = timings.result;
+    info.pipeline["exact_gpu_stats"] = f.view.exactGpuStats;
+    // Only explicit export requests incur a GPU readback. Preserve signed values
+    // (e.g. SH) in the range statistics.
+    const auto expose = [&](const std::string& name, Texture* texture, bool alpha = false,
+        uint32 x = 0, uint32 y = 0, uint32 width = 0, uint32 height = 0) {
+        if (!texture) return;
+        const std::weak_ptr<std::uint64_t> token = current;
+        info.exportTargets[name] = [this, token, id = result.requestId, texture, alpha, x, y, width, height](
+            std::vector<std::uint8_t>& rgba, uint32& w, uint32& h, float& lo, float& hi, std::string& error) {
+            const auto active = token.lock();
+            if (!active || *active != id || !GRenderDevice || generation != GRenderDevice->GetDeviceGeneration())
+            {
+                error = "Expired lighting target.";
+                return false;
+            }
+            const auto& desc = texture->GetDesc();
+            w = width ? width : desc.nWidth;
+            h = height ? height : desc.nHeight;
+            std::vector<std::uint16_t> pixels(size_t(desc.nWidth) * desc.nHeight * 4);
+            if (desc.nFormat != Surface::FMT_A16B16G16R16F || w+x > desc.nWidth || h+y > desc.nHeight ||
+                !GRenderDevice->ReadTexture2D(*texture, pixels.data(), pixels.size() * sizeof(std::uint16_t)))
+            {
+                error = "Cannot read the requested RGBA16F lighting target.";
+                return false;
+            }
+            rgba.resize(size_t(w)*h*4);
+            lo = 65504.0f;
+            hi = -65504.0f;
+            for (uint32 j=0; j<h; ++j)
+                for (uint32 i=0; i<w; ++i)
+                {
+                    const auto dst = (size_t(j)*w+i)*4;
+                    const auto src = (size_t(j+y)*desc.nWidth+i+x)*4;
+                    for (uint32 k=0; k<3; ++k)
+                    {
+                        const float v = HalfToFloat(pixels[src + (alpha ? 3 : k)]);
+                        if (!std::isfinite(v)) { error = "Non-finite lighting texel."; return false; }
+                        lo = (std::min)(lo, v);
+                        hi = (std::max)(hi, v);
+                        rgba[dst+k] = static_cast<std::uint8_t>(255.0f * std::clamp(v,0.0f,1.0f) + 0.5f);
+                    }
+                    rgba[dst+3] = 255;
+                }
+            return true;
+        };
+    };
+    if (sky.Active())
+    {
+        expose("cloud_rgb", clouds.Map());
+        expose("cloud_transmittance", clouds.Map(), true);
+        expose("sky_view", sky.SkyView());
+        expose("sky_transmittance", sky.Transmittance());
+        expose("sky_sh", sky.EnvironmentAtlas(), false, 0, 0, 10, 1);
+        const AtmosphereLayout layout(sky.SkyView()->GetDesc().nWidth == 96);
+        for (uint32 m = 0; m < layout.levels; ++m)
+        {
+            const auto edge = (layout.edge >> m) + 2;
+            expose("sky_mip" + std::to_string(m), sky.EnvironmentAtlas(), false, 0, layout.MipY(m), 6*edge, edge);
+        }
+        for (uint32 s = 0; s < layout.slices; ++s)
+            expose("aerial_transmittance" + std::to_string(s), sky.Aerial(), false,
+                (s%8)*layout.TileWidth()+1, layout.AerialHeight()/2+(s/8)*layout.TileHeight()+1,
+                layout.TileWidth()-2, layout.TileHeight()-2);
+    }
+    for (const auto& entry : info.exportTargets)
+        info.pipeline["export_targets"].push_back(entry.first);
     const auto memory = dynamic.GetTextureMemoryStats();
     info.textureCount = memory.cachedTextures + memory.trackedExternalTextures;
     info.compressedTextureCount = memory.compressedTextures;
@@ -625,6 +848,8 @@ FrameResult SceneRenderer::Render(Scene& scene, const SceneViewRequest& view,
     const PostProcessComponent defaults;
     const auto& post = extracted.postProcess ? *extracted.postProcess : defaults;
     RenderFrame frame(view, std::move(extracted), post, skin, source, output);
+    ResolveViewLights(scene, frame.scene, post, state.UsesSceneLighting() &&
+        view.FullViewport() && view.hdr != HdrPolicy::Disabled);
     output.stage = "skin";
     if (skin && !PrepareSkin(skin->model, output.error)) return output;
     if (source && !source->node.ready && !source->casters.empty())
@@ -644,10 +869,23 @@ FrameResult SceneRenderer::Render(Scene& scene, const SceneViewRequest& view,
             return output;
         }
     }
+    struct EndTimingOnFailure
+    {
+        ViewTimings& timing;
+        ~EndTimingOnFailure() { timing.End(false); }
+    } guard{state.timings};
     if (!state.Prepare(scene, frame)) return output;
+    state.clouds.Prepare(*state.assets, frame.scene, state.sky, &state.timings);
     state.Depth(frame);
-    if (!state.Shadows(scene, frame) || !state.Cull(frame) || !state.Compose(frame))
+    if (!ViewTimings::Measure(&state.timings, ViewTimings::Shadows, [&] { return state.Shadows(scene, frame); }) ||
+        !state.Cull(frame))
         return output;
+    state.timings.Switch(ViewTimings::Clusters);
+    state.clusters.Build(*state.assets, frame.scene, view.width, view.height, output.hdr, view.exactGpuStats);
+    state.timings.Switch(ViewTimings::Other);
+    if (!state.Compose(frame))
+        return output;
+    state.timings.End(true);
     if (output.gpuCulling)
         state.dynamic.UpdateGpuStatsReadback(view.exactGpuStats);
     output.status = FrameStatus::Rendered;

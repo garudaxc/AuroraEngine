@@ -195,17 +195,18 @@ bool SceneParticlePass::Prepare(const ExtractedRenderScene& scene, IShaderAssetL
     return true;
 }
 
-bool SceneParticlePass::Draw(std::string& error)
+bool SceneParticlePass::Draw(std::string& error, const ParticleAtmosphere& air)
 {
     if (!capacity_)
         return true;
     const auto& instances = *system_.Instances();
-    const bool drawn = renderer_.Draw(instances, 0, gasCount_, camera_, density_.get(), opacity_) &&
-        renderer_.Draw(instances, gasCount_, capacity_ - gasCount_, camera_, nullptr, 1.0f);
+    const bool drawn = renderer_.Draw(instances, 0, gasCount_, camera_, density_.get(), opacity_, air) &&
+        renderer_.Draw(instances, gasCount_, capacity_ - gasCount_, camera_, nullptr, 1.0f, air);
 
     // Additive is the last scene stage. Leave the opaque defaults for the next pass.
     auto& device = *GRenderDevice;
     device.BindShaderTexture(ShaderStage::Pixel, 0, nullptr);
+    device.BindShaderTexture(ShaderStage::Pixel, 1, nullptr);
     const bool blend = device.SetBlendState({});
     const bool depth = device.SetDepthStencilState({});
     const bool raster = device.SetRasterizerState({true, CullMode::Back, FillMode::Solid});

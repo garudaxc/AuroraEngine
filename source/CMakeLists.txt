@@ -355,6 +355,12 @@ target_compile_definitions(GaUnitTests PRIVATE
     "GA_CHARACTER_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character\""
     "GA_DIGITALHUMAN_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/digitalhuman\"")
 target_link_libraries(GaUnitTests PRIVATE engine)
+foreach(test IN ITEMS CsmTests ClusteredLightingTests AtmosphereTests)
+    add_executable(${test} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/${test}.cpp)
+    target_link_libraries(${test} PRIVATE engine)
+    add_test(NAME ${test} COMMAND ${test})
+    set_tests_properties(${test} PROPERTIES LABELS "cpu")
+endforeach()
 if(TARGET ga_fbxviewer_core)
     add_executable(FBXViewerCoreTests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/FBXViewerCoreTests.cpp)
     target_compile_options(FBXViewerCoreTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)

@@ -140,7 +140,28 @@ bool DemoSession::Load(const std::filesystem::path& directory, const std::string
         auto& children = doc.at("root").at("children");
         if (name != "baseline")
         {
-            const auto recipe = Read(directory / (name + ".json"));
+            // Keep the cargo, apron and terrain identical to the legacy station.
+            const bool outdoor = name == "outdoor-lighting";
+            auto recipe = Read(directory / (name + ".json"));
+            if (outdoor)
+            {
+                auto yard = Read(directory / "station.json");
+                yard.merge_patch(recipe);
+                recipe = std::move(yard);
+                // Stable row-major names allow the Agent to edit any single lamp.
+                for (unsigned i = 0; i < 128; ++i)
+                {
+                    const float x = (float(i % 8) - 3.5f) * 3.4f;
+                    const float y = float(i / 8) * 3.0f - 4.0f;
+                    const bool spot = (i + i / 8) % 2 == 0;
+                    json lamp = {{"light_type", spot ? "spot" : "point"}, {"intensity", spot ? 5.0 : 1.75},
+                        {"range", spot ? 7.0 : 4.0}, {"cast_shadows", false},
+                        {"color", spot ? json::array({1,0.62,0.32}) : json::array({0.22,0.55,1})}};
+                    if (spot) lamp["direction_to_light"] = {0,0,1};
+                    recipe["nodes"].push_back({{"name", "WorkLight" + std::to_string(i)},
+                        {"transform", {{"position", {x,y,spot ? 4.0f : 2.3f}}}}, {"components", {{"Light", lamp}}}});
+                }
+            }
             next.spawn = Point(recipe.at("spawn"));
             next.yaw = recipe.value("yaw_deg", -90.0f) * (Mathf::PI / 180);
             ReadViews(next, recipe.at("views"), recipe.value("initial_view", 0u));
@@ -154,7 +175,7 @@ bool DemoSession::Load(const std::filesystem::path& directory, const std::string
                 for (auto& child : children)
                     if (child.at("name") == "Character")
                         child.at("components").at("Model")["visible"] = false;
-            if (name == "station" || name == "depot" || name == "inspection")
+            if (outdoor || name == "station" || name == "depot" || name == "inspection")
             {
                 auto cargo = Read(directory / "p2_cargo.json");
                 auto props = Read(directory / "p2_depot.json");
@@ -171,7 +192,7 @@ bool DemoSession::Load(const std::filesystem::path& directory, const std::string
                         for (auto& material : library->at("materials"))
                             if (material.contains("surface_graph"))
                                 material["surface_graph"]["resolution"] = 128;
-                    if (name == "station")
+                    if (outdoor || name == "station")
                     {
                         auto terrain = Read(directory / "nordic_terrain.json");
                         terrain.merge_patch(recipe.at("terrain"));

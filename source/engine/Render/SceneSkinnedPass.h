@@ -30,6 +30,7 @@ private:
     void TryInitRayTracing(SkinnedModel& model);
     IShaderAssetLibrary* assets_ = nullptr;
     InfiniteGroundPass* ground_ = nullptr;
+    const StudioEnvironment* environment_ = nullptr;
     const CGPUGeometryBuffer* geometry_ = nullptr;
     std::string rtError_;
     std::shared_ptr<const ShaderAsset> skinningShader_;

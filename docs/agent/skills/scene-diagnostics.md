@@ -83,3 +83,11 @@ if p["in_frustum"] and not projected["stale"]:
     print(back["items"][0]["world"])
 print(client.render_material_status(warnings_only=True, limit=10)["result"])
 ```
+
+## 室外光照专项
+
+在 CharacterSample 命名会话的启动命令末尾追加 `--extra-args --demo outdoor-lighting`。验收机位、复现命令和性能采样见[室外光照验收](../../architecture/m3-validation.md)。
+
+- 用 `render stats --detail full` 查看最近一帧的 `pipeline.csm`、`forward_plus`、`atmosphere` 与 `clouds`。检查 `active`、回退原因、截断灯数及实际质量。分簇路径的局部灯数独立于旧版四个灯槽。
+- 手动修改 `/SunLight` 或 `/Environment` 时使用 dev 会话。暂停态执行一次 `render refresh`，确认输入与发布版本相同。只改云时 `clouds.bake_count` 应增加一次，`atmosphere.lighting_revision` 应保持不变。
+- 以 `pipeline.export_targets` 为准，用 `rhi export-target --attachment cloud_transmittance` 等命令检查透射率。视觉对照使用相同的机位与曝光。异步时间戳使用 `gpu_timing.request_id` 关联原始帧。

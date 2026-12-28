@@ -1,6 +1,7 @@
 #include "Core/stdheader.h"
 #include "Core/StartupProfiler.h"
 #include "Render/StudioEnvironment.h"
+#include "Render/PhysicalSky.h"
 #include "Render/Renderer.h"
 #include "stb/stb_image.h"
 
@@ -531,6 +532,7 @@ bool StudioEnvironment::CreateFromHdr(const std::filesystem::path& hdrPath, std:
 
 void StudioEnvironment::Reset()
 {
+    physicalSky_ = nullptr;
     radiance_.reset();
     brdfLut_.reset();
 }
@@ -569,7 +571,7 @@ bool StudioEnvironment::BindLighting(const ShaderProgram& program,
         error = "Could not bind the Split-Sum BRDF LUT or sampler.";
         return false;
     }
-    return true;
+    return PhysicalSky::Bind(physicalSky_, brdfLut_.get(), program, view, material, error);
 }
 
 } // namespace Aurora

@@ -10,6 +10,7 @@ bool SceneSkinnedPass::Create(IShaderAssetLibrary& assets, SkinnedModel& model, 
 {
     assets_ = &assets;
     ground_ = &ground;
+    environment_ = &environment;
     geometry_ = model.GeometryBuffer();
     skinningShader_ = assets.Load(SkinningPass::ShaderId, error);
     if (!skinningShader_) return false;
@@ -226,6 +227,7 @@ bool SceneSkinnedPass::Draw(const SceneSkin& skin, const ExtractedRenderScene& e
     const DirectionalShadowFrame& shadowFrame, const RtaoFrame& rtaoFrame, const RtShadowFrame& rtShadowFrame,
     RenderVisualizationMode vizMode, std::string& error)
 {
+    if (!environment_->BindLighting(*pbrProgram_, charView_, charMaterial_, error)) return false;
     const auto& viewProj = extracted.camera.viewProj;
     const auto& eye = extracted.camera.eye;
     const auto& sun = extracted.primaryLight;
@@ -235,7 +237,11 @@ bool SceneSkinnedPass::Draw(const SceneSkin& skin, const ExtractedRenderScene& e
     if (pLightInt_) charView_.Set(pLightInt_, sun.intensity);
     if (pLightCol_) charView_.Set(pLightCol_, sun.color);
     if (pCamPos_) charView_.Set(pCamPos_, eye);
-    extracted.lightRig.Bind(*pbrProgram_, charView_);
+    if (!extracted.lighting.Bind(*pbrProgram_, charView_, charMaterial_, extracted.lightRig))
+    {
+        error = "Failed to bind analytic and clustered lighting.";
+        return false;
+    }
     charShadow_.Apply(charView_, charMaterial_, shadowFrame);
     charFog_.Apply(charView_, fog);
     charRtao_.Apply(charView_, charMaterial_, rtaoFrame);

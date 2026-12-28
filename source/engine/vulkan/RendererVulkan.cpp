@@ -1132,6 +1132,24 @@ void RenderDeviceVulkan::CreateSwapchain()
         }
     }
     info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+#if defined(_WIN32)
+    if (!PresentVSyncEnabled())
+    {
+        uint32 modeCount = 0;
+        Check(vkGetPhysicalDeviceSurfacePresentModesKHR(physical_, surface_, &modeCount, nullptr),
+            "query Vulkan present modes");
+        std::vector<VkPresentModeKHR> modes(modeCount);
+        Check(vkGetPhysicalDeviceSurfacePresentModesKHR(physical_, surface_, &modeCount, modes.data()),
+            "enumerate Vulkan present modes");
+        modes.resize(modeCount);
+        if (std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.end())
+        {
+            info.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+            if (GLog) GLog->Info("Presentation mode: Vulkan immediate");
+        }
+        else if (GLog) GLog->Warning("Immediate presentation unavailable, keeping Vulkan FIFO");
+    }
+#endif
     info.clipped = VK_TRUE;
     VkFormatProperties src{}, dst{};
     vkGetPhysicalDeviceFormatProperties(physical_, ColorFormat, &src);

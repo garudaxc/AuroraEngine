@@ -117,6 +117,7 @@ const EnumDesc& GetSceneEnvironmentModeEnum()
         {"studio", static_cast<std::int64_t>(SceneEnvironmentMode::Studio)},
         {"outdoor", static_cast<std::int64_t>(SceneEnvironmentMode::OutdoorDay)},
         {"hdri", static_cast<std::int64_t>(SceneEnvironmentMode::Hdri)},
+        {"physical_sky", static_cast<std::int64_t>(SceneEnvironmentMode::PhysicalSky)},
     }};
     return desc;
 }
@@ -747,6 +748,40 @@ std::unique_ptr<SceneComponent> ModelComponent::Clone() const
 // EnvironmentComponent
 // ============================================================================
 
+namespace
+{
+bool CheckCloudLayer(const EnvironmentComponent& env, std::string& error)
+{
+    const auto& layer = env.clouds_;
+    // The reference point must be below the shell. Treat a partial edit as
+    // a change to the existing settings, including during scene.batch dry runs.
+    if (layer.enabled && env.mode_ == SceneEnvironmentMode::PhysicalSky &&
+        !(env.atmosphere_.lightingAltitudeM < layer.baseAltitudeM &&
+          layer.baseAltitudeM < layer.topAltitudeM && layer.topAltitudeM < 100000.0f))
+    {
+        error = "Expected lighting_altitude_m < base_altitude_m < top_altitude_m < 100000.";
+        return false;
+    }
+    return true;
+}
+}
+
+bool EnvironmentComponent::Deserialize(const nlohmann::json& data, std::string& error)
+{
+    EnvironmentComponent candidate(*this);
+    if (!candidate.SceneComponent::Deserialize(data, error) || !CheckCloudLayer(candidate, error))
+        return false;
+    return SceneComponent::Deserialize(data, error);
+}
+
+bool EnvironmentComponent::ApplyPatch(const nlohmann::json& patch, bool dryRun, std::string& error)
+{
+    EnvironmentComponent candidate(*this);
+    if (!candidate.SceneComponent::ApplyPatch(patch, false, error) || !CheckCloudLayer(candidate, error))
+        return false;
+    return dryRun || SceneComponent::ApplyPatch(patch, false, error);
+}
+
 bool EnvironmentComponent::ConsumeEnvironmentDirty()
 {
     const bool wasDirty = environmentDirty_;
@@ -756,11 +791,29 @@ bool EnvironmentComponent::ConsumeEnvironmentDirty()
 
 const TypeDesc& EnvironmentComponent::StaticTypeDesc()
 {
+    static const TypeDesc atmosphere = TypeBuilder<PhysicalAtmosphereSettings>("PhysicalAtmosphere")
+        .Field("sea_level_m", &PhysicalAtmosphereSettings::seaLevelM).Unit("meters").Default(0.0f)
+        .Field("lighting_altitude_m", &PhysicalAtmosphereSettings::lightingAltitudeM)
+            .Range(0.0, 99999.0).Unit("meters").Default(0.0f)
+        .Field("aerosol_scale", &PhysicalAtmosphereSettings::aerosolScale).Range(0.0, 20.0).Default(1.0f)
+        .Field("ground_albedo", &PhysicalAtmosphereSettings::groundAlbedo).AsColor().Range(0.0, 1.0)
+        .Build();
+    static const TypeDesc clouds = TypeBuilder<CloudSettings>("CloudSettings")
+        .Field("enabled", &CloudSettings::enabled).Default(false)
+        .Field("seed", &CloudSettings::seed).Default(17u)
+        .Field("coverage", &CloudSettings::coverage).Range(0.0, 1.0).Default(0.55f)
+        .Field("base_altitude_m", &CloudSettings::baseAltitudeM).Unit("meters").Range(1.0, 99998.0).Default(1500.0f)
+        .Field("top_altitude_m", &CloudSettings::topAltitudeM).Unit("meters").Range(2.0, 99999.0).Default(2500.0f)
+        .Field("extinction_per_m", &CloudSettings::extinctionPerM).Range(0.0, 100.0).Default(0.008f)
+        .Build();
     static const TypeDesc desc = TypeBuilder<EnvironmentComponent>("Environment", "Sky, IBL, fog, and ground settings")
         .Field("enabled", &EnvironmentComponent::enabled_).Summary().Default(true)
         .EnumField("mode", &EnvironmentComponent::mode_, &GetSceneEnvironmentModeEnum())
             .Summary().Default(SceneEnvironmentMode::Studio)
             .OnChanged([](EnvironmentComponent& e) { e.MarkEnvironmentDirty(); })
+        .Field("sun_node", &EnvironmentComponent::sunNode_)
+        .StructField("atmosphere", &EnvironmentComponent::atmosphere_, &atmosphere)
+        .StructField("clouds", &EnvironmentComponent::clouds_, &clouds)
         .Field("hdr_path", &EnvironmentComponent::hdrPath_).AsPath()
             .OnChanged([](EnvironmentComponent& e) { e.MarkEnvironmentDirty(); })
         .Field("show_sky", &EnvironmentComponent::showSky_).Summary().Default(true)
@@ -786,6 +839,13 @@ std::unique_ptr<SceneComponent> EnvironmentComponent::Clone() const
 
 const TypeDesc& PostProcessComponent::StaticTypeDesc()
 {
+    static const TypeDesc csm = TypeBuilder<CsmSettings>("CsmSettings")
+        .Field("enabled", &CsmSettings::enabled).Default(false)
+        .Field("distance_m", &CsmSettings::distanceM).Range(1.0, 100000.0).Unit("meters").Default(300.0f)
+        .Build();
+    static const TypeDesc forwardPlus = TypeBuilder<ForwardPlusSettings>("ForwardPlusSettings")
+        .Field("enabled", &ForwardPlusSettings::enabled).Default(false)
+        .Build();
     static const TypeDesc desc = TypeBuilder<PostProcessComponent>("PostProcess", "Exposure, tone mapping, bloom, AA, and ray tracing")
         .Field("enabled", &PostProcessComponent::enabled_).Summary().Default(true)
         .Field("exposure_ev", &PostProcessComponent::exposureEv_).Summary().Range(-8.0, 8.0).Unit("ev").Default(0.0f)
@@ -795,6 +855,8 @@ const TypeDesc& PostProcessComponent::StaticTypeDesc()
             .Summary().Default(RenderVisualizationMode::Lit)
         .EnumField("shadow_mode", &PostProcessComponent::shadowMode_, &GetSceneShadowModeEnum())
             .Summary().Default(SceneShadowMode::ShadowMap)
+        .StructField("csm", &PostProcessComponent::csm_, &csm)
+        .StructField("forward_plus", &PostProcessComponent::forwardPlus_, &forwardPlus)
         .StructField("rtao", &PostProcessComponent::rtao_, &GetRtaoSettingsTypeDesc())
         .StructField("rt_shadow", &PostProcessComponent::rtShadow_, &GetRtShadowSettingsTypeDesc())
         .Build();

@@ -1824,7 +1824,8 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateCatalogAsse
     return &it->second;
 }
 
-bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string& error)
+bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string& error,
+    std::vector<ExtractedModelDraw>* shadowOnly)
 {
     if (!initialized_ || !GRenderDevice)
         return true;
@@ -1922,6 +1923,11 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         prepareOne(draw, true);
     for (auto& draw : extracted.offFrustumInstancedModels)
         prepareOne(draw, false);
+    // Offscreen meshes may never have appeared in the camera cache, or may have been evicted.
+    // Instanced containers were already prepared above for GPU culling and CPU fallback.
+    if (shadowOnly)
+        for (auto& draw : *shadowOnly)
+            if (!draw.instances) prepareOne(draw, false);
 
     if (surfaceBaker_)
     {
@@ -2215,8 +2221,8 @@ bool SceneDynamicRenderer::DrawGpuShadowCasters(const Matrix4f& lightWorldToClip
         !gpuDriven_.HasShadowBatches() || !depthInstanced_)
         return true;
 
-    const GPUBuffer* argsBuf = gpuDriven_.IndirectArgsBuffer();
-    const GPUBuffer* visBuf = gpuDriven_.VisibleInstancesBuffer();
+    const GPUBuffer* argsBuf = gpuDriven_.ShadowArgsBuffer();
+    const GPUBuffer* visBuf = gpuDriven_.ShadowInstancesBuffer();
     if (!argsBuf || !visBuf)
         return true;
 
@@ -2342,6 +2348,7 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
                 caster.draw.FirstInstance = 0u;
             }
             caster.world = draw.world;
+            caster.worldBounds = draw.worldBounds;
             if (const auto* mask = CutoutMaterial(entry, sm, draw.model->overrideMaterial_))
             {
                 if (mask->alphaCutoff > mask->baseColorFactor.w)
@@ -2389,7 +2396,11 @@ bool SceneDynamicRenderer::BindCommonViewState(PbrProgramState& state,
         if (state.lightIntensity) state.view.Set(state.lightIntensity, 0.0f);
         if (state.lightColor) state.view.Set(state.lightColor, Vector3f::ONE);
     }
-    extracted.lightRig.Bind(*state.program, state.view);
+    if (!extracted.lighting.Bind(*state.program, state.view, state.material, extracted.lightRig))
+    {
+        error = "Failed to bind analytic and clustered lighting.";
+        return false;
+    }
 
     if (!environment.BindLighting(*state.program, state.view, state.material, error))
         return false;

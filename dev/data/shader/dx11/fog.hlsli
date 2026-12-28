@@ -13,7 +13,7 @@ cbuffer ViewParams_Fog : register(b5)
     float FogSkyBlend;
 };
 
-float3 ApplyAtmosphereFog(float3 linearColor, float3 worldPosition, float3 cameraPosition)
+float3 ApplyExponentialFog(float3 linearColor, float3 worldPosition, float3 cameraPosition)
 {
     [branch]
     if (FogDensity <= 0.0)
@@ -33,6 +33,18 @@ float3 ApplyAtmosphereFog(float3 linearColor, float3 worldPosition, float3 camer
     float3 skyRadiance = EnvironmentRadiance.SampleLevel(EnvironmentSampler, skyRay, 1.0).rgb;
     float3 fogRadiance = lerp(FogColor, skyRadiance, saturate(FogSkyBlend));
     return lerp(linearColor, fogRadiance, fogFactor);
+}
+
+float3 ApplyAtmosphereFog(float3 linearColor, float3 worldPosition, float3 cameraPosition)
+{
+    float3 result;
+#if defined(GA_PHYSICAL_SKY)
+    [branch] if (AtmosphereGrid.x > 0)
+        result = AtmoAerial(linearColor,worldPosition-cameraPosition);
+    else
+#endif
+        result = ApplyExponentialFog(linearColor,worldPosition,cameraPosition);
+    return result;
 }
 
 #endif

@@ -233,6 +233,36 @@ enum class SceneEnvironmentMode : std::uint8_t
     Studio = 0,
     OutdoorDay = 1,
     Hdri = 2,
+    PhysicalSky = 3,
+};
+
+struct PhysicalAtmosphereSettings
+{
+    float seaLevelM = 0.0f;
+    float lightingAltitudeM = 0.0f;
+    float aerosolScale = 1.0f;
+    Vector3f groundAlbedo{0.18f, 0.18f, 0.18f};
+};
+
+struct CloudSettings
+{
+    bool enabled = false;
+    unsigned seed = 17;
+    float coverage = 0.55f;
+    float baseAltitudeM = 1500.0f;
+    float topAltitudeM = 2500.0f;
+    float extinctionPerM = 0.008f;
+};
+
+struct CsmSettings
+{
+    bool enabled = false;
+    float distanceM = 300.0f;
+};
+
+struct ForwardPlusSettings
+{
+    bool enabled = false;
 };
 
 class EnvironmentComponent final : public SceneComponent
@@ -244,8 +274,14 @@ public:
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 
+    bool Deserialize(const nlohmann::json& data, std::string& error) override;
+    bool ApplyPatch(const nlohmann::json& patch, bool dryRun, std::string& error) override;
+
     SceneEnvironmentMode mode_ = SceneEnvironmentMode::Studio;
     std::string hdrPath_;
+    std::string sunNode_;
+    PhysicalAtmosphereSettings atmosphere_;
+    CloudSettings clouds_;
     bool showSky_ = true;
     EnvironmentSettings settings_;
     FogSettings fog_;
@@ -281,6 +317,8 @@ public:
     BloomSettings bloom_{};
     RenderVisualizationMode visualizationMode_ = RenderVisualizationMode::Lit;
     SceneShadowMode shadowMode_ = SceneShadowMode::ShadowMap;
+    CsmSettings csm_;
+    ForwardPlusSettings forwardPlus_;
     RtaoSettings rtao_{};
     RtShadowSettings rtShadow_{};
 };

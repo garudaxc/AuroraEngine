@@ -3,6 +3,7 @@
 #include "Render/HdrScene.h"
 #include "Render/FullscreenDraw.h"
 #include "Render/StudioEnvironment.h"
+#include "Render/PhysicalSky.h"
 
 #include <algorithm>
 #include <cmath>
@@ -128,7 +129,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
 bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
     const BloomSettings& bloom, RenderVisualizationMode visualization,
-    const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth)
+    const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth, PhysicalSky* sky)
 {
     GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
@@ -183,7 +184,11 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         }
         targetCleared = true;
         data.sky.view.Set(data.clipToSky, *effectiveClipToSky);
-        if (!data.sky.Draw(data.triangle))
+        if (sky && sky->Active())
+        {
+            if (!sky->Draw(*effectiveClipToSky, error)) return false;
+        }
+        else if (!data.sky.Draw(data.triangle))
         {
             error = "Could not draw the studio sky.";
             return false;

@@ -480,6 +480,8 @@ void GpuDrivenScene::Reset()
     sceneInstancesBuffer_.reset();
     clustersBuffer_.reset();
     batchDescsBuffer_.reset();
+    frozenShadowArgs_.reset();
+    frozenShadowInstances_.reset();
     indirectArgsBuffer_.reset();
     visibleInstancesBuffer_.reset();
 
@@ -650,6 +652,8 @@ bool GpuDrivenScene::SyncInputs(const std::vector<GpuDrivenNodeInput>& inputs, s
         sceneInstancesBuffer_.reset();
         clustersBuffer_.reset();
         batchDescsBuffer_.reset();
+        frozenShadowArgs_.reset();
+        frozenShadowInstances_.reset();
         indirectArgsBuffer_.reset();
         visibleInstancesBuffer_.reset();
         clearShader_.reset();
@@ -1063,6 +1067,8 @@ bool GpuDrivenScene::SyncInputs(const std::vector<GpuDrivenNodeInput>& inputs, s
     }
 
     batches_ = std::move(runtimes);
+    frozenShadowArgs_.reset();
+    frozenShadowInstances_.reset();
     cpuBaseArgs_ = std::move(allBaseArgs);
     totalInstances_ = static_cast<std::uint32_t>(allInstances.size());
     totalClusters_ = static_cast<std::uint32_t>(allClusters.size());
@@ -1102,7 +1108,7 @@ bool GpuDrivenScene::ExecuteCulling(CullPassKind kind,
     }
     else if (kind == CullPassKind::ShadowPass)
     {
-        if (!hasShadowClusters_ || (settings.freezeCulling && hasFrozenMainResult_))
+        if (!hasShadowClusters_)
             return true;
     }
     else if (kind == CullPassKind::MainView)
@@ -1116,6 +1122,31 @@ bool GpuDrivenScene::ExecuteCulling(CullPassKind kind,
         }
     }
 
+    GPUBuffer* args = indirectArgsBuffer_.get();
+    GPUBuffer* instances = visibleInstancesBuffer_.get();
+    if (kind == CullPassKind::ShadowPass && settings.freezeCulling && hasFrozenMainResult_)
+    {
+        if (!frozenShadowArgs_ || !frozenShadowInstances_)
+        {
+            auto shadowArgs = GRenderDevice->CreateBuffer(args->GetDesc());
+            auto shadowInstances = GRenderDevice->CreateBuffer(instances->GetDesc());
+            if (!shadowArgs || !shadowInstances ||
+                !GRenderDevice->UpdateBuffer(*shadowArgs, cpuBaseArgs_.data(), cpuBaseArgs_.size() * sizeof(DrawIndexedIndirectArgs)))
+            {
+                error = "Cannot allocate shadow visibility while main-view culling is frozen.";
+                return false;
+            }
+            frozenShadowArgs_ = std::move(shadowArgs);
+            frozenShadowInstances_ = std::move(shadowInstances);
+        }
+        args = frozenShadowArgs_.get();
+        instances = frozenShadowInstances_.get();
+    }
+    else if (!settings.freezeCulling)
+    {
+        frozenShadowArgs_.reset();
+        frozenShadowInstances_.reset();
+    }
     const bool writeStats = (kind == CullPassKind::MainView);
     const std::size_t statsSlot = static_cast<std::size_t>(statsWriteCursor_ & 1ull);
     GPUBuffer* activeStatsBuffer = cullStatsBuffers_[statsSlot].get();
@@ -1133,7 +1164,7 @@ bool GpuDrivenScene::ExecuteCulling(CullPassKind kind,
 
         const ComputeBufferBinding cb{0u, cbClear_[slot].get()};
         const ComputeRWBufferBinding uavs[2]{
-            {0u, indirectArgsBuffer_.get()},
+            {0u, args},
             {1u, activeStatsBuffer},
         };
         ComputeDispatchDesc desc{};
@@ -1211,8 +1242,8 @@ bool GpuDrivenScene::ExecuteCulling(CullPassKind kind,
         };
         const ComputeTextureBinding hizSrv{3u, TextureView{useHiZ ? hiZPyramid : fallbackHiZTexture_.get(), TextureView::kAllMips, 0u}};
         const ComputeRWBufferBinding uavs[3]{
-            {0u, indirectArgsBuffer_.get()},
-            {1u, visibleInstancesBuffer_.get()},
+            {0u, args},
+            {1u, instances},
             {2u, activeStatsBuffer},
         };
 

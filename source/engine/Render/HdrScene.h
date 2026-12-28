@@ -11,6 +11,7 @@
 
 namespace Aurora
 {
+class PhysicalSky;
 class RenderTarget;
 class Texture;
 
@@ -39,7 +40,7 @@ public:
     bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
         const BloomSettings& bloom, RenderVisualizationMode visualization,
         const std::function<void()>& drawOpaque, std::string& error,
-        RenderTarget* externalDepth = nullptr);
+        RenderTarget* externalDepth = nullptr, PhysicalSky* sky = nullptr);
 
 private:
     struct Resources;

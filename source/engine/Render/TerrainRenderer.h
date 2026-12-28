@@ -14,6 +14,7 @@
 #include "Shader/ShaderAsset.h"
 #include "Shader/ShaderProgram.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -143,7 +144,7 @@ public:
 
     bool DrawShadow(const ExtractedRenderScene& extracted,
         const Matrix4f& lightWorldToClip,
-        std::string& error);
+        std::string& error, unsigned cascade = 0, float worldTexel = 0.0f);
 
     bool DrawGBuffer(const ExtractedRenderScene& extracted, std::string& error);
 
@@ -176,8 +177,9 @@ private:
 
         std::unique_ptr<GPUBuffer> patchInstanceBuffer;
         std::uint32_t patchBufferCapacity = 0;
-        std::unique_ptr<GPUBuffer> shadowPatchInstanceBuffer;
-        std::uint32_t shadowPatchBufferCapacity = 0;
+        // Each level has a separate instance stream for the lifetime of the frame.
+        std::array<std::unique_ptr<GPUBuffer>, 4> shadowPatchInstanceBuffer;
+        std::array<std::uint32_t, 4> shadowPatchBufferCapacity{};
         std::vector<GpuTerrainPatchInstance> visiblePatches;
         std::vector<GpuTerrainPatchInstance> shadowPatches;
     };

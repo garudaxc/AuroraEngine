@@ -9,6 +9,8 @@ namespace Aurora
 {
 
 void RegisterDirectionalShadowCVars();
+unsigned ShadowCascadeQuality();
+unsigned ShadowCascadeDebugMode();
 
 // Shared by the depth prepass and regular, instanced and indirect shadow draws.
 class ShadowDepthProgram
@@ -38,6 +40,7 @@ struct DirectionalShadowFrame
     float texelWorldSize = 0.0f;
     float normalBias = 1.5f;
     float depthBias = 0.00025f;
+    ShadowCascadeSet cascades;
 
     explicit operator bool() const { return depth != nullptr; }
 };
@@ -58,7 +61,10 @@ public:
         size_t count, std::string& error, bool snapToTexels = true,
         const std::shared_ptr<const ShaderAsset>& instancedCasterShader = nullptr,
         const std::function<bool(const Matrix4f& lightWorldToClip)>& extraCasters = {},
-        const std::function<bool(const Matrix4f& lightWorldToClip)>& preRenderCompute = {});
+        const std::function<bool(const Matrix4f& lightWorldToClip)>& preRenderCompute = {},
+        const ShadowCascadeSet* cascades = nullptr);
+    bool ExportTile(unsigned index, std::vector<std::uint8_t>& rgba, uint32& width, uint32& height,
+        float& minDepth, float& maxDepth, std::string& error) const;
     void Reset();
 
 private:
@@ -78,6 +84,8 @@ public:
 
 private:
     ShaderProgram::Parameter enabled_, worldToClip_, texelWorldSize_, normalBias_, depthBias_, texture_;
+    ShaderProgram::Parameter cascadeCount_, splits_, blends_, sizes_, biases_, viewDepth_, debugMode_;
+    std::array<ShaderProgram::Parameter, 3> matrices_;
 };
 
 } // namespace Aurora

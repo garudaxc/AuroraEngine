@@ -1239,9 +1239,10 @@ void AgentServer::RegisterBuiltinCommands()
         AgentCommandSpec{
             "sim.step",
             "sim",
-            "Pause (if running) and advance simulation deterministically by N frames.",
+            "Advance N frames while paused. Optional timings require prof.Enabled and unpaused profiling.",
             json{{"type", "object"}, {"properties", json{
                 {"frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 600}}},
+                {"timings", json{{"type", "boolean"}, {"default", false}}},
                 {"dt", json{{"type", "number"}, {"exclusiveMinimum", 0}, {"maximum", 1.0}}},
             }}},
             AgentPermission::RuntimeMutate,
@@ -1272,6 +1273,23 @@ void AgentServer::RegisterBuiltinCommands()
                     return AgentResponse::Fail("invalid_params", "dt must be finite and in (0, 1.0].");
             }
 
+            if (params.contains("timings") && !params.at("timings").is_boolean())
+                return AgentResponse::Fail("invalid_params", "timings must be a boolean.");
+            const bool timings = params.value("timings", false);
+            auto& profiler = Profiler::Get();
+            if (timings && (!profiler.IsEnabled() || profiler.IsPaused()))
+                return AgentResponse::Fail("profiler_disabled", "Enable prof.Enabled and resume profiling before timing steps.");
+            // Keep a bounded copy before the profiler ring wraps. Defer JSON encoding until the last step.
+            struct StepSample
+            {
+                std::uint64_t index;
+                double ms;
+                RenderStats render;
+            };
+            std::vector<StepSample> samples;
+            if (timings) samples.reserve(static_cast<std::size_t>(frames));
+            const auto* previous = timings ? profiler.LatestFrame() : nullptr;
+            std::uint64_t next = previous ? previous->frameIndex + 1 : 0;
             SimulationControl& sim = SimulationControl::Get();
             sim.Pause();
             const float stepDt = sim.ComputeStepDt(requestedDt);
@@ -1282,12 +1300,30 @@ void AgentServer::RegisterBuiltinCommands()
                     return AgentResponse::Fail("step_failed",
                         "Frame step failed at iteration " + std::to_string(i + 1) + ".");
                 ++stepped;
+                if (timings)
+                {
+                    const auto* sample = profiler.LatestFrame();
+                    if (!sample || (next && sample->frameIndex != next))
+                        return AgentResponse::Fail("timing_unavailable",
+                            "The host did not profile exactly one frame at step " + std::to_string(stepped) + ".");
+                    samples.push_back({sample->frameIndex, sample->frameTimeMs, sample->renderStats});
+                    next = sample->frameIndex + 1;
+                }
             }
-            return AgentResponse::Ok(json{
+            json result{
                 {"stepped_frames", stepped},
                 {"dt", stepDt},
                 {"simulation", SimulationSnapshotJson(sim.Snapshot())},
-            });
+            };
+            if (timings)
+            {
+                auto& series = result["frame_timings"] = json::array();
+                for (const auto& sample : samples)
+                    series.push_back({{"frame_index", sample.index}, {"frame_time_ms", sample.ms},
+                        {"draw_calls", sample.render.drawCalls}, {"compute_dispatches", sample.render.computeDispatches},
+                        {"gpu_stages", RenderStatsToJson(sample.render).at("gpu_stages")}});
+            }
+            return AgentResponse::Ok(std::move(result));
         });
 
     RegisterCommand(

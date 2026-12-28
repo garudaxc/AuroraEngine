@@ -895,7 +895,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rhi.add_argument("--work-index", type=int)
     p_rhi.add_argument("--pass-index", type=int)
     p_rhi.add_argument("--attachment", default=None,
-                       help="Attachment name: color|depth for dump/pick, or scene_depth|hiz_mip0..hiz_mip15 for export-target")
+                       help="Attachment name: color|depth for dump/pick, or scene_depth, hiz_mipN or an active lighting target for export-target")
     p_rhi.add_argument("--output")
     p_rhi.add_argument("--x", type=int)
     p_rhi.add_argument("--y", type=int)

@@ -551,7 +551,8 @@ std::unique_ptr<Texture> RendererDx11::CreateUploadTexture(const Texture::Desc& 
 {
     if (!D3D11Device || !desc.nWidth || !desc.nHeight || !desc.nMipLevels || desc.nDepth!=1 ||
         desc.bMultiSample || !desc.bDynamic || desc.nUsage!=Surface::USAGE_DEFAULT ||
-        (desc.nFormat!=Surface::FMT_R8G8B8A8 && desc.nFormat!=Surface::FMT_A16B16G16R16F))
+        (desc.nFormat!=Surface::FMT_R8G8B8A8 && desc.nFormat!=Surface::FMT_A16B16G16R16F &&
+         desc.nFormat!=Surface::FMT_A32B32G32R32F))
         return {};
     D3D11_TEXTURE2D_DESC native{};
     native.Width=desc.nWidth;

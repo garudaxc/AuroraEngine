@@ -2251,6 +2251,39 @@ void TestAgentServerCore()
     });
     GA_CHECK(stepResp["ok"] == true && steppedCalls == 4 && Near(lastDt, 0.02f));
     GA_CHECK(stepResp["result"]["simulation"]["frame_index"] == 4);
+    GA_CHECK(!stepResp["result"].contains("frame_timings"));
+    {
+        auto& profiler = Profiler::Get();
+        const bool enabled = profiler.IsEnabled(), paused = profiler.IsPaused();
+        profiler.SetEnabled(false);
+        const json request{{"command", "sim.step"}, {"params", {{"frames", 250}, {"timings", true}}}};
+        const auto disabled = server.DispatchEnvelope(request);
+        GA_CHECK(!disabled["ok"].get<bool>() && steppedCalls == 4);
+        profiler.SetEnabled(true);
+        profiler.SetPaused(false);
+        auto timedHooks = hooks;
+        timedHooks.stepOneFrame = [&](float dt) {
+            profiler.BeginFrame();
+            hooks.stepOneFrame(dt);
+            profiler.EndFrame();
+            return true;
+        };
+        server.SetHostHooks(timedHooks);
+        const auto timed = server.DispatchEnvelope(request);
+        GA_CHECK(timed["ok"] == true && steppedCalls == 254);
+        if (timed["ok"] == true)
+        {
+            const auto& samples = timed["result"]["frame_timings"];
+            GA_CHECK(samples.size() == 250);
+            GA_CHECK(samples.back()["frame_index"].get<std::uint64_t>() ==
+                samples.front()["frame_index"].get<std::uint64_t>() + 249);
+            GA_CHECK(samples.back()["frame_time_ms"] == profiler.LatestFrame()->frameTimeMs);
+            GA_CHECK(samples.back()["gpu_stages"].is_array());
+        }
+        server.SetHostHooks(hooks);
+        profiler.SetEnabled(enabled);
+        profiler.SetPaused(paused);
+    }
 
     if (GLog)
     {

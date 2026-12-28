@@ -27,6 +27,7 @@ DeviceState11 GDeviceState{};
 uint64 DeviceGenerationDX11 = 0;
 
 static IDXGISwapChain* SwapChain = nullptr;
+static UINT PresentInterval = 1;
 static ComPtr<ID3D11RenderTargetView> RenderTargetView;
 static ComPtr<ID3D11DepthStencilView> DepthStencilView;
 static uint FrameBufferWidth = 0;
@@ -156,6 +157,8 @@ bool CreateDX11Device(CScreen* InScreen)
         if (SUCCEEDED(hr))
         {
             SwapChain = swapChain.Detach();
+            PresentInterval = PresentVSyncEnabled() ? 1u : 0u;
+            if (!PresentInterval && GLog) GLog->Info("Presentation mode: DX11 interval 0");
             D3D11Device = device.Detach();
             ImmediateContext = context.Detach();
             break;
@@ -265,7 +268,7 @@ void RendererDx11::Clear(int clearMask, const Color& clearColor, float fDepth, u
 
 bool RendererDx11::Present()
 {
-    const HRESULT hr = SwapChain->Present(1, 0);
+    const HRESULT hr = SwapChain->Present(PresentInterval, 0);
     if (FAILED(hr))
     {
         ++presentation_.skipped;

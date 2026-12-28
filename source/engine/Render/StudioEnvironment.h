@@ -10,6 +10,8 @@
 namespace Aurora
 {
 
+class PhysicalSky;
+
 enum class EnvironmentPreset
 {
     Studio = 0,
@@ -38,6 +40,7 @@ public:
     bool Create(const EnvironmentSettings& settings, std::string& error);
     bool CreateFromHdr(const std::filesystem::path& hdrPath, std::string& error);
     void Reset();
+    void SetPhysicalSky(const PhysicalSky* sky) { physicalSky_ = sky; }
     Texture* Radiance() const { return radiance_.get(); }
     Texture* BrdfLut() const { return brdfLut_.get(); }
     bool BindLighting(const ShaderProgram& program, ShaderProgram::Parameters& view,
@@ -54,6 +57,7 @@ public:
 private:
     bool EnsureBrdfLut(std::string& error);
 
+    const PhysicalSky* physicalSky_ = nullptr;
     std::unique_ptr<Texture> radiance_;
     std::unique_ptr<Texture> brdfLut_;
     DiffuseShProjection::Coefficients diffuseCoefficients_;

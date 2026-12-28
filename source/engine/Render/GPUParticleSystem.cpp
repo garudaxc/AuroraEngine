@@ -105,7 +105,7 @@ bool ParticleRenderer::Create(IRenderDevice& device, const ShaderAsset& program)
     next.vertex_ = Stage(device, ShaderStage::Vertex, program, program.vertex);
     next.pixel_ = Stage(device, ShaderStage::Pixel, program, program.pixel);
     next.camera_ = Constants(device, sizeof(ParticleCamera));
-    next.appearance_ = Constants(device, sizeof(Vector4f));
+    next.appearance_ = Constants(device, 2*sizeof(Vector4f));
     if (!next.vertex_ || !next.pixel_ || !next.camera_ || !next.appearance_)
         return false;
     *this = std::move(next);
@@ -113,14 +113,14 @@ bool ParticleRenderer::Create(IRenderDevice& device, const ShaderAsset& program)
 }
 
 bool ParticleRenderer::Draw(const GPUBuffer& instances, uint32 first, uint32 count,
-    const ParticleCamera& camera, Texture* density, float strength)
+    const ParticleCamera& camera, Texture* density, float strength, const ParticleAtmosphere& air)
 {
     GA_PROFILE_SCOPE_CAT("ParticleRenderer::Draw", ProfileCategory::Render);
     if (device_ != GRenderDevice || !device_ || generation_ != device_->GetDeviceGeneration())
         return false;
     if (!count)
         return true;
-    const Vector4f appearance(strength, density ? 1.0f : 0.0f, 0, 0);
+    const Vector4f appearance[] = {{strength, density ? 1.0f : 0.0f, air.slices, air.inverseFar}, air.view};
     if (!device_->UpdateBuffer(*camera_, &camera, sizeof(camera)) ||
         !device_->UpdateBuffer(*appearance_, &appearance, sizeof(appearance)))
         return false;
@@ -143,6 +143,7 @@ bool ParticleRenderer::Draw(const GPUBuffer& instances, uint32 first, uint32 cou
     device_->BindConstantBuffer(ShaderStage::Vertex, 0, camera_.get());
     device_->BindConstantBuffer(ShaderStage::Pixel, 0, appearance_.get());
     device_->BindShaderTexture(ShaderStage::Pixel, 0, density);
+    device_->BindShaderTexture(ShaderStage::Pixel, 1, air.aerial);
     if (!device_->SetShaderSampler(ShaderStage::Pixel, 0, &sampler))
         return false;
 
