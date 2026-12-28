@@ -1266,7 +1266,11 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
     if (forward_.lightIntensity) forward_.view.Set(forward_.lightIntensity, sun.intensity);
     if (forward_.lightColor) forward_.view.Set(forward_.lightColor, sun.color);
     if (forward_.camPos) forward_.view.Set(forward_.camPos, extracted.camera.eye);
-    extracted.lightRig.Bind(*forward_.program, forward_.view);
+    if (!extracted.lighting.Bind(*forward_.program, forward_.view, forward_.material, extracted.lightRig))
+    {
+        error = "Failed to bind analytic and clustered lighting.";
+        return false;
+    }
     if (shadowFrame) forward_.shadow.Apply(forward_.view, forward_.material, *shadowFrame);
     else forward_.shadow.Apply(forward_.view, forward_.material, DirectionalShadowFrame{});
     if (fog) forward_.fog.Apply(forward_.view, *fog);
@@ -1391,7 +1395,7 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
 
 bool TerrainRenderer::DrawShadow(const ExtractedRenderScene& extracted,
     const Matrix4f& lightWorldToClip,
-    std::string& error)
+    std::string& error, unsigned cascade, float worldTexel)
 {
     GA_PROFILE_SCOPE_CAT("TerrainRenderer::DrawShadow", ProfileCategory::Shadow);
     error.clear();
@@ -1414,11 +1418,26 @@ bool TerrainRenderer::DrawShadow(const ExtractedRenderScene& extracted,
         if (!patch || !patch->geometry)
             continue;
 
-        const uint32 shadowLod = (std::min)(1u, entry.quadtree.MaxLodLevel());
+        uint32 shadowLod = (std::min)(1u, entry.quadtree.MaxLodLevel());
+        if (worldTexel > 0)
+        {
+            float step = (std::max)(entry.cpuField->CellSizeX(), entry.cpuField->CellSizeY());
+            shadowLod = 0;
+            while (step > 0 && step * 2 <= worldTexel && shadowLod < entry.quadtree.MaxLodLevel())
+            {
+                ++shadowLod;
+                step *= 2;
+            }
+        }
         entry.quadtree.SelectShadowPatches(lightWorldToClip, shadowLod, entry.shadowPatches);
-        if (entry.shadowPatches.empty() ||
-            !EnsurePatchInstanceBuffer(entry.shadowPatchInstanceBuffer, entry.shadowPatchBufferCapacity, entry.shadowPatches))
-            continue;
+        if (entry.shadowPatches.empty()) continue;
+        if (cascade >= entry.shadowPatchInstanceBuffer.size() ||
+            !EnsurePatchInstanceBuffer(entry.shadowPatchInstanceBuffer[cascade],
+                entry.shadowPatchBufferCapacity[cascade], entry.shadowPatches))
+        {
+            error = "Cannot update terrain shadow patch buffer.";
+            return false;
+        }
 
         const TerrainCpuField& field = *entry.cpuField;
         const Vector2f worldMin = field.WorldMinXY();
@@ -1433,7 +1452,7 @@ bool TerrainRenderer::DrawShadow(const ExtractedRenderScene& extracted,
 
         RenderOperator op(patch->geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0,
             static_cast<int32>(patch->indexCount), &vertexFactory_);
-        op.InstanceBuffer = entry.shadowPatchInstanceBuffer.get();
+        op.InstanceBuffer = entry.shadowPatchInstanceBuffer[cascade].get();
         op.InstanceCount = static_cast<uint32>(entry.shadowPatches.size());
         op.FirstInstance = 0;
         op.debugName = "TerrainShadowCaster";

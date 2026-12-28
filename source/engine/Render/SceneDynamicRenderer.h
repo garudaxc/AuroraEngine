@@ -55,7 +55,8 @@ public:
 
     // Ensures GPU meshes/textures exist for all dynamic models in the extracted scene,
     // updates read-only bounds/triangle stats, and synchronizes GPU-driven auto-batches.
-    bool Prepare(ExtractedRenderScene& extracted, std::string& error);
+    bool Prepare(ExtractedRenderScene& extracted, std::string& error,
+        std::vector<ExtractedModelDraw>* shadowOnly = nullptr);
 
     std::vector<ShadowCasterDraw> CollectShadowCasters(const ExtractedRenderScene& extracted,
         const std::vector<ExtractedModelDraw>* extraShadowOnly = nullptr);

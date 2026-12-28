@@ -152,6 +152,7 @@ struct Options
     std::wstring agentPipe;
     std::vector<fs::path> assetLibraries;
     bool headless = false;
+    bool noVSync = false;
     bool agentReadOnly = false;
 
     bool Offscreen() const { return smoke || !pngPath.empty() || !previewPose.empty(); }
@@ -189,6 +190,8 @@ public:
 
     void OnConfigureStartup() override
     {
+        if (options_.noVSync)
+            GetCommandSystem().SetCVarText("r.Present.VSync", "false", CVarSource::CommandLine);
         if (std::getenv("GA_TEST_VK_VALIDATION"))
             GetCommandSystem().SetCVarText("r.Vulkan.ValidationLayer", "true", CVarSource::Code);
     }
@@ -1039,7 +1042,10 @@ private:
         uint width = 0, height = 0;
         GRenderDevice->GetFrameBufferSize(width, height);
         SceneViewRequest view(width, height);
-        view.exactGpuStats = view.synchronousTerrain = options_.Offscreen() || options_.headless;
+        view.synchronousTerrain = options_.Offscreen() || options_.headless;
+        // An explicit async override is used by performance captures. Keep the
+        // usual deterministic headless diagnostics for all other sessions.
+        view.exactGpuStats = view.synchronousTerrain && GetGpuDrivenSettings().readbackMode != "async";
         view.observer = agentBridge_ ? &agentBridge_->Diagnostics() : nullptr;
         const auto* actor = scene_.FindByPath("/Character");
         const auto& bones = inspection_ ? inspection_->Matrices() : locomotion_.JointMatrices();
@@ -1441,18 +1447,20 @@ int wmain(int argc, wchar_t** argv)
                 else if (v == L"dev") options.agentReadOnly = false;
                 else throw std::runtime_error("Expected --agent-mode readonly|dev.");
             }
+            else if (arg == L"--no-vsync")
+                options.noVSync = true;
             else if (arg == L"--headless")
                 options.headless = true;
             else if (arg == L"--help")
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
-                             "  [--demo baseline|station|particles|ridge|depot|rt-flat|inspection]\n"
+                             "  [--demo baseline|station|particles|ridge|depot|rt-flat|inspection|outdoor-lighting]\n"
                              "  Default: station for interactive use, baseline for automation and custom rigs.\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
                              "  [--terrain-preset flat|nordic_hills|alpine_ridge|canyon|plateau]\n"
                              "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n"
                              "  [--asset-library DIR] (repeatable)\n"
-                             "  [--agent-pipe NAME] [--agent-mode readonly|dev] [--headless]\n";
+                             "  [--agent-pipe NAME] [--agent-mode readonly|dev] [--headless] [--no-vsync]\n";
                 return EXIT_SUCCESS;
             }
             else

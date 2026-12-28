@@ -269,6 +269,8 @@ public:
 
     const std::vector<BatchRuntime>& Batches() const { return batches_; }
     const GPUBuffer* IndirectArgsBuffer() const { return indirectArgsBuffer_.get(); }
+    const GPUBuffer* ShadowArgsBuffer() const { return IsFrozenMainActive() ? frozenShadowArgs_.get() : indirectArgsBuffer_.get(); }
+    const GPUBuffer* ShadowInstancesBuffer() const { return IsFrozenMainActive() ? frozenShadowInstances_.get() : visibleInstancesBuffer_.get(); }
     const GPUBuffer* VisibleInstancesBuffer() const { return visibleInstancesBuffer_.get(); }
     const GpuDrivenFrameStats& GetLastFrameStats() const { return lastStats_; }
 
@@ -317,6 +319,8 @@ private:
     std::unique_ptr<GPUBuffer> batchDescsBuffer_;
     std::unique_ptr<GPUBuffer> indirectArgsBuffer_;
     std::unique_ptr<GPUBuffer> visibleInstancesBuffer_;
+    // Lazily allocate a second set only while inspecting a frozen main view.
+    std::unique_ptr<GPUBuffer> frozenShadowArgs_, frozenShadowInstances_;
 
     std::uint32_t instanceCapacity_ = 0u;
     std::uint32_t clusterCapacity_ = 0u;

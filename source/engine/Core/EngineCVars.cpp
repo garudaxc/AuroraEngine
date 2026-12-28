@@ -5,12 +5,21 @@
 #include "Render/AsyncBlockCompressor.h"
 #include "Render/DirectionalShadow.h"
 #include "Render/GpuDrivenScene.h"
+#include "Render/CloudBake.h"
+#include "Render/ClusteredLighting.h"
 #include "Render/RenderVisualization.h"
 #include "Render/RtaoPass.h"
 #include "Render/RtShadowPass.h"
 
 namespace Aurora
 {
+	bool PresentVSyncEnabled()
+	{
+		static CVar<bool> sync{"r.Present.VSync", true, CVarFlags::Engine,
+			"Synchronize presentation to refresh. Read at swapchain creation."};
+		return sync.Get();
+	}
+
 #if defined(USE_DX11)
 	namespace
 	{
@@ -105,10 +114,13 @@ namespace Aurora
 
 	void RegisterEngineCVars()
 	{
+		PresentVSyncEnabled();
 		RegisterProfilerCVars();
 		RegisterStartupProfilerCVars();
 		RegisterDirectionalShadowCVars();
 		RegisterGpuDrivenCVars();
+		RegisterCloudCVars();
+		RegisterForwardPlusCVars();
 		RegisterTextureAsyncCVars();
 		RegisterRenderVisualizationCVars();
 		RegisterRtaoCVars();

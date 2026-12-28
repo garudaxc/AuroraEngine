@@ -15,7 +15,7 @@ struct DemoView
 
 struct DemoSession
 {
-    static constexpr const char* Names[] = {"baseline", "station", "particles", "ridge", "depot", "rt-flat", "inspection"};
+    static constexpr const char* Names[] = {"baseline", "station", "particles", "ridge", "depot", "rt-flat", "inspection", "outdoor-lighting"};
     static bool IsKnown(std::string_view name);
     static bool Load(const std::filesystem::path& directory, const std::string& name,
         const nlohmann::json& baseline, Aurora::Scene& scene, DemoSession& result, std::string& error);

@@ -1,3 +1,4 @@
+#define GA_PHYSICAL_SKY 1
 #include "directional.hlsli"
 #include "multi-light.hlsli"
 #include "pbr-lighting.hlsli"
@@ -5,6 +6,7 @@
 #include "rtao.hlsli"
 #include "rt-shadow.hlsli"
 #include "visualization.hlsli"
+#include "clustered-lighting.hlsli"
 #include "terrain-common.hlsli"
 
 Texture2D TerrainSplatMap : register(t1);
@@ -183,6 +185,13 @@ float4 Main(TerrainVertexOutput input) : SV_TARGET
         : DirectionalShadowVisibility(input.worldPosition, normal, lightDir);
     float shadowVisibility = TriplanarSlopeParams.z > 0.5 ? 1.0 : rawShadow;
     float3 viewDir = NormalizeOrZero(CameraPosition - input.worldPosition);
+    // CDLOD interpolates the heightfield normal independently of the visible
+    // triangle. At grazing angles small normal-map variations can flip N.V
+    // across zero, dropping all direct light on isolated pixels. Keep the
+    // M3 shading normal in the visible hemisphere, leaving caster bias intact.
+    float facing = dot(normal, viewDir);
+    if (ClusterControl.x > 0 && facing < 0.001)
+        normal = NormalizeOrZero(normal + (0.001 - facing) * viewDir);
 
     PbrLightingResult lighting;
     float3 f0 = lerp(0.04, baseColor, satMetallic);
@@ -191,31 +200,11 @@ float4 Main(TerrainVertexOutput input) : SV_TARGET
     lighting.indirect = saturate(combinedAo) * ((1.0 - envFresnel) * (1.0 - satMetallic) *
         baseColor * SampleDiffuseEnvironment(normal) +
         envFresnel * SampleSpecularEnvironment(reflect(-viewDir, normal), satRoughness));
-    lighting.direct = 0.0;
+    float affecting;
     lighting.shadowVisibility = shadowVisibility;
-
-    if (PortraitLightCount > 0.5)
-    {
-        uint lightCount = min((uint)(PortraitLightCount + 0.5), 4u);
-        for (uint li = 0u; li < lightCount; ++li)
-        {
-            PortraitLightSample sampleLight = EvaluatePortraitLight(li, input.worldPosition);
-            float effRough = li == 0u ? satRoughness : AreaLightRoughness(satRoughness, sampleLight.angularRadius);
-            float3 contrib = EvaluatePbrDirect(baseColor, satMetallic, effRough, normal, viewDir,
-                sampleLight.L, sampleLight.radiance);
-            if (li == 0u && PortraitLightPosType0.w < 0.5)
-                contrib *= shadowVisibility;
-            lighting.direct += contrib;
-        }
-        if (PortraitLightPosType0.w >= 0.5)
-            lighting.shadowVisibility = 1.0;
-    }
-    else
-    {
-        lighting.direct = EvaluatePbrDirect(baseColor, satMetallic, satRoughness, normal, viewDir,
-            lightDir, DirectionalRadiance()) * shadowVisibility;
-    }
-
+    lighting.direct = EvaluateViewDirect(baseColor, satMetallic, satRoughness, normal, viewDir,
+        input.worldPosition, CameraPosition, input.position.xy, lightDir, DirectionalRadiance(),
+        lighting.shadowVisibility, affecting);
     float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct, input.worldPosition, CameraPosition);
     // Use macroN for WalkableSlope mode so slope heatmap reflects true physical terrain slope.
     const int vizMode = (int)(RenderVizMode + 0.5);
@@ -223,5 +212,8 @@ float4 Main(TerrainVertexOutput input) : SV_TARGET
     float3 outputColor = SelectTerrainVisualizationColor(fogged, baseColor, vizNormal, satMetallic, satRoughness,
         materialAo, rtao, combinedAo, float3(0.0, 0.0, 0.0), lighting.direct, lighting.indirect,
         lighting.shadowVisibility, input.lodAndMorph.x);
+    if ((int)(RenderVizMode + 0.5) == 15) outputColor = ClusterHeat(affecting);
+    if (ShadowDebugMode > 0.5)
+        outputColor = DirectionalShadowDebug(input.worldPosition, lighting.shadowVisibility);
     return float4(outputColor, 1.0);
 }

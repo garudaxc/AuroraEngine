@@ -188,8 +188,11 @@ class AuroraAgentClient(ABC):
     def resume(self) -> Dict[str, Any]:
         return self.request("sim.resume")
 
-    def step(self, frames: int = 1, dt: Optional[float] = None) -> Dict[str, Any]:
+    def step(self, frames: int = 1, dt: Optional[float] = None, *, timings: bool = False) -> Dict[str, Any]:
+        """Advance up to 600 frames. Enable prof.Enabled before requesting per-frame timings."""
         params: Dict[str, Any] = {"frames": frames}
+        if timings:
+            params["timings"] = True
         if dt is not None:
             params["dt"] = dt
         return self.request("sim.step", params)
@@ -397,7 +400,7 @@ class AuroraAgentClient(ABC):
         *,
         resolve_local: bool = True,
     ) -> Dict[str, Any]:
-        """Export same-frame depth pre-pass ('scene_depth') or Hi-Z mip ('hiz_mip0'..'hiz_mip15') to PNG."""
+        """Export scene_depth, hiz_mipN or a lighting attachment from render.capabilities to PNG."""
         out_str = str(Path(output_path).resolve()) if resolve_local else str(output_path)
         return self.request("rhi.export_target", {"attachment": attachment, "output": out_str})
 

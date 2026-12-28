@@ -40,7 +40,7 @@ ctest --test-dir intermediate\windows\Vulkan\Debug -L gpu --output-on-failure
 
 ### 综合 Demo
 
-普通窗口默认 `station`。无界面、Agent、截图和自定义模型默认 `baseline`。单独发布 CharacterSample 即可运行主套件。日常验收覆盖 `baseline`、`station`、`particles`。用 `--scenario` 单跑巡检交互（`inspection`）、实例压力（`ridge`）、材质（`depot`）或光追（`rt-flat`）专项，独立输出目录便于比较。CLI 的 `--suite all` 还需要 FBXViewer。
+普通窗口默认 `station`。无界面、Agent、截图和自定义模型默认 `baseline`。单独发布 CharacterSample 即可运行主套件。日常验收覆盖 `baseline`、`station`、`particles`。用 `--scenario` 单跑巡检交互（`inspection`）、实例压力（`ridge`）、材质（`depot`）、光追（`rt-flat`）或[室外光照](../../architecture/m3-validation.md)（`outdoor-lighting`）专项，独立输出目录便于比较。CLI 的 `--suite all` 还需要 FBXViewer。
 
 ```powershell
 $env:GA_TEST_VK_VALIDATION = '1'

@@ -2,7 +2,7 @@
 
 #include "Math/Matrix.h"
 #include "Math/Vector.h"
-#include "Render/LightRig.h"
+#include "Render/ClusteredLighting.h"
 #include "Scene/AABB.h"
 #include "Scene/InstanceComponent.h"
 #include "Scene/LODGroupComponent.h"
@@ -87,6 +87,7 @@ struct ExtractedRenderScene
     bool hasCamera = false;
 
     LightRig lightRig;
+    ViewLights lighting;
     std::vector<NodeId> rankedLights;
     AnalyticLight primaryLight;
     bool hasPrimaryLight = false;

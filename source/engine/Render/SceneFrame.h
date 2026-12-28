@@ -8,6 +8,7 @@
 #include "Render/SceneRenderExtractor.h"
 
 #include <functional>
+#include <map>
 #include <optional>
 
 namespace Aurora
@@ -72,6 +73,9 @@ struct SceneFrameInfo
     // Optional callback to export scene_depth (mipLevel < 0) or hiz_mipK (mipLevel >= 0) as RGBA8.
     std::function<bool(int mipLevel, std::vector<std::uint8_t>& outRgba, uint32& outW, uint32& outH,
         float& outMinD, float& outMaxD, std::string& error)> exportHiZ;
+    using ExportTarget = std::function<bool(std::vector<std::uint8_t>&, uint32&, uint32&,
+        float&, float&, std::string&)>;
+    std::map<std::string, ExportTarget> exportTargets;
     std::vector<ExternalNodeRenderState> externalNodes;
 };
 

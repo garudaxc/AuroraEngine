@@ -110,6 +110,9 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HiZPass.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/CloudBake.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/ClusteredLighting.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/PhysicalSky.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/LightRig.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ManagedTexture.cpp

@@ -41,12 +41,20 @@ struct ParticleCamera
     Matrix4f localToWorld = Matrix4f::IDENTITY;
 };
 
+struct ParticleAtmosphere
+{
+    Texture* aerial = nullptr;
+    Vector4f view{0,0,0,0};
+    float inverseFar = 0;
+    float slices = 0;
+};
+
 class ParticleRenderer
 {
 public:
     bool Create(IRenderDevice& device, const ShaderAsset& program);
     bool Draw(const GPUBuffer& instances, uint32 first, uint32 count,
-        const ParticleCamera& camera, Texture* density, float strength);
+        const ParticleCamera& camera, Texture* density, float strength, const ParticleAtmosphere& air = {});
 
 private:
     IRenderDevice* device_ = nullptr;

@@ -398,6 +398,9 @@ const EnumDesc& GetRenderVisualizationModeEnum()
             {"shadow", static_cast<std::int64_t>(RenderVisualizationMode::Shadow)},
             {"slope", static_cast<std::int64_t>(RenderVisualizationMode::WalkableSlope)},
             {"terrain-lod", static_cast<std::int64_t>(RenderVisualizationMode::TerrainLod)},
+            {"light-count", static_cast<std::int64_t>(RenderVisualizationMode::LightCount)},
+            {"csm-level", static_cast<std::int64_t>(RenderVisualizationMode::CsmLevel)},
+            {"csm-blend", static_cast<std::int64_t>(RenderVisualizationMode::CsmBlend)},
             {"lod-heatmap", static_cast<std::int64_t>(RenderVisualizationMode::LodHeatmap)},
         },
     };

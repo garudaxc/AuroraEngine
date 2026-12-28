@@ -1,9 +1,11 @@
+#define GA_PHYSICAL_SKY 1
 #include "directional.hlsli"
 #include "pbr-lighting.hlsli"
 #include "fog.hlsli"
 #include "rtao.hlsli"
 #include "rt-shadow.hlsli"
 #include "visualization.hlsli"
+#include "clustered-lighting.hlsli"
 
 Texture2D BaseTexture : register(t0);
 SamplerState BaseSampler : register(s0);
@@ -80,9 +82,17 @@ float4 Main(GroundVertexOutput input) : SV_TARGET
     PbrLightingResult lighting = EvaluatePbrDetailed(albedo, satMetallic, satRoughness,
         normal, viewDir, lightDir, DirectionalRadiance(), input.worldPosition, combinedAo, shadowVisibility);
 
+    float affecting = 1.0;
+    if (ClusterControl.x > 0.5)
+        lighting.direct = EvaluateViewDirect(albedo, satMetallic, satRoughness, normal, viewDir,
+            input.worldPosition, CameraPosition, input.position.xy, lightDir, DirectionalRadiance(),
+            lighting.shadowVisibility, affecting);
     float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct, input.worldPosition, CameraPosition);
     float3 outputColor = SelectVisualizationColor(fogged, albedo, normal, satMetallic, satRoughness,
         materialAo, rtao, combinedAo, float3(0.0, 0.0, 0.0), lighting.direct, lighting.indirect,
         lighting.shadowVisibility);
+    if ((int)(RenderVizMode + 0.5) == 15) outputColor = ClusterHeat(affecting);
+    if (ShadowDebugMode > 0.5)
+        outputColor = DirectionalShadowDebug(input.worldPosition, lighting.shadowVisibility);
     return float4(outputColor, 1.0);
 }

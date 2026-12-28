@@ -1,3 +1,4 @@
+#define GA_PHYSICAL_SKY 1
 #include "directional.hlsli"
 #include "multi-light.hlsli"
 #include "pbr-vertex.hlsli"
@@ -7,6 +8,7 @@
 #include "rtao.hlsli"
 #include "rt-shadow.hlsli"
 #include "visualization.hlsli"
+#include "clustered-lighting.hlsli"
 
 Texture2D NormalMap : register(t1);
 Texture2D OrmMap : register(t2);
@@ -103,33 +105,17 @@ float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool
     lighting.indirect = saturate(combinedAo) * ((1.0 - envFresnel) * (1.0 - satMetallic) *
         base * SampleDiffuseEnvironment(normal) +
         envFresnel * SampleSpecularEnvironment(reflect(-viewDir, normal), satRoughness));
-    lighting.direct = 0.0;
+    float affecting;
     lighting.shadowVisibility = shadowVisibility;
-
-    if (PortraitLightCount > 0.5)
-    {
-        const uint lightCount = min((uint)(PortraitLightCount + 0.5), 4u);
-        for (uint li = 0u; li < lightCount; ++li)
-        {
-            const PortraitLightSample sampleLight = EvaluatePortraitLight(li, input.worldPosition);
-            const float effRough = li == 0u ? satRoughness : AreaLightRoughness(satRoughness, sampleLight.angularRadius);
-            float3 contrib = EvaluatePbrDirect(base, satMetallic, effRough, normal, viewDir,
-                sampleLight.L, sampleLight.radiance);
-            if (li == 0u && PortraitLightPosType0.w < 0.5)
-                contrib *= shadowVisibility;
-            lighting.direct += contrib;
-        }
-        if (PortraitLightPosType0.w >= 0.5)
-            lighting.shadowVisibility = 1.0;
-    }
-    else
-    {
-        lighting.direct = EvaluatePbrDirect(base, satMetallic, satRoughness, normal, viewDir,
-            lightDir, DirectionalRadiance()) * shadowVisibility;
-    }
+    lighting.direct = EvaluateViewDirect(base, satMetallic, satRoughness, normal, viewDir,
+        input.worldPosition, CameraPosition, input.position.xy, lightDir, DirectionalRadiance(),
+        lighting.shadowVisibility, affecting);
     float3 fogged = ApplyAtmosphereFog(lighting.indirect + lighting.direct + emissive,
         input.worldPosition, CameraPosition);
     float3 outputColor = SelectModelVisualizationColor(fogged, base, normal, satMetallic, satRoughness,
         materialAo, rtao, combinedAo, emissive, lighting.direct, lighting.indirect, lighting.shadowVisibility, DrawLodLevel);
+    if ((int)(RenderVizMode + 0.5) == 15) outputColor = ClusterHeat(affecting);
+    if (ShadowDebugMode > 0.5)
+        outputColor = DirectionalShadowDebug(input.worldPosition, lighting.shadowVisibility);
     return float4(outputColor, 1.0);
 }

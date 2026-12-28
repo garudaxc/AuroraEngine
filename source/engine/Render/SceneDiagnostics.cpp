@@ -132,6 +132,10 @@ struct LightRecord
     LightType type;
     int priority;
     float intensity;
+    bool castsShadow = false;
+    bool visible = true;
+    bool sun = false;
+    int slot = -1;
 };
 
 struct Page
@@ -265,6 +269,8 @@ struct SceneDiagnostics::Snapshot
             {"compressed_texture_count", info.compressedTextureCount},
             {"texture_vram_bytes", info.textureVramBytes},{"procedural_surfaces",info.surfaceStats},
             {"particles", info.particleStats}, {"pipeline", info.pipeline},
+            {"lighting_path", info.pipeline.value("lighting_path", "legacy_four")},
+            {"forward_plus", info.pipeline.value("forward_plus", json::object())},
             {"terrain", {{"count", info.terrainCount}, {"visible_patches", info.terrainVisiblePatches},
                 {"triangles", info.terrainTriangles}, {"vram_bytes", info.terrainVramBytes},
                 {"uncompressed_equivalent_bytes", info.terrainUncompressedEquivalentBytes},
@@ -439,7 +445,7 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
         item.active = node.IsActive() && (!index || snap.nodes[item.parent].active);
         if (const auto* light = node.GetComponent<LightComponent>())
             snap.lights.push_back({index, light->IsEnabled(), light->lightType_,
-                static_cast<int>(light->priority_), light->intensity_});
+                static_cast<int>(light->priority_), light->intensity_, light->castShadows_});
         if (const auto* model = node.GetComponent<ModelComponent>())
         {
             item.model = true;
@@ -567,6 +573,21 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
     };
     std::stable_sort(snap.lights.begin(), snap.lights.end(),
         [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+    for (auto& item : snap.lights)
+    {
+        const auto i = rank(item);
+        if (i >= snap.candidates) continue;
+        if (!extracted.lighting.modern)
+        {
+            item.slot = i < LightRig::MaxLights ? static_cast<int>(i) : -1;
+            item.sun = i == 0 && item.type == LightType::Directional;
+            continue;
+        }
+        const auto& submitted = extracted.lighting.candidates[i];
+        item.sun = submitted.id == extracted.lighting.sunId;
+        item.visible = submitted.visible;
+        item.slot = submitted.slot;
+    }
 }
 
 AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const json& p, AgentDetailLevel detail) const
@@ -596,6 +617,12 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
                 compressed.push_back("bc7");
         }
         return AgentResponse::Ok({{"renderer", backend}, {"max_lights", LightRig::MaxLights},
+            {"atmosphere", info.pipeline.value("atmosphere", json::object())},
+            {"clouds", info.pipeline.value("clouds", json::object())},
+            {"csm", info.pipeline.value("csm", json::object())},
+            {"lighting_path", info.pipeline.value("lighting_path", "legacy_four")},
+            {"forward_plus", info.pipeline.value("forward_plus", json::object())},
+            {"export_targets", info.pipeline.value("export_targets", json::array())},
             {"hdr_available", info.hdrAvailable}, {"shadow_map_path", true},
             {"hdr_active", info.hdr}, {"shadow_map_active", info.shadowMap},
             {"ray_tracing_supported", caps.rayTracing},
@@ -698,9 +725,13 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
     json rows = json::array(), result = json::object();
     if (lightQuery)
     {
-        const auto selected = (std::min)(candidates, LightRig::MaxLights);
+        const auto selected = static_cast<std::size_t>(std::count_if(lights.begin(), lights.end(),
+            [](const LightRecord& light) { return light.slot >= 0; }));
+        const auto path = info.pipeline.value("lighting_path", "legacy_four");
+        const bool clustered = path == "clustered_forward_plus";
         result = {{"max_lights", LightRig::MaxLights}, {"candidates", candidates},
-            {"selected", selected}, {"excluded", lights.size() - selected}};
+            {"selected", selected}, {"excluded", lights.size() - selected}, {"lighting_path", path},
+            {"forward_plus", info.pipeline.value("forward_plus", json::object())}};
         for (auto j = first; j < end; ++j)
         {
             const auto rank = matches[j];
@@ -708,10 +739,18 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
             const auto& n = nodes[l.index];
             rows.push_back({{"id", n.id}, {"name", n.name}, {"path", Path(l.index)},
                 {"type", l.type == LightType::Directional ? "directional" : l.type == LightType::Spot ? "spot" : "point"},
-                {"intensity", l.intensity}, {"priority", l.priority}, {"selected", rank < selected},
-                {"slot", rank < selected ? json(rank) : json(nullptr)},
+                {"intensity", l.intensity}, {"priority", l.priority}, {"selected", l.slot >= 0},
+                {"slot", l.slot >= 0 ? json(l.slot) : json(nullptr)},
                 {"rank", rank < candidates ? json(rank + 1) : json(nullptr)},
-                {"reason", !n.active ? "inactive" : !l.enabled ? "disabled" : rank < selected ? "selected" : "priority_limit"}});
+                {"group", l.sun ? "sun" : l.type == LightType::Directional ? "directional" : "local"},
+                {"binding", l.slot < 0 ? "none" : clustered && l.type != LightType::Directional ? "table" : "b9"},
+                {"shadow_status", !l.castsShadow ? "off" : !n.active || !l.enabled ? "inactive" :
+                    l.type != LightType::Directional ? "local_shadow_unsupported" :
+                    !l.sun ? "not_primary" : info.rtShadow ? "rt" : info.shadowMap ? "shadowmap" : "inactive"},
+                {"reason", !n.active ? "inactive" : !l.enabled ? "disabled" :
+                    !l.visible && l.type == LightType::Directional ? "invalid_sun" : !l.visible ? "outside_frustum" :
+                    l.slot >= 0 ? "selected" : clustered && l.type != LightType::Directional ? "local_limit" :
+                    "priority_limit"}});
         }
         return page.Finish(std::move(result), std::move(rows), matches.size(), "lights", detail);
     }
@@ -1027,19 +1066,20 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
 
     registered.push_back("rhi.export_target");
     server.RegisterCommand({"rhi.export_target", "rhi",
-        "Export depth pre-pass ('scene_depth') or Hi-Z pyramid mip ('hiz_mip0'..'hiz_mip15') to PNG with depth stats.",
+        "Export scene_depth, hiz_mip0..hiz_mip15, or an active lighting attachment to PNG with source value range.",
         R"({"type":"object","required":["attachment","output"],"properties":{
             "attachment":{"type":"string"},"output":{"type":"string"}
         }})"_schema, AgentPermission::ReadOnly, false},
         [this](const json& p, const AgentRequestContext&) -> AgentResponse {
-            if (!frame_ || !frame_->info.exportHiZ)
-                return AgentResponse::Fail("unavailable", "No depth pre-pass / Hi-Z target available on this host.",
-                    "Render a frame with terrain or GPU-driven instances in CharacterSample first.");
+            if (!frame_)
+                return AgentResponse::Fail("unavailable", "Render a frame before exporting an attachment.");
             if (!p.contains("attachment") || !p["attachment"].is_string() ||
                 !p.contains("output") || !p["output"].is_string())
                 return AgentResponse::Fail("invalid_params", "Expected string 'attachment' and 'output'.");
 
             const std::string attachment = p["attachment"].get<std::string>();
+            const auto& targets = frame_->info.exportTargets;
+            const auto it = targets.find(attachment);
             int mipLevel = -1;
             if (attachment == "scene_depth")
             {
@@ -1054,11 +1094,10 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
                     return AgentResponse::Fail("invalid_params", "Hi-Z mip index out of range [0, 15]: " + attachment);
                 mipLevel = parsed;
             }
-            else
-            {
-                return AgentResponse::Fail("invalid_params",
-                    "Unsupported attachment '" + attachment + "'. Expected 'scene_depth' or 'hiz_mip0'..'hiz_mip15'.");
-            }
+            else if (it == targets.end())
+                return AgentResponse::Fail("invalid_params", "Unknown or inactive attachment: " + attachment);
+            if (it == targets.end() && !frame_->info.exportHiZ)
+                return AgentResponse::Fail("unavailable", "No depth pre-pass / Hi-Z target available on this host.");
 
             const std::string rawOut = p["output"].get<std::string>();
             if (rawOut.empty())
@@ -1076,7 +1115,9 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
             uint32 w = 0u, h = 0u;
             float minD = 1.0f, maxD = 0.0f;
             std::string err;
-            if (!frame_->info.exportHiZ(mipLevel, rgba, w, h, minD, maxD, err))
+            const bool exported = it != targets.end() ? it->second(rgba, w, h, minD, maxD, err)
+                : frame_->info.exportHiZ(mipLevel, rgba, w, h, minD, maxD, err);
+            if (!exported)
                 return AgentResponse::Fail("export_failed", err.empty() ? "Failed to export target." : err);
 
             std::vector<std::uint8_t> png;
@@ -1100,6 +1141,8 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
                 {"attachment", attachment},
                 {"width", w},
                 {"height", h},
+                {"min_value", minD},
+                {"max_value", maxD},
                 {"min_depth", minD},
                 {"max_depth", maxD},
                 {"png_bytes", png.size()},

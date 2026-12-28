@@ -1,6 +1,7 @@
 #include "Core/stdheader.h"
 #include "Core/Profiler.h"
 #include "Render/InfiniteGround.h"
+#include "Render/SceneRenderExtractor.h"
 #include "Render/Renderer.h"
 #include "Scene/CGeometry.h"
 
@@ -25,6 +26,7 @@ constexpr SamplerDesc GroundSampler{TextureFilter::Linear, TextureAddress::Wrap,
 struct InfiniteGroundPass::Resources
 {
     uint64 deviceGeneration = 0;
+    const StudioEnvironment* environment = nullptr;
     CVertexFactory vertexFactory;
     std::unique_ptr<CGPUGeometryBuffer> geometry;
     int32 indexCount = 0;
@@ -153,6 +155,7 @@ bool InfiniteGroundPass::Create(IShaderAssetLibrary& assets, const StudioEnviron
     next->view = next->program.MakeParameters(ShaderScope::View);
     next->material = next->program.MakeParameters(ShaderScope::Material);
     next->object = next->program.MakeParameters(ShaderScope::Draw);
+    next->environment = &environment;
     if (!environment.BindLighting(next->program, next->view, next->material, error))
         return false;
 
@@ -234,7 +237,7 @@ bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matr
     const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
     float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog,
     const RtaoFrame& rtao, const RtShadowFrame& rtShadow, RenderVisualizationMode visualization,
-    std::string& error)
+    std::string& error, const ExtractedRenderScene* scene)
 {
     GA_PROFILE_SCOPE_CAT("InfiniteGroundPass::Draw", ProfileCategory::Render);
     error.clear();
@@ -248,12 +251,18 @@ bool InfiniteGroundPass::Draw(const InfiniteGroundSettings& settings, const Matr
     auto& r = *resources_;
     const Matrix4f world = ComputeWorldMatrix(cameraPosition);
 
+    if (!r.environment->BindLighting(r.program, r.view, r.material, error)) return false;
     if (r.viewProjection) r.view.Set(r.viewProjection, viewProjection);
     if (r.lightDirection) r.view.Set(r.lightDirection, lightDirection);
     if (r.lightIntensity) r.view.Set(r.lightIntensity, lightIntensity);
     if (r.lightColor) r.view.Set(r.lightColor, lightColor);
     if (r.cameraPosition) r.view.Set(r.cameraPosition, cameraPosition);
     r.shadowReceiver.Apply(r.view, r.material, shadow);
+    if (scene && !scene->lighting.Bind(r.program, r.view, r.material, scene->lightRig))
+    {
+        error = "Failed to bind ground lighting.";
+        return false;
+    }
     r.fogReceiver.Apply(r.view, fog);
     r.rtaoReceiver.Apply(r.view, r.material, rtao);
     r.rtShadowReceiver.Apply(r.view, r.material, rtShadow);

@@ -30,7 +30,7 @@ struct VisualizationCVars
     CVar<std::string> mode{"r.Render.Visualization", "lit", CVarFlags::Engine,
         ValidateVisualizationCVar,
         "Runtime render buffer visualization mode: lit, basecolor, normal, metallic, roughness, "
-        "material-ao, rtao, ao, emissive, direct, indirect, shadow, slope, terrain-lod, lod-heatmap."};
+        "material-ao, rtao, ao, emissive, direct, indirect, shadow, slope, terrain-lod, lod-heatmap, light-count, csm-level, csm-blend."};
 };
 
 VisualizationCVars& GetVisualizationCVars()
@@ -77,6 +77,9 @@ const char* RenderVisualizationModeName(RenderVisualizationMode mode)
     case RenderVisualizationMode::WalkableSlope: return "slope";
     case RenderVisualizationMode::TerrainLod: return "terrain-lod";
     case RenderVisualizationMode::LodHeatmap: return "lod-heatmap";
+    case RenderVisualizationMode::LightCount: return "light-count";
+    case RenderVisualizationMode::CsmLevel: return "csm-level";
+    case RenderVisualizationMode::CsmBlend: return "csm-blend";
     default: return "lit";
     }
 }
@@ -100,6 +103,9 @@ const char* RenderVisualizationModeLabel(RenderVisualizationMode mode)
     case RenderVisualizationMode::WalkableSlope: return "Walkable Slope";
     case RenderVisualizationMode::TerrainLod: return "Terrain LOD";
     case RenderVisualizationMode::LodHeatmap: return "LOD Heatmap";
+    case RenderVisualizationMode::LightCount: return "Light Count";
+    case RenderVisualizationMode::CsmLevel: return "CSM Level";
+    case RenderVisualizationMode::CsmBlend: return "CSM Blend";
     default: return "Lit";
     }
 }
@@ -177,6 +183,21 @@ bool ParseRenderVisualizationMode(std::string_view text, RenderVisualizationMode
         out = RenderVisualizationMode::TerrainLod;
         return true;
     }
+    if (lower == "csm-level" || lower == "csm_level")
+    {
+        out = RenderVisualizationMode::CsmLevel;
+        return true;
+    }
+    if (lower == "csm-blend" || lower == "csm_blend")
+    {
+        out = RenderVisualizationMode::CsmBlend;
+        return true;
+    }
+    if (lower == "light-count" || lower == "light_count")
+    {
+        out = RenderVisualizationMode::LightCount;
+        return true;
+    }
     if (lower == "lod-heatmap" || lower == "lod_heatmap" || lower == "lodheatmap")
     {
         out = RenderVisualizationMode::LodHeatmap;
@@ -205,6 +226,9 @@ HdrDisplayMode GetHdrDisplayMode(RenderVisualizationMode mode)
     case RenderVisualizationMode::Shadow:
     case RenderVisualizationMode::WalkableSlope:
     case RenderVisualizationMode::TerrainLod:
+    case RenderVisualizationMode::CsmLevel:
+    case RenderVisualizationMode::CsmBlend:
+    case RenderVisualizationMode::LightCount:
     case RenderVisualizationMode::LodHeatmap:
     default:
         return HdrDisplayMode::SrgbEncodeOnly;

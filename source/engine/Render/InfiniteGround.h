@@ -19,6 +19,7 @@ namespace Aurora
 {
 
 class CGPUGeometryBuffer;
+struct ExtractedRenderScene;
 
 struct InfiniteGroundSettings
 {
@@ -57,7 +58,7 @@ public:
         const Vector3f& cameraPosition, const Vector3f& lightDirection, const Vector3f& lightColor,
         float lightIntensity, const DirectionalShadowFrame& shadow, const FogSettings& fog,
         const RtaoFrame& rtao, const RtShadowFrame& rtShadow, RenderVisualizationMode visualization,
-        std::string& error);
+        std::string& error, const ExtractedRenderScene* scene = nullptr);
     bool DrawGBuffer(ShaderProgram& gbufferProgram, ShaderProgram::Parameters& viewParams,
         ShaderProgram::Parameters& materialParams, ShaderProgram::Parameters& objectParams,
         const ShaderProgram::Parameter& viewProjParam, const ShaderProgram::Parameter& worldParam,

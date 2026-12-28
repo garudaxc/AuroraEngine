@@ -34,35 +34,9 @@ struct PortraitLightSample
     float angularRadius;
 };
 
-PortraitLightSample EvaluatePortraitLight(uint index, float3 worldPos)
+PortraitLightSample EvaluateAnalyticLight(float4 posType, float4 dirRad, float4 colInt,
+    float4 spotRange, float3 worldPos)
 {
-    float4 posType = PortraitLightPosType0;
-    float4 dirRad = PortraitLightDirRadius0;
-    float4 colInt = PortraitLightColorInt0;
-    float4 spotRange = PortraitLightSpotRange0;
-
-    if (index == 1u)
-    {
-        posType = PortraitLightPosType1;
-        dirRad = PortraitLightDirRadius1;
-        colInt = PortraitLightColorInt1;
-        spotRange = PortraitLightSpotRange1;
-    }
-    else if (index == 2u)
-    {
-        posType = PortraitLightPosType2;
-        dirRad = PortraitLightDirRadius2;
-        colInt = PortraitLightColorInt2;
-        spotRange = PortraitLightSpotRange2;
-    }
-    else if (index == 3u)
-    {
-        posType = PortraitLightPosType3;
-        dirRad = PortraitLightDirRadius3;
-        colInt = PortraitLightColorInt3;
-        spotRange = PortraitLightSpotRange3;
-    }
-
     PortraitLightSample result;
     result.angularRadius = clamp(dirRad.w, 0.01, 0.85);
     const float type = posType.w;
@@ -92,6 +66,38 @@ PortraitLightSample EvaluatePortraitLight(uint index, float3 worldPos)
     }
     result.radiance = min(colInt.rgb * max(colInt.a, 0.0) * atten, 65504.0);
     return result;
+}
+
+PortraitLightSample EvaluatePortraitLight(uint index, float3 worldPos)
+{
+    float4 posType = PortraitLightPosType0;
+    float4 dirRad = PortraitLightDirRadius0;
+    float4 colInt = PortraitLightColorInt0;
+    float4 spotRange = PortraitLightSpotRange0;
+
+    if (index == 1u)
+    {
+        posType = PortraitLightPosType1;
+        dirRad = PortraitLightDirRadius1;
+        colInt = PortraitLightColorInt1;
+        spotRange = PortraitLightSpotRange1;
+    }
+    else if (index == 2u)
+    {
+        posType = PortraitLightPosType2;
+        dirRad = PortraitLightDirRadius2;
+        colInt = PortraitLightColorInt2;
+        spotRange = PortraitLightSpotRange2;
+    }
+    else if (index == 3u)
+    {
+        posType = PortraitLightPosType3;
+        dirRad = PortraitLightDirRadius3;
+        colInt = PortraitLightColorInt3;
+        spotRange = PortraitLightSpotRange3;
+    }
+
+    return EvaluateAnalyticLight(posType, dirRad, colInt, spotRange, worldPos);
 }
 
 float AreaLightRoughness(float roughness, float angularRadius)

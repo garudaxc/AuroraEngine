@@ -347,7 +347,8 @@ std::unique_ptr<Texture> RenderDeviceVulkan::CreateUploadTexture(const Texture::
     if (failed_ || !desc.nWidth || !desc.nHeight || !desc.nMipLevels || desc.nDepth!=1 ||
         desc.bMultiSample || !desc.bDynamic || desc.nUsage!=Surface::USAGE_DEFAULT ||
         desc.nWidth>maxTargetExtent_.width || desc.nHeight>maxTargetExtent_.height ||
-        (desc.nFormat!=Surface::FMT_R8G8B8A8 && desc.nFormat!=Surface::FMT_A16B16G16R16F))
+        (desc.nFormat!=Surface::FMT_R8G8B8A8 && desc.nFormat!=Surface::FMT_A16B16G16R16F &&
+         desc.nFormat!=Surface::FMT_A32B32G32R32F))
         return {};
     uint32 levels=1;
     for (auto edge=(std::max)(desc.nWidth,desc.nHeight);edge>1;edge>>=1) ++levels;

@@ -12,7 +12,7 @@ import tempfile
 from aurora_client import AuroraSession, compare_png, decode_png_rgb
 from playthrough_suite import run_character_playthrough
 
-SCENARIOS = ("baseline", "station", "particles", "ridge", "depot", "rt-flat", "inspection")
+SCENARIOS = ("baseline", "station", "particles", "ridge", "depot", "rt-flat", "inspection", "outdoor-lighting")
 DAILY = SCENARIOS[:3]
 DT = 1 / 60
 
@@ -264,6 +264,149 @@ def check_special(c, name, out, report):
             report["skipped"] = "Hardware ray tracing unsupported. Shadow map fallback verified."
 
 
+def check_outdoor_lighting(c, out, report):
+    """Inspect the first published frame and the actual GPU attachments, not only scene intent."""
+    def frame(label):
+        c.render_refresh()
+        stats = c.render_stats(detail="full")["result"]
+        pipeline = stats["pipeline"]
+        report.setdefault("frames", {})[label] = pipeline
+        require(pipeline["hdr"], pipeline)
+        for stage in ("csm", "forward_plus", "atmosphere"):
+            require(pipeline[stage]["active"], (stage, pipeline[stage], pipeline["fallback"]))
+        for stage in ("atmosphere", "clouds"):
+            values = pipeline[stage]
+            require(values["input_revision"] == values["published_revision"], values)
+        return pipeline
+
+    def export(target, label):
+        path = out / f"{label}-{target}.png"
+        values = c.rhi_export_target(target, path)["result"]
+        require(values["width"] and values["height"] and path.is_file(), values)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        report.setdefault("targets", {})[path.name] = dict(values, sha256=digest)
+        return digest, values["min_value"], values["max_value"]
+
+    def edit(node, kind, **changes):
+        revision = c.scene_get_node(node)["revision"]
+        c.scene_set(node, components={kind: changes}, expected_revision=revision)
+
+    def view(index):
+        c.request("demo.view", {"index": index})
+
+    wait_materials(c)
+    p = frame("initial")
+    require(p["clouds"]["active"] and p["clouds"]["width"] == 2048, p["clouds"])
+    require(p["csm"]["count"] == 4 and p["csm"]["tile_size"] == 2048, p["csm"])
+    require(4 < p["forward_plus"]["local_count"] <= 128, p["forward_plus"])
+    c.checkpoint_save("outdoor")
+    snapshot(c, out / "yard.png")
+    for i in range(4):
+        _, lo, hi = export(f"csm{i}", "yard")
+        require(0 <= lo <= hi <= 1, (i, lo, hi))
+        require(lo < hi, f"Empty cascade {i}")
+    export("cluster_heatmap", "yard")
+    export("sky_view", "yard")
+    export("aerial_transmittance15", "yard")
+    count = p["clouds"]["bake_count"]
+    for mode in ("light-count", "csm-level", "csm-blend", "indirect"):
+        edit("/PostProcess", "PostProcess", visualization_mode=mode)
+        c.render_refresh()
+        shot = snapshot(c, out / f"{mode}.png")
+        require(shot.is_file(), f"Missing diagnostic {mode}")
+    edit("/PostProcess", "PostProcess", visualization_mode="lit")
+    for i in (2, 5, 6, 3):
+        view(i)
+        state = frame(f"view{i}")
+        require(state["clouds"]["bake_count"] == count, state["clouds"])
+        snapshot(c, out / f"view{i}.png")
+    # A metallic probe must actually differ from the grey diffuse reference.
+    edit("/PostProcess", "PostProcess", visualization_mode="metallic")
+    c.render_refresh()
+    w, h, pixels = decode_png_rgb(snapshot(c, out / "metallic.png"))
+    grey, metal = (pixels[3 * ((h//2)*w + int(w*u))] for u in (0.3, 0.7))
+    require(grey < 8 and metal > 247, ("Invalid probe materials", grey, metal))
+    edit("/PostProcess", "PostProcess", visualization_mode="lit")
+    state = frame("lit")
+    lighting = state["atmosphere"]["lighting_revision"]
+    fixed = ("sky_sh", *(f"sky_mip{i}" for i in range(7)), *(f"csm{i}" for i in range(4)),
+             "aerial_transmittance15")
+    before = [export(t, "before") for t in fixed]
+    tr = export("cloud_transmittance", "before")
+    require(0 <= tr[1] < 0.8 and 0.99 <= tr[2] <= 1, tr)
+
+    edit("/Environment", "Environment", clouds={"coverage": 0.76})
+    p = frame("denser")
+    require(p["clouds"]["bake_count"] == count + 1, p["clouds"])
+    require(p["atmosphere"]["lighting_revision"] == lighting, p["atmosphere"])
+    require(before == [export(t, "after") for t in fixed], "Cloud-only edit changed surface lighting")
+    require(tr[0] != export("cloud_transmittance", "after")[0], "No cloud density change")
+    snapshot(c, out / "denser.png")
+    _, _, clear_pixels = decode_png_rgb(out / "view3.png")
+    _, _, dense_pixels = decode_png_rgb(out / "denser.png")
+    require(clear_pixels != dense_pixels, "Editing coverage must change the visible sky")
+    for x in (int(w * 0.3), int(w * 0.7)):
+        for y in range(h//2 - 12, h//2 + 12):
+            start = 3 * (y * w + x - 12)
+            require(clear_pixels[start:start + 72] == dense_pixels[start:start + 72],
+                    ("Cloud edit changed probe lighting", x, y))
+
+    view(2)
+    revision = c.scene_get_node("/SunLight")["revision"]
+    c.scene_batch([
+        dict(op="set", node="/SunLight", components={"Light": {"direction_to_light": [0, 0.985, 0.174]}}),
+        dict(op="set", node="/Environment", components={"Environment": {"clouds": {"coverage": 0.55}}}),
+    ], expected_revision=revision)
+    p = frame("sunset")
+    require(p["clouds"]["bake_count"] == count + 2, p["clouds"])
+    require(p["atmosphere"]["lighting_revision"] > lighting, p["atmosphere"])
+    require(tr == export("cloud_transmittance", "sunset"), "Changing sun rotated the cloud pattern")
+    require(before[0] != export("sky_sh", "sunset"), "Sun failed to update SH")
+    snapshot(c, out / "sunset.png")
+    c.rhi_capture_frame()
+    require(frame("replay")["clouds"]["bake_count"] == count + 2, "Replay recomputed clouds")
+    edit("/Environment", "Environment", clouds={"coverage": 0.0})
+    require(not frame("zero")["clouds"]["active"], "Empty clouds must bypass the compute pass")
+    clear = snapshot(c, out / "clear.png")
+    edit("/Environment", "Environment", clouds={"enabled": False})
+    frame("disabled")
+    off = snapshot(c, out / "off.png")
+    require(decode_png_rgb(clear) == decode_png_rgb(off), "Zero coverage changed the clear sky")
+    edit("/Environment", "Environment", clouds={"enabled": True, "coverage": 0.55}, show_sky=False)
+    hidden = frame("hidden")
+    require(hidden["atmosphere"]["lighting_revision"] == p["atmosphere"]["lighting_revision"],
+            "Hiding the sky disabled lighting")
+    snapshot(c, out / "hidden.png")
+    edit("/Environment", "Environment", show_sky=True)
+    edit("/SunLight", "Light", direction_to_light=[0, 0.996, -0.087])
+    view(1)
+    frame("twilight")
+    snapshot(c, out / "twilight.png")
+    c.cvar_set("r.Shadow.CSM.Quality", 1)
+    c.cvar_set("r.Clouds.Quality", 1)
+    c.cvar_set("r.ForwardPlus.Low", True)
+    c.cvar_set("r.Atmosphere.Quality", 0)
+    low = frame("low")
+    require(low["forward_plus"]["local_capacity"] == 64 and low["forward_plus"]["truncated_local"] > 0, low)
+    require(low["atmosphere"]["cube_edge"] == 32 and low["atmosphere"]["mip_count"] == 6, low)
+    require(low["csm"]["count"] == 2 and low["clouds"]["width"] == 1024, low)
+    c.cvar_set("r.Shadow.CSM.Quality", 2)
+    c.cvar_set("r.Clouds.Quality", 2)
+    c.cvar_set("r.ForwardPlus.Low", False)
+    c.cvar_set("r.Atmosphere.Quality", 1)
+    edit("/Environment", "Environment", sun_node="/WorkLight0")
+    c.render_refresh()
+    invalid = c.render_stats(detail="full")["result"]["pipeline"]
+    require(invalid["forward_plus"]["invalid_sun"] and not invalid["atmosphere"]["active"]
+            and not invalid["clouds"]["active"] and not invalid["csm"]["active"], invalid)
+    require(invalid["forward_plus"]["active"] and invalid["forward_plus"]["directional_count"] == 0, invalid)
+    c.request("demo.select", {"id": "inspection"})
+    c.checkpoint_restore("outdoor")
+    restored = frame("restored")
+    require(restored["clouds"]["width"] == 2048, restored["clouds"])
+    require(tr == export("cloud_transmittance", "restored"), "Restored cloud field differs")
+
+
 def run_case(executable, renderer, name, out, report):
     if name == "baseline":
         report.update(run_character_playthrough(executable, renderer, out))
@@ -282,6 +425,8 @@ def run_case(executable, renderer, name, out, report):
                 check_particles(c, out, report)
             elif name == "station":
                 check_station(c, out, report)
+            elif name == "outdoor-lighting":
+                check_outdoor_lighting(c, out, report)
             elif name == "inspection":
                 check_inspection(c, out, report)
             else:

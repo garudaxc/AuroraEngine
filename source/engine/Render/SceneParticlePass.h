@@ -48,7 +48,7 @@ public:
     void Update(float dt) { steps_.Update(dt); }
     bool Prepare(const ExtractedRenderScene& scene, IShaderAssetLibrary& assets,
         TextureGenerator* textures, const std::filesystem::path& densityGraph, std::string& error);
-    bool Draw(std::string& error);
+    bool Draw(std::string& error, const ParticleAtmosphere& air = {});
     void Reset();
     const ParticleFrameStats& Stats() const { return stats_; }
     const GPUParticleSystem& System() const { return system_; }

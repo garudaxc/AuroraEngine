@@ -25,6 +25,9 @@ enum class RenderVisualizationMode : std::uint8_t
     WalkableSlope = 12,
     TerrainLod = 13,
     LodHeatmap = 14,
+    LightCount = 15,
+    CsmLevel = 16,
+    CsmBlend = 17,
     Count
 };
 

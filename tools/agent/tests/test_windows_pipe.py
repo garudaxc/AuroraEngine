@@ -64,6 +64,8 @@ class WindowsPipeTests(unittest.TestCase):
                 ])
                 schemas = {cmd["name"]: cmd["params_schema"] for cmd in full["commands"]}
                 self.assertEqual(len(schemas), full["count"])
+                self.assertEqual(schemas["sim.step"]["properties"]["timings"], {"type": "boolean", "default": False})
+                self.assertCountEqual(schemas["rhi.export_target"]["required"], ["attachment", "output"])
                 self.assertIsNone(schemas["scene.tree"]["properties"]["root"])
                 self.assertEqual(schemas["mesh.sample_field"]["properties"]["node"], {})
                 self.assertIn("output_dir", schemas["texture.bake"]["properties"])

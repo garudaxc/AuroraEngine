@@ -104,6 +104,8 @@
 
 ### 3.5 大范围阴影体系（CSM + Contact Shadows + Far Terrain Shadows）
 
+> **M3 首版范围以[室外光照详细设计](m3-outdoor-lighting.md)为准。** 以下 3.5 至 3.7 节保留长期备选方向。首版使用太阳级联图集，局部光无阴影，手动控日并同步重算环境光。B2 静态体积云只影响天空背景，太阳或云参数变化时当帧重算云图。地表云影、SSR、反射探针和水体等未列入本阶段。
+
 - **Cascaded Shadow Maps（CSM）**：
   - 重构 [DirectionalShadow.h](../../source/engine/Render/DirectionalShadow.h) 为 3~4 级 `Texture2DArray` 级联阴影，支持对数-线性混合视锥切分、**逐级联纹素对齐（Texel Snapping，抑制镜头移动时的阴影边缘跳动）**、级联边界平滑混合，以及远级联小物件过滤与隔帧缓存更新。
 - **近端与超远端补齐**：
@@ -173,7 +175,7 @@
 flowchart LR
     M0["M0: 扫描资产管线与语义目录"] --> M1["M1: 可碰撞地形与物理底座"]
     M0 --> M2["M2: 空间索引与 GPU Driven 剔除"]
-    M1 --> M3["M3: CSM、Forward+、大气与混合反射"]
+    M1 --> M3["M3: CSM、Forward+、大气、静态云与动态环境光"]
     M2 --> M3
     M2 --> M4["M4: 双轨植被与地形接触融合"]
     M3 --> M4
@@ -187,7 +189,7 @@ flowchart LR
 | **M0** | 打通高规格扫描资源摄入与 Agent 检索能力 | 补齐 DX11 `CreateTexture2DMips` 与双后端 `BC1`/`BC4`/`BC5`、全引擎统一 4 槽 PBR 重构、`GpuTextureCache`、`AssetIngest`（`meshoptimizer` + `bc7enc_rdo`）、`.mesh` 多 LOD 几何 + 简化碰撞体 + 无超压缩 `KTX2`、4 视角缩略图烘焙、`asset.*` 分级检索协议 | 显存较原始 `RGBA8` 下降 `>= 70%`；CPU 单测与双后端回归通过且 Vulkan 零错误；Agent 可通过 CLI 检索并读取缩略图 | **已定案**（详见 [m0-scanned-assets-and-discovery.md](m0-scanned-assets-and-discovery.md)：内置离线编码、聚焦 `.glb/.gltf` 与 `.fbx`+贴图、`KTX2`+`.mesh`、暂不做纹理 Streaming、统一 4 槽 PBR） |
 | **M1** | 建立三维起伏可碰撞地形与角色/相机防穿模 | 双后端 `FMT_R16_UNORM` + `Texture2DArray`、统一纹理抽象（`ITextureSource`/`ManagedTexture`/`ManagedTextureArray`，同时支持外部文件与程序化生成）、后台异步 Worker 块压缩池 `AsyncBlockCompressor`、`TerrainComponent`（四叉树 CDLOD 实例化 Patch + 连续 Morph、4 层 Height-Based Splatting / Triplanar / Macro Variation）、裁剪版 `Jolt Physics` 碰撞底座、基于 `CharacterVirtual` 升级 `CharacterController` 与相机 SphereCast 防穿模、`terrain.*` & `physics.*` 协议 | 百米级起伏山坡与扫描巨石上角色行走/跳跃/台阶/滑坡正常，相机零穿地，Checkpoint 确定性恢复；外部/扫描/程序化异构源混搭正确，异步压缩不阻塞主线程且显存降 `>= 70%`；双后端渲染一致且 Vulkan 零错误 | **已定案**（详见 [m1-terrain-and-physics.md](m1-terrain-and-physics.md)：裁剪版 Jolt Physics、四叉树 CDLOD、4 层 `Texture2DArray`、统一纹理对象抽象 + 后台异步 Worker 压缩） |
 | **M2** | 支撑十万至百万级室外多 LOD 实例高效渲染 | `IRenderDevice` 现代层精准重构（`RenderDeviceCaps`、`TextureView`、显式槽位 `ComputeDispatchDesc`、`IndirectDrawDesc`）、双后端 Indirect Draw 与多级 Compute Mip、`SceneSpatialIndex` 增量动态 BVH + 延迟脏队列、`LODGroupComponent`、`HdrScene` 共享可读 `FMT_D32F` 深度、同帧 Occluder Depth Pre-pass + 保守 Hi-Z 金字塔、百万级 30-bit Morton 64-实例分簇与 Material-Batched Compute 剔除压实、`render.culling` / `scene.query_spatial` / `LodHeatmap` 诊断回接 | 10 万~100 万级扫描岩石/树木实例下山体背后 Hi-Z 遮挡剔除率 `> 80%`，零误剔且单帧 100% 确定；CPU 提交开销恒定 `O(唯一原型材质 × LOD)`；`render.culling` / `render.stats` 与 DX11/Vulkan 双后端画面一致且 Vulkan 零错误 | **已定案**（详见 [m2-spatial-and-gpu-driven.md](m2-spatial-and-gpu-driven.md)：渐进式整理 `IRenderDevice` 现代层、统一 Material-Batched Indirect + 双流压实、暂不做 Vulkan Bindless、同帧 Depth Pre-pass + 保守 Hi-Z、Morton 64-实例分簇早退，拆分为 `M2.1 ~ M2.4`） |
-| **M3** | 拉升室外大尺度光影、多光源与反射质感 | 3~4 级 CSM + Contact Shadows + 远景 Heightfield 阴影、3D Clustered Forward+ 与局部 Shadow Atlas、物理大气散射 + Time-of-Day 动态 IBL + Froxel 体积雾、SSR（空间双边滤波）+ 局部反射探针/天空遮蔽、基础水体、Specular AA / GTAO / 自动曝光 | `rhi.capture_frame` 验证各通道健全；昼夜切换、远近阴影、多点光源营地与水面反射正常；Vulkan 零 Validation Error | 级联阴影级数/分辨率与更新频率预算；Clustered 分片粒度（如 `16×9×24`）；动态 IBL 分帧重卷积与反射探针烘焙时机 |
+| **[M3](m3-outdoor-lighting.md)** | 室外方向阴影、多光源、天空与环境光 | 4 级 CSM、3D Clustered Forward+、物理大气与空气透视、动态漫反射 SH 与天空镜面 IBL。手动控日，太阳或云参数变化时当帧同步更新 B2 静态体积云。云不影响场景光照。点光和聚光仅照明，不做场景反射 | Windows DX11 与 Vulkan 分别在 RTX 3060、1080p 以稳定帧 60 FPS 为目标。编辑帧单测延迟和首帧一致性 | 已确认 4096² 图集、每级 2048²、范围 300 m、每帧刷新及低档回退。灯数、LUT 和预算由原型实测校准 |
 | **M4** | 消除室外拼接感与死寂感，落地自然生态 | 乔木/灌木双面透射着色、Impostor 远景 LOD、层次风场与角色交互弯曲、GPU Compute 动态环形草丛与微碎石、地形高度图接触混合、世界空间顶部风化层与投射贴花 | 扫描岩石与树根接缝自然无硬边；远近植被过渡平滑；无历史帧抗锯齿方案下远景枝叶与高光稳定度可接受 | Impostor 烘焙工具流（离线 vs 引擎内 Headless）；风场顶点动画与阴影通道的一致性；接触混合采样频率与 Shader 开销 |
 | **M5** | 形成 AI Agent 自主搭建与质检室外场景闭环 | 非破坏性地形修饰栈与 Spline 道路/溪流、`terrain.analyze`、多点智能接地与主次伴生簇散布、`scene.audit_outdoor`、专项诊断视图、`verify.traverse_path` 自动跑图验收、配套技能手册与端到端范例 | Agent 根据单句高层需求完成选材、雕刻开路、生态铺设、主景陈设、光影布置与碰撞跑图验收，全程零错误 | 修饰栈节点表达形式与序列化体积上限；`audit_outdoor` 启发式阈值标定；端到端室外范例场景资产打包与版权策略 |
 

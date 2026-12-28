@@ -19,7 +19,7 @@ $moduleTargets = [ordered]@{
     ShaderTools = @('ShaderPackDX11')
     AudioProbe = @('AudioProbe')
     AssetIngest = @('AssetIngest')
-    Tests = @('GaUnitTests', 'P4Tests', 'FBXViewerCoreTests', 'AssetIngestTests', 'AssetIngest', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleGpuTests', 'SceneRendererGpuTests', 'CharacterSample')
+    Tests = @('GaUnitTests', 'CsmTests', 'ClusteredLightingTests', 'AtmosphereTests', 'P4Tests', 'FBXViewerCoreTests', 'AssetIngestTests', 'AssetIngest', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleGpuTests', 'SceneRendererGpuTests', 'CharacterSample')
 }
 $moduleNames = @($moduleTargets.Keys)
 $moduleTags = @{
@@ -175,7 +175,7 @@ function Publish-BuildModules {
                 'AssetIngest.exe'
             }
             'Tests' {
-                'GaUnitTests.exe', 'P4Tests.exe', 'FBXViewerCoreTests.exe', 'AssetIngestTests.exe', 'AssetIngest.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleGpuTests.exe', 'SceneRendererGpuTests.exe'
+                'GaUnitTests.exe', 'CsmTests.exe', 'ClusteredLightingTests.exe', 'AtmosphereTests.exe', 'P4Tests.exe', 'FBXViewerCoreTests.exe', 'AssetIngestTests.exe', 'AssetIngest.exe', 'FBXViewerSwitchTest.exe', 'TextureGenTest.exe', 'ParticleGpuTests.exe', 'SceneRendererGpuTests.exe'
                 $packs
                 $texturePacks
                 if ($RenderBackend -eq 'Vulkan') { 'fbxviewer.vulkan', 'vulkan-rhi-test' }
