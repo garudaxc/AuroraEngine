@@ -23,7 +23,8 @@ public:
     bool Prepare(const SceneSkin& skin, std::string& error);
     void Trace(const SceneSkin& skin, const ExtractedRenderScene& scene, const PostProcessComponent& post,
         unsigned width, unsigned height, RtaoFrame& ao, RtShadowFrame& shadow, FrameResult& result);
-    bool Draw(const SceneSkin& skin, const ExtractedRenderScene& scene, const DirectionalShadowFrame& shadow,
+    bool Draw(const SceneSkin& skin, const ModelComponent& model, const ExtractedRenderScene& scene,
+        const DirectionalShadowFrame& shadow,
         const RtaoFrame& ao, const RtShadowFrame& rtShadow, RenderVisualizationMode viz, std::string& error);
 
 private:

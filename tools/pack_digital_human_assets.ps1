@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Packages an external static digital human glTF/GLB asset with a digital_human_profile.json
+    Stages a static glTF/GLB and a DigitalHuman studio profile template
     and optionally converts textures to KTX2 (ASTC 4x4/6x6 for HarmonyOS/mobile or BC7 for desktop).
 .EXAMPLE
-    .\tools\pack_digital_human_assets.ps1 -InputModel C:\Models\head.glb -OutputDir .\dev\data\sample\myhead
+    .\tools\pack_digital_human_assets.ps1 -InputModel C:\Models\head.glb -OutputDir .\dev\data\sample\digitalhuman\myhead
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -60,13 +60,17 @@ $profile = [ordered]@{
     name = [IO.Path]::GetFileNameWithoutExtension($InputModel)
     model = $modelFileName
     environmentHdr = $envHdrName
+    studio = "studio.json"
     materials = @{}
 }
-$profilePath = Join-Path $OutputDir "digital_human_profile.json"
+$profileFile = [IO.Path]::ChangeExtension($modelFileName, ".json")
+if ($profileFile -eq $profile.studio) { $profileFile = "portrait.json" }
+$profilePath = Join-Path $OutputDir $profileFile
 if (-not (Test-Path -LiteralPath $profilePath)) {
     $profile | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $profilePath -Encoding UTF8
     Write-Host "Wrote template profile: $profilePath"
-    Write-Host "Populate 'materials' entries mapping glTF material names to roles: skin, eye_inner, eye_cornea, eye_wetness, teeth, hair, lashes."
+    Write-Host "Complete the material bindings and add studio.json with camera and light settings."
+    Write-Host "See docs/architecture/digital-human-studio.md before running the studio."
 } else {
     Write-Host "Preserved existing profile: $profilePath"
 }

@@ -64,7 +64,7 @@ python -B tools/agent/aurora_cli.py verify --suite demo --scenario night-lightin
 
 ## 验证环境
 
-- NVIDIA GeForce RTX 3060，驱动 610.60，Windows，MSVC + Ninja。新工作树初始没有 DigitalHuman 样例目录，运行仓库的 `tools/generate_digital_human_test_asset.py` 生成测试模型与纹理。
+- NVIDIA GeForce RTX 3060，驱动 610.60，Windows，MSVC + Ninja。当时的新工作树没有 DigitalHuman 样例目录，使用现已退役的胸像生成器生成测试模型与纹理。当前验收改用[本地棚拍资源](digital-human-studio.md)。
 - 在 `intermediate/b0/` 单独展开基线并生成两端 CharacterSample。DX11 七场景通过。Vulkan 默认环境出现启动时的 `vkCreateSampler` 参数验证错误，记录在 `tools/out/m3/baseline/`。对测试进程隔离隐式层后七场景通过，保留 Khronos 验证层。该机器的 Bandicam 清单提供进程开关 `$env:VK_LAYER_bandicam_helper_DEBUG_1='1'`。未更改注册表或全局配置。
 - [场景专项](../../tools/agent/verify_demo.py)检查真实 GPU 输出及场景切换。CPU 数学与输入测试见 [CsmTests](../../tests/CsmTests.cpp)、[ClusteredLightingTests](../../tests/ClusteredLightingTests.cpp)、[AtmosphereTests](../../tests/AtmosphereTests.cpp)。[渲染器 GPU 测试](../../tests/SceneRendererGpuTests.cpp)另对比灯掩码和 CPU 暴力求交，验证旧路径回退、空簇、截断，并运行[大气读回测试](../../tests/AtmosphereGpuCases.h)。
 

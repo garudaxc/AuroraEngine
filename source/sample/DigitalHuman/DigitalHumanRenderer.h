@@ -67,7 +67,7 @@ private:
             normalTransform = {};
         }
         void BindCommonView(const Aurora::Matrix4f& vp, const Aurora::Vector3f& cam,
-            const Aurora::AnalyticLight& keyLight, const Aurora::LightRig& rig,
+            const Aurora::AnalyticLight& keyLight,
             const Aurora::Matrix4f& worldMat = Aurora::Matrix4f::IDENTITY,
             const Aurora::Matrix4f& normalMat = Aurora::Matrix4f::IDENTITY);
     };

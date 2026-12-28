@@ -274,14 +274,19 @@ Vector3f TransformDir(const Vector3f& v, const Matrix4f& m)
 
 } // namespace
 
-bool LoadGltfStaticScene(const std::filesystem::path& path, GltfStaticScene& outScene, std::string& error)
+static bool LoadStaticScene(const std::filesystem::path& path, GltfStaticScene& outScene, std::string& error,
+    bool geometryOnly)
 {
     error.clear();
     outScene = {};
 
     tinygltf::Model model;
     tinygltf::TinyGLTF loader;
-    loader.SetImageLoader(DecodeGltfImage, nullptr);
+    if (geometryOnly)
+        loader.SetImageLoader([](tinygltf::Image*, int, std::string*, std::string*, int, int,
+            const unsigned char*, int, void*) { return true; }, nullptr);
+    else
+        loader.SetImageLoader(DecodeGltfImage, nullptr);
 
     std::string ext = path.extension().u8string();
     std::transform(ext.begin(), ext.end(), ext.begin(),
@@ -331,6 +336,17 @@ bool LoadGltfStaticScene(const std::filesystem::path& path, GltfStaticScene& out
         {
             for (int c = 0; c < 3; ++c)
                 dst.emissiveFactor[c] = static_cast<float>(src.emissiveFactor[c]);
+        }
+        const auto emissive = src.extensions.find("KHR_materials_emissive_strength");
+        if (emissive != src.extensions.end() && emissive->second.Has("emissiveStrength"))
+        {
+            const auto& strength = emissive->second.Get("emissiveStrength");
+            if (strength.IsNumber())
+            {
+                const float scale = static_cast<float>(strength.GetNumberAsDouble());
+                if (std::isfinite(scale) && scale >= 0.0f)
+                    for (float& c : dst.emissiveFactor) c *= scale;
+            }
         }
         dst.alphaCutoff = static_cast<float>(src.alphaCutoff);
         dst.doubleSided = src.doubleSided;
@@ -574,6 +590,16 @@ bool LoadGltfStaticScene(const std::filesystem::path& path, GltfStaticScene& out
     }
 
     return true;
+}
+
+bool LoadGltfStaticScene(const std::filesystem::path& path, GltfStaticScene& outScene, std::string& error)
+{
+    return LoadStaticScene(path, outScene, error, false);
+}
+
+bool LoadGltfStaticGeometry(const std::filesystem::path& path, GltfStaticScene& outScene, std::string& error)
+{
+    return LoadStaticScene(path, outScene, error, true);
 }
 
 } // namespace Aurora

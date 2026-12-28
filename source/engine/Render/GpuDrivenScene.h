@@ -165,6 +165,7 @@ struct GpuDrivenMaterialOverride
     float roughness = 0.5f;
     Vector3f emissive = Vector3f::ZERO;
     bool receiveShadow = true;
+    unsigned lightMask = 0xffff;
 };
 
 struct GpuDrivenNodeInput

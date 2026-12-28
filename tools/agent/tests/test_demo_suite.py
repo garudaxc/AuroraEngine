@@ -41,7 +41,7 @@ class DemoSuiteTests(unittest.TestCase):
             self.assertNotIn(mode, groups.setdefault(group, {}))
             groups[group][mode] = name
         self.assertEqual(groups, {
-            "character": {"standard": "baseline", "rt": "rt-flat"},
+            "character": {"standard": "baseline", "rt": "rt-flat", "projectors": "projectors"},
             "yard": {"standard": "station", "daylight": "outdoor-lighting", "inspection": "inspection"},
             "stress": {"ridge": "ridge", "depot": "depot"},
             "particles": {"standard": "particles"},

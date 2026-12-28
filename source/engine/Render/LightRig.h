@@ -14,6 +14,7 @@ enum class LightType : uint8_t
     Directional = 0,
     Point = 1,
     Spot = 2,
+    Box = 3,
 };
 
 struct AnalyticLight
@@ -27,6 +28,14 @@ struct AnalyticLight
     float range = 10.0f;
     float innerCos = 0.90f;
     float outerCos = 0.70f;
+    Vector3f right = Vector3f::UNIT_X;
+    float boxWidth = 1.0f, boxHeight = 1.0f;
+    unsigned lightMask = 0xffff, shadowMask = 0xffff;
+    float shadowBias = 0.00025f, shadowNormalBias = 1.5f;
+
+    // Position is the emitter on the near face. Bound the entire beam, not just its origin.
+    Vector4f BoundingSphere() const;
+    Vector4f ShapeAndMask() const;
 };
 
 enum class PortraitLightPreset : uint8_t

@@ -21,6 +21,21 @@ Vector3f SafeUnit(const Vector3f& v)
 
 } // namespace
 
+Vector4f AnalyticLight::BoundingSphere() const
+{
+    if (type != LightType::Box) return {position.x, position.y, position.z, range};
+    const auto center = position - directionToLight * (range * 0.5f);
+    const float radius = 0.5f * std::sqrt(boxWidth * boxWidth + boxHeight * boxHeight + range * range);
+    return {center.x, center.y, center.z, radius};
+}
+
+Vector4f AnalyticLight::ShapeAndMask() const
+{
+    return {type == LightType::Box ? boxWidth * 0.5f : innerCos,
+        type == LightType::Box ? boxHeight * 0.5f : outerCos,
+        (std::max)(0.01f, range), float(lightMask & 0xffff)};
+}
+
 void LightRig::SetLight(size_t index, const AnalyticLight& light)
 {
     if (index >= MaxLights)
@@ -211,7 +226,9 @@ bool LightRig::Bind(const ShaderProgram& program, ShaderProgram::Parameters& vie
         if (colInt)
             ok &= view.Set(colInt, Vector4f(l.color.x, l.color.y, l.color.z, i < count_ ? l.intensity : 0.0f));
         if (spotRange)
-            ok &= view.Set(spotRange, Vector4f(l.innerCos, l.outerCos, (std::max)(0.01f, l.range), 0.0f));
+            ok &= view.Set(spotRange, l.ShapeAndMask());
+        if (auto right = program.Find(ShaderScope::View, "PortraitLightRight" + std::to_string(i)))
+            ok &= view.Set(right, Vector4f(l.right.x, l.right.y, l.right.z, 0.0f));
     }
     return ok;
 }

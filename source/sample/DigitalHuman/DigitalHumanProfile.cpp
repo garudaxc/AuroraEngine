@@ -46,19 +46,6 @@ void ReadFloat(const json& obj, const char* key, float& out)
 
 } // namespace
 
-MaterialRole DigitalHumanProfile::InferRoleFromName(const std::string& matName)
-{
-    const std::string lower = ToLower(matName);
-    if (lower.find("cornea") != std::string::npos) return MaterialRole::EyeCornea;
-    if (lower.find("wetness") != std::string::npos || lower.find("tear") != std::string::npos) return MaterialRole::EyeWetness;
-    if (lower.find("eye") != std::string::npos || lower.find("iris") != std::string::npos || lower.find("sclera") != std::string::npos) return MaterialRole::EyeInner;
-    if (lower.find("teeth") != std::string::npos || lower.find("oral") != std::string::npos) return MaterialRole::Teeth;
-    if (lower.find("lash") != std::string::npos || lower.find("brow") != std::string::npos) return MaterialRole::Lashes;
-    if (lower.find("hair") != std::string::npos) return MaterialRole::Hair;
-    if (lower.find("skin") != std::string::npos || lower.find("head") != std::string::npos || lower.find("face") != std::string::npos || lower.find("ear") != std::string::npos) return MaterialRole::Skin;
-    return MaterialRole::Skin;
-}
-
 const MaterialProfileEntry* DigitalHumanProfile::FindMaterial(const std::string& matName) const
 {
     const auto it = materials.find(matName);
@@ -90,10 +77,17 @@ bool LoadDigitalHumanProfile(const std::filesystem::path& profilePath, DigitalHu
     outProfile.name = ReadString(doc, "name");
     const std::string modelRel = ReadString(doc, "model");
     if (!modelRel.empty())
-        outProfile.modelPath = outProfile.baseDir / modelRel;
+        outProfile.modelPath = outProfile.baseDir / std::filesystem::u8path(modelRel);
+    const auto studio = ReadString(doc, "studio");
+    if (studio.empty())
+    {
+        error = "Expected a portrait profile with a 'studio' file: " + profilePath.u8string();
+        return false;
+    }
+    outProfile.studioPath = outProfile.baseDir / std::filesystem::u8path(studio);
     const std::string hdrRel = ReadString(doc, "environmentHdr");
     if (!hdrRel.empty())
-        outProfile.environmentHdrPath = outProfile.baseDir / hdrRel;
+        outProfile.environmentHdrPath = outProfile.baseDir / std::filesystem::u8path(hdrRel);
 
     if (const auto matsIt = doc.find("materials"); matsIt != doc.end() && matsIt->is_object())
     {
@@ -102,9 +96,13 @@ bool LoadDigitalHumanProfile(const std::filesystem::path& profilePath, DigitalHu
             if (!val.is_object())
                 continue;
             MaterialProfileEntry entry;
+            entry.packedDetail = val.value("packedDetail", false);
             entry.role = ParseRole(ReadString(val, "role"));
             if (entry.role == MaterialRole::Unknown)
-                entry.role = DigitalHumanProfile::InferRoleFromName(matName);
+            {
+                error = "Unrecognized studio material role for " + matName;
+                return false;
+            }
             entry.baseColorFile = ReadString(val, "baseColor");
             entry.normalFile = ReadString(val, "normal");
             entry.roughnessFile = ReadString(val, "roughness");
@@ -140,6 +138,8 @@ bool LoadDigitalHumanProfile(const std::filesystem::path& profilePath, DigitalHu
                 ReadFloat(p, "catchlightStrength", entry.catchlightStrength);
                 ReadFloat(p, "opacity", entry.opacity);
                 ReadFloat(p, "intensity", entry.intensity);
+                ReadFloat(p, "diffusionMip", entry.diffusionMip);
+                ReadFloat(p, "coveragePower", entry.coveragePower);
                 ReadFloat(p, "alphaCutoff", entry.alphaCutoff);
                 ReadFloat(p, "shiftR", entry.shiftR);
                 ReadFloat(p, "shiftTRT", entry.shiftTRT);

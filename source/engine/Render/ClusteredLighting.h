@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Render/LightRig.h"
+#include "Math/Matrix.h"
 #include "Scene/SceneTypes.h"
 
 #include <memory>
@@ -35,6 +36,8 @@ struct ViewLight
     bool visible = true;
     std::uint32_t distanceBin = 0;
     int slot = -1;
+    int shadowTile = -1;
+    Matrix4f worldToShadow = Matrix4f::IDENTITY;
 };
 
 struct ViewLights
@@ -49,10 +52,17 @@ struct ViewLights
     ClusterGrid grid;
     Texture* table = nullptr;
     Texture* masks = nullptr;
+    Texture* localAtlas = nullptr;
+    unsigned shadowTiles = 0, shadowColumns = 0, tileSize = 0;
     Vector3f forward = Vector3f::UNIT_Y;
     unsigned Capacity() const { return low ? 64u : 256u; }
+    static Vector4f Receiver(unsigned mask, bool receiveShadow)
+    {
+        return {float((~mask) & 0xffffu), receiveShadow ? 1.0f : 0.0f, 0.0f, 0.0f};
+    }
     bool Bind(const ShaderProgram& program, ShaderProgram::Parameters& view,
-        ShaderProgram::Parameters& material, const LightRig& directions) const;
+        ShaderProgram::Parameters& material, const LightRig& directions,
+        unsigned mask = 0xffff, bool receiveShadow = true) const;
 };
 
 void RegisterForwardPlusCVars();

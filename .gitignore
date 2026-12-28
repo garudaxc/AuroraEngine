@@ -22,7 +22,7 @@ tools/out/
 source/ThirdParty/FCollada
 
 dev/lib
-# Digital human test assets (generated via tools/generate_digital_human_test_asset.py or packed externally)
+# Local DigitalHuman studio packs, including models, textures and camera profiles
 dev/data/sample/digitalhuman/
 # Android (Gradle)
 android/.gradle/

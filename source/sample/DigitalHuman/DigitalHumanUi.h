@@ -1,22 +1,21 @@
 #pragma once
 
-#include "DigitalHumanModel.h"
-#include "Render/SceneInspectorUi.h"
-#include "Scene/Scene.h"
-
 namespace DigitalHuman
 {
+class PortraitStudio;
+class DigitalHumanMaterialComponent;
 
 class DigitalHumanUi
 {
 public:
-    void Draw(Aurora::Scene& scene, Aurora::SceneAgentBridge* bridge,
-        const DigitalHumanModel& model, float fps, float frameMs);
-    Aurora::SceneInspectorUi& Inspector() { return inspector_; }
+    // Called after EnableGui and before the Vulkan font atlas is built.
+    void Initialize(float viewportWidth);
+    void Draw(const PortraitStudio& studio, DigitalHumanMaterialComponent& mat, float fps, bool& hideUi);
 
 private:
-    bool open_ = true;
-    Aurora::SceneInspectorUi inspector_;
+    bool compact_ = false;
+    bool narrow_ = false;
+    float manualRange_ = 1.0f;
+    int manualShot_ = 0;
 };
-
 } // namespace DigitalHuman

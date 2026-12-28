@@ -20,6 +20,7 @@ DEMO_MODES = {
     "ridge": ("stress", "ridge"),
     "depot": ("stress", "depot"),
     "rt-flat": ("character", "rt"),
+    "projectors": ("character", "projectors"),
     "inspection": ("yard", "inspection"),
     "outdoor-lighting": ("yard", "daylight"),
     "night-lighting": ("night-lighting", "standard"),
@@ -419,6 +420,49 @@ def check_outdoor_lighting(c, out, report):
     require(tr == export("cloud_transmittance", "restored"), "Restored cloud field differs")
 
 
+def check_projectors(c, out, report):
+    # Both spheres lie inside the fifth beam. Only the left receiver shares
+    # layer 32. Use mirrored regions well within the projected silhouettes.
+    def shot(label, expected):
+        path = snapshot(c, out / (label + ".png"))
+        lights = c.render_lights(detail="full")["result"]
+        fp = lights["forward_plus"]
+        require(fp["local_count"] == expected and fp["directional_count"] == 0, lights)
+        report[label] = fp
+        return decode_png_rgb(path), lights
+
+    full, state = shot("five", 5)
+    fifth = next(item for item in state["lights"] if item["path"] == "/Fifth")
+    require(fifth["slot"] == 4 and fifth["shadow_status"] == "local_atlas" and
+            state["forward_plus"]["local_shadow_tiles"] == 5, state)
+    c.scene_set("/Fifth", components={"Light": {"enabled": False}})
+    four, _ = shot("four", 4)
+    w, h, a = full
+    require((w, h) == four[:2], "Mismatched viewport")
+    b = four[2]
+
+    def delta(x):
+        offsets = ((j*w + i)*3 for j in range(h//2-40, h//2+40) for i in range(x-40, x+40))
+        return sum(abs(a[k]-b[k]) for k in offsets) / 6400
+
+    left, right = delta(w*3//10), delta(w*7//10)
+    report.update(receiver_red_delta=left, control_red_delta=right)
+    require(left > 5 and right < 1, (left, right))
+    c.scene_set("/Fifth", components={"Light": {"enabled": True}})
+    c.cvar_set("r.ForwardPlus.Enabled", False)
+    try:
+        _, fallback = shot("fallback", 4)
+        excluded = next(item for item in fallback["lights"] if item["path"] == "/Fifth")
+        fp = fallback["forward_plus"]
+        require(not fp["active"] and fp["fallback"] == "disabled" and fp["truncated_local"] == 1 and
+                fp["local_shadow_tiles"] == 0 and fp["local_shadow_size"] == 0 and
+                not excluded["selected"], fallback)
+    finally:
+        c.cvar_set("r.ForwardPlus.Enabled", True)
+    recovered, _ = shot("restored", 5)
+    require(recovered == full, "Restored Forward+ differs from the initial five-light shot")
+
+
 def run_case(executable, renderer, name, out, report):
     if name == "baseline":
         report.update(run_character_playthrough(executable, renderer, out))
@@ -439,6 +483,8 @@ def run_case(executable, renderer, name, out, report):
                 check_particles(c, out, report)
             elif name == "station":
                 check_station(c, out, report)
+            elif name == "projectors":
+                check_projectors(c, out, report)
             elif name == "outdoor-lighting":
                 check_outdoor_lighting(c, out, report)
             elif name == "night-lighting":

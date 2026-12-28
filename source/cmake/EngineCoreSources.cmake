@@ -161,6 +161,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningRender.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/StudioEnvironment.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/SurfaceFocus.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/TerrainGenerator.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/TerrainRenderer.cpp
 )

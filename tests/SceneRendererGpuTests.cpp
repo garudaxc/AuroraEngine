@@ -65,9 +65,10 @@ bool CompareMasks(const Report& report)
     for (const auto& l : v.candidates)
     {
         if (l.light.type == LightType::Directional || l.slot < 0) continue;
-        const auto p = l.light.position - c.eye;
+        const auto sphere = l.light.BoundingSphere();
+        const auto p = Vector3f(sphere.x, sphere.y, sphere.z) - c.eye;
         spheres.push_back({{p.Dot(right), p.Dot(up), p.Dot(c.forward)},
-            l.light.range, static_cast<unsigned>(l.slot)});
+            sphere.w, static_cast<unsigned>(l.slot)});
     }
     if (spheres.size() != v.localCount) return Fail("Selected local light count mismatch.");
     int peak = 0;
@@ -250,6 +251,65 @@ struct ForwardPlusPixels
         return true;
     }
 
+    bool LayeredBeams(Scene& scene, ModelComponent& wall, PostProcessComponent& post)
+    {
+        // Five active projectors without a sun. Only slot 4 shares the wall's
+        // receiver layer. A small off-axis blocker shades the wall centre.
+        wall.lightMask_ = 32;
+        wall.shadowMask_ = 2;
+        auto& node = scene.CreateNode("BeamBlocker");
+        node.SetWorldPosition({-0.5f,-1,0});
+        auto& blocker = node.AddComponent<ModelComponent>();
+        blocker.source_ = ModelSource::Primitive;
+        blocker.primitiveSize_ = {0.3f,0.3f,0.3f};
+        blocker.shadowMask_ = 1;
+        post.localShadowSize_ = 256;
+        post.shadowMode_ = SceneShadowMode::ShadowMap;
+        for (unsigned i = 0; i < 5; ++i)
+        {
+            auto& lamp = *lights[i];
+            lamp.SetEnabled(true);
+            lamp.priority_ = 10 - int(i);
+            lamp.lightType_ = i < 2 ? LightType::Spot : LightType::Box;
+            lamp.lightMask_ = i < 4 ? 1 : 32;
+            lamp.shadowMask_ = 1;
+            lamp.castShadows_ = true;
+            lamp.boxWidth_ = lamp.boxHeight_ = 0.9f;
+            lamp.range_ = 3.5f;
+            lamp.intensity_ = 3;
+            lamp.innerConeDeg_ = 10;
+            lamp.outerConeDeg_ = 30;
+            lamp.color_ = {1,1,1};
+            lamp.Owner()->SetWorldPosition({-1,-2,0});
+            lamp.Owner()->LookAt({0,0,0});
+        }
+        FramePixels shadow, lit, excluded, outside;
+        if (!draw(true, shadow) || !CompareMasks(report)) return false;
+        if (report.lighting.shadowTiles != 5 || !report.lighting.localAtlas ||
+            report.lighting.sunId != InvalidNodeId || report.lighting.localCount != 5)
+            return Fail("Five local shadow tiles without a directional light expected.");
+        blocker.shadowMask_ = 2;
+        if (!draw(true, lit)) return false;
+        if (Center(lit, 1) < 30 || Center(shadow, 1) > Center(lit, 1) * 0.3)
+            return Fail("Box projection caster mask did not change centre visibility.");
+        wall.lightMask_ = 4;
+        if (!draw(true, excluded) || Center(excluded, 1) > 1)
+            return Fail("An excluded light affected a receiver.");
+        wall.lightMask_ = 32;
+        lights[4]->Owner()->LookAt({1.5f,0,0});
+        if (!draw(true, outside) || Center(outside, 1) > 1)
+            return Fail("A Box emitted light outside its projected bounds.");
+        lights[4]->Owner()->LookAt({0,0,0});
+        lights[4]->lightType_ = LightType::Spot;
+        blocker.shadowMask_ = 1;
+        if (!draw(true, shadow)) return false;
+        wall.receiveShadow_ = false;
+        if (!draw(true, lit) || Center(lit, 1) < 30 || Center(shadow, 1) > Center(lit, 1) * 0.3)
+            return Fail("Spot projection or receiveShadow failed on the fifth light.");
+        std::cout << "Forward+ Box bounds, layer masks and five local shadow tiles passed.\n";
+        return true;
+    }
+
     bool Motion(CameraComponent& camera)
     {
         auto& light = *lights[0];
@@ -391,6 +451,7 @@ public:
         const auto last = renderer_.Render(scene_, SceneViewRequest(w, h));
         if (!last || last.requestId <= first.requestId || !last.hdr || !last.shadowMap)
             return Fail("Failed to reinitialize for a full view without any observer: " + last.error);
+        if (!CheckImage(w, h)) return false;
         if (!CheckLighting(w, h)) return false;
         if (!AtmosphereGpuCases::Check(*assets_)) return false;
         std::cout << "HDR, shadow, subviewport, error propagation and reinitialization passed. "
@@ -399,6 +460,83 @@ public:
     }
 
 private:
+    bool CheckImage(unsigned width, unsigned height)
+    {
+        SceneViewRequest view(width, height);
+        Report report;
+        view.observer = &report;
+        const auto capture = [&](FramePixels& pixels, const SceneDrawSource* external = nullptr) {
+            const auto r = renderer_.Render(scene_, view, nullptr, external);
+            if (!r) return Fail(r.stage + " " + r.error);
+            if (!r.fxaa || r.hiZ || !ReadRenderFrame(pixels) || pixels.width != width || pixels.height != height)
+                return Fail("Unexpected image output size, FXAA or Hi-Z state.");
+            return true;
+        };
+        FramePixels reference, sharp, blurred, grey, reset;
+        if (!capture(reference)) return false;
+        view.image.renderScale = 1.5f;
+        view.image.farBlurStart = 12;
+        view.image.farBlurEnd = 16;
+        view.image.blurRadius = 10;
+        if (!capture(sharp)) return false;
+        auto exportDepth = report.info.exportHiZ;
+        std::vector<std::uint8_t> depth;
+        uint32 w = 0, h = 0;
+        float lo = 0, hi = 0;
+        std::string error;
+        if (!exportDepth || !exportDepth(-1, depth, w, h, lo, hi, error) ||
+            w != width * 3 / 2 || h != height * 3 / 2 || !(lo < hi && hi <= 1) ||
+            depth[(w * (h / 2) + w / 2) * 4] == 0)
+            return Fail("No supersampled sphere depth: " + error);
+
+        // An external draw runs after the sphere. Change only depth so a color
+        // difference can come only from resolving with that same attachment.
+        SceneDrawSource farPlane;
+        farPlane.afterDynamic = [](const SceneDrawContext&) {
+            GRenderDevice->Clear(IRenderDevice::CLEAR_DEPTH_BUFFER);
+            return true;
+        };
+        if (!capture(blurred, &farPlane)) return false;
+        if (exportDepth(-1, depth, w, h, lo, hi, error)) return Fail("Stale image depth was readable.");
+        if (!report.info.exportHiZ || !report.info.exportHiZ(-1, depth, w, h, lo, hi, error) || lo != 1.0f)
+            return Fail("External depth change missing: " + error);
+        unsigned changed = 0;
+        for (unsigned y = height / 4; y < 3 * height / 4; ++y)
+            for (unsigned x = width / 4; x < 3 * width / 4; ++x)
+            {
+                const auto i = (y * width + x) * 4;
+                changed += std::abs(int(blurred.rgba[i + 1]) - sharp.rgba[i + 1]) > 5;
+            }
+        if (changed < 100) return Fail("Image resolve did not respond to external depth.");
+
+        view.image = {};
+        view.image.contrast = -27.0f;
+        view.image.saturation = -100;
+        view.image.vignette = 0.243f;
+        if (!capture(grey)) return false;
+        const auto center = (height / 2 * width + width / 2) * 4;
+        if (std::abs(int(grey.rgba[center]) - grey.rgba[center + 1]) > 3 ||
+            std::abs(int(reference.rgba[center]) - reference.rgba[center + 1]) < 20)
+            return Fail("Color grading did not desaturate the red sphere.");
+        // Zero gain removes scene radiance before the filmic curve. A display-
+        // linear blue black point of 0.25 then encodes to ~137 in sRGB.
+        view.image = {};
+        view.image.gain = {0,0,0};
+        view.image.lift = {0,0,0.25f};
+        FramePixels blue;
+        if (!capture(blue)) return false;
+        if (blue.rgba[center] > 2 || blue.rgba[center + 1] > 2 ||
+            std::abs(int(blue.rgba[center + 2]) - 137) > 3)
+            return Fail("Scene gain or display lift was not applied in the expected color space.");
+
+        view.image = {};
+        if (!capture(reset) || reset.rgba != reference.rgba || report.info.exportHiZ)
+            return Fail("Image controls leaked into a default view.");
+        std::cout << "HDR image controls, external D32 and 1.5x resolve passed. " << changed
+                  << " pixels changed with depth.\n";
+        return true;
+    }
+
     bool CheckLighting(unsigned width, unsigned height)
     {
         auto& post = *scene_.FindFirstComponent<PostProcessComponent>();
@@ -502,7 +640,12 @@ private:
         ForwardPlusPixels cases{locals, report, draw};
         if (!cases.Accumulation()) return false;
         view.exactGpuStats = false;
-        return cases.SpotCone() && cases.Motion(camera);
+        if (!cases.SpotCone() || !cases.Motion(camera)) return false;
+        key.SetEnabled(false);
+        camera.Owner()->SetWorldPosition({0,-4,0});
+        camera.Owner()->LookAt({0,0,0});
+        view.exactGpuStats = true;
+        return cases.LayeredBeams(scene_, model, post);
     }
 
     bool vk_;

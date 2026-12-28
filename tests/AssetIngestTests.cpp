@@ -1,4 +1,5 @@
 #include "AssetIngestPipeline.h"
+#include "GltfTestAsset.h"
 #include "GeometryProcessor.h"
 #include "SourceLoader.h"
 #include "TextureCompressor.h"
@@ -314,13 +315,12 @@ void TestEndToEndIngestBatchAndIncrementalSkip(const fs::path& tempRoot)
         ++expectedAssets;
     }
 
-    // 2. Real GLB if present in repository
-    const fs::path glbAsset = fs::path(GA_DIGITALHUMAN_ASSETS_DIR) / "bust_reference.glb";
-    if (fs::exists(glbAsset, ec))
+    // 2. Multi-material GLB written to the temporary library by the engine exporter.
     {
-        const fs::path glbDir = srcRoot / "bust_scan_01";
+        const fs::path glbDir = srcRoot / "sphere_scan_01";
         fs::create_directories(glbDir, ec);
-        fs::copy_file(glbAsset, glbDir / "bust_scan_01.glb", fs::copy_options::overwrite_existing, ec);
+        std::string exportError;
+        INGEST_CHECK(Tests::WriteMultiMaterialGlb(glbDir / "sphere_scan_01.glb", exportError));
         ++expectedAssets;
     }
 
@@ -396,13 +396,10 @@ void TestEndToEndIngestBatchAndIncrementalSkip(const fs::path& tempRoot)
         INGEST_CHECK(fbx && !fbx->materials.empty() && fbx->materials[0].doubleSided &&
             fbx->materials[0].alphaMode == "mask");
     }
-    if (fs::exists(glbAsset, ec))
-    {
-        const AssetCatalogEntry* glb = catalog.FindById("bust_scan_01");
-        INGEST_CHECK(glb != nullptr && glb->sourceKind == "glb" && glb->lods.size() >= 2u);
-        if (glb && glb->lods.size() >= 2u)
-            INGEST_CHECK(glb->lods[1].triangles < glb->lods[0].triangles);
-    }
+    const AssetCatalogEntry* glb = catalog.FindById("sphere_scan_01");
+    INGEST_CHECK(glb != nullptr && glb->sourceKind == "glb" && glb->lods.size() >= 2u);
+    if (glb && glb->lods.size() >= 2u)
+        INGEST_CHECK(glb->lods[1].triangles < glb->lods[0].triangles);
 }
 
 } // namespace

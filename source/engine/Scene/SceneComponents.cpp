@@ -60,6 +60,7 @@ const EnumDesc& GetLightTypeEnum()
         {"directional", static_cast<std::int64_t>(LightType::Directional)},
         {"point", static_cast<std::int64_t>(LightType::Point)},
         {"spot", static_cast<std::int64_t>(LightType::Spot)},
+        {"box", static_cast<std::int64_t>(LightType::Box)},
     }};
     return desc;
 }
@@ -138,7 +139,7 @@ const EnumDesc& GetSceneShadowModeEnum()
 
 float CameraComponent::GetFocalLengthMm() const
 {
-    const float halfFov = std::clamp(GetFovRadians() * 0.5f, 0.05f, 1.45f);
+    const float halfFov = std::clamp(GetFovRadians() * 0.5f, 0.005f, 1.45f);
     return kHalfSensorHeightMm / std::tan(halfFov);
 }
 
@@ -146,7 +147,7 @@ void CameraComponent::SetFocalLengthMm(float mm)
 {
     const float clamped = std::clamp(mm, 8.0f, 300.0f);
     const float fovRad = 2.0f * std::atan(kHalfSensorHeightMm / clamped);
-    fovDeg_ = std::clamp(fovRad * kRadToDeg, 10.0f, 150.0f);
+    fovDeg_ = std::clamp(fovRad * kRadToDeg, 1.0f, 150.0f);
 }
 
 Vector3f CameraComponent::GetEye() const
@@ -198,7 +199,7 @@ Matrix4f CameraComponent::GetViewMatrix() const
 
     Vector3f viewDir = SafeUnit(target - eye, forward);
     Vector3f upHint = Vector3f::UNIT_Z;
-    if (std::abs(viewDir.Dot(upHint)) > 0.995f)
+    if ((rigMode_ != CameraRigMode::Free && orbitRoll_ != 0.0f) || std::abs(viewDir.Dot(upHint)) > 0.995f)
         upHint = GetUp();
     return Matrix4f::LookAtRH(eye, eye + viewDir, upHint);
 }
@@ -265,6 +266,12 @@ void CameraComponent::SyncNodeFromRig()
     Vector3f upHint = Vector3f::UNIT_Z;
     if (std::abs(lookDir.Dot(upHint)) > 0.995f)
         upHint = Vector3f(std::cos(orbitYaw_), std::sin(orbitYaw_), 0.0f);
+    if (orbitRoll_ != 0.0f)
+    {
+        const auto forward = SafeUnit(orbitTarget_ - eye, lookDir);
+        const auto right = SafeUnit(forward.Cross(upHint), Vector3f::UNIT_X);
+        upHint = right.Cross(forward) * std::cos(orbitRoll_) + right * std::sin(orbitRoll_);
+    }
     world.LookAt(eye, orbitTarget_, upHint);
     world.SetScale(Vector3f::ONE);
     owner_->SetWorldTransform(world);
@@ -422,7 +429,7 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
         .Field("is_primary", &CameraComponent::isPrimary_).Summary().Default(true)
         .EnumField("projection", &CameraComponent::projection_, &GetCameraProjectionEnum())
             .Summary().Default(CameraProjection::Perspective)
-        .Field("fov_deg", &CameraComponent::fovDeg_).Summary().Range(10.0, 150.0).Unit("degrees").Default(60.0f)
+        .Field("fov_deg", &CameraComponent::fovDeg_).Summary().Range(1.0, 150.0).Unit("degrees").Default(60.0f)
         .Property<float>("focal_length_mm",
             [](const CameraComponent& c) { return c.GetFocalLengthMm(); },
             [](CameraComponent& c, const float& mm, std::string&) { c.SetFocalLengthMm(mm); return true; })
@@ -444,6 +451,8 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
             .OnChanged([](CameraComponent& c) { c.orbitGoalYaw_ = c.orbitYaw_; if (c.rigMode_ != CameraRigMode::Free) c.SyncNodeFromRig(); })
         .Field("orbit_pitch", &CameraComponent::orbitPitch_).Summary().Unit("radians")
             .OnChanged([](CameraComponent& c) { c.orbitGoalPitch_ = c.orbitPitch_; if (c.rigMode_ != CameraRigMode::Free) c.SyncNodeFromRig(); })
+        .Field("orbit_roll", &CameraComponent::orbitRoll_).Unit("radians").Default(0.0f)
+            .OnChanged([](CameraComponent& c) { if (c.rigMode_ != CameraRigMode::Free) c.SyncNodeFromRig(); })
         .Field("min_pitch", &CameraComponent::minPitch_).Range(-1.57, 1.57).Unit("radians").Default(-1.55f)
             .OnChanged([](CameraComponent& c) { if (c.minPitch_ > c.maxPitch_) c.maxPitch_ = c.minPitch_; c.ClampRigAngles(); })
         .Field("max_pitch", &CameraComponent::maxPitch_).Range(-1.57, 1.57).Unit("radians").Default(1.55f)
@@ -546,6 +555,9 @@ bool LightComponent::SetDirectionToLight(const Vector3f& dir, std::string& error
         return false;
     }
     const Vector3f lightEmitDir = -SafeUnit(dir, Vector3f::UNIT_Z);
+    // Loading a serialized light can replay its derived direction after the
+    // transform. Rebuilding a matching orientation with world up loses Box roll.
+    if ((lightEmitDir + DirectionToLight()).LengthSQ() < 1e-12f) return true;
     owner_->LookAt(owner_->WorldPosition() + lightEmitDir, Vector3f::UNIT_Z);
     return true;
 }
@@ -556,6 +568,13 @@ AnalyticLight LightComponent::ToAnalyticLight() const
     light.type = lightType_;
     light.position = owner_ ? owner_->WorldPosition() : Vector3f::ZERO;
     light.directionToLight = DirectionToLight();
+    light.right = owner_ ? SafeUnit(owner_->WorldRight(), Vector3f::UNIT_X) : Vector3f::UNIT_X;
+    light.boxWidth = (std::max)(0.001f, boxWidth_);
+    light.boxHeight = (std::max)(0.001f, boxHeight_);
+    light.lightMask = lightMask_;
+    light.shadowMask = shadowMask_;
+    light.shadowBias = shadowBias_;
+    light.shadowNormalBias = shadowNormalBias_;
     light.color = color_;
     light.intensity = enabled_ ? intensity_ : 0.0f;
     light.radius = (std::max)(0.01f, sourceRadius_);
@@ -569,13 +588,17 @@ AnalyticLight LightComponent::ToAnalyticLight() const
 
 const TypeDesc& LightComponent::StaticTypeDesc()
 {
-    static const TypeDesc desc = TypeBuilder<LightComponent>("Light", "Analytic light source (directional, point, or spot)")
+    static const TypeDesc desc = TypeBuilder<LightComponent>("Light", "Analytic light source (directional, point, spot, or box)")
         .Field("enabled", &LightComponent::enabled_).Summary().Default(true)
         .EnumField("light_type", &LightComponent::lightType_, &GetLightTypeEnum())
             .Summary().Default(LightType::Directional)
         .Field("color", &LightComponent::color_).Summary().AsColor().Min(0.0).Default(Vector3f::ONE)
         .Field("intensity", &LightComponent::intensity_).Summary().Range(0.0, 1000.0).Default(2.5f)
         .Field("range", &LightComponent::range_).Range(0.05, 10000.0).Unit("meters").Default(15.0f)
+        .Field("box_width", &LightComponent::boxWidth_).Range(0.001, 10000.0).Unit("meters").Default(1.0f)
+        .Field("box_height", &LightComponent::boxHeight_).Range(0.001, 10000.0).Unit("meters").Default(1.0f)
+        .Field("light_mask", &LightComponent::lightMask_).Range(0,65535).Default(65535u)
+        .Field("shadow_mask", &LightComponent::shadowMask_).Range(0,65535).Default(65535u)
         .Field("source_radius", &LightComponent::sourceRadius_).Range(0.01, 5.0).Unit("meters").Default(0.12f)
         .Field("inner_cone_deg", &LightComponent::innerConeDeg_).Range(0.0, 89.0).Unit("degrees").Default(25.0f)
         .Field("outer_cone_deg", &LightComponent::outerConeDeg_).Range(0.1, 89.9).Unit("degrees").Default(40.0f)
@@ -686,6 +709,8 @@ const TypeDesc& ModelComponent::StaticTypeDesc()
                 if (!v.is_object() && !v.is_null()) { err = "procedural_material_overrides must be a JSON object."; return false; }
                 return true;
             })
+        .Field("light_mask", &ModelComponent::lightMask_).Range(0,65535).Default(65535u)
+        .Field("shadow_mask", &ModelComponent::shadowMask_).Range(0,65535).Default(65535u)
         .Field("cast_shadow", &ModelComponent::castShadow_).Default(true)
         .Field("receive_shadow", &ModelComponent::receiveShadow_).Default(true)
         .EnumField("surface_mode", &ModelComponent::surfaceMode_, &GetModelSurfaceModeEnum())
@@ -816,6 +841,12 @@ const TypeDesc& EnvironmentComponent::StaticTypeDesc()
         .StructField("clouds", &EnvironmentComponent::clouds_, &clouds)
         .Field("hdr_path", &EnvironmentComponent::hdrPath_).AsPath()
             .OnChanged([](EnvironmentComponent& e) { e.MarkEnvironmentDirty(); })
+        .Field("diffuse_hdr_path", &EnvironmentComponent::diffuseHdrPath_).AsPath()
+            .OnChanged([](EnvironmentComponent& e) { e.MarkEnvironmentDirty(); })
+        .Field("diffuse_gain", &EnvironmentComponent::diffuseGain_).Range(0, 100).Default(1.0f)
+            .OnChanged([](EnvironmentComponent& e) { e.MarkEnvironmentDirty(); })
+        .Field("radiance_gain", &EnvironmentComponent::radianceGain_).Range(0, 100).Default(1.0f)
+            .OnChanged([](EnvironmentComponent& e) { e.MarkEnvironmentDirty(); })
         .Field("show_sky", &EnvironmentComponent::showSky_).Summary().Default(true)
         .StructField("settings", &EnvironmentComponent::settings_, &GetEnvironmentSettingsTypeDesc())
             .OnChanged([](EnvironmentComponent& e) { e.MarkEnvironmentDirty(); })
@@ -853,6 +884,8 @@ const TypeDesc& PostProcessComponent::StaticTypeDesc()
         .StructField("bloom", &PostProcessComponent::bloom_, &GetBloomSettingsTypeDesc())
         .EnumField("visualization_mode", &PostProcessComponent::visualizationMode_, &GetRenderVisualizationModeEnum())
             .Summary().Default(RenderVisualizationMode::Lit)
+        .Field("local_shadow_size", &PostProcessComponent::localShadowSize_).Range(0,2048).Default(0u)
+            .Help("Forward+ Box and Spot tile resolution. Zero disables local shadows.")
         .EnumField("shadow_mode", &PostProcessComponent::shadowMode_, &GetSceneShadowModeEnum())
             .Summary().Default(SceneShadowMode::ShadowMap)
         .StructField("csm", &PostProcessComponent::csm_, &csm)

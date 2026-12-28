@@ -60,6 +60,7 @@ public:
     float orbitTargetDistance_ = 4.5f;
     float orbitYaw_ = -Mathf::HALF_PI;
     float orbitPitch_ = 0.3f;
+    float orbitRoll_ = 0.0f; // Radians towards camera right, around the forward axis.
     float orbitGoalYaw_ = -Mathf::HALF_PI;
     float orbitGoalPitch_ = 0.3f;
     float minPitch_ = -1.55f;
@@ -116,6 +117,8 @@ public:
     float intensity_ = 2.5f;
     float range_ = 15.0f;
     float sourceRadius_ = 0.12f;
+    float boxWidth_ = 1.0f, boxHeight_ = 1.0f;
+    unsigned lightMask_ = 0xffff, shadowMask_ = 0xffff;
     float innerConeDeg_ = 25.0f;
     float outerConeDeg_ = 40.0f;
     bool castShadows_ = false;
@@ -194,6 +197,7 @@ public:
     std::string proceduralMaterial_;
     nlohmann::json proceduralMaterialOverrides_ = nlohmann::json::object();
 
+    unsigned lightMask_ = 0xffff, shadowMask_ = 0xffff;
     bool castShadow_ = true;
     bool receiveShadow_ = true;
     ModelSurfaceMode surfaceMode_ = ModelSurfaceMode::Material;
@@ -279,6 +283,9 @@ public:
 
     SceneEnvironmentMode mode_ = SceneEnvironmentMode::Studio;
     std::string hdrPath_;
+    std::string diffuseHdrPath_;
+    float diffuseGain_ = 1.0f;
+    float radianceGain_ = 1.0f;
     std::string sunNode_;
     PhysicalAtmosphereSettings atmosphere_;
     CloudSettings clouds_;
@@ -319,6 +326,7 @@ public:
     SceneShadowMode shadowMode_ = SceneShadowMode::ShadowMap;
     CsmSettings csm_;
     ForwardPlusSettings forwardPlus_;
+    unsigned localShadowSize_ = 0; // Forward+ local shadow tile edge, 0 disables the atlas.
     RtaoSettings rtao_{};
     RtShadowSettings rtShadow_{};
 };

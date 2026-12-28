@@ -223,7 +223,7 @@ void SceneSkinnedPass::Trace(const SceneSkin& skin, const ExtractedRenderScene& 
     if (wantRtShadow && !result.rtShadow && result.shadowFallback.empty()) result.shadowFallback = rtErr;
 }
 
-bool SceneSkinnedPass::Draw(const SceneSkin& skin, const ExtractedRenderScene& extracted,
+bool SceneSkinnedPass::Draw(const SceneSkin& skin, const ModelComponent& model, const ExtractedRenderScene& extracted,
     const DirectionalShadowFrame& shadowFrame, const RtaoFrame& rtaoFrame, const RtShadowFrame& rtShadowFrame,
     RenderVisualizationMode vizMode, std::string& error)
 {
@@ -237,7 +237,8 @@ bool SceneSkinnedPass::Draw(const SceneSkin& skin, const ExtractedRenderScene& e
     if (pLightInt_) charView_.Set(pLightInt_, sun.intensity);
     if (pLightCol_) charView_.Set(pLightCol_, sun.color);
     if (pCamPos_) charView_.Set(pCamPos_, eye);
-    if (!extracted.lighting.Bind(*pbrProgram_, charView_, charMaterial_, extracted.lightRig))
+    if (!extracted.lighting.Bind(*pbrProgram_, charView_, charMaterial_, extracted.lightRig,
+            model.lightMask_, model.receiveShadow_))
     {
         error = "Failed to bind analytic and clustered lighting.";
         return false;

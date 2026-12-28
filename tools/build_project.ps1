@@ -160,7 +160,7 @@ function Publish-BuildModules {
             }
             'DigitalHuman' {
                 $artifactDirectory = Join-Path $BuildDirectory 'digitalhumansample-publish'
-                'DigitalHumanSample.exe', 'assets'
+                'DigitalHumanSample.exe'
                 $packs
             }
             'TextureGen' {

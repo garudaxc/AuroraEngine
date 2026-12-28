@@ -40,8 +40,7 @@ add_executable(AssetIngestTests
 )
 target_compile_options(AssetIngestTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 target_compile_definitions(AssetIngestTests PRIVATE
-    "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\""
-    "GA_DIGITALHUMAN_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/digitalhuman\"")
+    "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\"")
 target_link_libraries(AssetIngestTests PRIVATE ga_asset_ingest)
 
 add_test(NAME AssetIngestTests COMMAND AssetIngestTests)

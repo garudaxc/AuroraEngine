@@ -199,7 +199,7 @@ private:
         ShaderProgram::Parameter roughnessFactor;
         ShaderProgram::Parameter baseColorFactor;
         ShaderProgram::Parameter emissiveFactor;
-        ShaderProgram::Parameter disableShadowReceive;
+        ShaderProgram::Parameter disableShadowReceive, lightReceiver;
         ShaderProgram::Parameter normalScale;
         ShaderProgram::Parameter occlusionStrength;
         ShaderProgram::Parameter drawLodLevel, paintTint, geometryEffects;

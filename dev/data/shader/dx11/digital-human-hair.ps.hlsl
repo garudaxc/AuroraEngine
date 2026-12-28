@@ -1,6 +1,6 @@
 #include "directional.hlsli"
 #include "directional-shadow.hlsli"
-#include "multi-light.hlsli"
+#include "view-lights.hlsli"
 #include "pbr-vertex.hlsli"
 #include "hair-shading.hlsli"
 
@@ -19,8 +19,9 @@ cbuffer MaterialParams : register(b2)
 };
 
 Texture2D BaseTexture : register(t0);
-Texture2D HairData0 : register(t12); // R=Alpha, G=RootToTip, B=StrandID, A=AO
-Texture2D HairFlowMap : register(t13); // RG=Tangent-space flow direction
+Texture2D NormalMap : register(t1);
+Texture2D HairData0 : register(t2); // R=Alpha, G=RootToTip, B=StrandID, A=AO
+Texture2D HairFlowMap : register(t7); // RG=Tangent-space flow direction
 SamplerState BaseSampler : register(s0);
 
 float4 Main(PbrVertexOutput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
@@ -45,28 +46,28 @@ float4 Main(PbrVertexOutput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGE
         T = HairSafeNormalize(input.tangent.xyz - N * dot(N, input.tangent.xyz));
         B = cross(N, T) * sign(input.tangent.w);
     }
+    // Flow follows the authored strand direction. A separate normal controls the
+    // cross-strand highlight without rotating the entire ribbon.
+    const float2 slope = NormalMap.Sample(BaseSampler, uv).rg * 2.0 - 1.0;
+    N = HairSafeNormalize(N + (T * slope.x + B * slope.y) * 0.65);
     const float2 flowRaw = HairFlowMap.Sample(BaseSampler, uv).xy * 2.0 - 1.0;
     const float3 strandT = HairSafeNormalize(T * flowRaw.x + B * (abs(flowRaw.y) < 0.05 ? 1.0 : flowRaw.y));
     const float3 V = HairSafeNormalize(CameraPosition - input.worldPosition);
 
-    const uint lightCount = (uint)clamp(round(PortraitLightCount), 0.0, 4.0);
     float3 direct = 0.0;
     float keyShadow = 1.0;
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i)
+    ViewLightIterator it = BeginViewLights(input.worldPosition - CameraPosition, input.position.xy);
+    const float sunVisibility = ViewHasSun() ? DirectionalShadowVisibility(input.worldPosition, N, PortraitLightDirRadius0.xyz) : 1.0;
+    PortraitLightSample ls;
+    float shadowVis;
+    bool firstGlobal;
+    [loop] while (NextViewLight(it, input.worldPosition, CameraPosition, N, sunVisibility, ls, shadowVis, firstGlobal))
     {
-        if (i >= lightCount)
-            break;
-        PortraitLightSample ls = EvaluatePortraitLight(i, input.worldPosition);
-        float shadowVis = (i == 0u)
-            ? DirectionalShadowVisibility(input.worldPosition, N, ls.L)
-            : 1.0;
-        if (i == 0u)
-            keyShadow = shadowVis;
+        keyShadow = min(keyShadow, shadowVis);
         direct += EvaluateHairDirectLight(
             baseColor, N, strandT, V, ls.L, ls.radiance,
             rootToTip, strandId, hairAo, shadowVis,
-            ShiftR, ShiftTRT, PrimaryPower, SecondaryPower,
+            ShiftR + slope.x * 0.18, ShiftTRT + slope.x * 0.12, PrimaryPower, SecondaryPower,
             SpecularStrength, TransmissionStrength);
     }
 

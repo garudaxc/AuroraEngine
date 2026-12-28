@@ -1,0 +1,57 @@
+{
+  "spawn": [0, 0, 0],
+  "yaw_deg": -90,
+  "initial_view": 1,
+  "views": [
+    {"name": "Light layers", "eye": [0, -5.5, 1.2], "target": [0, 0, 1.2], "fov": 35}
+  ],
+  "Light": {"enabled": false, "cast_shadows": false},
+  "Environment": {
+    "infinite_ground_enabled": false, "show_sky": false,
+    "settings": {
+      "studio_lights": false, "sun_radiance": [0, 0, 0],
+      "zenith_color": [0.04, 0.05, 0.09], "horizon_color": [0.05, 0.06, 0.07],
+      "ground_color": [0.018, 0.02, 0.03]
+    },
+    "fog": {"enabled": false}
+  },
+  "PostProcess": {
+    "exposure_ev": -0.4, "fxaa_enabled": true, "shadow_mode": "shadowmap",
+    "forward_plus": {"enabled": true}, "local_shadow_size": 512,
+    "bloom": {"enabled": false}
+  },
+  "nodes": [
+    {"name": "Receiver", "transform": {"position": [-1.2, 0, 1.2]},
+     "components": {"Model": {"source": "primitive", "primitive_kind": "sphere",
+       "primitive_size": [1.1, 1.1, 1.1], "primitive_segments": 48, "light_mask": 289,
+       "override_material": true, "base_color": [0.72, 0.72, 0.72, 1], "roughness": 0.34}}},
+    {"name": "Control", "transform": {"position": [1.2, 0, 1.2]},
+     "components": {"Model": {"source": "primitive", "primitive_kind": "sphere",
+       "primitive_size": [1.1, 1.1, 1.1], "primitive_segments": 48, "light_mask": 1,
+       "override_material": true, "base_color": [0.72, 0.72, 0.72, 1], "roughness": 0.34}}},
+    {"name": "Floor", "transform": {"position": [0, 0, -0.075]},
+     "components": {"Model": {"source": "primitive", "primitive_kind": "box",
+       "primitive_size": [6, 4, 0.15], "light_mask": 1, "override_material": true,
+       "base_color": [0.45, 0.47, 0.6, 1], "roughness": 0.85}}},
+    {"name": "SoftKey", "transform": {"position": [0, -3, 2.5]},
+     "components": {"Light": {"light_type": "box", "direction_to_light": [0, -3, 1.3],
+       "box_width": 5, "box_height": 3, "range": 6, "color": [0.6, 0.75, 1],
+       "intensity": 1.1, "cast_shadows": true, "light_mask": 1, "priority": 50}}},
+    {"name": "Strip", "transform": {"position": [0, 1.8, 2.4]},
+     "components": {"Light": {"light_type": "box", "direction_to_light": [0, 1.8, 1.2],
+       "box_width": 5, "box_height": 1, "range": 5, "color": [0.33, 0.7, 1],
+       "intensity": 3.0, "cast_shadows": true, "light_mask": 1, "priority": 40}}},
+    {"name": "SpotLeft", "transform": {"position": [-2, -1, 3]},
+     "components": {"Light": {"light_type": "spot", "direction_to_light": [-0.8, -1, 1.8],
+       "inner_cone_deg": 10, "outer_cone_deg": 29, "range": 6, "color": [0.2, 0.5, 1],
+       "intensity": 6.5, "cast_shadows": true, "light_mask": 1, "priority": 30}}},
+    {"name": "SpotRight", "transform": {"position": [2, -1, 3]},
+     "components": {"Light": {"light_type": "spot", "direction_to_light": [0.8, -1, 1.8],
+       "inner_cone_deg": 10, "outer_cone_deg": 29, "range": 6, "color": [0.2, 0.5, 1],
+       "intensity": 6.5, "cast_shadows": true, "light_mask": 1, "priority": 20}}},
+    {"name": "Fifth", "transform": {"position": [0, -3, 1.2]},
+     "components": {"Light": {"light_type": "box", "direction_to_light": [0, -1, 0],
+       "box_width": 5, "box_height": 2.4, "range": 5, "color": [1, 0.16, 0.04],
+       "intensity": 3.0, "cast_shadows": true, "light_mask": 32, "priority": 10}}}
+  ]
+}

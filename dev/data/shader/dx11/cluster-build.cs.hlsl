@@ -37,9 +37,10 @@ void Main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         {
             uint index = lane.x * 16u + bit;
             if (index >= (uint)Depth.z) break;
-            float3 pos = Lights.Load(int3(0, index, 0)).xyz;
+            float4 sphere = Lights.Load(int3(5, index, 0));
+            float3 pos = sphere.xyz;
             float3 c = float3(dot(pos, Right.xyz), dot(pos, Up.xyz), dot(pos, Forward.xyz));
-            float radius = Lights.Load(int3(3, index, 0)).z + max(0.0001, 0.00001 * limits.y);
+            float radius = sphere.w + max(0.0001, 0.00001 * limits.y);
             float3 delta = c - clamp(c, lo, hi);
             if (dot(delta, delta) <= radius * radius)
                 member |= 1u << bit;

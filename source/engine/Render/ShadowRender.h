@@ -20,6 +20,8 @@ struct ShadowCasterDraw
     ShadowDepthProgram* cutout = nullptr;
     // A missing bound (e.g. externally submitted skin) is conservatively visible.
     AABB worldBounds;
+    unsigned shadowMask = 0xffff;
+    bool opacityRed = false; // Raw UV, red coverage for hair cards.
 };
 
 struct ExtractedCamera;

@@ -3,5 +3,9 @@
 
 void Main(MaskCasterOutput input)
 {
-    ClipRoutedOpacity(input.opacityUv);
+    // Raw UV and the red coverage channel are shared with the hair color pass.
+    if (ShadowCoverageRed > 0.5)
+        clip(BaseTexture.Sample(BaseSampler, input.opacityUv).r * BaseColorFactor.a - AlphaCutoff);
+    else
+        ClipRoutedOpacity(input.opacityUv);
 }

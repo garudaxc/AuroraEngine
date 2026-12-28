@@ -136,6 +136,7 @@ struct LightRecord
     bool visible = true;
     bool sun = false;
     int slot = -1;
+    int shadowTile = -1;
 };
 
 struct Page
@@ -587,6 +588,7 @@ void SceneDiagnostics::Publish(const ExtractedRenderScene& extracted, const Scen
         item.sun = submitted.id == extracted.lighting.sunId;
         item.visible = submitted.visible;
         item.slot = submitted.slot;
+        item.shadowTile = submitted.shadowTile;
     }
 }
 
@@ -738,14 +740,15 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
             const auto& l = lights[rank];
             const auto& n = nodes[l.index];
             rows.push_back({{"id", n.id}, {"name", n.name}, {"path", Path(l.index)},
-                {"type", l.type == LightType::Directional ? "directional" : l.type == LightType::Spot ? "spot" : "point"},
+                {"type", l.type == LightType::Directional ? "directional" : l.type == LightType::Spot ? "spot" :
+                    l.type == LightType::Box ? "box" : "point"},
                 {"intensity", l.intensity}, {"priority", l.priority}, {"selected", l.slot >= 0},
                 {"slot", l.slot >= 0 ? json(l.slot) : json(nullptr)},
                 {"rank", rank < candidates ? json(rank + 1) : json(nullptr)},
                 {"group", l.sun ? "sun" : l.type == LightType::Directional ? "directional" : "local"},
                 {"binding", l.slot < 0 ? "none" : clustered && l.type != LightType::Directional ? "table" : "b9"},
                 {"shadow_status", !l.castsShadow ? "off" : !n.active || !l.enabled ? "inactive" :
-                    l.type != LightType::Directional ? "local_shadow_unsupported" :
+                    l.shadowTile >= 0 ? "local_atlas" : l.type != LightType::Directional ? "local_shadow_unsupported" :
                     !l.sun ? "not_primary" : info.rtShadow ? "rt" : info.shadowMap ? "shadowmap" : "inactive"},
                 {"reason", !n.active ? "inactive" : !l.enabled ? "disabled" :
                     !l.visible && l.type == LightType::Directional ? "invalid_sun" : !l.visible ? "outside_frustum" :

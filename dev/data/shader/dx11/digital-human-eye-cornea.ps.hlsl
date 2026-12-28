@@ -1,5 +1,5 @@
 #include "directional.hlsli"
-#include "multi-light.hlsli"
+#include "view-lights.hlsli"
 #include "pbr-vertex.hlsli"
 #include "eye-shading.hlsli"
 
@@ -17,17 +17,17 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     const float3 V = EyeSafeNormalize(CameraPosition - input.worldPosition);
     const float ndotv = saturate(dot(N, V));
 
-    const uint lightCount = (uint)clamp(round(PortraitLightCount), 0.0, 4.0);
     float3 directSpec = 0.0;
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i)
+    ViewLightIterator it = BeginViewLights(input.worldPosition - CameraPosition, input.position.xy);
+    const float sunVisibility = 1.0;
+    PortraitLightSample ls;
+    float shadowVis;
+    bool firstGlobal;
+    [loop] while (NextViewLight(it, input.worldPosition, CameraPosition, N, sunVisibility, ls, shadowVis, firstGlobal))
     {
-        if (i >= lightCount)
-            break;
-        PortraitLightSample ls = EvaluatePortraitLight(i, input.worldPosition);
         // Slightly widen specular roughness by sphere light radius to form crisp softbox catchlights.
         float r = clamp(Roughness + ls.angularRadius * 0.14, 0.015, 0.25);
-        directSpec += EvaluateCorneaSpecular(N, V, ls.L, ls.radiance, r) * CatchlightStrength;
+        directSpec += EvaluateCorneaSpecular(N, V, ls.L, ls.radiance, r) * shadowVis * CatchlightStrength;
     }
 
     float3 brdf = SampleBrdfLut(ndotv, clamp(Roughness, 0.015, 0.25));

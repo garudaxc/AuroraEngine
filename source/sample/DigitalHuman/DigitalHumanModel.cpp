@@ -54,6 +54,17 @@ std::unique_ptr<Texture> MakeSolidTexture(uint8_t r, uint8_t g, uint8_t b, uint8
     return GRenderDevice->CreateTexture2D(desc, {px.data(), 4, 4});
 }
 
+void AddFocusSurface(SurfaceFocus& focus, const GltfStaticScene& mesh, const GltfStaticSubMesh& sub)
+{
+    const auto point = [&](size_t i) {
+        const auto& p = mesh.vertices[mesh.indices[i]].position;
+        return Vector3f(p[0], p[1], p[2]);
+    };
+    const size_t end = size_t(sub.firstIndex) + sub.indexCount;
+    for (size_t i = sub.firstIndex; i + 2 < end; i += 3)
+        focus.AddTriangle(point(i), point(i + 1), point(i + 2));
+}
+
 } // namespace
 
 Texture* DigitalHumanModel::LoadTextureCached(const std::filesystem::path& path, bool srgb, std::string& error)
@@ -96,7 +107,7 @@ Texture* DigitalHumanModel::LoadTextureCached(const std::filesystem::path& path,
     return raw;
 }
 
-bool DigitalHumanModel::Load(const std::filesystem::path& pathOrProfile, std::string& error)
+bool DigitalHumanModel::Load(const std::filesystem::path& profilePath, std::string& error)
 {
     error.clear();
     Reset();
@@ -108,21 +119,17 @@ bool DigitalHumanModel::Load(const std::filesystem::path& pathOrProfile, std::st
     }
 
     DigitalHumanProfile profile;
-    std::filesystem::path gltfPath;
-    if (LowerExt(pathOrProfile) == ".json")
+    if (LowerExt(profilePath) != ".json")
     {
-        if (!LoadDigitalHumanProfile(pathOrProfile, profile, error))
-            return false;
-        gltfPath = profile.modelPath;
-        name_ = profile.name.empty() ? gltfPath.stem().u8string() : profile.name;
-        environmentHdrPath_ = profile.environmentHdrPath;
+        error = "Expected a portrait studio JSON profile.";
+        return false;
     }
-    else
-    {
-        gltfPath = pathOrProfile;
-        name_ = gltfPath.stem().u8string();
-        profile.baseDir = gltfPath.parent_path();
-    }
+    if (!LoadDigitalHumanProfile(profilePath, profile, error))
+        return false;
+    const auto& gltfPath = profile.modelPath;
+    name_ = profile.name.empty() ? gltfPath.stem().u8string() : profile.name;
+    environmentHdrPath_ = profile.environmentHdrPath;
+    studioPath_ = profile.studioPath;
 
     GltfStaticScene scene;
     if (!LoadGltfStaticScene(gltfPath, scene, error))
@@ -217,8 +224,10 @@ bool DigitalHumanModel::Load(const std::filesystem::path& pathOrProfile, std::st
         if (!filename.empty())
         {
             std::string texErr;
-            if (Texture* t = LoadTextureCached(profile.baseDir / filename, srgb, texErr))
+            if (Texture* t = LoadTextureCached(profile.baseDir / std::filesystem::u8path(filename), srgb, texErr))
                 return t;
+            if (error.empty())
+                error = texErr.empty() ? "Missing texture: " + filename : texErr;
         }
         return embeddedFallback ? embeddedFallback : defaultTex;
     };
@@ -231,16 +240,13 @@ bool DigitalHumanModel::Load(const std::filesystem::path& pathOrProfile, std::st
         auto& dst = materials_[i];
         dst.name = src.name;
         const MaterialProfileEntry* entry = profile.FindMaterial(src.name);
-        if (entry)
+        if (!entry)
         {
-            dst.role = entry->role;
-            dst.params = *entry;
+            error = "Missing studio material mapping: " + src.name;
+            return false;
         }
-        else
-        {
-            dst.role = DigitalHumanProfile::InferRoleFromName(src.name);
-            dst.params.role = dst.role;
-        }
+        dst.role = entry->role;
+        dst.params = *entry;
 
         const auto& p = dst.params;
         dst.base = loadSlot(p.baseColorFile, true, getEmbedded(src.baseColorImage, true), defaultWhite_.get());
@@ -256,6 +262,8 @@ bool DigitalHumanModel::Load(const std::filesystem::path& pathOrProfile, std::st
         dst.hairFlow = loadSlot(p.hairFlowFile, false, nullptr, defaultHairFlow_.get());
     }
 
+    if (!error.empty()) return false;
+
     // Partition submeshes into explicit render buckets.
     for (const auto& sub : scene.subMeshes)
     {
@@ -264,11 +272,19 @@ bool DigitalHumanModel::Load(const std::filesystem::path& pathOrProfile, std::st
         item.firstIndex = sub.firstIndex;
         item.indexCount = sub.indexCount;
         item.materialIndex = sub.materialIndex;
+        if (sub.materialIndex < 0 || size_t(sub.materialIndex) >= materials_.size())
+        {
+            error = "Portrait primitive has no material: " + item.name;
+            return false;
+        }
         item.bounds = sub.bounds;
 
-        const MaterialRole role = (sub.materialIndex >= 0 && static_cast<size_t>(sub.materialIndex) < materials_.size())
-            ? materials_[sub.materialIndex].role
-            : MaterialRole::Skin;
+        const MaterialRole role = materials_[sub.materialIndex].role;
+        // Hair cards, brows and wet shells have coverage outside the solid
+        // surface. Focusing on those triangles would move the plane in front
+        // of an otherwise perfectly sharp eye.
+        if (role == MaterialRole::Skin || role == MaterialRole::EyeInner || role == MaterialRole::Teeth)
+            AddFocusSurface(focus_, scene, sub);
         switch (role)
         {
         case MaterialRole::Skin: skinDraws_.push_back(item); break;
@@ -281,17 +297,38 @@ bool DigitalHumanModel::Load(const std::filesystem::path& pathOrProfile, std::st
             hairFringeDraws_.push_back(item);
             break;
         case MaterialRole::Lashes: lashesDraws_.push_back(item); break;
-        default: skinDraws_.push_back(item); break;
+        default:
+            error = "Unsupported portrait material: " + item.name;
+            return false;
         }
     }
 
     return true;
 }
 
+bool DigitalHumanModel::BuildFocus(const std::filesystem::path& costumePath, std::string& error)
+{
+    error.clear();
+    if (focus_.Ready()) return true;
+    if (!costumePath.empty())
+    {
+        GltfStaticScene costume;
+        if (!LoadGltfStaticGeometry(costumePath, costume, error)) return false;
+        // The costume and subject share an authored local origin and transform.
+        for (const auto& sub : costume.subMeshes)
+            AddFocusSurface(focus_, costume, sub);
+    }
+    focus_.Build();
+    if (!focus_.Ready()) error = "No opaque portrait geometry available for focus.";
+    return focus_.Ready();
+}
+
 void DigitalHumanModel::Reset()
 {
+    focus_ = {};
     name_.clear();
     environmentHdrPath_.clear();
+    studioPath_.clear();
     bounds_ = {};
     totalIndices_ = 0;
     geometryBuffer_.reset();
@@ -328,7 +365,7 @@ const DigitalHumanMaterialGpu& DigitalHumanModel::GetMaterial(int index) const
     return fallbackMaterial_;
 }
 
-std::vector<ShadowCasterDraw> DigitalHumanModel::BuildShadowCasters() const
+std::vector<ShadowCasterDraw> DigitalHumanModel::BuildShadowCasters(float coreCutoff) const
 {
     std::vector<ShadowCasterDraw> casters;
     casters.reserve(skinDraws_.size() + eyeInnerDraws_.size());
@@ -336,8 +373,20 @@ std::vector<ShadowCasterDraw> DigitalHumanModel::BuildShadowCasters() const
         casters.push_back({MakeDrawOp(item), Matrix4f::IDENTITY, nullptr, 0.0f});
     for (const auto& item : eyeInnerDraws_)
         casters.push_back({MakeDrawOp(item), Matrix4f::IDENTITY, nullptr, 0.0f});
-    // Note: hair cards are intentionally omitted from the unmasked directional shadow caster
-    // to avoid solid rectangular ribbon shadows on the forehead (routed-opacity.hlsli flips V).
+    // Coverage uses the original GLB UVs, not the PBR opacity router's flipped V.
+    const auto cards = [&](const auto& draws, float threshold) {
+        for (const auto& item : draws)
+        {
+            const auto& mat = GetMaterial(item.materialIndex);
+            if (!mat.hairData0 || mat.params.hairData0File.empty()) continue;
+            ShadowCasterDraw caster{MakeDrawOp(item), Matrix4f::IDENTITY, mat.hairData0,
+                threshold < 0.0f ? mat.params.alphaCutoff : threshold};
+            caster.opacityRed = true;
+            casters.push_back(caster);
+        }
+    };
+    cards(hairCoreDraws_, coreCutoff);
+    cards(lashesDraws_, -1.0f);
     return casters;
 }
 

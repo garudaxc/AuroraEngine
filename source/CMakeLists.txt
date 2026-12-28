@@ -352,8 +352,7 @@ add_executable(GaUnitTests
 target_compile_options(GaUnitTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 target_compile_definitions(GaUnitTests PRIVATE
     "GA_TEST_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../tests/assets\""
-    "GA_CHARACTER_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character\""
-    "GA_DIGITALHUMAN_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/digitalhuman\"")
+    "GA_CHARACTER_ASSETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character\"")
 target_link_libraries(GaUnitTests PRIVATE engine)
 foreach(test IN ITEMS CsmTests ClusteredLightingTests AtmosphereTests)
     add_executable(${test} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/${test}.cpp)

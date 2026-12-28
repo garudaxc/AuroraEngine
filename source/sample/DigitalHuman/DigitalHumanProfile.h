@@ -36,6 +36,9 @@ struct MaterialProfileEntry
     std::string hairFlowFile;
 
     // Tuned per-role defaults
+    bool packedDetail = false;
+    float diffusionMip = 0.0f;
+    float coveragePower = 1.0f;
     float sssStrength = 1.0f;
     float curvatureScale = 1.25f;
     float oilLobeWeight = 0.24f;
@@ -73,9 +76,9 @@ struct DigitalHumanProfile
     std::filesystem::path baseDir;
     std::filesystem::path modelPath;
     std::filesystem::path environmentHdrPath;
+    std::filesystem::path studioPath;
     std::unordered_map<std::string, MaterialProfileEntry> materials;
 
-    static MaterialRole InferRoleFromName(const std::string& matName);
     const MaterialProfileEntry* FindMaterial(const std::string& matName) const;
 };
 

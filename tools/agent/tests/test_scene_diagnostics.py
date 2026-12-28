@@ -2,7 +2,7 @@
 
 AURORA_AGENT_TEST_EXE selects CharacterSample, AURORA_AGENT_TEST_FBX selects
 FBXViewer. Use AURORA_AGENT_TEST_RENDERER=vulkan (default) or dx11 for both.
-AURORA_AGENT_TEST_HUMAN optionally selects the Vulkan DigitalHuman executable.
+AURORA_AGENT_TEST_HUMAN selects the Vulkan DigitalHuman executable if the local studio pack is installed.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ with patch.object(sys, "path", [str(AGENT_DIR), *sys.path]):
 CHARACTER = os.environ.get("AURORA_AGENT_TEST_EXE")
 FBX = os.environ.get("AURORA_AGENT_TEST_FBX")
 HUMAN = os.environ.get("AURORA_AGENT_TEST_HUMAN")
+HUMAN_PROFILE = AGENT_DIR.parents[1] / "dev/data/sample/digitalhuman/girl/girl.json"
 RENDERER = os.environ.get("AURORA_AGENT_TEST_RENDERER", "vulkan")
 
 
@@ -32,16 +33,21 @@ class SceneDiagnosticsTests(unittest.TestCase):
     @contextmanager
     def sample(self, executable):
         with tempfile.TemporaryDirectory(prefix="aurora_diagnostics_") as directory:
-            session = AuroraSession(executable, renderer=RENDERER, headless=True, cwd=directory, log_dir=directory)
+            options = dict(startup_timeout_s=180) if executable == HUMAN else {}
+            session = AuroraSession(executable, renderer=RENDERER, headless=True, cwd=directory, log_dir=directory,
+                                    **options)
             with session as client:
                 client.pause()
                 yield client, Path(directory) / "frame.png"
                 logs = client.logs(min_severity="error")["result"]
                 self.assertEqual(logs["count"], 0, logs["entries"])
+                if executable == HUMAN:
+                    session.stop(wait_s=40)
             self.assertEqual(session.exit_code, 0)
             self.assertNotIn("Validation Error", "".join(session.read_output()))
 
     @unittest.skipUnless(os.name == "nt" and HUMAN and RENDERER == "vulkan", "requires the Vulkan portrait sample")
+    @unittest.skipUnless(HUMAN_PROFILE.is_file(), "local DigitalHuman girl profile is not installed")
     def test_portrait_instances(self):
         with self.sample(HUMAN) as (client, image):
             client.step(2, 1 / 60)
@@ -52,7 +58,8 @@ class SceneDiagnosticsTests(unittest.TestCase):
             client.screenshot(image, include_ui=False)
             left, top, width, height = client.request("camera.frustum")["result"]["viewport"]
             pixels = [[left + width * x, top + height / 2] for x in (.3125, .6875)]
-            points = [row["world"] for row in client.camera_unproject(pixels, depth=.95)["result"]["items"]]
+            # Put both markers between the 0.3 m near plane and the front portrait.
+            points = [row["world"] for row in client.camera_unproject(pixels, depth=.5)["result"]["items"]]
             projected = client.camera_project(points)["result"]["items"]
             for actual, expected in zip(projected, pixels):
                 self.assertLess(math.dist(actual["pixel"], expected), .05)
@@ -63,6 +70,23 @@ class SceneDiagnosticsTests(unittest.TestCase):
             client.scene_batch([dict(op="create_node", name="Pair", primitive="box", size=[.009] * 3,
                                      base_color=[.95, .03, .05, 1], emissive=[2, 0, 0],
                                      components={"Instance": instances})])
+            # Local shadow casters use regular instancing with independent per-light masks.
+            client.render_refresh()
+            studio = client.render_stats(detail="full")["result"]
+            self.assertTrue(studio["forward_plus"]["active"])
+            self.assertEqual(studio["forward_plus"]["local_count"], 5)
+            self.assertEqual(studio["forward_plus"]["local_shadow_tiles"], 5)
+            self.assertEqual(studio["gpu_driven"]["visible_instances"], 0)
+            local = image.with_name("local.png")
+            client.screenshot(local, include_ui=False)
+            self.assertGreater(compare_png(image, local)["mae"], .2)
+
+            # Also cover GPU-driven instancing and shadow parity under a directional light.
+            client.scene_batch([
+                dict(op="set", node="/PostProcess", components={"PostProcess": {"local_shadow_size": 0}}),
+                dict(op="create_node", name="Sun", components={"Light": {
+                    "light_type": "directional", "cast_shadows": True, "direction_to_light": [0, 1, 1]}}),
+            ])
             first = image.with_name("first.png")
             for mode, enabled in (("first", True), ("cpu", False), ("restored", True)):
                 client.cvar_set("r.GpuDriven.Enabled", enabled)
@@ -72,6 +96,7 @@ class SceneDiagnosticsTests(unittest.TestCase):
                 stats = client.render_stats(detail="full")["result"]
                 self.assertEqual(stats["gpu_driven"]["visible_instances"], 2 if enabled else 0)
                 self.assertTrue(stats["pipeline"]["shadow_map"])
+                self.assertEqual(stats["forward_plus"]["local_shadow_tiles"], 0)
                 pair = client.render_node_status(node="/Pair")["result"]["nodes"][0]
                 self.assertTrue(pair["casts_shadow"] and pair["instance_count"] == 2 and pair["draw_calls"] == 1)
                 self.assertGreater(compare_png(image, current)["mae"], .2)

@@ -85,6 +85,7 @@ std::uint64_t HashMaterialOverride(const GpuDrivenMaterialOverride& m) noexcept
     std::uint64_t h = 14695981039346656037ull;
     h = HashCombine(h, m.overrideMaterial ? 1ull : 0ull);
     h = HashCombine(h, m.receiveShadow ? 1ull : 0ull);
+    h = HashCombine(h, m.lightMask);
     if (m.overrideMaterial)
     {
         h = HashBytes(h, &m.baseColor, sizeof(m.baseColor));

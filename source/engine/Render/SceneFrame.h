@@ -4,6 +4,7 @@
 #include "Render/DirectionalShadow.h"
 #include "Render/GpuDrivenScene.h"
 #include "Render/PostProcess.h"
+#include "Render/ImageSettings.h"
 #include "Render/RhiDebug.h"
 #include "Render/SceneRenderExtractor.h"
 
@@ -99,6 +100,7 @@ struct SceneViewRequest
     const PostProcessComponent* postOverride = nullptr;
     std::optional<bool> showSky;
     SceneFrameObserver* observer = nullptr;
+    ImageSettings image{};
 
     SceneViewRequest() = default;
     SceneViewRequest(unsigned w, unsigned h) : width(w), height(h), viewport{0, 0, w, h} {}

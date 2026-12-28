@@ -322,6 +322,54 @@ bool HiZPass::BuildPyramid(std::string& error)
     return true;
 }
 
+static bool EncodeDepth(const std::vector<float>& depths, std::vector<std::uint8_t>& outRgba,
+    float& outMinDepth, float& outMaxDepth)
+{
+    float minD = 1.0f;
+    float maxD = 0.0f;
+    for (float d : depths)
+    {
+        if (std::isfinite(d))
+        {
+            minD = (std::min)(minD, d);
+            maxD = (std::max)(maxD, d);
+        }
+    }
+    outMinDepth = minD;
+    outMaxDepth = maxD;
+
+    outRgba.resize(depths.size() * 4u, 255u);
+    const float span = (maxD > minD + 1e-6f) ? (maxD - minD) : 1.0f;
+    for (size_t i = 0; i < depths.size(); ++i)
+    {
+        const float d = std::isfinite(depths[i]) ? std::clamp(depths[i], 0.0f, 1.0f) : 1.0f;
+        const float vis = (d >= 0.99999f) ? 0.0f : std::pow(1.0f - std::clamp((d - minD) / span, 0.0f, 1.0f), 0.45f);
+        const auto byte = static_cast<std::uint8_t>(std::lround(std::clamp(vis, 0.0f, 1.0f) * 255.0f));
+        outRgba[i * 4u + 0u] = byte;
+        outRgba[i * 4u + 1u] = byte;
+        outRgba[i * 4u + 2u] = byte;
+        outRgba[i * 4u + 3u] = 255u;
+    }
+    return true;
+}
+
+bool HiZPass::ExportDepthRgba8(RenderTarget& depth, std::vector<std::uint8_t>& outRgba,
+    uint32& outWidth, uint32& outHeight, float& outMinDepth, float& outMaxDepth, std::string& error)
+{
+    error.clear();
+    outRgba.clear();
+    outWidth = depth.GetDesc().nWidth;
+    outHeight = depth.GetDesc().nHeight;
+    std::vector<float> depths(static_cast<size_t>(outWidth) * outHeight);
+    if (!GRenderDevice || depth.GetDesc().nFormat != Surface::FMT_D32F ||
+        !GRenderDevice->ReadTexture2D(depth, depths.data(), depths.size() * sizeof(float)))
+    {
+        error = "Failed to read back the scene depth target.";
+        return false;
+    }
+    return EncodeDepth(depths, outRgba, outMinDepth, outMaxDepth);
+}
+
 bool HiZPass::ExportDepthOrMipRgba8(int mipLevel,
     std::vector<std::uint8_t>& outRgba,
     uint32& outWidth,
@@ -342,19 +390,9 @@ bool HiZPass::ExportDepthOrMipRgba8(int mipLevel,
         return false;
     }
 
-    std::vector<float> depths;
     if (mipLevel < 0)
-    {
-        outWidth = depthWidth_;
-        outHeight = depthHeight_;
-        depths.resize(static_cast<size_t>(outWidth) * outHeight, 1.0f);
-        if (!GRenderDevice->ReadTexture2D(*sceneDepthTarget_, depths.data(), depths.size() * sizeof(float)))
-        {
-            error = "Failed to readback scene depth target.";
-            return false;
-        }
-    }
-    else
+        return ExportDepthRgba8(*sceneDepthTarget_, outRgba, outWidth, outHeight, outMinDepth, outMaxDepth, error);
+    std::vector<float> depths;
     {
         if (static_cast<uint32>(mipLevel) >= mipCount_)
         {
@@ -403,32 +441,7 @@ bool HiZPass::ExportDepthOrMipRgba8(int mipLevel,
         outHeight = h;
     }
 
-    float minD = 1.0f;
-    float maxD = 0.0f;
-    for (float d : depths)
-    {
-        if (std::isfinite(d))
-        {
-            minD = (std::min)(minD, d);
-            maxD = (std::max)(maxD, d);
-        }
-    }
-    outMinDepth = minD;
-    outMaxDepth = maxD;
-
-    outRgba.resize(depths.size() * 4u, 255u);
-    const float span = (maxD > minD + 1e-6f) ? (maxD - minD) : 1.0f;
-    for (size_t i = 0; i < depths.size(); ++i)
-    {
-        const float d = std::isfinite(depths[i]) ? std::clamp(depths[i], 0.0f, 1.0f) : 1.0f;
-        const float vis = (d >= 0.99999f) ? 0.0f : std::pow(1.0f - std::clamp((d - minD) / span, 0.0f, 1.0f), 0.45f);
-        const auto byte = static_cast<std::uint8_t>(std::lround(std::clamp(vis, 0.0f, 1.0f) * 255.0f));
-        outRgba[i * 4u + 0u] = byte;
-        outRgba[i * 4u + 1u] = byte;
-        outRgba[i * 4u + 2u] = byte;
-        outRgba[i * 4u + 3u] = 255u;
-    }
-    return true;
+    return EncodeDepth(depths, outRgba, outMinDepth, outMaxDepth);
 }
 
 } // namespace Aurora

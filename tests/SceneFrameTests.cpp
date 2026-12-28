@@ -1,8 +1,11 @@
 #include "Render/FrameComposer.h"
 #include "Render/SceneRenderer.h"
+#include "Render/SurfaceFocus.h"
 #include "Render/SceneParticlePass.h"
 #include "Render/SceneRenderExtractor.h"
+#include <cmath>
 #include <cstdio>
+#include <limits>
 
 int RunSceneFrameUnitTests()
 {
@@ -50,6 +53,25 @@ int RunSceneFrameUnitTests()
     check(FrameComposer::ValidViewport(1280, 720, {300, 64, 980, 656}), "nested viewport");
     check(!FrameComposer::ValidViewport(1280, 720, {300, 64, ~0u, 656}) &&
         !FrameComposer::ValidViewport(1280, 720, {0, 1, 1280, 720}), "viewport overflow");
+    ImageSettings image;
+    check(!image.Grade() && !image.NeedsDepth() && !image.Resolve() && image.Scaled(641) == 641,
+        "neutral image defaults preserve previous rendering");
+    image.contrast = -200;
+    image.saturation = std::numeric_limits<float>::quiet_NaN();
+    image.renderScale = 1.5f;
+    image.blurRadius = 30;
+    image.nearBlurStart = 1;
+    image.nearBlurEnd = 0.1f;
+    auto clean = image.Sanitized();
+    check(clean.contrast == -100 && clean.saturation == 0 && clean.blurRadius == 0 &&
+        clean.nearBlurStart == 0 && clean.Scaled(641) == 962, "image parameter limits and odd resolution");
+    image.farBlurStart = 0.2f;
+    image.farBlurEnd = 0.25f;
+    image.renderScale = std::numeric_limits<float>::infinity();
+    clean = image.Sanitized();
+    check(clean.blurRadius == 16 && clean.Resolve() && clean.NeedsDepth() && clean.renderScale == 1,
+        "valid depth of field requires the scene depth at native size");
+
     SceneRenderer renderer;
     auto skipped = renderer.Render(scene, {0, 720});
     SceneViewRequest bad(1280, 720);
@@ -61,6 +83,127 @@ int RunSceneFrameUnitTests()
     fallback.eye = Vector3f(1, 2, 3);
     auto selected = ExtractRenderScene(scene, 1, {true, &fallback});
     check(selected.hasCamera && selected.camera.eye.z == 3, "fallback required before frustum extraction");
+
+    {
+        Scene cameraScene;
+        auto& cam = cameraScene.CreateNode("Camera").AddComponent<CameraComponent>();
+        std::string error;
+        const float aspect = 16.0f / 9.0f;
+        const float fov = 7.926702f;
+        const float roll = Mathf::PI / 6;
+        check(cam.ApplyPatch({{"rig_mode", "orbit"}, {"orbit_target", {0, 0, 1}},
+            {"orbit_yaw", Mathf::HALF_PI}, {"orbit_pitch", 0.0f}, {"orbit_distance", 2.0f},
+            {"fov_deg", fov}, {"near_plane", 0.01f}}, false, error), "accept a narrow orbit camera");
+        const auto base = ExtractRenderScene(cameraScene, aspect).camera;
+        check((base.eye - Vector3f(0, -2, 1)).LengthSQ() < 1e-8f &&
+            (base.up - Vector3f::UNIT_Z).LengthSQ() < 1e-8f, "default orbit has no roll");
+        check(cam.ApplyPatch({{"orbit_roll", roll}}, false, error), "apply roll through camera reflection");
+        const auto tilted = ExtractRenderScene(cameraScene, aspect).camera;
+        const Vector3f expectedUp(0.5f, 0, std::sqrt(0.75f));
+        const Vector3f matrixUp(tilted.view._12, tilted.view._22, tilted.view._32);
+        check((tilted.up - expectedUp).LengthSQ() < 1e-8f && (matrixUp - expectedUp).LengthSQ() < 1e-8f &&
+            (tilted.eye - base.eye).LengthSQ() < 1e-8f && (tilted.forward - base.forward).LengthSQ() < 1e-8f,
+            "positive orbit roll rotates the view up towards camera right without changing its optical axis");
+        const float yScale = 1.0f / std::tan(fov * Mathf::PI / 360.0f);
+        check(std::abs(tilted.proj._22 - yScale) < 1e-4f &&
+            std::abs(tilted.proj._11 * aspect - yScale) < 1e-4f &&
+            std::abs(tilted.nearPlane - 0.01f) < 1e-6f, "narrow perspective projection and near clip");
+        const float focal = cam.GetFocalLengthMm();
+        cam.SetFocalLengthMm(focal);
+        check(std::abs(focal - 173.2f) < 0.01f && std::abs(cam.fovDeg_ - fov) < 1e-4f,
+            "telephoto focal length round trip");
+
+        Scene restored;
+        check(restored.Deserialize(cameraScene.Serialize(AgentDetailLevel::Full), error),
+            "deserialize a rolled camera");
+        if (auto* saved = restored.FindPrimaryCamera())
+        {
+            for (int i = 0; i < 5; ++i) saved->StepRig(0);
+            const auto pose = ExtractRenderScene(restored, aspect).camera;
+            check(std::abs(saved->orbitRoll_ - roll) < 1e-5f && std::abs(saved->fovDeg_ - fov) < 1e-4f &&
+                (pose.up - expectedUp).LengthSQ() < 1e-8f && (pose.eye - base.eye).LengthSQ() < 1e-8f,
+                "serialized lens and roll survive repeated rig updates");
+            check(saved->ApplyPatch({{"orbit_roll", 0.0f}}, false, error) &&
+                (saved->GetUp() - base.up).LengthSQ() < 1e-8f, "reset roll without residual rotation");
+        }
+        else check(false, "restored scene contains a camera");
+    }
+
+    {
+        Scene focusScene;
+        auto& cam = focusScene.CreateNode("Lens").AddComponent<CameraComponent>();
+        cam.rigMode_ = CameraRigMode::Orbit;
+        cam.orbitYaw_ = cam.orbitGoalYaw_ = Mathf::HALF_PI;
+        cam.orbitPitch_ = cam.orbitGoalPitch_ = 0.0f;
+        cam.orbitDistance_ = cam.orbitTargetDistance_ = 2.0f;
+        cam.orbitTarget_ = cam.orbitGoalTarget_ = {0, 0, 1};
+        cam.nearPlane_ = 0.02f;
+        cam.SyncNodeFromRig();
+        SurfaceFocus surface;
+        surface.AddTriangle(Vector3f::ZERO, Vector3f::UNIT_X, Vector3f::ZERO);
+        surface.Build();
+        check(!surface.Ready(), "empty or degenerate geometry has no focus surface");
+        // Put nearer triangles late in the input to exercise tree subdivision
+        // and ensure nearest-hit selection does not depend on traversal order.
+        for (int layer = 0; layer <= 16; ++layer)
+        {
+            const float y = 0.4f - layer * 0.05f;
+            surface.AddTriangle({-0.2f, y, 0.8f}, {0.2f, y, 0.8f}, {0, y, 1.2f});
+        }
+        surface.Build();
+        float hit = 3;
+        check(surface.Intersect({0,-2,1}, Vector3f::UNIT_Y, 1.61f, hit) && std::abs(hit - 1.65f) < 1e-5f,
+            "autofocus skips near-clipped triangles in the local BVH");
+        hit = 1;
+        check(!surface.Intersect({0,-2,1}, Vector3f::UNIT_Y, 0, hit) && hit == 1,
+            "autofocus preserves far limit on miss");
+
+        ImageSettings shot;
+        shot.nearBlurStart = 1.6f;
+        shot.nearBlurEnd = 1.9f;
+        shot.farBlurStart = 2.1f;
+        shot.farBlurEnd = 2.5f;
+        shot.blurRadius = 6;
+        FocusTracker lens;
+        lens.Reset(cam, shot);
+        auto focusImage = shot;
+        lens.Apply(surface, cam, Matrix4f::IDENTITY, 1, focusImage, 0);
+        check(!lens.Tracking() && lens.Distance() == 2 && focusImage.nearBlurStart == shot.nearBlurStart &&
+            focusImage.farBlurEnd == shot.farBlurEnd, "camera cut keeps authored focus bands");
+
+        cam.orbitDistance_ = cam.orbitTargetDistance_ = 1.5f;
+        cam.SyncNodeFromRig();
+        lens.Apply(surface, cam, Matrix4f::IDENTITY, 1, focusImage, 0);
+        check(lens.Tracking() && std::abs(lens.Distance() - 1.1f) < 1e-5f &&
+            focusImage.nearBlurEnd < 1.1f && 1.1f < focusImage.farBlurStart && focusImage.blurRadius == 6,
+            "paused camera zoom focuses on the subject surface rather than the pivot");
+        Matrix4f world = Matrix4f::Scale({1, 2, 1});
+        world._42 = 0.1f;
+        focusImage = shot;
+        lens.Apply(surface, cam, world, 1, focusImage, 0, 0.02f);
+        check(std::abs(lens.Distance() - 0.82f) < 1e-5f, "subject transform and focus offset preserve axis depth");
+        world._41 = 0.19f;
+        focusImage = shot;
+        lens.Apply(surface, cam, world, 1, focusImage, 0);
+        check(std::abs(lens.Distance() - 0.8f) < 1e-5f, "off-axis focus probes measure camera-Z, not ray length");
+        world._41 = 5;
+        world._42 = 0.2f;
+        focusImage = shot;
+        lens.Apply(surface, cam, world, 1, focusImage, 0);
+        check(std::abs(lens.Distance() - 0.9f) < 1e-5f, "retain the tracked surface point when panning off subject");
+
+        focusImage = shot;
+        lens.Apply(surface, cam, Matrix4f::IDENTITY, 1, focusImage, dt);
+        check(lens.Distance() > 0.9f && lens.Distance() <= 1.1f && focusImage.nearBlurEnd < 1.1f &&
+            focusImage.farBlurStart > 1.1f, "continuous focus keeps a large movement inside the sharp interval");
+        lens.Reset(cam);
+        focusImage = shot;
+        lens.Apply(surface, cam, world, 1, focusImage, 0);
+        check(!lens.Tracking() && lens.Distance() == 2, "reset drops the previous subject and refills authored depth");
+        FocusTracker::SetDistance(focusImage, 0.03f);
+        check(focusImage.nearBlurStart > 0 && focusImage.nearBlurStart < focusImage.nearBlurEnd && focusImage.nearBlurEnd < 0.03f &&
+            focusImage.farBlurStart > 0.03f && focusImage.Sanitized().blurRadius == 6, "close manual focus maintains valid ramps");
+    }
 
     ScopedSceneCounters counters(false);
     counters.draws = 3;

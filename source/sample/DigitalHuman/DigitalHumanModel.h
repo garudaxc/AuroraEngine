@@ -2,6 +2,7 @@
 
 #include "DigitalHumanProfile.h"
 #include "Render/Renderer.h"
+#include "Render/SurfaceFocus.h"
 #include "Render/ShadowRender.h"
 #include "Resource/GltfStaticScene.h"
 #include "Resource/Texture.h"
@@ -47,17 +48,20 @@ struct DigitalHumanDrawItem
 class DigitalHumanModel
 {
 public:
-    bool Load(const std::filesystem::path& pathOrProfile, std::string& error);
+    bool Load(const std::filesystem::path& profilePath, std::string& error);
+    bool BuildFocus(const std::filesystem::path& path, std::string& error);
+    const Aurora::SurfaceFocus& Focus() const { return focus_; }
     void Reset();
 
     bool IsLoaded() const { return geometryBuffer_ != nullptr; }
     const std::string& Name() const { return name_; }
     const std::filesystem::path& EnvironmentHdrPath() const { return environmentHdrPath_; }
+    const std::filesystem::path& StudioPath() const { return studioPath_; }
     const Aurora::AABB& Bounds() const { return bounds_; }
 
     Aurora::RenderOperator MakeDrawOp(const DigitalHumanDrawItem& item) const;
     const DigitalHumanMaterialGpu& GetMaterial(int index) const;
-    std::vector<Aurora::ShadowCasterDraw> BuildShadowCasters() const;
+    std::vector<Aurora::ShadowCasterDraw> BuildShadowCasters(float coreCutoff = -1.0f) const;
 
     const std::vector<DigitalHumanDrawItem>& SkinDraws() const { return skinDraws_; }
     const std::vector<DigitalHumanDrawItem>& OralDraws() const { return oralDraws_; }
@@ -74,8 +78,10 @@ private:
     Aurora::Texture* LoadTextureCached(const std::filesystem::path& path, bool srgb, std::string& error);
 
     std::string name_;
+    std::filesystem::path studioPath_;
     std::filesystem::path environmentHdrPath_;
     Aurora::AABB bounds_;
+    Aurora::SurfaceFocus focus_;
     std::size_t totalIndices_ = 0;
 
     Aurora::CVertexFactory vertexFactory_;

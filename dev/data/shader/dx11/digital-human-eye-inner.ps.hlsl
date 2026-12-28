@@ -1,6 +1,6 @@
 #include "directional.hlsli"
 #include "directional-shadow.hlsli"
-#include "multi-light.hlsli"
+#include "view-lights.hlsli"
 #include "pbr-vertex.hlsli"
 #include "eye-shading.hlsli"
 
@@ -14,12 +14,15 @@ cbuffer MaterialParams : register(b2)
     float IrisBrightness;
     float EyelidShadowStrength;
     float DebugViewMode;
+    float IntegratedCornea;
+    float EyeRoughness;
+    float EyeReflection;
 };
 
 Texture2D BaseTexture : register(t0);
 Texture2D NormalMap : register(t1);
-Texture2D IrisHeightMap : register(t12);
-Texture2D EyelidAoMap : register(t13);
+Texture2D IrisHeightMap : register(t2);
+Texture2D EyelidAoMap : register(t7);
 SamplerState BaseSampler : register(s0);
 
 float4 Main(PbrVertexOutput input) : SV_TARGET
@@ -40,30 +43,34 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     const float3 V = EyeSafeNormalize(CameraPosition - input.worldPosition);
     const float3 viewTS = EyeSafeNormalize(float3(dot(V, T), dot(V, B), max(dot(V, geomN), 0.05)));
 
-    const float irisHeight = IrisHeightMap.Sample(BaseSampler, uv).r;
+    const float3 irisData = IrisHeightMap.Sample(BaseSampler, uv).rgb;
+    const float irisHeight = irisData.x * (IntegratedCornea > 0 ? irisData.y : 1.0);
     const float2 refractedUv = ParallaxCorneaRefract(uv, viewTS, irisHeight, RefractionDepth);
     const float2 finalUv = ScalePupilUv(refractedUv, PupilScale, IrisRadius);
 
     const float distFromCenter = length(finalUv - float2(0.5, 0.5));
-    const float irisMask = 1.0 - smoothstep(IrisRadius * 0.90, IrisRadius * 1.06, distFromCenter);
+    const float irisMask = IntegratedCornea > 0 ? irisData.y : 1.0 - smoothstep(IrisRadius * 0.90, IrisRadius * 1.06, distFromCenter);
     const float limbus = 1.0 - 0.55 * exp(-pow((distFromCenter - IrisRadius * 0.96) * 28.0, 2.0));
 
     float3 albedo = BaseTexture.Sample(BaseSampler, finalUv).rgb * limbus;
     albedo = lerp(albedo, albedo * IrisBrightness, irisMask);
     const float eyelidAo = lerp(1.0, saturate(EyelidAoMap.Sample(BaseSampler, uv).r), EyelidShadowStrength);
 
-    const uint lightCount = (uint)clamp(round(PortraitLightCount), 0.0, 4.0);
+    float3 cornea = 0.0;
     float3 direct = 0.0;
     float3 caustics = 0.0;
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i)
+    ViewLightIterator it = BeginViewLights(input.worldPosition - CameraPosition, input.position.xy);
+    const float sunVisibility = ViewHasSun() ? DirectionalShadowVisibility(input.worldPosition, geomN, PortraitLightDirRadius0.xyz) : 1.0;
+    PortraitLightSample ls;
+    float shadowVis;
+    bool firstGlobal;
+    [loop] while (NextViewLight(it, input.worldPosition, CameraPosition, geomN, sunVisibility, ls, shadowVis, firstGlobal))
     {
-        if (i >= lightCount)
-            break;
-        PortraitLightSample ls = EvaluatePortraitLight(i, input.worldPosition);
-        float shadowVis = (i == 0u)
-            ? DirectionalShadowVisibility(input.worldPosition, geomN, ls.L)
-            : 1.0;
+        if (IntegratedCornea > 0.0)
+        {
+            float r = clamp(EyeRoughness + ls.angularRadius * 0.14, 0.025, 0.35);
+            cornea += EvaluateCorneaSpecular(N, V, ls.L, ls.radiance, r) * shadowVis * IntegratedCornea;
+        }
         float ndotl = dot(N, ls.L);
         float scleraDiff = saturate((ndotl + ScleraSssWrap) / (1.0 + ScleraSssWrap));
         float irisDiff = saturate((ndotl + 0.15) / 1.15);
@@ -73,11 +80,20 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
 
         float3 lightTS = EyeSafeNormalize(float3(dot(ls.L, T), dot(ls.L, B), dot(ls.L, geomN)));
         float caust = EyeIrisCaustics(finalUv, lightTS, irisMask, IrisRadius);
-        caustics += albedo * caust * CausticsStrength * ls.radiance * 0.35;
+        caustics += albedo * caust * CausticsStrength * ls.radiance * shadowVis * 0.35;
     }
 
     float3 indirect = albedo * SampleDiffuseEnvironment(N) * lerp(0.95, 1.15, irisMask);
     float3 color = (direct + indirect + caustics) * eyelidAo;
+
+    if (IntegratedCornea > 0.0)
+    {
+        const float nv = saturate(dot(N, V));
+        const float3 split = SampleBrdfLut(nv, EyeRoughness);
+        cornea += SampleSpecularEnvironment(reflect(-V, N), EyeRoughness) *
+            (CorneaF0 * split.x + split.y) * EyeReflection;
+        color += cornea * irisData.z * sqrt(eyelidAo);
+    }
 
     const int debugMode = (int)round(DebugViewMode);
     if (debugMode == 1) color = albedo;

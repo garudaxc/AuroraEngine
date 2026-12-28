@@ -3,6 +3,7 @@
 #include "Shader/ShaderAsset.h"
 #include "Math/Matrix.h"
 #include "Render/BloomPass.h"
+#include "Render/ImageSettings.h"
 #include "Render/RenderVisualization.h"
 
 #include <functional>
@@ -20,6 +21,7 @@ class HdrScene
 public:
     static constexpr char SkyShaderId[] = "studio-sky";
     static constexpr char TonemapShaderId[] = "tonemap";
+    static constexpr char ImageResolveShaderId[] = "image-resolve";
 
     HdrScene();
     ~HdrScene();
@@ -40,7 +42,11 @@ public:
     bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
         const BloomSettings& bloom, RenderVisualizationMode visualization,
         const std::function<void()>& drawOpaque, std::string& error,
-        RenderTarget* externalDepth = nullptr, PhysicalSky* sky = nullptr);
+        RenderTarget* externalDepth = nullptr, PhysicalSky* sky = nullptr,
+        const ImageSettings& image = {}, const Matrix4f& projection = Matrix4f::IDENTITY);
+
+    // Borrowed until the next Draw/Reset. Excludes alpha-blended surfaces with depth writes off.
+    RenderTarget* ImageDepth() const;
 
 private:
     struct Resources;

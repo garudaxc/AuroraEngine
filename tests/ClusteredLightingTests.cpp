@@ -136,5 +136,38 @@ int main()
     const auto recovered = resolve();
     check(recovered.hasPrimaryLight && recovered.primaryLightCastsShadow && recovered.lightRig.Count() == 1 &&
         recovered.lightRig.KeyLight().intensity == 10.0f, "valid reference restores the sun immediately");
+    Scene studio;
+    post.forwardPlus_.enabled = true;
+    post.csm_.enabled = false;
+    for (unsigned i = 0; i < 5; ++i)
+    {
+        auto& source = studio.CreateNode("Beam" + std::to_string(i));
+        source.SetWorldPosition({15.0f,10.0f,0});
+        auto& lamp = source.AddComponent<LightComponent>();
+        lamp.lightType_ = LightType::Box;
+        lamp.boxWidth_ = 14.0f;
+        lamp.boxHeight_ = 2.0f;
+        lamp.range_ = 1.0f;
+        lamp.lightMask_ = 32;
+        lamp.shadowMask_ = 1;
+        source.LookAt(source.WorldPosition() + Vector3f::UNIT_Y, Vector3f::UNIT_X);
+        const auto before = source.WorldRight();
+        std::string error;
+        check(lamp.SetDirectionToLight(lamp.DirectionToLight(), error) &&
+            (before - source.WorldRight()).LengthSQ() < 1e-8f, "restoring direction preserves Box roll");
+        auto a = lamp.ToAnalyticLight();
+        const auto sphere = a.BoundingSphere();
+        check(std::abs(sphere.y - 10.5f) < 0.001f && std::abs(sphere.w - std::sqrt(50.25f)) < 0.001f,
+            "box is bounded about its midpoint, including its widest corner");
+        const auto shape = a.ShapeAndMask();
+        check(shape.x == 7 && shape.y == 1 && shape.z == 1 && shape.w == 32 && a.shadowMask == 1,
+            "packed half extents and independent casting layer");
+    }
+    auto beams = ExtractRenderScene(studio, 1, {true, &camera});
+    ResolveViewLights(studio, beams, post, true);
+    check(!beams.hasPrimaryLight && beams.lighting.localCount == 5 && beams.lightRig.Count() == 0,
+        "offscreen Box origins retain visible volume and never become a sun");
+    check(ViewLights::Receiver(0xffff, true).x == 0 && ViewLights::Receiver(0, false).x == 65535 &&
+        (static_cast<unsigned>(ViewLights::Receiver(289, true).x) & 32u) == 0, "receiver mask encoding");
     return failures ? 1 : 0;
 }

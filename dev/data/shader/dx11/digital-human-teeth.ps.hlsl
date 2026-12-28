@@ -1,6 +1,6 @@
 #include "directional.hlsli"
 #include "directional-shadow.hlsli"
-#include "multi-light.hlsli"
+#include "view-lights.hlsli"
 #include "pbr-vertex.hlsli"
 #include "skin-shading.hlsli"
 
@@ -23,17 +23,14 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     const float3 N = SkinSafeNormalize(input.normal);
     const float3 V = SkinSafeNormalize(CameraPosition - input.worldPosition);
 
-    const uint lightCount = (uint)clamp(round(PortraitLightCount), 0.0, 4.0);
     float3 direct = 0.0;
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i)
+    ViewLightIterator it = BeginViewLights(input.worldPosition - CameraPosition, input.position.xy);
+    const float sunVisibility = ViewHasSun() ? DirectionalShadowVisibility(input.worldPosition, N, PortraitLightDirRadius0.xyz) : 1.0;
+    PortraitLightSample ls;
+    float shadowVis;
+    bool firstGlobal;
+    [loop] while (NextViewLight(it, input.worldPosition, CameraPosition, N, sunVisibility, ls, shadowVis, firstGlobal))
     {
-        if (i >= lightCount)
-            break;
-        PortraitLightSample ls = EvaluatePortraitLight(i, input.worldPosition);
-        float shadowVis = (i == 0u)
-            ? DirectionalShadowVisibility(input.worldPosition, N, ls.L)
-            : 1.0;
         float ndotl = dot(N, ls.L);
         float wrap = saturate((ndotl + SssWrap) / (1.0 + SssWrap));
         float3 diff = (albedo / SkinPi) * wrap * ls.radiance * shadowVis;

@@ -81,8 +81,10 @@ struct alignas(16) Params
 {
     Vector4f grid, projection, depth, right, up, forward;
 };
-using Row = std::array<Vector4f, 4>;
-static_assert(sizeof(Params) == 96 && sizeof(Row) == 64, "cluster shader ABI");
+// RGBA32F columns 0..3 analytic source, 4 emitter right/normal bias,
+// 5 conservative bounds, 6..9 atlas projection columns, 10 tile/bias.
+using Row = std::array<Vector4f, 11>;
+static_assert(sizeof(Params) == 96 && sizeof(Row) == 11 * 16, "cluster shader ABI");
 
 unsigned BitCount(unsigned mask)
 {
@@ -191,7 +193,9 @@ void ResolveViewLights(const Scene& scene, ExtractedRenderScene& frame,
         if (item.light.type != LightType::Directional)
         {
             const auto relative = item.light.position - frame.camera.eye;
-            item.visible = VisibleSphere(frame.camera, relative, (std::max)(item.light.range, 0.05f));
+            const auto sphere = item.light.BoundingSphere();
+            item.visible = VisibleSphere(frame.camera,
+                Vector3f(sphere.x, sphere.y, sphere.z) - frame.camera.eye, sphere.w);
             // Group distances into bounded one-metre bins before the stable ID tie-break.
             item.distanceBin = static_cast<unsigned>((std::min)(65535.0f, std::sqrt(relative.LengthSQ())));
             v.visibleLocal += item.visible;
@@ -231,16 +235,23 @@ void ResolveViewLights(const Scene& scene, ExtractedRenderScene& frame,
         return a.id < b.id;
     });
     for (std::size_t i = 0; i < v.candidates.size(); ++i) frame.rankedLights[i] = v.candidates[i].id;
-    SelectLights(frame, v.requested && Settings().enabled.Get());
+    // Decide before shadow preparation. A disabled view must never allocate or
+    // draw a local atlas that the four-light fallback cannot sample.
+    if (v.requested && !Settings().enabled.Get()) v.fallback = "disabled";
+    SelectLights(frame, v.requested && v.fallback.empty());
 }
 
 bool ViewLights::Bind(const ShaderProgram& program, ShaderProgram::Parameters& view,
-    ShaderProgram::Parameters& material, const LightRig& rig) const
+    ShaderProgram::Parameters& material, const LightRig& rig, unsigned mask, bool receiveShadow) const
 {
     if (!rig.Bind(program, view)) return false;
     const auto control = program.Find(ShaderScope::View, "ClusterControl");
     if (!control) return !modern;
     const float count = active ? static_cast<float>(localCount) : 0.0f;
+    const auto atlas = program.FindShaderResource(ShaderValueType::Texture2D, "LocalShadowAtlas");
+    if (atlas && !material.SetTexture(atlas, active ? localAtlas : nullptr)) return false;
+    const auto receiver = program.Find(ShaderScope::View, "LightReceiver");
+    if (receiver && !view.Set(receiver, Receiver(mask, receiveShadow))) return false;
     return view.Set(control, Vector4f(modern ? 1.0f : 0.0f, sunId != InvalidNodeId ? 1.0f : 0.0f,
                count, static_cast<float>(grid.tile))) &&
         view.Set(program.Find(ShaderScope::View, "ClusterDepth"),
@@ -282,9 +293,9 @@ struct ClusteredLighting::State
         if (!table || grid.words != g.words)
         {
             // At 512m a half-float can move the centre of a small lamp by 25 cm.
-            // FP32 costs only 16 KiB for all 256 entries and preserves narrow beams.
+            // FP32 preserves narrow beams and the shadow projection.
             Texture::Desc desc{};
-            desc.nWidth = 4;
+            desc.nWidth = static_cast<unsigned>(std::tuple_size<Row>::value);
             desc.nHeight = (g.words - 1) * 16;
             desc.nDepth = desc.nMipLevels = 1;
             desc.nUsage = Surface::USAGE_DEFAULT;
@@ -322,10 +333,26 @@ struct ClusteredLighting::State
             if (l.type == LightType::Directional || item.slot < 0) continue;
             const auto p = l.position - frame.camera.eye;
             const auto& d = l.directionToLight;
-            data[item.slot] = {Vector4f(p.x, p.y, p.z, static_cast<float>(l.type)),
-                Vector4f(d.x, d.y, d.z, (std::max)(l.radius, 0.01f)),
-                Vector4f(l.color.x, l.color.y, l.color.z, l.intensity),
-                Vector4f(l.innerCos, l.outerCos, (std::max)(l.range, 0.05f), 0.0f)};
+            auto& row = data[item.slot];
+            const auto sphere = l.BoundingSphere();
+            const auto& eye = frame.camera.eye;
+            row[0] = {p.x, p.y, p.z, static_cast<float>(l.type)};
+            row[1] = {d.x, d.y, d.z, (std::max)(l.radius, 0.01f)};
+            row[2] = {l.color.x, l.color.y, l.color.z, l.intensity};
+            row[3] = l.ShapeAndMask();
+            row[4] = {l.right.x, l.right.y, l.right.z, item.shadowTile < 0 ? -1.0f : l.shadowNormalBias};
+            row[5] = {sphere.x-eye.x, sphere.y-eye.y, sphere.z-eye.z, sphere.w};
+            if (item.shadowTile >= 0)
+            {
+                const auto* m = item.worldToShadow.m;
+                for (unsigned k = 0; k < 4; ++k)
+                    row[6+k] = {m[k], m[4+k], m[8+k], m[12+k]};
+                const unsigned tile = static_cast<unsigned>(item.shadowTile);
+                row[10] = {float((tile % lights.shadowColumns) * lights.tileSize),
+                    float((tile / lights.shadowColumns) * lights.tileSize), float(lights.tileSize), l.shadowBias};
+            }
+            else
+                for (unsigned k = 6; k < row.size(); ++k) row[k] = {0,0,0,0};
         }
         unsigned first = 0, end = lights.localCount;
         const auto same = [&](unsigned i) {
@@ -385,8 +412,8 @@ void ClusteredLighting::Build(IShaderAssetLibrary& assets, ExtractedRenderScene&
     if (!v.modern || !v.requested) return;
     GA_PROFILE_SCOPE_CAT("ClusterBuild", ProfileCategory::Render);
     std::string detail;
-    if (!Settings().enabled.Get()) v.fallback = "disabled";
-    else if (!hdr) v.fallback = "requires_hdr";
+    if (!v.fallback.empty()) return;
+    if (!hdr) v.fallback = "requires_hdr";
     else if (!v.supported) v.fallback = "unsupported_device_or_shader";
     else if (!v.grid.Configure(frame.camera, width, height, v.low)) v.fallback = "unsupported_projection";
     else
@@ -416,6 +443,9 @@ void ClusteredLighting::Build(IShaderAssetLibrary& assets, ExtractedRenderScene&
             return;
         }
     }
+    v.localAtlas = nullptr;
+    v.shadowTiles = v.shadowColumns = v.tileSize = 0;
+    for (auto& light : v.candidates) light.shadowTile = -1;
     SelectLights(frame, false);
 }
 

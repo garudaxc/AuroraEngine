@@ -20,16 +20,30 @@ public:
     void Reset() { *this = ShadowDepthProgram{}; }
     explicit operator bool() const { return program_ != nullptr; }
     bool Draw(const RenderOperator& op, const Matrix4f& vp, const Matrix4f& world,
-        Texture* texture = nullptr, float cutoff = 0, float opacityScale = 1);
+        Texture* texture = nullptr, float cutoff = 0, float opacityScale = 1, bool opacityRed = false);
     bool DrawIndirect(const IndirectDrawDesc& op, const Matrix4f& vp,
         Texture* texture = nullptr, float cutoff = 0, float opacityScale = 1);
 
 private:
-    bool Set(const Matrix4f& vp, const Matrix4f& world, Texture* texture, float cutoff, float opacityScale);
+    bool Set(const Matrix4f& vp, const Matrix4f& world, Texture* texture, float cutoff, float opacityScale,
+        bool opacityRed = false);
 
     std::unique_ptr<ShaderProgram> program_;
     ShaderProgram::Parameters view_, material_, object_;
-    ShaderProgram::Parameter viewProj_, world_, opacity_, cutoff_, factors_, baseColor_;
+    ShaderProgram::Parameter viewProj_, world_, opacity_, cutoff_, factors_, baseColor_, redCoverage_, sampler_;
+};
+
+struct ViewLights;
+class LocalShadowAtlas
+{
+public:
+    bool Render(ViewLights& lights, unsigned tileSize, const std::vector<ShadowCasterDraw>& casters,
+        const std::shared_ptr<const ShaderAsset>& standard, const std::shared_ptr<const ShaderAsset>& instanced,
+        std::string& error);
+
+private:
+    std::unique_ptr<RenderTarget> depth_;
+    ShadowDepthProgram standard_, instanced_;
 };
 
 // The texture belongs to the pass. Consume it before the next Render or Reset.

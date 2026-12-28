@@ -45,6 +45,10 @@ public:
     uint32 HiZHeight() const { return hiZHeight_; }
     uint32 MipCount() const { return mipCount_; }
 
+    // Also used for full scene depth from HDR views without an occluder prepass.
+    static bool ExportDepthRgba8(RenderTarget& depth, std::vector<std::uint8_t>& outRgba,
+        uint32& outWidth, uint32& outHeight, float& outMinDepth, float& outMaxDepth, std::string& error);
+
     // Exports sceneDepthTarget_ (mipLevel < 0) or Hi-Z mip level [0..mipCount-1] into RGBA8 grayscale pixels
     // along with exact [minDepth, maxDepth] readback statistics.
     bool ExportDepthOrMipRgba8(int mipLevel,

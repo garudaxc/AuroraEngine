@@ -60,7 +60,7 @@ Windows 使用 C++17、MSVC、CMake 和 Ninja。[统一脚本](../../tools/build
 2. **从场景提取当前视图。** [ExtractRenderScene](../../source/engine/Render/SceneRenderExtractor.cpp) 选择相机和灯光，查询空间索引，区分通用模型、外部模型、蒙皮模型和地形。提取结果仍引用场景对象，使用时要考虑它们的生命周期。
 3. **准备可绘制资源。** [SceneDynamicRenderer](../../source/engine/Render/SceneDynamicRenderer.cpp) 处理基础几何、静态 glTF、扫描模型与程序化模型。[TerrainRenderer](../../source/engine/Render/TerrainRenderer.cpp) 管理高度场、地表分层与 CDLOD 地块。应用另外提交角色、FBX 或数字人等专用对象。
 4. **按能力与场景选择通道。** 公共管线在启用预深度的完整视口可从本帧遮挡体深度建立 [Hi-Z 深度金字塔](../../source/engine/Render/HiZPass.cpp)。[GpuDrivenScene](../../source/engine/Render/GpuDrivenScene.cpp) 按原型与材质合批，使用 Morton 空间分簇、计算着色器剔除、LOD 选择和间接绘制。CPU 的 BVH 处理节点级候选，GPU 进一步筛选实例。
-5. **输出与诊断。** 主绘制结束前执行[粒子加法绘制](../../source/engine/Render/SceneParticlePass.cpp)，[FrameComposer](../../source/engine/Render/FrameComposer.cpp) 组织 HDR、Bloom、色调映射和 FXAA。成功帧通过可选观察者发布到 [SceneDiagnostics](../../source/engine/Render/SceneDiagnostics.cpp)，Windows 的 `Engine::RenderOneFrame` 完成帧率统计、GUI 和 Present。绘制已提交仍可能被遮挡，像素结果要看截图或渲染目标。
+5. **输出与诊断。** 主绘制结束前执行[粒子加法绘制](../../source/engine/Render/SceneParticlePass.cpp)，[FrameComposer](../../source/engine/Render/FrameComposer.cpp) 组织 HDR、[可选超采样与景深](view-image-settings.md)、Bloom、色调映射和 FXAA。成功帧通过可选观察者发布到 [SceneDiagnostics](../../source/engine/Render/SceneDiagnostics.cpp)，Windows 的 `Engine::RenderOneFrame` 完成帧率统计、GUI 和 Present。绘制已提交仍可能被遮挡，像素结果要看截图或渲染目标。
 
 **两个重要限制。** [LightRig](../../source/engine/Render/LightRig.h) 当前最多绑定 4 盏解析光。Windows Vulkan 的 RTAO 和光追阴影需要设备支持 Ray Query。CharacterSample 的光追加速结构覆盖角色与平地，提取到地形时关闭这条路径，光追阴影请求回退到方向光阴影贴图。[FBXViewer](../../source/sample/FBXViewer/FbxPreviewRenderer.cpp) 主视图剔除未传入 Hi-Z，不能把 CharacterSample 的完整通道表套到其他样例。
 
@@ -95,7 +95,7 @@ Windows 使用 C++17、MSVC、CMake 和 Ninja。[统一脚本](../../tools/build
 | Windows · [CharacterSample](../../source/sample/CharacterSample/) | [五个入口](../../readme.md#综合-demo-与回归)覆盖货场、角色、压力测试、粒子与夜间多光源 | DX11、Vulkan 共用九个场景 ID，`night-lighting` 逐灯验证 Forward+，`rt-flat` 按设备能力验证光追或贴图回退 |
 | Windows · [FBXViewer](../../source/sample/FBXViewer/) | 模型预览、材质通道路由、动画、线框、场景操作、检查点 | DX11、Vulkan Debug 试玩通过 |
 | Windows · [ScenePlayer](../../source/sample/ScenePlayer/) | 不依赖角色与 Agent 的场景发布 | 双后端空目录验证，分别对比纯配方与混合预烘焙发布包 |
-| Windows · [DigitalHuman](../../source/cmake/DigitalHuman.cmake) | 数字人材质、皮肤着色与专用布光 | Windows Vulkan 五机位画面对照、实例切换和投影诊断 |
+| Windows · [DigitalHuman](../../source/cmake/DigitalHuman.cmake) | 数字人材质、[静态棚拍](digital-human-studio.md)与[共享 Forward+ 灯光](projector-lights.md) | Windows Vulkan 科幻女孩六机位、自动对焦、实例切换和投影诊断 |
 | [Android](../../source/cmake/AndroidEngine.cmake) / [HarmonyOS](../../source/cmake/HarmonyEngine.cmake) | 原生宿主、Vulkan、触摸、移动端 Agent 和读回，复用 [MobileFbxViewer](../../source/sample/FBXViewer/MobileFbxViewer.cpp) | 已有构建和真机验证入口，本次未安装 APK、HAP 或验证设备 |
 | [Windows OpenGL](../../source/engine/Render/RenderDeviceFactory.cpp) | 保留设备创建和链接路径 | 统一着色器资产与帧读回工厂主要覆盖 DX11、Vulkan，OpenGL 未纳入同等回归 |
 

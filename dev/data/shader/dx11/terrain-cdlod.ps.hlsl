@@ -6,6 +6,8 @@
 #include "rtao.hlsli"
 #include "rt-shadow.hlsli"
 #include "visualization.hlsli"
+// The terrain array occupies t5. Terrain uses its own directional caster path.
+#define GA_NO_LOCAL_SHADOWS
 #include "clustered-lighting.hlsli"
 #include "terrain-common.hlsli"
 

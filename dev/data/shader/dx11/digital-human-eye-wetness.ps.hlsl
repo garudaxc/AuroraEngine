@@ -1,5 +1,5 @@
 #include "directional.hlsli"
-#include "multi-light.hlsli"
+#include "view-lights.hlsli"
 #include "pbr-vertex.hlsli"
 #include "eye-shading.hlsli"
 
@@ -18,16 +18,16 @@ float4 Main(PbrVertexOutput input) : SV_TARGET
     const float edgeFade = sin(saturate(input.uv0.x) * EyePi) * sin(saturate(input.uv0.y) * EyePi);
     const float mask = saturate(edgeFade * 1.65) * Opacity;
 
-    const uint lightCount = (uint)clamp(round(PortraitLightCount), 0.0, 4.0);
     float3 spec = 0.0;
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i)
+    ViewLightIterator it = BeginViewLights(input.worldPosition - CameraPosition, input.position.xy);
+    const float sunVisibility = 1.0;
+    PortraitLightSample ls;
+    float shadowVis;
+    bool firstGlobal;
+    [loop] while (NextViewLight(it, input.worldPosition, CameraPosition, N, sunVisibility, ls, shadowVis, firstGlobal))
     {
-        if (i >= lightCount)
-            break;
-        PortraitLightSample ls = EvaluatePortraitLight(i, input.worldPosition);
         float r = clamp(Roughness + ls.angularRadius * 0.12, 0.02, 0.35);
-        spec += EvaluateCorneaSpecular(N, V, ls.L, ls.radiance, r) * Intensity;
+        spec += EvaluateCorneaSpecular(N, V, ls.L, ls.radiance, r) * shadowVis * Intensity;
     }
 
     float3 envSpec = SampleSpecularEnvironment(reflect(-V, N), clamp(Roughness, 0.02, 0.35)) * 0.04 * Intensity;

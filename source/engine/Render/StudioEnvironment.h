@@ -38,7 +38,8 @@ public:
     bool Create(std::string& error);
     bool Create(EnvironmentPreset preset, std::string& error);
     bool Create(const EnvironmentSettings& settings, std::string& error);
-    bool CreateFromHdr(const std::filesystem::path& hdrPath, std::string& error);
+    bool CreateFromHdr(const std::filesystem::path& hdrPath, std::string& error,
+        const std::filesystem::path& diffusePath = {}, float diffuseGain = 1.0f, float radianceGain = 1.0f);
     void Reset();
     void SetPhysicalSky(const PhysicalSky* sky) { physicalSky_ = sky; }
     Texture* Radiance() const { return radiance_.get(); }

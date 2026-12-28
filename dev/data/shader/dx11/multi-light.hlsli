@@ -23,6 +23,10 @@ cbuffer ViewParams_Lights : register(b9)
     float4 PortraitLightColorInt3;
     float4 PortraitLightSpotRange3;
 
+    float4 PortraitLightRight0;
+    float4 PortraitLightRight1;
+    float4 PortraitLightRight2;
+    float4 PortraitLightRight3;
     float PortraitLightCount;
     float3 PortraitLightPad;
 };
@@ -35,7 +39,7 @@ struct PortraitLightSample
 };
 
 PortraitLightSample EvaluateAnalyticLight(float4 posType, float4 dirRad, float4 colInt,
-    float4 spotRange, float3 worldPos)
+    float4 spotRange, float3 worldPos, float3 emitterRight)
 {
     PortraitLightSample result;
     result.angularRadius = clamp(dirRad.w, 0.01, 0.85);
@@ -49,6 +53,17 @@ PortraitLightSample EvaluateAnalyticLight(float4 posType, float4 dirRad, float4 
     }
 
     float3 toLight = posType.xyz - worldPos;
+    if (type > 2.5)
+    {
+        // Orthographic projector. All points inside the box see parallel rays.
+        result.L = normalize(dirRad.xyz);
+        float3 up = cross(result.L, emitterRight);
+        float depth = dot(toLight, result.L);
+        float2 offset = float2(dot(toLight, emitterRight), dot(toLight, up));
+        bool inside = depth >= 0 && depth <= spotRange.z && all(abs(offset) <= spotRange.xy);
+        result.radiance = inside ? min(colInt.rgb * max(colInt.a, 0.0), 65504.0) : 0.0;
+        return result;
+    }
     float distSq = max(dot(toLight, toLight), 1e-6);
     float dist = sqrt(distSq);
     result.L = toLight / dist;
@@ -68,7 +83,7 @@ PortraitLightSample EvaluateAnalyticLight(float4 posType, float4 dirRad, float4 
     return result;
 }
 
-PortraitLightSample EvaluatePortraitLight(uint index, float3 worldPos)
+PortraitLightSample EvaluatePortraitLight(uint index, float3 worldPos, out uint lightMask)
 {
     float4 posType = PortraitLightPosType0;
     float4 dirRad = PortraitLightDirRadius0;
@@ -97,7 +112,10 @@ PortraitLightSample EvaluatePortraitLight(uint index, float3 worldPos)
         spotRange = PortraitLightSpotRange3;
     }
 
-    return EvaluateAnalyticLight(posType, dirRad, colInt, spotRange, worldPos);
+    lightMask = (uint)spotRange.w;
+    float3 right = index == 0 ? PortraitLightRight0.xyz : index == 1 ? PortraitLightRight1.xyz :
+                   index == 2 ? PortraitLightRight2.xyz : PortraitLightRight3.xyz;
+    return EvaluateAnalyticLight(posType, dirRad, colInt, spotRange, worldPos, right);
 }
 
 float AreaLightRoughness(float roughness, float angularRadius)

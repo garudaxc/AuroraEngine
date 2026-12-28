@@ -12,6 +12,7 @@ cbuffer MaterialParams : register(b2)
     float DrawLodLevel;
     float4 PaintTint;
     float4 GeometryEffects;
+    float ShadowCoverageRed;
 };
 
 Texture2D BaseTexture : register(t0);

@@ -73,7 +73,7 @@ bool DigitalHumanRenderer::PassShader::Load(IShaderAssetLibrary& assets, const c
 }
 
 void DigitalHumanRenderer::PassShader::BindCommonView(const Matrix4f& vp, const Vector3f& cam,
-    const AnalyticLight& keyLight, const LightRig& rig, const Matrix4f& worldMat, const Matrix4f& normalMat)
+    const AnalyticLight& keyLight, const Matrix4f& worldMat, const Matrix4f& normalMat)
 {
     if (viewProj) view.Set(viewProj, vp);
     if (lightDir) view.Set(lightDir, keyLight.directionToLight);
@@ -82,7 +82,6 @@ void DigitalHumanRenderer::PassShader::BindCommonView(const Matrix4f& vp, const 
     if (camPos) view.Set(camPos, cam);
     if (world) object.Set(world, worldMat);
     if (normalTransform) object.Set(normalTransform, normalMat);
-    rig.Bind(program, view);
 }
 
 bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> assets,
@@ -104,14 +103,14 @@ bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> asset
     config.shadowSize = 2048;
     config.terrain = config.ground = config.hiZ = false;
     config.useVisualizationCVar = false;
+    config.customEnvironmentForwardPlus = true;
     config.texturePack = FindShaderPack(GetExecutableDirectory(), "texturegen", true);
     config.buildEnvironment = [](StudioEnvironment& env, const ExtractedRenderScene& frame, std::string& err) {
         const auto* e = frame.environment;
         if (e && e->mode_ == SceneEnvironmentMode::Hdri && !e->hdrPath_.empty())
         {
-            if (env.CreateFromHdr(std::filesystem::u8path(e->hdrPath_), err)) return true;
-            if (GLog) GLog->Warning("HDRI load failed (%s), using studio lighting.", err.c_str());
-            err.clear();
+            return env.CreateFromHdr(std::filesystem::u8path(e->hdrPath_), err,
+                std::filesystem::u8path(e->diffuseHdrPath_), e->diffuseGain_, e->radianceGain_);
         }
         return env.Create(e && e->mode_ == SceneEnvironmentMode::OutdoorDay ?
             EnvironmentPreset::OutdoorDay : EnvironmentPreset::Studio, err);
@@ -190,15 +189,25 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
     for (const auto& p : corners) source.node.worldBounds.Merge(p * subjectWorld);
     if (source.node.castsShadow)
     {
-        source.casters = model.BuildShadowCasters();
-        for (auto& caster : source.casters) caster.world = subjectWorld;
+        source.casters = model.BuildShadowCasters(matParams.hairAlphaCutoff_);
+        for (auto& caster : source.casters)
+        {
+            caster.world = subjectWorld;
+            caster.shadowMask = component->shadowMask_;
+        }
     }
 
     const float debugModeVal = static_cast<float>(matParams.debugView_);
     const auto bind = [&](const SceneDrawContext& context, PassShader& shader) {
         const auto& frame = context.scene;
         shader.BindCommonView(frame.camera.viewProj, frame.camera.eye, frame.primaryLight,
-            frame.lightRig, subjectWorld, subjectNormal);
+            subjectWorld, subjectNormal);
+        if (!frame.lighting.Bind(shader.program, shader.view, shader.material, frame.lightRig,
+                component->lightMask_, component->receiveShadow_))
+        {
+            context.error = "Could not bind Forward+ resources for portrait shading.";
+            return false;
+        }
         if (!context.environment.BindLighting(shader.program, shader.view, shader.material, context.error))
             return false;
         if (shader.shadow)
@@ -240,6 +249,9 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
                 SetFloat(skinShader_.material, skinShader_.program, "SheenStrength", matParams.sheenStrength_);
                 SetFloat(skinShader_.material, skinShader_.program, "SheenRoughness", p.sheenRoughness);
                 SetFloat(skinShader_.material, skinShader_.program, "DetailNormalScale", matParams.detailNormalScale_);
+                SetFloat(skinShader_.material, skinShader_.program, "DiffusionMip", p.diffusionMip);
+                SetFloat(skinShader_.material, skinShader_.program, "PackedDetail",
+                    p.packedDetail ? 1.0f : 0.0f);
                 SetFloat(skinShader_.material, skinShader_.program, "DetailTiling", p.detailTiling);
                 SetFloat(skinShader_.material, skinShader_.program, "RoughnessMultiplier", matParams.roughnessMultiplier_);
                 SetFloat(skinShader_.material, skinShader_.program, "DebugViewMode", debugModeVal);
@@ -275,6 +287,10 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
                 BindTex(eyeInnerShader_.material, eyeInnerShader_.program, "NormalMap", mat.normal);
                 BindTex(eyeInnerShader_.material, eyeInnerShader_.program, "IrisHeightMap", mat.irisHeight);
                 BindTex(eyeInnerShader_.material, eyeInnerShader_.program, "EyelidAoMap", mat.eyelidAo);
+                SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "IntegratedCornea",
+                    model.EyeCorneaDraws().empty() ? matParams.corneaCatchlight_ : 0.0f);
+                SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "EyeRoughness", p.roughness);
+                SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "EyeReflection", p.reflectionStrength);
                 SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "RefractionDepth", matParams.refractionDepth_);
                 SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "PupilScale", matParams.pupilScale_);
                 SetFloat(eyeInnerShader_.material, eyeInnerShader_.program, "IrisRadius", p.irisRadius);
@@ -304,6 +320,7 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
                 BindTex(hairCoreShader_.material, hairCoreShader_.program, "BaseTexture", mat.base);
                 BindTex(hairCoreShader_.material, hairCoreShader_.program, "HairData0", mat.hairData0);
                 BindTex(hairCoreShader_.material, hairCoreShader_.program, "HairFlowMap", mat.hairFlow);
+                BindTex(hairCoreShader_.material, hairCoreShader_.program, "NormalMap", mat.normal);
                 SetFloat(hairCoreShader_.material, hairCoreShader_.program, "AlphaCutoff", matParams.hairAlphaCutoff_);
                 SetFloat(hairCoreShader_.material, hairCoreShader_.program, "ShiftR", p.shiftR);
                 SetFloat(hairCoreShader_.material, hairCoreShader_.program, "ShiftTRT", p.shiftTRT);
@@ -373,7 +390,9 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
                 BindTex(hairFringeShader_.material, hairFringeShader_.program, "BaseTexture", mat.base);
                 BindTex(hairFringeShader_.material, hairFringeShader_.program, "HairData0", mat.hairData0);
                 BindTex(hairFringeShader_.material, hairFringeShader_.program, "HairFlowMap", mat.hairFlow);
-                SetFloat(hairFringeShader_.material, hairFringeShader_.program, "AlphaCutoff", 0.99f);
+                BindTex(hairFringeShader_.material, hairFringeShader_.program, "NormalMap", mat.normal);
+                SetFloat(hairFringeShader_.material, hairFringeShader_.program, "CoveragePower", 1.0f);
+                SetFloat(hairFringeShader_.material, hairFringeShader_.program, "AlphaCutoff", 1.01f);
                 SetFloat(hairFringeShader_.material, hairFringeShader_.program, "ShiftR", mat.params.shiftR);
                 SetFloat(hairFringeShader_.material, hairFringeShader_.program, "ShiftTRT", mat.params.shiftTRT);
                 SetFloat(hairFringeShader_.material, hairFringeShader_.program, "PrimaryPower", 48.0f);
@@ -402,6 +421,8 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
                     BindTex(hairFringeShader_.material, hairFringeShader_.program, "BaseTexture", mat.base);
                     BindTex(hairFringeShader_.material, hairFringeShader_.program, "HairData0", mat.hairData0);
                     BindTex(hairFringeShader_.material, hairFringeShader_.program, "HairFlowMap", mat.hairFlow);
+                    BindTex(hairFringeShader_.material, hairFringeShader_.program, "NormalMap", mat.normal);
+                    SetFloat(hairFringeShader_.material, hairFringeShader_.program, "CoveragePower", p.coveragePower);
                     SetFloat(hairFringeShader_.material, hairFringeShader_.program, "AlphaCutoff", matParams.hairAlphaCutoff_);
                     SetFloat(hairFringeShader_.material, hairFringeShader_.program, "ShiftR", p.shiftR);
                     SetFloat(hairFringeShader_.material, hairFringeShader_.program, "ShiftTRT", p.shiftTRT);

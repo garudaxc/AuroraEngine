@@ -43,14 +43,17 @@ struct RenderFrame
     FrameResult& result;
     ScopedSceneCounters counters;
     RenderVisualizationMode viz;
+    ImageSettings image;
+    unsigned sceneWidth = 0, sceneHeight = 0;
     ExternalNodeRenderState actor, external;
+    const ModelComponent* skinModel = nullptr;
     DirectionalShadowFrame shadow;
     ShadowCascadeSet cascadeFit;
     std::vector<ExtractedModelDraw> cascadeOnly;
     std::string cascadeFallback;
     RtaoFrame ao;
     RtShadowFrame rt;
-    bool visible = false, showGround = false, showSky = false;
+    bool visible = false, showGround = false, showSky = false, localShadows = false;
 
     RenderFrame(const SceneViewRequest& request, ExtractedRenderScene&& extracted,
         const PostProcessComponent& pp, const SceneSkin* pose, const SceneDrawSource* extra, FrameResult& output)
@@ -75,7 +78,8 @@ bool MakeEnvironment(StudioEnvironment& environment, const ExtractedRenderScene&
         return environment.Create(error);
     const auto& component = *scene.environment;
     if (component.mode_ == SceneEnvironmentMode::Hdri && !component.hdrPath_.empty())
-        return environment.CreateFromHdr(std::filesystem::u8path(component.hdrPath_), error);
+        return environment.CreateFromHdr(std::filesystem::u8path(component.hdrPath_), error,
+            std::filesystem::u8path(component.diffuseHdrPath_), component.diffuseGain_, component.radianceGain_);
     auto settings = component.settings_;
     if (scene.hasPrimaryLight)
         settings.sunDirection = scene.primaryLight.directionToLight;
@@ -98,6 +102,7 @@ struct SceneRenderer::State
     std::unique_ptr<DirectionalShadowPass> shadows;
     std::shared_ptr<const ShaderAsset> caster, instancedCaster;
     ShadowDepthProgram maskedCaster;
+    LocalShadowAtlas localShadows;
     SceneDynamicRenderer dynamic;
     TerrainRenderer terrain;
     SceneParticlePass particles;
@@ -264,10 +269,33 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
                 f.cascadeFit.debugMode = f.viz == RenderVisualizationMode::CsmLevel ? 1u :
                     f.viz == RenderVisualizationMode::CsmBlend ? 2u :
                     f.viz == RenderVisualizationMode::Lit ? ShadowCascadeDebugMode() : 0u;
-                f.cascadeOnly = ExtractShadowOnlyModels(scene, f.cascadeFit.casterBounds, frame);
             }
         }
     }
+    // Prepare off-camera blockers too, before dynamic geometry is uploaded.
+    // One query covers both the sun and any selected projectors.
+    AABB volume = f.cascadeFit.casterBounds;
+    if (f.post.localShadowSize_ && frame.lighting.modern && frame.lighting.requested &&
+        frame.lighting.fallback.empty() && frame.lighting.localShadows && f.post.shadowMode_ != SceneShadowMode::Off)
+    {
+        for (const auto& item : frame.lighting.candidates)
+        {
+            if (item.slot < 0 || !item.castsShadow ||
+                (item.light.type != LightType::Box && item.light.type != LightType::Spot)) continue;
+            f.localShadows = true;
+            const auto sphere = item.light.BoundingSphere();
+            const Vector3f center(sphere.x, sphere.y, sphere.z), r(sphere.w, sphere.w, sphere.w);
+            volume.Merge(center - r);
+            volume.Merge(center + r);
+        }
+        if (f.localShadows && !f.cascadeFit.count && frame.primaryLightCastsShadow)
+        {
+            const auto sunBounds = frame.DirectionalShadowBounds(f.external.worldBounds);
+            if (SceneSpatialIndex::IsValidBounds(sunBounds)) volume.Merge(sunBounds);
+        }
+    }
+    if ((f.localShadows || f.cascadeFit.count) && SceneSpatialIndex::IsValidBounds(volume))
+        f.cascadeOnly = ExtractShadowOnlyModels(scene, volume, frame);
     if (dynamic.IsInitialized() && !dynamic.Prepare(frame, error, &f.cascadeOnly))
         return f.Fail("dynamic", error);
     if (!dynamic.IsInitialized() && !frame.dynamicModels.empty())
@@ -292,6 +320,7 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
         if (model && model->source_ != ModelSource::External && model->source_ != ModelSource::GltfSkinned)
             return f.Fail("skin", "A skinned node cannot also use the dynamic model path.");
         f.visible = model && model->IsEnabled() && model->visible_ && node->IsActiveInHierarchy();
+        f.skinModel = model;
         f.actor.nodeId = f.skin->node;
         f.actor.pathType = f.skin->pathType;
         f.actor.ready = f.skin->model.GeometryBuffer() != nullptr;
@@ -314,13 +343,26 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
     if (f.view.hdr == HdrPolicy::Required && !result.hdr)
         return f.Fail("hdr", "HDR resources are missing.");
 
+    if (result.hdr && f.viz == RenderVisualizationMode::Lit)
+        f.image = f.view.image.Sanitized();
+    if (f.image.NeedsDepth() && !f.view.FullViewport())
+        return f.Fail("image", "Image depth and supersampling require a full viewport.");
+    f.sceneWidth = f.image.Scaled(f.view.width);
+    f.sceneHeight = f.image.Scaled(f.view.height);
+    if (f.image.NeedsDepth())
+    {
+        const auto maxEdge = GRenderDevice->GetCapabilities().maxTexture2DSize;
+        if (maxEdge && (f.sceneWidth > maxEdge || f.sceneHeight > maxEdge))
+            return f.Fail("image", "Scaled HDR image exceeds the device texture limit.");
+    }
+
     // The two-instance TLAS currently represents a skinned subject and a flat
     // receiver only. Never use its depth or shadows for a terrain or subview.
     const char* reason = !frame.terrains.empty() ? "terrain" : !f.view.FullViewport() ? "subviewport" :
         !f.visible ? "no_subject" : !f.showGround ? "no_ground" :
         !f.actor.castsShadow ? "subject_shadow_disabled" : nullptr;
     if (!reason)
-        lighting->skinned->Trace(*f.skin, frame, f.post, f.view.width, f.view.height, f.ao, f.rt, result);
+        lighting->skinned->Trace(*f.skin, frame, f.post, f.sceneWidth, f.sceneHeight, f.ao, f.rt, result);
     else
     {
         if (f.post.rtao_.enabled) result.aoFallback = reason;
@@ -348,7 +390,7 @@ void SceneRenderer::State::Depth(RenderFrame& f)
     if (occluders && !dynamic.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::OccluderPrepass,
             camera.viewProj, camera.eye, camera.fovRadians, camera.nearPlane, nullptr, 0, 0, 0, false, error))
         return;
-    if (!hiZ.BeginDepthPrepass(f.view.width, f.view.height, error)) return;
+    if (!hiZ.BeginDepthPrepass(f.sceneWidth, f.sceneHeight, error)) return;
     const bool ok = (frame.terrains.empty() || terrain.DrawDepth(frame, error)) &&
         // Static occluders are independent of the indirect occluder batches.
         (!dynamic.IsInitialized() || dynamic.DrawDepthOccluders(frame, error));
@@ -362,9 +404,11 @@ bool SceneRenderer::State::Shadows(Scene& scene, RenderFrame& f)
     GA_PROFILE_SCOPE_CAT("SceneRenderer::Shadows", ProfileCategory::Shadow);
     const auto& frame = f.scene;
     if (f.result.rtShadow && f.post.csm_.enabled) f.cascadeFallback = "rt_shadow_active";
-    if (f.post.shadowMode_ == SceneShadowMode::Off || f.result.rtShadow || !frame.primaryLightCastsShadow ||
-        f.cascadeFallback == "invalid_shadow_frustum")
-        return true;
+    if (f.post.shadowMode_ == SceneShadowMode::Off) return true;
+    const bool directional = !f.result.rtShadow && frame.primaryLightCastsShadow &&
+        frame.primaryLight.type == LightType::Directional && f.cascadeFallback != "invalid_shadow_frustum";
+    const bool local = f.localShadows && f.result.hdr;
+    if (!directional && !local) return true;
     if (!caster)
     {
         f.result.shadowFallback = "missing_shadow_shader";
@@ -384,17 +428,24 @@ bool SceneRenderer::State::Shadows(Scene& scene, RenderFrame& f)
         const float above = hasTerrain ? (std::max)(12.0f, r) : 4.5f;
         external = AABB(center - Vector3f(r, r, below), center + Vector3f(r, r, above));
         if (f.actor.castsShadow)
+        {
             casters = f.skin->model.BuildShadowCasters(f.skin->world);
+            for (auto& c : casters) c.shadowMask = f.skinModel->shadowMask_;
+        }
     }
     if (f.source)
     {
         if (SceneSpatialIndex::IsValidBounds(f.external.worldBounds)) external.Merge(f.external.worldBounds);
-        casters.insert(casters.end(), f.source->casters.begin(), f.source->casters.end());
+        for (auto c : f.source->casters)
+        {
+            if (!SceneSpatialIndex::IsValidBounds(c.worldBounds)) c.worldBounds = f.external.worldBounds;
+            casters.push_back(c);
+        }
     }
     const auto bounds = frame.DirectionalShadowBounds(external);
     if (dynamic.IsInitialized())
     {
-        if (!f.cascadeFit.count)
+        if (!f.cascadeFit.count && !local)
             f.cascadeOnly = ExtractShadowOnlyModels(scene, bounds, frame);
         const auto more = dynamic.CollectShadowCasters(frame, &f.cascadeOnly);
         casters.insert(casters.end(), more.begin(), more.end());
@@ -416,6 +467,14 @@ bool SceneRenderer::State::Shadows(Scene& scene, RenderFrame& f)
         }
         item.cutout = &maskedCaster;
     }
+    if (local && !localShadows.Render(f.scene.lighting, f.post.localShadowSize_, casters,
+            caster, instancedCaster, error))
+        return f.Fail("local_shadows", error);
+    if (!directional) return true;
+    casters.erase(std::remove_if(casters.begin(), casters.end(), [&](const ShadowCasterDraw& c) {
+        return !(c.shadowMask & frame.primaryLight.shadowMask);
+    }), casters.end());
+    if (casters.empty() && !hasTerrain && !gpu) return true;
     const auto& camera = frame.camera;
     const auto before = [&](const Matrix4f& vp) {
         return !gpu || dynamic.ExecuteGpuCulling(GpuDrivenScene::CullPassKind::ShadowPass, vp,
@@ -511,7 +570,7 @@ bool SceneRenderer::State::DrawObjects(RenderFrame& f)
         const auto before = f.counters.draws;
         const auto shadow = f.actor.receivesShadow ? f.shadow : DirectionalShadowFrame{};
         const auto rt = f.actor.receivesShadow ? f.rt : RtShadowFrame{};
-        if (!lighting->skinned->Draw(*f.skin, frame, shadow, f.ao, rt, f.viz, error))
+        if (!lighting->skinned->Draw(*f.skin, *f.skinModel, frame, shadow, f.ao, rt, f.viz, error))
             return f.Fail("skin_draw", error);
         f.actor.draws += f.counters.draws - before;
     }
@@ -531,7 +590,7 @@ bool SceneRenderer::State::DrawObjects(RenderFrame& f)
         const float tx = 1.0f / camera.proj._11;
         const float ty = 1.0f / camera.proj._22;
         air.aerial = sky.Aerial();
-        air.view = {1.0f/f.view.width, 1.0f/f.view.height, tx, ty};
+        air.view = {1.0f/f.sceneWidth, 1.0f/f.sceneHeight, tx, ty};
         air.inverseFar = 1.0f / AtmosphereLayout::FarCorner(camera.farPlane,tx,ty);
         air.slices = float(air.aerial->GetDesc().nWidth / 8u - 2u);
     }
@@ -569,7 +628,7 @@ bool SceneRenderer::State::Compose(RenderFrame& f)
             // depth. Replay against the cleared active depth, without re-culling.
             auto* depth = result.hiZ && !result.replayed ? hiZ.DepthTarget() : nullptr;
             if (!lighting->hdr.Draw(v.width, v.height, sky, f.post.exposureEv_, f.post.bloom_,
-                    f.viz, objects, error, depth, &this->sky))
+                    f.viz, objects, error, depth, &this->sky, f.image, f.scene.camera.proj))
                 return ok ? f.Fail("hdr_draw", error) : false;
         }
         else
@@ -631,6 +690,15 @@ void SceneRenderer::State::Publish(RenderFrame& f)
             {"rt_shadow", f.post.shadowMode_ == SceneShadowMode::RayTraced}}},
         {"fallback", {{"depth", result.depthFallback}, {"shadow", result.shadowFallback}, {"rtao", result.aoFallback},
             {"fxaa", result.fxaaFallback}, {"environment", result.environmentFallback}}}};
+    auto* imageDepth = f.image.NeedsDepth() ? lighting->hdr.ImageDepth() : nullptr;
+    info.pipeline["image"] = {{"render_scale", f.image.renderScale},
+        {"resolution", {f.sceneWidth, f.sceneHeight}}, {"depth", imageDepth != nullptr},
+        {"aces", result.hdr && f.image.aces && GetHdrDisplayMode(f.viz) == HdrDisplayMode::AcesTonemap},
+        {"lift", f.image.lift}, {"gain", f.image.gain},
+        {"contrast", f.image.contrast}, {"saturation", f.image.saturation},
+        {"vignette", f.image.vignette}, {"vignette_smoothness", f.image.vignetteSmoothness},
+        {"near_blur", {f.image.nearBlurStart, f.image.nearBlurEnd}},
+        {"far_blur", {f.image.farBlurStart, f.image.farBlurEnd}}, {"blur_radius", f.image.blurRadius}};
     const auto& grid = lightInfo.grid;
     info.pipeline["requested"]["forward_plus"] = lightInfo.requested;
     info.pipeline["supported"]["forward_plus"] = lightInfo.supported;
@@ -643,7 +711,8 @@ void SceneRenderer::State::Publish(RenderFrame& f)
         {"sun_id", lightInfo.sunId}, {"invalid_sun", lightInfo.invalidSun},
         {"directional_count", lightInfo.directionalCount}, {"directional_capacity", LightRig::MaxLights},
         {"local_capacity", lightInfo.Capacity()}, {"local_count", lightInfo.localCount},
-        {"visible_local", lightInfo.visibleLocal}, {"local_shadow_unsupported", lightInfo.localShadows},
+        {"visible_local", lightInfo.visibleLocal}, {"local_shadow_unsupported", lightInfo.localShadows - lightInfo.shadowTiles},
+        {"local_shadow_tiles", lightInfo.shadowTiles}, {"local_shadow_size", lightInfo.tileSize},
         {"truncated_local", lightInfo.modern ? lightInfo.visibleLocal - lightInfo.localCount : 0u},
         {"tile_size", grid.tile}, {"grid", {grid.columns, grid.rows, grid.slices}},
         {"mask_words", grid.words}, {"quality", lightInfo.low ? "low" : "standard"},
@@ -696,15 +765,23 @@ void SceneRenderer::State::Publish(RenderFrame& f)
     info.pipeline["atmosphere"] = sky.Stats();
     if (sky.Active() && f.source && f.source->transparent)
         info.pipeline["atmosphere"]["transparent_fallback"] = "external_transparency";
-    if (result.hiZ && hiZ.IsReady())
+    const bool hasPyramid = result.hiZ && hiZ.IsReady();
+    if (hasPyramid || imageDepth)
     {
         const std::weak_ptr<std::uint64_t> token = current;
-        info.exportHiZ = [this, token, id = result.requestId](int mip, std::vector<std::uint8_t>& rgba,
+        info.exportHiZ = [this, token, id = result.requestId, imageDepth, hasPyramid](int mip, std::vector<std::uint8_t>& rgba,
             uint32& w, uint32& h, float& minD, float& maxD, std::string& error) {
             const auto active = token.lock();
             if (!active || *active != id || !GRenderDevice || GRenderDevice->GetDeviceGeneration() != generation)
             {
                 error = "This depth target belongs to an expired render request.";
+                return false;
+            }
+            if (imageDepth && mip < 0)
+                return HiZPass::ExportDepthRgba8(*imageDepth, rgba, w, h, minD, maxD, error);
+            if (!hasPyramid)
+            {
+                error = "Scene depth is available without a Hi-Z pyramid.";
                 return false;
             }
             return hiZ.ExportDepthOrMipRgba8(mip, rgba, w, h, minD, maxD, error);
@@ -848,7 +925,9 @@ FrameResult SceneRenderer::Render(Scene& scene, const SceneViewRequest& view,
     const PostProcessComponent defaults;
     const auto& post = extracted.postProcess ? *extracted.postProcess : defaults;
     RenderFrame frame(view, std::move(extracted), post, skin, source, output);
-    ResolveViewLights(scene, frame.scene, post, state.UsesSceneLighting() &&
+    const bool supportsDirect = state.UsesSceneLighting() ||
+        (post.forwardPlus_.enabled && state.config.customEnvironmentForwardPlus);
+    ResolveViewLights(scene, frame.scene, post, supportsDirect &&
         view.FullViewport() && view.hdr != HdrPolicy::Disabled);
     output.stage = "skin";
     if (skin && !PrepareSkin(skin->model, output.error)) return output;
@@ -881,7 +960,8 @@ FrameResult SceneRenderer::Render(Scene& scene, const SceneViewRequest& view,
         !state.Cull(frame))
         return output;
     state.timings.Switch(ViewTimings::Clusters);
-    state.clusters.Build(*state.assets, frame.scene, view.width, view.height, output.hdr, view.exactGpuStats);
+    state.clusters.Build(*state.assets, frame.scene, frame.sceneWidth, frame.sceneHeight, output.hdr, view.exactGpuStats);
+    output.shadowMap |= frame.scene.lighting.shadowTiles != 0;
     state.timings.Switch(ViewTimings::Other);
     if (!state.Compose(frame))
         return output;

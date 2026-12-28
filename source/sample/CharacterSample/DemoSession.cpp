@@ -242,7 +242,8 @@ const std::vector<DemoGroup>& DemoSession::Groups()
             {"inspection", "inspection", "Inspection", DemoLayout::Inspection}}},
         {"character", "Character", {
             {"baseline", "standard", "Standard", DemoLayout::Character},
-            {"rt-flat", "rt", "Ray tracing", DemoLayout::Character}}},
+            {"rt-flat", "rt", "Ray tracing", DemoLayout::Character},
+            {"projectors", "projectors", "Box and cone lights", DemoLayout::Character}}},
         {"stress", "Stress tests", {
             {"ridge", "ridge", "Ridge", DemoLayout::Ridge},
             {"depot", "depot", "Depot", DemoLayout::Depot}}},

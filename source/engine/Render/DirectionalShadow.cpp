@@ -2,6 +2,7 @@
 #include "Core/CmdSystem.h"
 #include "Core/Profiler.h"
 #include "Render/DirectionalShadow.h"
+#include "Render/ClusteredLighting.h"
 #include "Render/Renderer.h"
 
 #include <algorithm>
@@ -84,10 +85,11 @@ bool ShadowDepthProgram::Bind(const std::shared_ptr<const ShaderAsset>& asset,
         cutoff_ = program->Find(ShaderScope::Material, "AlphaCutoff");
         factors_ = program->Find(ShaderScope::Material, "UseMaterialFactors");
         baseColor_ = program->Find(ShaderScope::Material, "BaseColorFactor");
-        const auto sampler = program->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
+        redCoverage_ = program->Find(ShaderScope::Material, "ShadowCoverageRed");
+        sampler_ = program->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
         constexpr SamplerDesc wrap{TextureFilter::Linear, TextureAddress::Wrap,
             TextureAddress::Wrap, TextureAddress::Wrap, 4};
-        if (!cutoff_ || !factors_ || !baseColor_ || !material_.SetSampler(sampler, &wrap) ||
+        if (!cutoff_ || !factors_ || !baseColor_ || !material_.SetSampler(sampler_, &wrap) ||
             !material_.Set(factors_, 1.0f))
         {
             error = "Invalid shadow opacity parameters.";
@@ -104,20 +106,28 @@ bool ShadowDepthProgram::Bind(const std::shared_ptr<const ShaderAsset>& asset,
 }
 
 bool ShadowDepthProgram::Set(const Matrix4f& vp, const Matrix4f& world, Texture* texture,
-    float cutoff, float opacityScale)
+    float cutoff, float opacityScale, bool opacityRed)
 {
     if (!program_ || !view_.Set(viewProj_, vp) || !object_.Set(world_, world))
         return false;
     if (!opacity_)
         return cutoff <= 0;
+    if (redCoverage_)
+    {
+        const auto address = opacityRed ? TextureAddress::Clamp : TextureAddress::Wrap;
+        const SamplerDesc samp{TextureFilter::Linear, address, address, address, static_cast<uint8>(opacityRed ? 8 : 4)};
+        if (!material_.Set(redCoverage_, opacityRed ? 1.0f : 0.0f) || !material_.SetSampler(sampler_, &samp))
+            return false;
+    }
+    else if (opacityRed) return false;
     return texture && material_.SetTexture(opacity_, texture) && material_.Set(cutoff_, cutoff) &&
         material_.Set(baseColor_, Vector4f(1, 1, 1, opacityScale));
 }
 
 bool ShadowDepthProgram::Draw(const RenderOperator& op, const Matrix4f& vp, const Matrix4f& world,
-    Texture* texture, float cutoff, float opacityScale)
+    Texture* texture, float cutoff, float opacityScale, bool opacityRed)
 {
-    return Set(vp, world, texture, cutoff, opacityScale) && program_->Draw(op, view_, material_, object_);
+    return Set(vp, world, texture, cutoff, opacityScale, opacityRed) && program_->Draw(op, view_, material_, object_);
 }
 
 bool ShadowDepthProgram::DrawIndirect(const IndirectDrawDesc& op, const Matrix4f& vp,
@@ -125,6 +135,123 @@ bool ShadowDepthProgram::DrawIndirect(const IndirectDrawDesc& op, const Matrix4f
 {
     return Set(vp, Matrix4f::IDENTITY, texture, cutoff, opacityScale) &&
         program_->DrawIndirect(op, view_, material_, object_);
+}
+
+namespace
+{
+// Crop orthographic projections to the occupied footprint. The actual box clip
+// is still evaluated per receiver. This preserves detail on small subjects
+// illuminated by a broad beam without reducing the reach of the light.
+Matrix4f LocalProjection(const AnalyticLight& light, unsigned size, const std::vector<ShadowCasterDraw>& casters)
+{
+    const auto& z = light.directionToLight;
+    auto up = z.Cross(light.right);
+    if (up.LengthSQ() < 1e-8f)
+        up = std::abs(z.z) < 0.99f ? Vector3f::UNIT_Z : Vector3f::UNIT_Y;
+    const auto view = Matrix4f::LookAtRH(light.position, light.position - z, up);
+    const auto project = [&](const Matrix4f& projection) {
+        Matrix4f vp;
+        MatrixMultiply(vp, view, projection);
+        return vp;
+    };
+    if (light.type == LightType::Spot)
+    {
+        const float fov = 2.0f * std::acos(std::clamp(light.outerCos, 0.001f, 0.999999f));
+        return project(Matrix4f::PerspectiveFovRH(fov, 1.0f, (std::min)(0.05f, light.range * 0.1f), light.range));
+    }
+    const auto full = project(Matrix4f::OrthoRH(light.boxWidth, light.boxHeight, 0.0f, light.range));
+    AABB occupied;
+    for (const auto& draw : casters)
+    {
+        if (!(draw.shadowMask & light.shadowMask)) continue;
+        const auto& b = draw.worldBounds;
+        if (b.vMin.x > b.vMax.x || b.vMin.y > b.vMax.y || b.vMin.z > b.vMax.z) return full;
+        std::vector<Vector3f> corners;
+        b.GetVertexPos(corners);
+        for (const auto& p : corners) occupied.Merge(p * view);
+    }
+    if (occupied.vMin.x > occupied.vMax.x) return full;
+    const auto margin = (occupied.vMax - occupied.vMin) * (3.0f / float(size));
+    const float x0 = (std::max)(-0.5f * light.boxWidth, occupied.vMin.x - margin.x);
+    const float x1 = (std::min)( 0.5f * light.boxWidth, occupied.vMax.x + margin.x);
+    const float y0 = (std::max)(-0.5f * light.boxHeight, occupied.vMin.y - margin.y);
+    const float y1 = (std::min)( 0.5f * light.boxHeight, occupied.vMax.y + margin.y);
+    if (x1 - x0 < 0.001f || y1 - y0 < 0.001f) return full;
+    return project(Matrix4f::OrthoOffCenterRH(x0, x1, y0, y1, 0.0f, light.range));
+}
+} // namespace
+
+bool LocalShadowAtlas::Render(ViewLights& lights, unsigned size,
+    const std::vector<ShadowCasterDraw>& casters, const std::shared_ptr<const ShaderAsset>& standard,
+    const std::shared_ptr<const ShaderAsset>& instanced, std::string& error)
+{
+    GA_PROFILE_SCOPE_CAT("LocalShadowAtlas::Render", ProfileCategory::Shadow);
+    if (casters.empty() || !size) return true;
+    const auto edge = GRenderDevice->GetCapabilities().maxTexture2DSize;
+    size = std::clamp(size, 64u, 2048u);
+    // Bound resident memory; only shadow casting lights compete for these tiles.
+    const unsigned maxEdge = (std::min)(edge ? edge : 4096u, 6144u);
+    const unsigned side = (std::min)(3u, maxEdge / size);
+    for (auto& item : lights.candidates)
+    {
+        if (lights.shadowTiles >= side * side) break;
+        if (item.slot < 0 || !item.castsShadow ||
+            (item.light.type != LightType::Box && item.light.type != LightType::Spot)) continue;
+        if (std::none_of(casters.begin(), casters.end(), [&](const ShadowCasterDraw& draw) {
+                return (item.light.shadowMask & draw.shadowMask) && CanCast(draw); })) continue;
+        item.shadowTile = static_cast<int>(lights.shadowTiles++);
+        item.worldToShadow = LocalProjection(item.light, size, casters);
+    }
+    if (!lights.shadowTiles) return true;
+    lights.tileSize = size;
+    lights.shadowColumns = static_cast<unsigned>(std::ceil(std::sqrt(float(lights.shadowTiles))));
+    const unsigned columns = lights.shadowColumns;
+    const unsigned width = size * columns;
+    const unsigned height = size * ((lights.shadowTiles + columns - 1) / columns);
+    if (!depth_ || depth_->GetDesc().nWidth != width || depth_->GetDesc().nHeight != height)
+        depth_ = GRenderDevice->CreateDepthTarget(width, height, Surface::FMT_D32F);
+    if (!depth_)
+    {
+        error = "Could not allocate local light shadow atlas.";
+        return false;
+    }
+    if (!standard_ && !standard_.Bind(standard, nullptr, error)) return false;
+    if (instanced && !instanced_ && !instanced_.Bind(instanced, nullptr, error)) return false;
+
+    RenderPassDesc desc{};
+    desc.depthTarget = depth_.get();
+    desc.clearDepth = true;
+    desc.clearDepthValue = 1.0f;
+    desc.viewportWidth = width;
+    desc.viewportHeight = height;
+    desc.overrideDepthStencil = true;
+    desc.depthStencilDesc = DepthStencilDesc{};
+    desc.debugName = "LocalShadowAtlas";
+    const ScopedRenderPass scope(*GRenderDevice, desc);
+    if (!scope || !GRenderDevice->SetRasterizerState({false, CullMode::None, FillMode::Solid, 1, 1000}))
+    {
+        error = "Could not begin local shadow atlas pass.";
+        return false;
+    }
+    for (const auto& item : lights.candidates)
+    {
+        if (item.shadowTile < 0) continue;
+        const unsigned tile = static_cast<unsigned>(item.shadowTile);
+        GRenderDevice->SetViewport(int(tile % columns * size), int(tile / columns * size), size, size);
+        for (const auto& draw : casters)
+        {
+            if (!(draw.shadowMask & item.light.shadowMask) || !CanCast(draw)) continue;
+            auto& program = draw.cutout ? *draw.cutout : (draw.draw.InstanceBuffer ? instanced_ : standard_);
+            if (!program.Draw(draw.draw, item.worldToShadow, draw.world, draw.opacity,
+                    draw.cutoff, draw.opacityScale, draw.opacityRed))
+            {
+                error = "Could not draw local shadow caster.";
+                return false;
+            }
+        }
+    }
+    lights.localAtlas = depth_.get();
+    return true;
 }
 
 struct DirectionalShadowPass::Resources
@@ -268,7 +395,7 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
             auto& program = caster->cutout ? *caster->cutout :
                 (caster->draw.InstanceBuffer ? data.instanced : data.standard);
             if (!program.Draw(caster->draw, vp, caster->world, caster->opacity,
-                    caster->cutoff, caster->opacityScale))
+                    caster->cutoff, caster->opacityScale, caster->opacityRed))
             {
                 error = "Could not submit a shadow caster draw.";
                 return {};

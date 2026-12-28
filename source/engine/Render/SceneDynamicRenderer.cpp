@@ -339,6 +339,7 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
     roughnessFactor = program->Find(ShaderScope::Material, "RoughnessFactor");
     baseColorFactor = program->Find(ShaderScope::Material, "BaseColorFactor");
     emissiveFactor = program->Find(ShaderScope::Material, "EmissiveFactor");
+    lightReceiver = program->Find(ShaderScope::View, "LightReceiver");
     disableShadowReceive = program->Find(ShaderScope::Material, "DisableShadowReceive");
     normalScale = program->Find(ShaderScope::Material, "NormalScale");
     occlusionStrength = program->Find(ShaderScope::Material, "OcclusionStrength");
@@ -2012,6 +2013,13 @@ bool SceneDynamicRenderer::SyncGpuDriven(const ExtractedRenderScene& extracted, 
     auto appendInput = [&](const ExtractedModelDraw& draw) {
         if (!draw.model || !draw.meshReady)
             return;
+        // Local shadow tiles and per-layer casters need independent caster
+        // lists. Keep them on the regular instanced path with their own masks.
+        if (draw.model->castShadow_ && (draw.model->shadowMask_ != 0xffff ||
+            (extracted.postProcess && extracted.postProcess->localShadowSize_ &&
+                extracted.postProcess->shadowMode_ != SceneShadowMode::Off &&
+                extracted.lighting.requested && extracted.lighting.fallback.empty() &&
+                extracted.lighting.localShadows))) return;
         const std::string key = ResolveMeshKey(*draw.model, extracted.proceduralAssets);
         if (key.empty())
             return;
@@ -2057,6 +2065,7 @@ bool SceneDynamicRenderer::SyncGpuDriven(const ExtractedRenderScene& extracted, 
         in.materialOverride.roughness = draw.model->roughness_;
         in.materialOverride.emissive = draw.model->emissive_;
         in.materialOverride.receiveShadow = draw.model->receiveShadow_;
+        in.materialOverride.lightMask = draw.model->lightMask_;
         inputs.push_back(std::move(in));
     };
 
@@ -2349,6 +2358,7 @@ std::vector<ShadowCasterDraw> SceneDynamicRenderer::CollectShadowCasters(
             }
             caster.world = draw.world;
             caster.worldBounds = draw.worldBounds;
+            caster.shadowMask = draw.model->shadowMask_;
             if (const auto* mask = CutoutMaterial(entry, sm, draw.model->overrideMaterial_))
             {
                 if (mask->alphaCutoff > mask->baseColorFactor.w)
@@ -2498,6 +2508,7 @@ bool SceneDynamicRenderer::BindSubMaterial(PbrProgramState& state, const GpuMesh
     if (state.roughnessFactor) state.material.Set(state.roughnessFactor, roughFactor);
     if (state.baseColorFactor) state.material.Set(state.baseColorFactor, baseFactor);
     if (state.emissiveFactor) state.material.Set(state.emissiveFactor, emiFactor);
+    if (state.lightReceiver) state.view.Set(state.lightReceiver, ViewLights::Receiver(factors.lightMask, factors.receiveShadow));
     if (state.disableShadowReceive) state.material.Set(state.disableShadowReceive, factors.receiveShadow ? 0.0f : 1.0f);
     if (state.normalScale) state.material.Set(state.normalScale, nrmScale);
     if (state.occlusionStrength) state.material.Set(state.occlusionStrength, occStrength);
@@ -2518,7 +2529,7 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
 
     static constexpr RasterizerDesc kBackCull{true, CullMode::Back, FillMode::Solid};
     const GpuDrivenMaterialOverride factors{draw.model->overrideMaterial_,draw.model->baseColor_,draw.model->metallic_,
-        draw.model->roughness_,draw.model->emissive_,draw.model->receiveShadow_};
+        draw.model->roughness_,draw.model->emissive_,draw.model->receiveShadow_,draw.model->lightMask_};
     bool isNoCull = false;
 
     std::size_t subBegin = 0;

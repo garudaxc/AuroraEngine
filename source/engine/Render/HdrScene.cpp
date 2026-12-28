@@ -43,8 +43,12 @@ struct HdrScene::Resources
 {
     uint64 deviceGeneration = 0;
     FullscreenTriangle triangle;
-    std::unique_ptr<RenderTarget> target;
-    FullscreenProgram sky, tonemap;
+    std::unique_ptr<RenderTarget> target, depth, resolved;
+    RenderTarget* imageDepth = nullptr;
+    FullscreenProgram sky, tonemap, resolve;
+    std::string resolveError;
+    ShaderProgram::Parameter grade, bypassAces, resolveCoverage, lift, gain;
+    ShaderProgram::Parameter sourceOutputSize, depthProjection, focusRanges, blurRadius, sourceColor, sourceDepth;
     BloomPass bloom;
     ShaderProgram::Parameter clipToSky, exposure, bloomIntensity, viewportPixels, bloomTint, displayOutputMode,
         sceneColor, bloomColor;
@@ -86,6 +90,11 @@ bool HdrScene::Create(IShaderAssetLibrary& assets, Texture* skyCube, std::string
     next->viewportPixels = next->tonemap.program.Find(ShaderScope::View, "ViewportPixels");
     next->bloomTint = next->tonemap.program.Find(ShaderScope::View, "BloomTint");
     next->displayOutputMode = next->tonemap.program.Find(ShaderScope::View, "DisplayOutputMode");
+    next->lift = next->tonemap.program.Find(ShaderScope::View, "GradeLift");
+    next->gain = next->tonemap.program.Find(ShaderScope::View, "GradeGainDelta");
+    next->grade = next->tonemap.program.Find(ShaderScope::View, "GradeParams");
+    next->bypassAces = next->tonemap.program.Find(ShaderScope::View, "BypassAces");
+    next->resolveCoverage = next->tonemap.program.Find(ShaderScope::View, "ResolveCoverage");
     next->sceneColor = next->tonemap.program.FindShaderResource(ShaderValueType::Texture2D, "SceneColor");
     next->bloomColor = next->tonemap.program.FindShaderResource(ShaderValueType::Texture2D, "BloomColor");
     const auto bloomSampler = next->tonemap.program.FindShaderResource(ShaderValueType::Sampler, "BloomSampler");
@@ -104,8 +113,33 @@ bool HdrScene::Create(IShaderAssetLibrary& assets, Texture* skyCube, std::string
         error = "Invalid sky or tonemap Shader parameters.";
         return false;
     }
+    // Existing applications may load older shader packs. Only require the new
+    // program on views requesting depth of field or supersampling.
+    auto& resolve = next->resolve;
+    if (!assets.Contains(ImageResolveShaderId))
+        next->resolveError = "The shader pack does not contain image-resolve.";
+    else if (resolve.Create(assets, ImageResolveShaderId, next->triangle, next->resolveError))
+    {
+        next->sourceOutputSize = resolve.program.Find(ShaderScope::View, "SourceOutputSize");
+        next->depthProjection = resolve.program.Find(ShaderScope::View, "DepthProjection");
+        next->focusRanges = resolve.program.Find(ShaderScope::View, "FocusRanges");
+        next->blurRadius = resolve.program.Find(ShaderScope::View, "BlurRadius");
+        next->sourceColor = resolve.program.FindShaderResource(ShaderValueType::Texture2D, "SceneColor");
+        next->sourceDepth = resolve.program.FindShaderResource(ShaderValueType::Texture2D, "SceneDepth");
+        const auto sceneSampler = resolve.program.FindShaderResource(ShaderValueType::Sampler, "SceneSampler");
+        if (!next->sourceOutputSize || !next->depthProjection || !next->focusRanges || !next->blurRadius ||
+            !next->sourceColor || !next->sourceDepth || !resolve.material.SetSampler(sceneSampler, &linearClamp))
+            next->resolveError = "Invalid image-resolve shader parameters.";
+    }
+    else if (next->resolveError.empty())
+        next->resolveError = "Could not create image-resolve.";
     resources_ = std::move(next);
     return true;
+}
+
+RenderTarget* HdrScene::ImageDepth() const
+{
+    return resources_ ? resources_->imageDepth : nullptr;
 }
 
 void HdrScene::Reset()
@@ -129,7 +163,8 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
 bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
     const BloomSettings& bloom, RenderVisualizationMode visualization,
-    const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth, PhysicalSky* sky)
+    const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth, PhysicalSky* sky,
+    const ImageSettings& settings, const Matrix4f& projection)
 {
     GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
@@ -152,16 +187,51 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     }
 
     auto& data = *resources_;
-    if (!data.target || data.target->GetDesc().nWidth != width || data.target->GetDesc().nHeight != height)
+    data.imageDepth = nullptr;
+    const auto activeViewport = ResolveActiveViewport(outputState, width, height);
+    const auto image = visualization == RenderVisualizationMode::Lit ? settings.Sanitized() : ImageSettings{};
+    if (image.NeedsDepth() && (activeViewport.width != width || activeViewport.height != height || !drawOpaque))
     {
-        auto target = GRenderDevice->CreateColorTarget(width, height, Surface::FMT_A16B16G16R16F);
-        if (!target)
-        {
-            error = "Could not create the RGBA16F scene target.";
-            return false;
-        }
-        data.target = std::move(target);
+        error = "Image depth and supersampling require a full HDR view with a scene draw.";
+        return false;
     }
+    if (image.Resolve() && !data.resolveError.empty())
+    {
+        error = data.resolveError;
+        return false;
+    }
+    if ((image.ColorBalance() && (!data.lift || !data.gain)) ||
+        (image.Grade() && (!data.grade || !data.bypassAces)) || (image.Resolve() && !data.resolveCoverage))
+    {
+        error = "The tonemap shader must be updated to support image settings.";
+        return false;
+    }
+    const unsigned sceneWidth = image.Scaled(width), sceneHeight = image.Scaled(height);
+    const auto ensure = [](std::unique_ptr<RenderTarget>& target, unsigned w, unsigned h, bool depth) {
+        if (target && target->GetDesc().nWidth == w && target->GetDesc().nHeight == h)
+            return true;
+        auto next = depth ? GRenderDevice->CreateDepthTarget(w, h, Surface::FMT_D32F)
+                          : GRenderDevice->CreateColorTarget(w, h, Surface::FMT_A16B16G16R16F);
+        if (!next) return false;
+        target = std::move(next);
+        return true;
+    };
+    const bool ownDepth = image.NeedsDepth() && !externalDepth;
+    if (!ensure(data.target, sceneWidth, sceneHeight, false) ||
+        (ownDepth && !ensure(data.depth, sceneWidth, sceneHeight, true)) ||
+        (image.Resolve() && !ensure(data.resolved, width, height, false)))
+    {
+        error = "Could not allocate HDR scene color, depth or resolve targets.";
+        return false;
+    }
+    if (ownDepth) externalDepth = data.depth.get();
+    const auto sceneViewport = [&](RenderPassDesc& pass) {
+        if (image.renderScale > 1.0f)
+        {
+            pass.viewportWidth = sceneWidth;
+            pass.viewportHeight = sceneHeight;
+        }
+    };
 
     const Color clearZero(0.0f, 0.0f, 0.0f, 0.0f);
     bool targetCleared = false;
@@ -172,6 +242,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         GA_PROFILE_SCOPE_CAT("HdrScene::Sky", ProfileCategory::Render);
         RenderPassDesc skyPass{};
         skyPass.colorTarget = data.target.get();
+        sceneViewport(skyPass);
         skyPass.clearColor = true;
         skyPass.clearColorValue = clearZero;
         skyPass.resetBlendState = true;
@@ -202,7 +273,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         {
             const auto& depthDesc = externalDepth->GetDesc();
             if (depthDesc.nUsage != Surface::USAGE_DEPTHSTENCIL ||
-                depthDesc.nWidth != width || depthDesc.nHeight != height)
+                depthDesc.nWidth != sceneWidth || depthDesc.nHeight != sceneHeight)
             {
                 error = "The HDR scene external depth target must be a depth-stencil surface matching the scene size.";
                 return false;
@@ -210,6 +281,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         }
         RenderPassDesc opaquePass{};
         opaquePass.colorTarget = data.target.get();
+        sceneViewport(opaquePass);
         if (externalDepth)
         {
             opaquePass.depthTarget = externalDepth;
@@ -221,7 +293,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         }
         opaquePass.clearColor = !targetCleared;
         opaquePass.clearColorValue = clearZero;
-        opaquePass.clearDepth = false;
+        opaquePass.clearDepth = ownDepth;
         opaquePass.debugName = "HdrOpaque";
         const ScopedRenderPass opaqueScope(*GRenderDevice, opaquePass);
         if (!opaqueScope)
@@ -248,19 +320,53 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         }
     }
 
-    const BloomPass::Viewport activeViewport = ResolveActiveViewport(outputState, width, height);
+    RenderTarget* linearScene = data.target.get();
+    if (image.NeedsDepth()) data.imageDepth = externalDepth;
+    if (image.Resolve())
+    {
+        GA_PROFILE_SCOPE_CAT("HdrScene::ImageResolve", ProfileCategory::PostProcess);
+        RenderPassDesc desc{};
+        desc.colorTarget = data.resolved.get();
+        desc.resetBlendState = true;
+        desc.debugName = "ImageResolve";
+        const ScopedRenderPass pass(*GRenderDevice, desc);
+        if (!pass)
+        {
+            error = "Could not begin the HDR image resolve pass.";
+            return false;
+        }
+        auto& resolve = data.resolve;
+        const bool drawn = resolve.view.Set(data.sourceOutputSize,
+                Vector4f(float(sceneWidth), float(sceneHeight), float(width), float(height))) &&
+            resolve.view.Set(data.depthProjection,
+                Vector4f(projection._33, projection._34, projection._43, projection._44)) &&
+            resolve.view.Set(data.focusRanges,
+                Vector4f(image.nearBlurStart, image.nearBlurEnd, image.farBlurStart, image.farBlurEnd)) &&
+            resolve.view.Set(data.blurRadius, image.blurRadius) &&
+            resolve.material.SetTexture(data.sourceColor, data.target.get()) &&
+            resolve.material.SetTexture(data.sourceDepth, externalDepth) && resolve.Draw(data.triangle);
+        resolve.material.SetTexture(data.sourceColor, nullptr);
+        resolve.material.SetTexture(data.sourceDepth, nullptr);
+        if (!drawn)
+        {
+            error = "Could not resolve the HDR scene.";
+            return false;
+        }
+        linearScene = data.resolved.get();
+    }
     BloomSettings cleanBloom = bloom.Sanitized();
     if (!VisualizationUsesBloom(visualization))
         cleanBloom.enabled = false;
     RenderTarget* bloomTarget = nullptr;
     if (cleanBloom.IsActive())
     {
-        bloomTarget = data.bloom.Execute(*data.target, activeViewport, exposureEv, cleanBloom, error);
+        bloomTarget = data.bloom.Execute(*linearScene, activeViewport, exposureEv, cleanBloom, error);
         if (!bloomTarget)
             return false;
     }
 
-    const bool blendHalo = bloomTarget != nullptr && effectiveClipToSky == nullptr;
+    const bool coverage = image.Resolve() && effectiveClipToSky == nullptr;
+    const bool blendHalo = coverage || (bloomTarget != nullptr && effectiveClipToSky == nullptr);
     GA_PROFILE_SCOPE_CAT("HdrScene::Tonemap", ProfileCategory::PostProcess);
     RenderPassDesc tonemapPass{};
     tonemapPass.useActiveColor = true;
@@ -300,7 +406,15 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     data.tonemap.view.Set(data.bloomTint, cleanBloom.tint);
     if (data.displayOutputMode)
         data.tonemap.view.Set(data.displayOutputMode, static_cast<float>(GetHdrDisplayMode(visualization)));
-    data.tonemap.material.SetTexture(data.sceneColor, data.target.get());
+    if (data.lift) data.tonemap.view.Set(data.lift, Vector3f(image.lift[0], image.lift[1], image.lift[2]));
+    if (data.gain) data.tonemap.view.Set(data.gain,
+        Vector3f(image.gain[0] - 1.0f, image.gain[1] - 1.0f, image.gain[2] - 1.0f));
+    if (data.grade)
+        data.tonemap.view.Set(data.grade, Vector4f(image.contrast * 0.01f, image.saturation * 0.01f,
+            image.vignette, image.vignetteSmoothness));
+    if (data.bypassAces) data.tonemap.view.Set(data.bypassAces, image.aces ? 0.0f : 1.0f);
+    if (data.resolveCoverage) data.tonemap.view.Set(data.resolveCoverage, coverage ? 1.0f : 0.0f);
+    data.tonemap.material.SetTexture(data.sceneColor, linearScene);
     data.tonemap.material.SetTexture(data.bloomColor, bloomTarget);
     const bool drawn = data.tonemap.Draw(data.triangle);
     data.tonemap.material.SetTexture(data.sceneColor, nullptr);

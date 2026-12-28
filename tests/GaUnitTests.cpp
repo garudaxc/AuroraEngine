@@ -52,6 +52,7 @@
 #include "Resource/FileSystem.h"
 #include "Resource/GltfSceneLoader.h"
 #include "Resource/GltfStaticScene.h"
+#include "GltfTestAsset.h"
 #include "Resource/Ktx2Loader.h"
 #include "Resource/Texture.h"
 #include "Scene/AABB.h"
@@ -2027,14 +2028,20 @@ void TestSurfaceFormatsAndKtx2()
 
 void TestGltfStaticScene()
 {
-#if defined(GA_DIGITALHUMAN_ASSETS_DIR)
-    const std::filesystem::path glbPath = std::filesystem::path(GA_DIGITALHUMAN_ASSETS_DIR) / "bust_reference.glb";
+    const auto glbPath = std::filesystem::temp_directory_path() /
+        ("aurora-static-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".glb");
     GltfStaticScene scene;
     std::string err;
-    GA_CHECK(LoadGltfStaticScene(glbPath, scene, err));
-    if (!err.empty())
-        std::fprintf(stderr, "LoadGltfStaticScene error: %s\n", err.c_str());
-    GA_CHECK(scene.subMeshes.size() >= 8);
+    const bool loaded = Tests::WriteMultiMaterialGlb(glbPath, err) && LoadGltfStaticScene(glbPath, scene, err);
+    std::error_code ec;
+    std::filesystem::remove(glbPath, ec);
+    GA_CHECK(loaded);
+    if (!loaded)
+    {
+        std::fprintf(stderr, "Static GLB round trip failed: %s\n", err.c_str());
+        return;
+    }
+    GA_CHECK(scene.subMeshes.size() == 8);
     GA_CHECK(!scene.vertices.empty() && !scene.indices.empty());
     GA_CHECK(scene.bounds.vMax.x > scene.bounds.vMin.x &&
         scene.bounds.vMax.y > scene.bounds.vMin.y &&
@@ -2053,7 +2060,6 @@ void TestGltfStaticScene()
     }
     GA_CHECK(validNormals == scene.vertices.size());
     GA_CHECK(validTangents > scene.vertices.size() / 2);
-#endif
 }
 
 void TestSkinSssAndBrdfLut()

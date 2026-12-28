@@ -188,7 +188,8 @@ Vector3f FilterSpecularHdr(const Vector3f& n, const SampleDirections& samples,
     return weightSum > 0.0f ? (sum / weightSum) : hdr.Sample(n);
 }
 
-std::unique_ptr<Texture> CreateRadianceCubeFromHdr(DiffuseShProjection& diffuse, const EquirectHdrImage& hdr)
+std::unique_ptr<Texture> CreateRadianceCubeFromHdr(DiffuseShProjection& diffuse,
+    const EquirectHdrImage& hdr, const EquirectHdrImage* diffuseMap, float diffuseGain, float radianceGain)
 {
     std::array<double, SkySize * SkySize> solidAngles;
     for (unsigned y = 0; y < SkySize; ++y)
@@ -216,8 +217,9 @@ std::unique_ptr<Texture> CreateRadianceCubeFromHdr(DiffuseShProjection& diffuse,
                         ? FilterSpecularHdr(direction, samples, hdr)
                         : hdr.Sample(direction);
                     if (mip == 0)
-                        diffuse.AddSample(direction, rgb, solidAngles[y * SkySize + x]);
-                    texels.emplace_back(rgb.x, rgb.y, rgb.z, 1.0f);
+                        diffuse.AddSample(direction, (diffuseMap ? diffuseMap->Sample(direction) : rgb) * diffuseGain,
+                            solidAngles[y * SkySize + x]);
+                    texels.emplace_back(rgb.x * radianceGain, rgb.y * radianceGain, rgb.z * radianceGain, 1.0f);
                 }
             }
             const uint rowPitch = edge * static_cast<uint>(sizeof(Vector4f));
@@ -492,7 +494,8 @@ bool StudioEnvironment::Create(const EnvironmentSettings& settings, std::string&
     return true;
 }
 
-bool StudioEnvironment::CreateFromHdr(const std::filesystem::path& hdrPath, std::string& error)
+bool StudioEnvironment::CreateFromHdr(const std::filesystem::path& hdrPath, std::string& error,
+    const std::filesystem::path& diffusePath, float diffuseGain, float radianceGain)
 {
     error.clear();
     if (!GRenderDevice || GRenderDevice->GetDeviceGeneration() == 0)
@@ -500,24 +503,24 @@ bool StudioEnvironment::CreateFromHdr(const std::filesystem::path& hdrPath, std:
         error = "Render device is missing for the HDRI environment.";
         return false;
     }
-    int w = 0, h = 0, comp = 0;
-    const std::string filepath = hdrPath.u8string();
-    float* raw = stbi_loadf(filepath.c_str(), &w, &h, &comp, 3);
-    if (!raw || w <= 0 || h <= 0)
-    {
-        if (raw)
-            stbi_image_free(raw);
-        error = "Failed to load HDR environment map: " + filepath;
-        return false;
-    }
-    EquirectHdrImage hdr;
-    hdr.width = w;
-    hdr.height = h;
-    hdr.rgb.assign(raw, raw + static_cast<size_t>(w) * h * 3u);
-    stbi_image_free(raw);
-
+    const auto load = [&error](const std::filesystem::path& path, EquirectHdrImage& image) {
+        int comp = 0;
+        std::unique_ptr<float, decltype(&stbi_image_free)> raw(
+            stbi_loadf(path.u8string().c_str(), &image.width, &image.height, &comp, 3), stbi_image_free);
+        if (!raw || image.width <= 0 || image.height <= 0)
+        {
+            error = "Failed to load HDR environment map: " + path.u8string();
+            return false;
+        }
+        image.rgb.assign(raw.get(), raw.get() + size_t(image.width) * image.height * 3u);
+        return true;
+    };
+    EquirectHdrImage hdr, diffuseMap;
+    const bool separate = !diffusePath.empty() && diffusePath != hdrPath;
+    if (!load(hdrPath, hdr) || (separate && !load(diffusePath, diffuseMap))) return false;
     DiffuseShProjection diffuse;
-    auto radiance = CreateRadianceCubeFromHdr(diffuse, hdr);
+    auto radiance = CreateRadianceCubeFromHdr(diffuse, hdr, separate ? &diffuseMap : nullptr,
+        diffuseGain, radianceGain);
     if (!radiance)
     {
         error = "Could not create the HDRI environment cubemap.";

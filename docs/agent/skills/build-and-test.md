@@ -22,13 +22,9 @@
 
 ## 3. 分层测试
 
-若 `GaUnitTests` 报缺少 `bust_reference.glb`，可在仓库根目录用内置生成器补齐样例，再复跑 CPU 套件。已有本地资产时先检查目录，生成器会写入多份文件。
+静态 glTF 的 CPU 测试在临时目录导出多材质几何，覆盖法线、切线和 LOD 摄入，不依赖本地角色包。
 
-```powershell
-if (!(Test-Path .\dev\data\sample\digitalhuman)) {
-    python -B .\tools\generate_digital_human_test_asset.py
-}
-```
+DigitalHuman 构建和发布只提供可执行文件与 Vulkan 着色器包。[棚拍示例](../../architecture/digital-human-studio.md)默认读取当前工作树中的 `dev/data/sample/digitalhuman/girl/girl.json`。该目录由 Git 忽略。缺少默认配置时，`DigitalHumanSample_vulkan` 以退出码 77 跳过，Agent 人像用例也会跳过。已提供配置但资源不完整时仍视为失败。
 
 ```powershell
 # CPU 单元测试（不依赖 GPU 窗口）
@@ -73,7 +69,7 @@ python -B -m unittest discover -s tools/agent/tests -p "test_*.py" -v
 $env:AURORA_AGENT_TEST_EXE = (Resolve-Path .\Binaries\Character-vk-debug\CharacterSample.exe).Path
 $env:AURORA_AGENT_TEST_FBX = (Resolve-Path .\Binaries\FBX-vk-debug\FBXViewer.exe).Path
 $env:AURORA_AGENT_TEST_RENDERER = 'vulkan'
-# 已构建 Vulkan 数字人时，额外验证人像、实例、投影与透明绘制
+# 已构建 Vulkan 数字人并安装本地角色包时，额外验证五灯、实例、投影与透明绘制
 $env:AURORA_AGENT_TEST_HUMAN = (Resolve-Path .\Binaries\DigitalHuman-vk-debug\DigitalHumanSample.exe).Path
 python -B -m unittest discover -s tools/agent/tests -p "test_*.py" -v
 ```

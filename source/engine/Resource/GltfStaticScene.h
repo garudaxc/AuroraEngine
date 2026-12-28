@@ -75,4 +75,7 @@ struct GltfStaticScene
 
 bool LoadGltfStaticScene(const std::filesystem::path& path, GltfStaticScene& outScene, std::string& error);
 
+// Retain the vertex/index data and material slots without decoding texture pixels.
+bool LoadGltfStaticGeometry(const std::filesystem::path& path, GltfStaticScene& outScene, std::string& error);
+
 } // namespace Aurora

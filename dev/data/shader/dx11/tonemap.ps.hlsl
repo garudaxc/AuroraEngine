@@ -7,6 +7,11 @@ cbuffer ViewParams_Display : register(b0)
     float4 ViewportPixels;
     float3 BloomTint;
     float DisplayOutputMode;
+    float4 GradeParams; // contrast and saturation deltas, vignette strength and softness
+    float BypassAces;
+    float ResolveCoverage;
+    float3 GradeLift;
+    float3 GradeGainDelta; // A zero-filled binding must preserve scene radiance.
 };
 
 Texture2D SceneColor : register(t0);
@@ -39,6 +44,30 @@ float3 SanitizeNonNegative(float3 c, float upper)
     return c;
 }
 
+float3 Finish(float3 color, float2 pixel)
+{
+    if (GradeParams.x != 0.0)
+    {
+        // Work in log luminance to avoid clipping highlights or shifting skin hues.
+        float grey = max(dot(color, float3(0.2126, 0.7152, 0.0722)), 1e-6);
+        color *= exp2(log2(grey / 0.18) * GradeParams.x);
+    }
+    if (GradeParams.y != 0.0)
+    {
+        float grey = dot(color, float3(0.2126, 0.7152, 0.0722));
+        color = max(0.0, color + (color - grey) * GradeParams.y);
+    }
+    if (GradeParams.z > 0.0)
+    {
+        float2 uv = (pixel - ViewportPixels.xy) / max(1.0, ViewportPixels.zw - ViewportPixels.xy);
+        float2 d = (uv - 0.5) * (3.0 * GradeParams.z);
+        color *= pow(saturate(1.0 - dot(d, d)), GradeParams.w * 5.0);
+    }
+    color *= 1.0 + GradeGainDelta;
+    float3 mapped = BypassAces > 0.5 ? saturate(color) : AcesFilmic(color);
+    return EncodeDisplay(lerp(GradeLift, 1.0.xxx, mapped)).rgb;
+}
+
 float4 Main(float4 position : SV_POSITION) : SV_TARGET
 {
     float4 scene = SceneColor.Load(int3(int2(position.xy), 0));
@@ -52,11 +81,21 @@ float4 Main(float4 position : SV_POSITION) : SV_TARGET
         bloom = sampled * max(BloomTint, 0.0) * BloomIntensity;
     }
 
+    if (ResolveCoverage > 0.5)
+    {
+        // On a clear background the HDR input is premultiplied. Preserve subpixel
+        // coverage through the nonlinear transform, including bloom outside the edge.
+        float a = saturate(scene.a);
+        float3 layer = SanitizeNonNegative(scene.rgb / max(a, 1e-5), 65504.0);
+        float3 lit = Finish(layer * exp2(ExposureEV) + bloom, position.xy);
+        return float4(lerp(Finish(bloom, position.xy), lit, a), a);
+    }
+
     if (scene.a < 0.5)
     {
         if (DisplayOutputMode > 0.5)
             clip(-1.0);
-        float3 halo = EncodeDisplay(AcesFilmic(bloom)).rgb;
+        float3 halo = Finish(bloom, position.xy);
         clip(max(halo.r, max(halo.g, halo.b)) - (0.5 / 255.0));
         return float4(halo, 0.0);
     }
@@ -67,5 +106,5 @@ float4 Main(float4 position : SV_POSITION) : SV_TARGET
     if (DisplayOutputMode > 0.5)
         return EncodeDisplay(saturate(linearScene));
     float3 exposed = linearScene * exp2(ExposureEV);
-    return EncodeDisplay(AcesFilmic(exposed + bloom));
+    return float4(Finish(exposed + bloom, position.xy), 1.0);
 }
