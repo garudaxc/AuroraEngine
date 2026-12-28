@@ -86,6 +86,8 @@ print(client.render_material_status(warnings_only=True, limit=10)["result"])
 
 ## 室外光照专项
 
+测彩色点光和聚光时，使用独立的 `--demo night-lighting`。执行 `demo.view` 并指定 `index=2` 后刷新画面。用 `render lights --detail full` 检查 `/NightLight0` 到 `/NightLight127` 的表槽。在其他机位，视锥剔除会减少入表灯数。用[夜景专项](../../../tools/agent/verify_night_lighting.py)核对实际光照贡献，`cluster_heatmap` 仅表示簇内候选灯数量。
+
 在 CharacterSample 命名会话的启动命令末尾追加 `--extra-args --demo outdoor-lighting`。验收机位、复现命令和性能采样见[室外光照验收](../../architecture/m3-validation.md)。
 
 - 用 `render stats --detail full` 查看最近一帧的 `pipeline.csm`、`forward_plus`、`atmosphere` 与 `clouds`。检查 `active`、回退原因、截断灯数及实际质量。分簇路径的局部灯数独立于旧版四个灯槽。

@@ -9,6 +9,7 @@
 #include "System/Platform.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <vector>
 
@@ -111,6 +112,187 @@ bool CompareMasks(const Report& report)
               << " lights; peak " << peak << ".\n";
     return true;
 }
+
+// Reuse the previous test's disabled lights. The receiver is a neutral wall
+// facing -Y at y=0, seen head-on, with only direct lighting visible.
+struct ForwardPlusPixels
+{
+    const std::vector<LightComponent*>& lights;
+    const Report& report;
+    std::function<bool(bool, FramePixels&)> draw;
+
+    // Compare RGB across many tile boundaries, including unlit pixels. For a
+    // sequence, also bound differences in the per-pixel changes between frames.
+    static bool Match(const std::string& label, const FramePixels& actual, const FramePixels& expected,
+        const FramePixels* lastActual = nullptr, const FramePixels* lastExpected = nullptr)
+    {
+        int peak = 0, temporal = 0, signal = 0;
+        double error = 0;
+        for (unsigned y = 60; y < 300; ++y)
+        for (unsigned x = 160; x < 480; ++x)
+        for (unsigned c = 0; c < 3; ++c)
+        {
+            const auto i = (y * actual.width + x) * 4 + c;
+            const int delta = actual.rgba[i] - expected.rgba[i];
+            peak = (std::max)(peak, std::abs(delta));
+            error += std::abs(delta);
+            signal = (std::max)(signal, int(expected.rgba[i]));
+            if (lastActual && lastExpected)
+            {
+                const int previous = lastActual->rgba[i] - lastExpected->rgba[i];
+                temporal = (std::max)(temporal, std::abs(delta - previous));
+            }
+        }
+        error /= 320 * 240 * 3;
+        if (signal < 32 || peak > 3 || temporal > 4 || error > 0.15)
+            return Fail(label + " RGB reference peak=" + std::to_string(signal) +
+                " max error=" + std::to_string(peak) + " mean=" + std::to_string(error) +
+                " frame delta error=" + std::to_string(temporal));
+        return true;
+    }
+
+    static double Center(const FramePixels& image, unsigned channel)
+    {
+        // Average the four samples straddling the camera axis.
+        double total = 0;
+        for (unsigned y = 179; y <= 180; ++y)
+        for (unsigned x = 319; x <= 320; ++x)
+            total += image.rgba[(y * image.width + x) * 4 + channel];
+        return total * 0.25;
+    }
+
+    bool Accumulation()
+    {
+        // Within each group the BRDF, attenuation and direction coincide.
+        // Linearity in radiance gives an independent three-light reference
+        // before tonemapping, even for the full 16 words of the cluster mask.
+        const Vector3f positions[] = {{-0.45f,-1,0.15f}, {0.45f,-1,0.15f}, {0,-1,-0.4f}};
+        for (unsigned count : {17u, 65u, 128u, 256u})
+        {
+            Vector3f sum[] = {Vector3f::ZERO, Vector3f::ZERO, Vector3f::ZERO};
+            for (unsigned i = 0; i < count; ++i)
+            {
+                const unsigned group = i % 3;
+                auto& l = *lights[i];
+                l.SetEnabled(true);
+                l.Owner()->SetWorldPosition(positions[group]);
+                l.lightType_ = LightType::Point;
+                l.priority_ = -int(i); // Fix the slot, independent of distance or node ID.
+                l.range_ = 2.4f;
+                l.sourceRadius_ = 0.04f;
+                const float tint = 0.03f + 0.012f * float(i % 11);
+                l.color_ = {group == 0 ? 1.0f : tint, group == 1 ? 1.0f : tint, group == 2 ? 1.0f : tint};
+                l.intensity_ = (2.0f + 0.25f * float(i % 7)) / float(count);
+                if (i == count - 1) l.intensity_ += 0.55f; // Detect a dropped last bit.
+                sum[group] += l.color_ * l.intensity_;
+            }
+            FramePixels actual, expected;
+            if (!draw(true, actual)) return false;
+            if (report.lighting.localCount != count || report.lighting.maxClusterLights != int(count))
+                return Fail("Missing overlapping lights for " + std::to_string(count));
+            if (count == 256)
+            {
+                lights[255]->intensity_ = 0;
+                FramePixels withoutLast;
+                if (!draw(true, withoutLast)) return false;
+                if (report.lighting.localCount != count || Center(actual, 0) - Center(withoutLast, 0) < 5)
+                    return Fail("Updating slot 255 did not change the red channel.");
+            }
+            for (unsigned i = 3; i < count; ++i) lights[i]->SetEnabled(false);
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                lights[i]->color_ = sum[i];
+                lights[i]->intensity_ = 1;
+            }
+            if (!draw(false, expected) || !Match("Overlapping lights " + std::to_string(count), actual, expected))
+                return false;
+        }
+        std::cout << "Forward+ RGB accumulation matched 17/65/128/256 lights and slot 255.\n";
+        return true;
+    }
+
+    bool SpotCone()
+    {
+        lights[1]->SetEnabled(false);
+        lights[2]->SetEnabled(false);
+        auto& light = *lights[0];
+        light.Owner()->SetWorldPosition({0,-1,0});
+        light.color_ = {1,1,1};
+        light.innerConeDeg_ = 10;
+        light.outerConeDeg_ = 30;
+        // Compare with a point light of known power, independent of the shared
+        // spot shader. t is cosine-space position from outer to inner cone.
+        struct Sample { float t, power; };
+        const Sample samples[] = {{1.1f,1}, {0.75f,0.84375f}, {0.5f,0.5f}, {0.25f,0.15625f}, {-0.2f,0}};
+        double previous = 256;
+        for (const auto& sample : samples)
+        {
+            constexpr float inner = 0.98480775f, outer = 0.86602540f; // cos(10°), cos(30°)
+            const float cosine = outer + sample.t * (inner - outer);
+            std::string error;
+            if (!light.SetDirectionToLight({std::sqrt(1 - cosine*cosine), -cosine, 0}, error))
+                return Fail(error);
+            light.lightType_ = LightType::Spot;
+            light.intensity_ = 1;
+            FramePixels spot, point;
+            if (!draw(true, spot)) return false;
+            light.lightType_ = LightType::Point;
+            light.intensity_ = sample.power;
+            if (!draw(false, point)) return false;
+            const double value = Center(spot, 1);
+            if (std::abs(value - Center(point, 1)) > 2 || previous - value < 3 ||
+                (sample.power == 0 && value > 1))
+                return Fail("Spot cone t=" + std::to_string(sample.t) + " measured=" +
+                    std::to_string(value) + " point reference=" + std::to_string(Center(point, 1)));
+            previous = value;
+        }
+        std::cout << "Forward+ spot inner cone, three penumbra samples and outer cone matched.\n";
+        return true;
+    }
+
+    bool Motion(CameraComponent& camera)
+    {
+        auto& light = *lights[0];
+        light.lightType_ = LightType::Point;
+        light.range_ = 0.58f;
+        light.intensity_ = 0.13f;
+        // First record the legacy sequence, then run consecutive clustered
+        // frames without switching paths or clearing the light table between them.
+        constexpr unsigned frames = 13;
+        const auto move = [&](unsigned i) {
+            const float t = 2.0f * float(i) / float(frames - 1) - 1.0f;
+            camera.Owner()->SetWorldPosition({0.85f*t, -4.0f - 0.65f*t, 0.55f*t});
+            light.Owner()->SetWorldPosition({-0.15f*t, -0.28f - 0.04f*t, -0.12f*t});
+        };
+        FramePixels legacy[frames], last;
+        for (unsigned i = 0; i < frames; ++i)
+        {
+            move(i);
+            if (!draw(false, legacy[i])) return false;
+        }
+        int firstX = 0, firstY = 0, firstZ = 0;
+        for (unsigned i = 0; i < frames; ++i)
+        {
+            move(i);
+            FramePixels current;
+            if (!draw(true, current) || !Match("Moving light frame " + std::to_string(i), current, legacy[i],
+                i ? &last : nullptr, i ? &legacy[i-1] : nullptr)) return false;
+            const auto& g = report.lighting.grid;
+            const auto& c = report.camera;
+            const float depth = -c.eye.y;
+            const auto p = light.Owner()->WorldPosition() - c.eye;
+            const int x = int((1 + p.x * c.proj._11 / depth) * current.width / (2 * g.tile));
+            const int y = int((1 - p.z * c.proj._22 / depth) * current.height / (2 * g.tile));
+            const int z = int(g.Slice(depth));
+            if (!i) { firstX = x; firstY = y; firstZ = z; }
+            if (i == frames - 1 && (std::abs(x-firstX) < 2 || std::abs(y-firstY) < 2 || std::abs(z-firstZ) < 2))
+                return Fail("The illuminated wall patch did not cross multiple X/Y tiles and depth slices.");
+            last = std::move(current);
+        }
+        std::cout << "Forward+ matched moving legacy light and frame differences across XYZ clusters.\n";
+        return true;
+    }
+};
 
 class RendererTest final : public Application
 {
@@ -251,7 +433,9 @@ private:
             if (!result) return Fail(result.stage + " " + result.error);
             if (report.lighting.active != clustered)
                 return Fail("Incorrect forward lighting path: " + report.lighting.fallback);
-            if (!ReadRenderFrame(pixels)) return Fail("Clustered image readback failed.");
+            if (!ReadRenderFrame(pixels) || pixels.width != width || pixels.height != height ||
+                pixels.rgba.size() != size_t(width) * height * 4)
+                return Fail("Clustered image readback failed.");
             return true;
         };
         const auto difference = [](const FramePixels& a, const FramePixels& b) {
@@ -294,7 +478,31 @@ private:
         if (!draw(true, restored)) return false;
         if (report.lighting.masks || report.lighting.localCount || difference(off, restored) > 0.5)
             return Fail("Removing all local lights left stale illumination.");
-        return true;
+
+        post.visualizationMode_ = RenderVisualizationMode::DirectLighting;
+        post.shadowMode_ = SceneShadowMode::Off;
+        key.intensity_ = 0; // Reserve global slot zero in both paths.
+        env.infiniteGroundEnabled_ = false;
+        env.showSky_ = false;
+        auto& camera = *scene_.FindFirstComponent<CameraComponent>();
+        camera.nearPlane_ = 1;
+        camera.farPlane_ = 16;
+        camera.Owner()->SetWorldPosition({0,-4,0});
+        camera.Owner()->LookAt({0,0,0});
+        scene_.FindFirstComponent<ModelComponent>()->SetEnabled(false);
+        auto& wall = scene_.CreateNode("Receiver");
+        wall.SetWorldPosition({0,0.05f,0});
+        auto& model = wall.AddComponent<ModelComponent>();
+        model.source_ = ModelSource::Primitive;
+        model.primitiveKind_ = PrimitiveKind::Box;
+        model.primitiveSize_ = {12,0.1f,8};
+        model.overrideMaterial_ = true;
+        model.baseColor_ = {0.8f,0.8f,0.8f,1};
+        model.roughness_ = 0.85f;
+        ForwardPlusPixels cases{locals, report, draw};
+        if (!cases.Accumulation()) return false;
+        view.exactGpuStats = false;
+        return cases.SpotCone() && cases.Motion(camera);
     }
 
     bool vk_;

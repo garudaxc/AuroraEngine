@@ -2,6 +2,7 @@
 #include "CharacterLocomotion.h"
 #include "DemoSession.h"
 #include "InspectionSession.h"
+#include "NightLighting.h"
 
 #include "Core/AgentServer.h"
 #include "Core/Application.h"
@@ -38,9 +39,11 @@
 #include "Shader/ShaderPackPaths.h"
 #include "System/Platform.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -241,7 +244,7 @@ public:
                 pp.shadowMode_ = rtAvailable ? SceneShadowMode::RayTraced : SceneShadowMode::ShadowMap;
 
             TryInitProceduralGround(exeDir);
-            if (options_.Offscreen() && options_.demo == "inspection")
+            if (options_.Offscreen() && DemoSession::Find(options_.demo)->layout == DemoLayout::Inspection)
             {
                 // A single-frame capture has no later frame to publish pending surfaces.
                 if (auto* baker = renderer_.Dynamic().ResolveSurfaceBaker())
@@ -414,7 +417,8 @@ public:
         server.RegisterCommand({"demo.status", "demo", "Current demo, view and controlled actor.",
             R"({"type":"object"})"_schema, AgentPermission::ReadOnly, false},
             [this](const json&, const AgentRequestContext&) {
-                json result = {{"id", demo_.id}, {"views", demo_.views.size()}, {"view", demo_.view}, {"controlled", "human"}};
+                json result = {{"id", demo_.Mode().id}, {"group", demo_.Group().id}, {"mode", demo_.Mode().mode},
+                    {"views", demo_.views.size()}, {"view", demo_.view}, {"controlled", "human"}};
                 if (inspection_)
                     result.update(inspection_->Status());
                 return AgentResponse::Ok(result);
@@ -428,7 +432,7 @@ public:
                     return AgentResponse::Fail("invalid_params", "Expected a demo id.");
                 if (!LoadDemo(p["id"].get<std::string>(), error))
                     return AgentResponse::Fail("demo_load_failed", error);
-                return AgentResponse::Ok({{"id", demo_.id}, {"views", demo_.views.size()}, {"view", demo_.view}});
+                return AgentResponse::Ok({{"id", demo_.Mode().id}, {"views", demo_.views.size()}, {"view", demo_.view}});
             });
         server.RegisterCommand({"demo.view", "demo", "Select a fixed camera (1-based), or 0 to follow.",
             R"({"properties":{"index":{"type":"integer"}},"required":["index"],"type":"object"})"_schema,
@@ -438,7 +442,7 @@ public:
                     p["index"] > demo_.views.size())
                     return AgentResponse::Fail("invalid_params", "Invalid demo camera index.");
                 SelectView(p["index"].get<size_t>());
-                return AgentResponse::Ok({{"id", demo_.id}, {"view", demo_.view}});
+                return AgentResponse::Ok({{"id", demo_.Mode().id}, {"view", demo_.view}});
             });
 
         characterCheckpoint_ = ScopedCheckpointProvider(CheckpointRegistry::Get(), "character_physics",
@@ -478,7 +482,7 @@ public:
                         return false;
                     // Reuse the live runtime so restoring a checkpoint advances
                     // its event epoch and invalidates previously issued cursors.
-                    if ((demo_.id == "inspection") != bool(inspection_) && !ConfigureInspection(error))
+                    if ((demo_.Mode().layout == DemoLayout::Inspection) != bool(inspection_) && !ConfigureInspection(error))
                         return false;
                     if (inspection_ && !inspection_->RestoreMotion(data.at("inspection"), error))
                         return false;
@@ -552,7 +556,7 @@ private:
     bool ConfigureInspection(std::string& error)
     {
         inspection_.reset();
-        if (demo_.id != "inspection")
+        if (demo_.Mode().layout != DemoLayout::Inspection)
             return true;
         auto session = std::make_unique<InspectionSession>(scene_, runtime_.Physics(), controller_, locomotion_);
         session->publish = [this](float dt) {
@@ -928,7 +932,7 @@ private:
             if (inspection_)
             {
                 demoError_.clear();
-                LoadDemo(demo_.id, demoError_);
+                LoadDemo(demo_.Mode().id, demoError_);
             }
             else
             {
@@ -937,22 +941,25 @@ private:
             }
         }
 
+        auto& cam = CameraComp();
+        const bool follow = cam.rigMode_ == CameraRigMode::Follow;
+        if (!follow && IsRelativeMouseMode())
+            SetRelativeMouseMode(false);
         const bool imguiWantsMouse = ImGui::GetCurrentContext() &&
             (ImGui::GetIO().WantCaptureMouse || ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow));
-        if (!releasedThisFrame && !IsRelativeMouseMode() && !imguiWantsMouse &&
+        if (follow && !releasedThisFrame && !IsRelativeMouseMode() && !imguiWantsMouse &&
             input_.WasMouseButtonPressed(InputState::MouseButton::Left))
         {
             SetRelativeMouseMode(true);
         }
 
-        auto& cam = CameraComp();
         const float sens = CharComp() ? CharComp()->mouseSensitivity_ : 0.0028f;
-        if (IsRelativeMouseMode())
+        if (follow && IsRelativeMouseMode())
         {
             cam.AddOrbitDelta(-input_.RawDeltaX() * sens, input_.RawDeltaY() * sens, false);
             cam.AddZoomDelta(input_.WheelDelta(), false);
         }
-        else if (!imguiWantsMouse)
+        else if (follow && !imguiWantsMouse)
         {
             if (input_.IsMouseButtonDown(InputState::MouseButton::Right))
                 cam.AddOrbitDelta(-input_.MoveDeltaX() * sens, input_.MoveDeltaY() * sens, false);
@@ -1059,6 +1066,62 @@ private:
         return static_cast<bool>(lastFrame_);
     }
 
+    void DrawNightLights()
+    {
+        // Resolve only the authored /NightLight0..127 slots. Scene restores replace
+        // components, and live edits can change the type or remove a slot entirely.
+        constexpr std::string_view prefix = NightLightPrefix;
+        std::array<LightComponent*, NightColumns * NightRows> lights{};
+        for (SceneNode* node : scene_.Root().Children())
+        {
+            std::string_view name = node->Name();
+            if (name.substr(0, prefix.size()) != prefix)
+                continue;
+            name.remove_prefix(prefix.size());
+            if (name.empty() || (name.size() > 1 && name.front() == '0'))
+                continue;
+            unsigned index = 0;
+            const char* end = name.data() + name.size();
+            const auto parsed = std::from_chars(name.data(), end, index);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && index < lights.size())
+                lights[index] = node->GetComponent<LightComponent>();
+        }
+
+        const auto toggle = [this, &lights](const char* label, LightType type) {
+            int total = 0, enabled = 0;
+            for (const auto* light : lights)
+                if (light && light->lightType_ == type)
+                {
+                    ++total;
+                    if (light->IsEnabled()) ++enabled;
+                }
+            if (!total)
+            {
+                ImGui::TextDisabled("%s  0/0", label);
+                return;
+            }
+            bool allOn = enabled == total;
+            ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, enabled > 0 && !allOn);
+            const bool changed = ImGui::Checkbox(label, &allOn);
+            ImGui::PopItemFlag();
+            if (changed)
+            {
+                auto before = agentBridge_ ? agentBridge_->CaptureUndoState() : nlohmann::json();
+                for (auto* light : lights)
+                    if (light && light->lightType_ == type)
+                        light->SetEnabled(allOn);
+                if (agentBridge_)
+                    agentBridge_->CommitExternalEdit(std::move(before), "ui.night_lights");
+                enabled = allOn ? total : 0;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%d/%d", enabled, total);
+        };
+        toggle("Point lights", LightType::Point);
+        ImGui::SameLine(184);
+        toggle("Spotlights", LightType::Spot);
+    }
+
     void DrawHud()
     {
         GA_PROFILE_SCOPE_CAT("CharacterSample::DrawHud", ProfileCategory::UI);
@@ -1074,19 +1137,40 @@ private:
         ImGui::SameLine(236);
         ImGui::TextDisabled("%s   %.0f FPS", options_.BackendName(), fps);
         ImGui::Separator();
-        ImGui::SetNextItemWidth(145);
-        if (ImGui::BeginCombo("##Demo", demo_.id.c_str()))
+        const auto load = [this](const DemoMode& mode) {
+            demoError_.clear();
+            LoadDemo(mode.id, demoError_);
+        };
+        constexpr float rowWidth = 360.0f;
+        const float halfWidth = (rowWidth - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+        ImGui::SetNextItemWidth(demo_.Group().modes.size() > 1 ? halfWidth : rowWidth);
+        if (ImGui::BeginCombo("##Demo", demo_.Group().label))
         {
-            for (const char* name : DemoSession::Names)
-                if (ImGui::Selectable(name, demo_.id == name))
-                {
-                    demoError_.clear();
-                    LoadDemo(name, demoError_);
-                }
+            for (const auto& group : DemoSession::Groups())
+            {
+                const bool selected = &group == &demo_.Group();
+                if (ImGui::Selectable(group.label, selected) && !selected)
+                    load(group.modes.front());
+            }
             ImGui::EndCombo();
         }
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(145);
+        if (demo_.Group().modes.size() > 1)
+        {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(halfWidth);
+            if (ImGui::BeginCombo("##Mode", demo_.Mode().label))
+            {
+                for (const auto& mode : demo_.Group().modes)
+                {
+                    const bool selected = &mode == &demo_.Mode();
+                    if (ImGui::Selectable(mode.label, selected) && !selected)
+                        load(mode);
+                }
+                ImGui::EndCombo();
+            }
+        }
+        const float reloadWidth = ImGui::CalcTextSize("Reload").x + 2 * ImGui::GetStyle().FramePadding.x;
+        ImGui::SetNextItemWidth(rowWidth - ImGui::GetStyle().ItemSpacing.x - reloadWidth);
         if (ImGui::BeginCombo("##Camera", demo_.view ? demo_.views[demo_.view - 1].name.c_str() : "Follow"))
         {
             if (ImGui::Selectable("Follow", !demo_.view))
@@ -1098,10 +1182,9 @@ private:
         }
         ImGui::SameLine();
         if (ImGui::Button("Reload"))
-        {
-            demoError_.clear();
-            LoadDemo(demo_.id, demoError_);
-        }
+            load(demo_.Mode());
+        if (demo_.Mode().layout == DemoLayout::Night)
+            DrawNightLights();
         if (lastFrame_.recoverable)
             ImGui::TextWrapped("%s", lastFrame_.error.c_str());
         if (!demoError_.empty())
@@ -1131,7 +1214,9 @@ private:
                 inspection_->IsWalker() ? "Walker" : "Human");
         ImGui::TextDisabled(walkingBot ? "W / S forward / back   A / D steer" :
             inspection_ ? "WASD move   Shift run   Space jump" : "WASD move   Shift run   Space jump   R reset");
-        ImGui::TextDisabled(IsRelativeMouseMode() ? "Esc / Alt release mouse   F1 hide" :
+        ImGui::TextDisabled(CameraComp().rigMode_ != CameraRigMode::Follow ?
+            "Fixed camera   Select Follow to look around   F1 hide" :
+            IsRelativeMouseMode() ? "Esc / Alt release mouse   F1 hide" :
             "RMB look   Wheel zoom   F1 hide");
         ImGui::Separator();
         ImGui::Checkbox("Scene Inspector", &showInspector_);
@@ -1394,7 +1479,7 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--demo")
             {
                 options.demo = fs::path(nextValue()).u8string();
-                if (!DemoSession::IsKnown(options.demo))
+                if (!DemoSession::Find(options.demo))
                     throw std::runtime_error("Unknown demo: " + options.demo);
             }
             else if (arg == L"--model")
@@ -1454,8 +1539,15 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--help")
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
-                             "  [--demo baseline|station|particles|ridge|depot|rt-flat|inspection|outdoor-lighting]\n"
-                             "  Default: station for interactive use, baseline for automation and custom rigs.\n"
+                             "  [--demo ID]\n";
+                for (const auto& group : DemoSession::Groups())
+                {
+                    std::cout << "    " << group.label << ":";
+                    for (const auto& mode : group.modes)
+                        std::cout << " " << mode.id;
+                    std::cout << '\n';
+                }
+                std::cout << "  Default: station for interactive use, baseline for automation and custom rigs.\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
                              "  [--terrain-preset flat|nordic_hills|alpine_ridge|canyon|plateau]\n"
                              "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n"

@@ -40,6 +40,28 @@ python -B tools/agent/benchmark_outdoor_lighting.py --renderer vulkan --characte
 
 给上面两条基准命令追加 `--motion --edits 0` 并将输出目录中的 `bench` 替换成 `motion`，可单独重跑连续移动路线。
 
+## 夜间 Forward+ 专项
+
+选择 **Night lighting**，或用 `--demo night-lighting` 独立启动。[夜景配方](../../dev/data/sample/character/demos/night-lighting.json)使用固定曝光和低强度冷色方向光。[灯阵](../../source/sample/CharacterSample/NightLighting.cpp)按 16 列、8 行布置，间距 3 米，点光球灯和斜向下照射的聚光灯交错排列，每列一种颜色。材质球展示局部漫反射和镜面高光。灯具、拱门和背景楼宇的自发光不会随局部光开关改变。
+
+| `demo.view` | 用途 |
+|---|---|
+| 0 · Follow | 跟随人物穿行灯阵 |
+| 1 · The arcade | 默认正面视角，对比冷暖光和材质响应 |
+| 2 · All 128 lights | 俯视全部接收面，用于逐灯开关和分簇检查 |
+| 3 · Pool edges | 近看光斑边缘 |
+| 4 · Across the plaza | 观察灯阵空间分布 |
+
+```powershell
+python -B tools/agent/aurora_cli.py verify --suite demo --scenario night-lighting --renderer dx11 --character-sample Binaries/Character-dx11-release/CharacterSample.exe --out-dir tools/out/night-forward-plus/replay/dx11
+python -B tools/agent/aurora_cli.py verify --suite demo --scenario night-lighting --renderer vulkan --character-sample Binaries/Character-vk-release/CharacterSample.exe --out-dir tools/out/night-forward-plus/replay/vulkan
+```
+
+- [场景测试](../../tools/agent/verify_night_lighting.py)暂停仿真，在俯视机位检查 128 个唯一灯槽、零截断、分簇热力图和灯数视图。保存全开、只开聚光、全关、只开点光、恢复后的截图。其他机位可能正常剔除视野外的灯。
+- 每次仅关一盏灯，将接收面半径 0.65 至 1.15 米内的环带与全开图比较。同排 24 米外的环带作对照。8 位 RGB 平均增量至少高于远处对照绝对值 1 级，至少 10% 的采样点有一个通道增加 6 级且总增量为正。配方中最强通道的平均增量应比最弱通道至少高 6 级。逐灯明细保存在 `report.json` 的 `cases.night-lighting.per_light`。
+- 复原全部灯、切换到 `baseline` 后恢复检查点时，分别核对像素与初始全开图完全一致。逐灯检查衡量最终画面的局部变化，不用于推断线性辐照度。
+- [渲染器测试](../../tests/SceneRendererGpuTests.cpp)另在中性接收面上用三盏等效参考灯核对 17、65、128、256 盏彩灯的重叠结果，单独改变槽位 255。用已知功率点光核对聚光内锥、三个半影点和外锥。连续 13 帧移动相机与灯光，跨越 XYZ 簇边界，对比旧路径参考帧和帧差。
+
 ## 验证环境
 
 - NVIDIA GeForce RTX 3060，驱动 610.60，Windows，MSVC + Ninja。新工作树初始没有 DigitalHuman 样例目录，运行仓库的 `tools/generate_digital_human_test_asset.py` 生成测试模型与纹理。

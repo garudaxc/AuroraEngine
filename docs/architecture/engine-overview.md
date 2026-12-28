@@ -92,7 +92,7 @@ Windows 使用 C++17、MSVC、CMake 和 Ninja。[统一脚本](../../tools/build
 
 | 入口 | 主要用途 | 本次证据 |
 |---|---|---|
-| Windows · [CharacterSample](../../source/sample/CharacterSample/) | 综合 Demo，角色动画、地形、Jolt、装配、材质、GPU 粒子、实例剔除与条件光追 | DX11、Vulkan 的六个场景均有实景回归，`rt-flat` 按设备能力验证光追或贴图回退 |
+| Windows · [CharacterSample](../../source/sample/CharacterSample/) | [五个入口](../../readme.md#综合-demo-与回归)覆盖货场、角色、压力测试、粒子与夜间多光源 | DX11、Vulkan 共用九个场景 ID，`night-lighting` 逐灯验证 Forward+，`rt-flat` 按设备能力验证光追或贴图回退 |
 | Windows · [FBXViewer](../../source/sample/FBXViewer/) | 模型预览、材质通道路由、动画、线框、场景操作、检查点 | DX11、Vulkan Debug 试玩通过 |
 | Windows · [ScenePlayer](../../source/sample/ScenePlayer/) | 不依赖角色与 Agent 的场景发布 | 双后端空目录验证，分别对比纯配方与混合预烘焙发布包 |
 | Windows · [DigitalHuman](../../source/cmake/DigitalHuman.cmake) | 数字人材质、皮肤着色与专用布光 | Windows Vulkan 五机位画面对照、实例切换和投影诊断 |

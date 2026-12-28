@@ -11,9 +11,21 @@ import tempfile
 
 from aurora_client import AuroraSession, compare_png, decode_png_rgb
 from playthrough_suite import run_character_playthrough
+from verify_night_lighting import check_night_lighting
 
-SCENARIOS = ("baseline", "station", "particles", "ridge", "depot", "rt-flat", "inspection", "outdoor-lighting")
-DAILY = SCENARIOS[:3]
+DEMO_MODES = {
+    "baseline": ("character", "standard"),
+    "station": ("yard", "standard"),
+    "particles": ("particles", "standard"),
+    "ridge": ("stress", "ridge"),
+    "depot": ("stress", "depot"),
+    "rt-flat": ("character", "rt"),
+    "inspection": ("yard", "inspection"),
+    "outdoor-lighting": ("yard", "daylight"),
+    "night-lighting": ("night-lighting", "standard"),
+}
+SCENARIOS = tuple(DEMO_MODES)
+DAILY = ("baseline", "station", "particles")
 DT = 1 / 60
 
 
@@ -418,6 +430,8 @@ def run_case(executable, renderer, name, out, report):
         with session as c:
             c.pause()
             c.step(3, DT)
+            demo = report["demo"] = c.request("demo.status")["result"]
+            require(demo["id"] == name and (demo["group"], demo["mode"]) == DEMO_MODES[name], demo)
             if renderer == "vulkan":
                 report["validation_layer"] = c.cvar_describe("r.Vulkan.ValidationLayer")["result"]["value"]
                 require(report["validation_layer"], "Vulkan validation layer is disabled")
@@ -427,6 +441,10 @@ def run_case(executable, renderer, name, out, report):
                 check_station(c, out, report)
             elif name == "outdoor-lighting":
                 check_outdoor_lighting(c, out, report)
+            elif name == "night-lighting":
+                recipe = executable.parent / "assets" / "demos" / "night-lighting.json"
+                palette = json.loads(recipe.read_text(encoding="utf-8"))["rig"]["palette"]
+                check_night_lighting(c, out, report, palette)
             elif name == "inspection":
                 check_inspection(c, out, report)
             else:

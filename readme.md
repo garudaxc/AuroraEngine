@@ -258,21 +258,25 @@ $publish = '.\Binaries\FBXViewer\Publish'
 
 ## 综合 Demo 与回归
 
-普通启动 [CharacterSample](source/sample/CharacterSample) 进入 `station`。用 WASD 移动、Shift 冲刺、空格跳跃、滚轮缩放、右键旋转。单击视口锁定鼠标，Esc 或 Alt 释放。左上角选择场景和机位，R 重置角色，Reload 重载场景，F1 隐藏面板。
+普通启动 [CharacterSample](source/sample/CharacterSample) 进入 `station`。用 WASD 移动、Shift 冲刺、空格跳跃、滚轮缩放、右键旋转。单击视口锁定鼠标，Esc 或 Alt 释放。左上角先选场景组，再选模式和机位。R 重置角色，Reload 重载场景，F1 隐藏面板。
 
 无界面、Agent、冒烟测试、姿态或截图、指定地形及自定义角色资源的启动默认沿用 `baseline`。显式传 `--demo` 可覆盖默认选择。每次只加载选中的[场景配方](dev/data/sample/character/demos)。可从空工作目录使用整个发布包。
 
-| 场景 | 主要验收点 |
-|---|---|
-| `station` | 角色穿行货场、地形碰撞、货箱换色、信标粒子与遮挡 |
-| [`inspection`](dev/data/sample/character/demos/inspection.json) | 切换角色与四足巡检机、开关货箱门、脚步与伺服音效、运动中恢复检查点 |
-| `baseline` | 原始角色、相机、输入和检查点 |
-| `particles` | 20 万 GPU 粒子，固定步、暂停、重置及重放 |
-| `ridge` | 10.2 万实例，Hi-Z、LOD 与 CPU/GPU 切换 |
-| `depot` | 1,000 组货箱布置、材质烘焙与几何复用 |
-| `rt-flat` | 支持时使用 RTAO 和光追阴影，其他设备回退到阴影贴图 |
+| 入口 | 模式与 `--demo` ID | 主要验收点 |
+|---|---|---|
+| Freight yard | Standard · `station` | 角色穿行货场、地形碰撞、货箱换色、信标粒子与遮挡 |
+| | Daylight · [`outdoor-lighting`](dev/data/sample/character/demos/outdoor-lighting.json) | 太阳级联阴影、物理天空、静态云与动态天光 |
+| | Inspection · [`inspection`](dev/data/sample/character/demos/inspection.json) | 四足巡检机、货箱门、脚步与伺服音效、运动中恢复检查点 |
+| Character | Standard · `baseline` | 原始角色、相机、输入和检查点 |
+| | Ray tracing · `rt-flat` | 支持时使用 RTAO 和光追阴影，其他设备回退到阴影贴图 |
+| Stress tests | Ridge · `ridge` | 10.2 万实例，Hi-Z、LOD 与 CPU/GPU 切换 |
+| | Depot · `depot` | 1,000 组货箱布置、材质烘焙与几何复用 |
+| Particles | `particles` | 20 万 GPU 粒子，固定步、暂停、重置及重放 |
+| Night lighting | [`night-lighting`](dev/data/sample/character/demos/night-lighting.json) | 64 盏彩色点光和 64 盏聚光的分簇照明、光斑叠加和材质响应 |
 
-从左上角选择 `inspection` 或用下面的启动命令进入巡检场景。开场控制人物，在货箱旁按 E 开关箱门。按 Tab 切换到巡检机，用 W/S 前进或后退，A/D 转向，再按 Tab 切回人物。相机会跟随当前操控对象。也可选 `Door and latch` 近看门锁，或选 `Ramp and gap` 观察巡检机上坡和临边停步。
+进入 **Night lighting** 后，可分别勾选 **Point lights** 和 **Spotlights**。开关只影响实际照明，灯具本身仍可见。选 **All 128 lights** 俯视全部灯，或切到 **Pool edges** 比较光斑边缘。逐灯像素测试和热力图见[光照验收](docs/architecture/m3-validation.md)。
+
+从 **Freight yard** 选择 **Inspection** 或用下面的启动命令进入巡检场景。开场控制人物，在货箱旁按 E 开关箱门。按 Tab 切换到巡检机，用 W/S 前进或后退，A/D 转向，再按 Tab 切回人物。相机会跟随当前操控对象。也可选 `Door and latch` 近看门锁，或选 `Ramp and gap` 观察巡检机上坡和临边停步。
 
 CharacterSample 发布包自带[动作配方](tools/agent/examples/p4_motion.json)和[程序化音效目录](dev/data/audio/catalog.json)。播放内置音效无需另装音频工具。导入外部声音或制作音频包时可构建 AudioProbe，详见[动作与音频接入](docs/architecture/p4-runtime.md)。
 
@@ -280,6 +284,7 @@ CharacterSample 发布包自带[动作配方](tools/agent/examples/p4_motion.jso
 .\Binaries\Character-vk-release\CharacterSample.exe --renderer vulkan
 .\Binaries\Character-vk-release\CharacterSample.exe --renderer vulkan --demo inspection
 .\Binaries\Character-vk-release\CharacterSample.exe --renderer vulkan --demo particles
+.\Binaries\Character-vk-release\CharacterSample.exe --demo night-lighting --width 1920 --height 1080
 python .\tools\agent\aurora_cli.py verify --suite demo --renderer vulkan --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --out-dir .\tools\out\demo_vk
 python .\tools\agent\aurora_cli.py verify --suite demo --renderer vulkan --character-sample .\Binaries\Character-vk-release\CharacterSample.exe --scenario inspection --out-dir .\tools\out\demo_vk_inspection
 python .\tools\agent\aurora_cli.py verify --suite demo --renderer dx11 --character-sample .\Binaries\Character-dx11-release\CharacterSample.exe --scenario ridge --out-dir .\tools\out\demo_dx11_ridge

@@ -2163,8 +2163,13 @@ def _paeth_predictor(a: int, b: int, c: int) -> int:
     return c
 
 
-def decode_png_rgb(path: str | Path) -> Tuple[int, int, bytes]:
-    """Decode an 8-bit non-interlaced RGB or RGBA PNG into packed RGB bytes (stdlib only)."""
+def decode_png_rgb(path: str | Path, *, rows: Optional[Tuple[int, int]] = None) -> Tuple[int, int, bytes]:
+    """Decode an 8-bit non-interlaced RGB or RGBA PNG using only the standard library.
+
+    Return (original_width, original_height, packed_rgb). By default all rows
+    are returned. With rows=(first, end), packed_rgb contains only those full
+    scanlines, top to bottom, with 0 <= first < end <= original_height.
+    """
     data = Path(path).read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"Not a valid PNG file: {path}")
@@ -2194,14 +2199,25 @@ def decode_png_rgb(path: str | Path) -> Tuple[int, int, bytes]:
             f"Unsupported PNG format (bit_depth={bit_depth}, color_type={color_type}, interlace={interlace}): {path}"
         )
 
+    if rows is not None and (not isinstance(rows, tuple) or len(rows) != 2
+                             or any(type(v) is not int for v in rows) or not 0 <= rows[0] < rows[1] <= height):
+        raise ValueError(f"Expected rows=(first, end) with 0 <= first < end <= {height}, got {rows!r}")
+    first, end = (0, height) if rows is None else rows
     bpp = 3 if color_type == 2 else 4
     stride = width * bpp
     raw = zlib.decompress(b"".join(idat_parts))
+    if len(raw) != height * (stride + 1):
+        raise ValueError(f"Invalid PNG scanline data length: {path}")
+    # None and Sub do not reference the preceding row. Walk back to the
+    # nearest independent scanline before reconstructing the requested band.
+    start = first
+    while start and raw[start * (stride + 1)] not in (0, 1):
+        start -= 1
     prev = bytearray(stride)
-    rgb = bytearray(width * height * 3)
-    offset = 0
+    rgb = bytearray()
+    offset = start * (stride + 1)
 
-    for y in range(height):
+    for y in range(start, end):
         flt = raw[offset]
         offset += 1
         row = bytearray(raw[offset:offset + stride])
@@ -2225,15 +2241,12 @@ def decode_png_rgb(path: str | Path) -> Tuple[int, int, bytes]:
         elif flt != 0:
             raise ValueError(f"Unsupported PNG filter {flt} in {path}")
 
-        dst = y * width * 3
-        if bpp == 3:
-            rgb[dst:dst + width * 3] = row
-        else:
-            for x in range(width):
-                rgb[dst + x * 3] = row[x * 4]
-                rgb[dst + x * 3 + 1] = row[x * 4 + 1]
-                rgb[dst + x * 3 + 2] = row[x * 4 + 2]
         prev = row
+        if y >= first:
+            if bpp == 4:
+                row = row.copy()  # Keep prev in RGBA for the next predictor.
+                del row[3::4]
+            rgb.extend(row)
 
     return width, height, bytes(rgb)
 

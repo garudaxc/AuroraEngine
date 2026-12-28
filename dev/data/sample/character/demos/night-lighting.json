@@ -1,0 +1,42 @@
+{
+  "spawn": [0, -8.4, 0],
+  "yaw_deg": -73,
+  "initial_view": 1,
+  "views": [
+    {"name": "The arcade", "eye": [0, -15.95, 1.95], "target": [0, 3, 1.15], "fov": 50},
+    {"name": "All 128 lights", "eye": [0, -0.01, 46], "target": [0, 0, 0], "fov": 34},
+    {"name": "Pool edges", "eye": [-2.5, -13.9, 1.4], "target": [-1.1, -7.5, 0.82], "fov": 45},
+    {"name": "Across the plaza", "eye": [19, -20, 10.8], "target": [0, 0, 0.9], "fov": 51}
+  ],
+  "Light": {
+    "direction_to_light": [-0.28, -0.82, 0.53],
+    "color": [0.45, 0.62, 1.0], "intensity": 0.28, "cast_shadows": false
+  },
+  "Environment": {
+    "mode": "outdoor", "infinite_ground_enabled": false, "show_sky": true,
+    "settings": {
+      "studio_lights": false, "sun_radiance": [0, 0, 0],
+      "ground_color": [0.003, 0.004, 0.011],
+      "horizon_color": [0.065, 0.068, 0.21],
+      "zenith_color": [0.001, 0.002, 0.013], "horizon_glow": 0.0
+    },
+    "fog": {"enabled": true, "density": 0.012, "start_distance": 22, "height_falloff": 0.025,
+            "color": [0.025, 0.036, 0.105], "sky_blend": 0}
+  },
+  "PostProcess": {
+    "exposure_ev": -0.35, "fxaa_enabled": true, "shadow_mode": "off",
+    "forward_plus": {"enabled": true},
+    "bloom": {"enabled": true, "threshold": 0.75, "intensity": 0.4, "scatter": 0.8}
+  },
+  "rig": {
+    "point": {"intensity": 12.0, "range": 4.8, "source_radius": 0.17},
+    "spot": {"intensity": 130, "range": 7.4, "source_radius": 0.11,
+             "inner_cone_deg": 13, "outer_cone_deg": 26},
+    "palette": [
+      [0.18, 0.04, 1.00], [0.68, 0.02, 1.00], [1.00, 0.012, 0.30], [1.00, 0.015, 0.055],
+      [1.00, 0.08, 0.01], [1.00, 0.24, 0.025], [1.00, 0.50, 0.08], [1.00, 0.095, 0.022],
+      [0.008, 0.58, 1.00], [0.008, 0.85, 0.62], [0.005, 0.85, 0.21], [0.008, 0.45, 1.00],
+      [0.025, 0.12, 1.00], [0.17, 0.03, 1.00], [0.47, 0.01, 1.00], [1.00, 0.015, 0.45]
+    ]
+  }
+}

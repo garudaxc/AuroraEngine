@@ -1,4 +1,5 @@
 #include "DemoSession.h"
+#include "NightLighting.h"
 
 #include <algorithm>
 #include <cmath>
@@ -117,104 +118,173 @@ void AddRidge(json& children, const json& recipe)
         children.push_back(std::move(node));
     }
 }
+
+void AddPrefabs(json& children, const json& rows)
+{
+    for (const auto& row : rows)
+        children.push_back(PrefabNode(row));
 }
 
-bool DemoSession::IsKnown(std::string_view name)
+void AddFreight(const std::filesystem::path& directory, DemoLayout layout, const json& recipe,
+    json& doc, json& children)
 {
-    return std::find(std::begin(Names), std::end(Names), name) != std::end(Names);
+    auto cargo = Read(directory / "p2_cargo.json");
+    auto props = Read(directory / "p2_depot.json");
+    if (layout == DemoLayout::Depot)
+    {
+        children.push_back(DepotYard(cargo.at("ops").at(0)));
+        AddPrefabs(children, props.at("ops"));
+    }
+    else
+    {
+        // The three interactive yard modes share the same cargo and material budget.
+        props.at("prefabs")["inspection_pad"] = recipe.at("inspection_pad");
+        for (auto* library : {&cargo, &props})
+            for (auto& material : library->at("materials"))
+                if (material.contains("surface_graph"))
+                    material["surface_graph"]["resolution"] = 128;
+        if (layout == DemoLayout::Inspection)
+            AddLibrary(doc, Read(directory / "p4_motion.json"));
+        else
+        {
+            auto terrain = Read(directory / "nordic_terrain.json");
+            terrain.merge_patch(recipe.at("terrain"));
+            children.push_back({{"name", "Terrain"}, {"components", {{"Terrain", std::move(terrain)}}}});
+        }
+    }
+    AddLibrary(doc, cargo);
+    AddLibrary(doc, props);
+}
+
+void AddWorkLights(json& children)
+{
+    // Stable row-major names allow the Agent to edit any single lamp.
+    for (unsigned i = 0; i < 128; ++i)
+    {
+        const float x = (float(i % 8) - 3.5f) * 3.4f;
+        const float y = float(i / 8) * 3.0f - 4.0f;
+        const bool spot = (i + i / 8) % 2 == 0;
+        json lamp = {{"light_type", spot ? "spot" : "point"}, {"intensity", spot ? 5.0 : 1.75},
+            {"range", spot ? 7.0 : 4.0}, {"cast_shadows", false},
+            {"color", spot ? json::array({1,0.62,0.32}) : json::array({0.22,0.55,1})}};
+        if (spot) lamp["direction_to_light"] = {0,0,1};
+        children.push_back({{"name", "WorkLight" + std::to_string(i)},
+            {"transform", {{"position", {x,y,spot ? 4.0f : 2.3f}}}}, {"components", {{"Light", lamp}}}});
+    }
+}
+
+json ReadRecipe(const std::filesystem::path& directory, const DemoMode& mode)
+{
+    auto recipe = Read(directory / (std::string(mode.id) + ".json"));
+    if (mode.layout != DemoLayout::Daylight)
+        return recipe;
+    // Daylight inherits the yard's terrain and prefabs. The replacement arrays
+    // provide its own cameras and calibration spheres in place of the beacon.
+    auto yard = Read(directory / "station.json");
+    yard.merge_patch(recipe);
+    return yard;
+}
+
+void Assemble(const std::filesystem::path& directory, DemoLayout layout, const json& recipe, json& doc)
+{
+    auto& children = doc.at("root").at("children");
+    for (auto& child : children)
+    {
+        // Recipe overrides are restricted to presentation settings on host nodes.
+        auto& components = child.at("components");
+        for (const char* key : {"Light", "Environment", "PostProcess"})
+            if (components.contains(key) && recipe.contains(key))
+                components[key].merge_patch(recipe.at(key));
+        if (layout == DemoLayout::Particles && child.at("name") == "Character")
+            components.at("Model")["visible"] = false;
+    }
+
+    switch (layout)
+    {
+    case DemoLayout::Station:
+    case DemoLayout::Daylight:
+    case DemoLayout::Inspection:
+    case DemoLayout::Depot:
+        AddFreight(directory, layout, recipe, doc, children);
+        break;
+    case DemoLayout::Ridge:
+        AddRidge(children, Read(directory / "nordic_boulder_field.json"));
+        break;
+    case DemoLayout::Night:
+        AddNightLighting(children, recipe.at("rig"));
+        break;
+    case DemoLayout::Character:
+    case DemoLayout::Particles:
+        break;
+    }
+
+    if (recipe.contains("prefabs"))
+        AddPrefabs(children, recipe.at("prefabs"));
+    if (recipe.contains("nodes"))
+        for (const auto& node : recipe.at("nodes"))
+        {
+            if (node.contains("components") && node.at("components").contains("ParticleSystem") &&
+                !std::filesystem::is_regular_file(directory / "clouds.json"))
+                throw std::runtime_error("Missing particle density recipe clouds.json.");
+            children.push_back(node);
+        }
+    if (layout == DemoLayout::Daylight)
+        AddWorkLights(children);
+}
+} // namespace
+
+const std::vector<DemoGroup>& DemoSession::Groups()
+{
+    static const std::vector<DemoGroup> groups{
+        {"yard", "Freight yard", {
+            {"station", "standard", "Standard", DemoLayout::Station},
+            {"outdoor-lighting", "daylight", "Daylight", DemoLayout::Daylight},
+            {"inspection", "inspection", "Inspection", DemoLayout::Inspection}}},
+        {"character", "Character", {
+            {"baseline", "standard", "Standard", DemoLayout::Character},
+            {"rt-flat", "rt", "Ray tracing", DemoLayout::Character}}},
+        {"stress", "Stress tests", {
+            {"ridge", "ridge", "Ridge", DemoLayout::Ridge},
+            {"depot", "depot", "Depot", DemoLayout::Depot}}},
+        {"particles", "Particles", {{"particles", "standard", "Standard", DemoLayout::Particles}}},
+        {"night-lighting", "Night lighting", {{"night-lighting", "standard", "Standard", DemoLayout::Night}}},
+    };
+    return groups;
+}
+
+const DemoMode* DemoSession::Find(std::string_view id, const DemoGroup** group)
+{
+    for (const auto& entry : Groups())
+        for (const auto& mode : entry.modes)
+            if (id == mode.id)
+            {
+                if (group) *group = &entry;
+                return &mode;
+            }
+    return nullptr;
 }
 
 bool DemoSession::Load(const std::filesystem::path& directory, const std::string& name,
     const json& baseline, Scene& scene, DemoSession& result, std::string& error)
 {
-    if (!IsKnown(name))
+    DemoSession next;
+    next.mode_ = Find(name, &next.group_);
+    if (!next.mode_)
     {
         error = "Unknown demo: " + name;
         return false;
     }
     try
     {
-        DemoSession next;
-        next.id = name;
+        // Both character modes use the unmodified host scene as their base.
         json doc = baseline;
-        auto& children = doc.at("root").at("children");
         if (name != "baseline")
         {
-            // Keep the cargo, apron and terrain identical to the legacy station.
-            const bool outdoor = name == "outdoor-lighting";
-            auto recipe = Read(directory / (name + ".json"));
-            if (outdoor)
-            {
-                auto yard = Read(directory / "station.json");
-                yard.merge_patch(recipe);
-                recipe = std::move(yard);
-                // Stable row-major names allow the Agent to edit any single lamp.
-                for (unsigned i = 0; i < 128; ++i)
-                {
-                    const float x = (float(i % 8) - 3.5f) * 3.4f;
-                    const float y = float(i / 8) * 3.0f - 4.0f;
-                    const bool spot = (i + i / 8) % 2 == 0;
-                    json lamp = {{"light_type", spot ? "spot" : "point"}, {"intensity", spot ? 5.0 : 1.75},
-                        {"range", spot ? 7.0 : 4.0}, {"cast_shadows", false},
-                        {"color", spot ? json::array({1,0.62,0.32}) : json::array({0.22,0.55,1})}};
-                    if (spot) lamp["direction_to_light"] = {0,0,1};
-                    recipe["nodes"].push_back({{"name", "WorkLight" + std::to_string(i)},
-                        {"transform", {{"position", {x,y,spot ? 4.0f : 2.3f}}}}, {"components", {{"Light", lamp}}}});
-                }
-            }
+            auto recipe = ReadRecipe(directory, next.Mode());
             next.spawn = Point(recipe.at("spawn"));
             next.yaw = recipe.value("yaw_deg", -90.0f) * (Mathf::PI / 180);
             ReadViews(next, recipe.at("views"), recipe.value("initial_view", 0u));
-            // Allow only presentation settings to override the five locked host nodes.
-            for (auto& child : children)
-                for (const char* key : {"Light", "Environment", "PostProcess"})
-                    if (child.at("components").contains(key) && recipe.contains(key))
-                        child["components"][key].merge_patch(recipe.at(key));
-
-            if (name == "particles")
-                for (auto& child : children)
-                    if (child.at("name") == "Character")
-                        child.at("components").at("Model")["visible"] = false;
-            if (outdoor || name == "station" || name == "depot" || name == "inspection")
-            {
-                auto cargo = Read(directory / "p2_cargo.json");
-                auto props = Read(directory / "p2_depot.json");
-                if (name == "depot")
-                {
-                    children.push_back(DepotYard(cargo.at("ops").at(0)));
-                    for (const auto& op : props.at("ops"))
-                        children.push_back(PrefabNode(op));
-                }
-                else
-                {
-                    props.at("prefabs")["inspection_pad"] = recipe.at("inspection_pad");
-                    for (auto* library : {&cargo, &props})
-                        for (auto& material : library->at("materials"))
-                            if (material.contains("surface_graph"))
-                                material["surface_graph"]["resolution"] = 128;
-                    if (outdoor || name == "station")
-                    {
-                        auto terrain = Read(directory / "nordic_terrain.json");
-                        terrain.merge_patch(recipe.at("terrain"));
-                        children.push_back({{"name", "Terrain"}, {"components", {{"Terrain", std::move(terrain)}}}});
-                    }
-                    else
-                        AddLibrary(doc, Read(directory / "p4_motion.json"));
-                }
-                AddLibrary(doc, cargo);
-                AddLibrary(doc, props);
-            }
-            if (name == "ridge")
-                AddRidge(children, Read(directory / "nordic_boulder_field.json"));
-
-            if (recipe.contains("prefabs"))
-                for (const auto& item : recipe.at("prefabs"))
-                    children.push_back(PrefabNode(item));
-            if (recipe.contains("nodes"))
-                for (const auto& node : recipe.at("nodes"))
-                    children.push_back(node);
-            if ((name == "station" || name == "particles") && !std::filesystem::is_regular_file(directory / "clouds.json"))
-                throw std::runtime_error("Missing particle density recipe clouds.json.");
+            Assemble(directory, next.Mode().layout, recipe, doc);
         }
         // Scene::Deserialize preserves the previous scene on a failed prefab link.
         if (!scene.Deserialize(doc, error))
@@ -235,7 +305,7 @@ json DemoSession::Capture() const
     auto presets = json::array();
     for (const auto& v : views)
         presets.push_back({{"name", v.name}, {"eye", xyz(v.eye)}, {"target", xyz(v.target)}, {"fov", v.fov}});
-    return {{"id", id}, {"spawn", xyz(spawn)}, {"yaw", yaw}, {"views", std::move(presets)}, {"view", view}};
+    return {{"id", Mode().id}, {"spawn", xyz(spawn)}, {"yaw", yaw}, {"views", std::move(presets)}, {"view", view}};
 }
 
 bool DemoSession::Restore(const json& data, std::string& error)
@@ -244,10 +314,10 @@ bool DemoSession::Restore(const json& data, std::string& error)
     try
     {
         DemoSession next;
-        next.id = data.at("id").get<std::string>();
+        next.mode_ = Find(data.at("id").get<std::string>(), &next.group_);
         next.spawn = Point(data.at("spawn"));
         next.yaw = data.at("yaw").get<float>();
-        if (!IsKnown(next.id) || !std::isfinite(next.yaw))
+        if (!next.mode_ || !std::isfinite(next.yaw))
             throw std::runtime_error("Invalid demo id or heading.");
         ReadViews(next, data.at("views"), data.at("view"));
         *this = std::move(next);

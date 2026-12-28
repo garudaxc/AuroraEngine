@@ -2,6 +2,7 @@ if(WIN32 AND TARGET ViewerShaderPacks)
     add_executable(CharacterSample WIN32
         sample/CharacterSample/CharacterSample.cpp
         sample/CharacterSample/DemoSession.cpp
+        sample/CharacterSample/NightLighting.cpp
         sample/CharacterSample/InspectionSession.cpp
         sample/CharacterSample/CharacterLocomotion.cpp
     )

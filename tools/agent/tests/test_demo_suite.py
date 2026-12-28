@@ -35,6 +35,25 @@ class DemoSuiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_demo.run_demo_suite(Path("missing/CharacterSample.exe"), "dx11", Path("unused"))
 
+    def test_night_is_separate_from_daily_and_preserves_demo_ids(self):
+        groups = {}
+        for name, (group, mode) in verify_demo.DEMO_MODES.items():
+            self.assertNotIn(mode, groups.setdefault(group, {}))
+            groups[group][mode] = name
+        self.assertEqual(groups, {
+            "character": {"standard": "baseline", "rt": "rt-flat"},
+            "yard": {"standard": "station", "daylight": "outdoor-lighting", "inspection": "inspection"},
+            "stress": {"ridge": "ridge", "depot": "depot"},
+            "particles": {"standard": "particles"},
+            "night-lighting": {"standard": "night-lighting"},
+        })
+        self.assertNotIn("night-lighting", verify_demo.DAILY)
+        with patch.object(cli, "run_demo_suite") as verify:
+            self.assertEqual(self.run_cli("--suite", "demo", "--renderer", "vulkan", "--scenario",
+                                          "night-lighting", "--character-sample", "CharacterSample.exe",
+                                          "--out-dir", "frames"), 0)
+            verify.assert_called_once_with(Path("CharacterSample.exe"), "vulkan", Path("frames"), "night-lighting")
+
     def test_daily_collects_all_results_even_on_failure(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
