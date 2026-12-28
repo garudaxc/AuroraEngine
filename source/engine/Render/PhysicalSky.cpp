@@ -23,6 +23,18 @@ struct Quality
         "Allow physical sky rendering for scenes requesting it."};
     CVar<int> level{"r.Atmosphere.Quality", 1, CVarFlags::Engine, {0,1},
         "Physical atmosphere, aerial perspective and sky lighting quality. 0 low, 1 standard."};
+    CVar<int> width{"r.Atmosphere.SkyWidth", 0, CVarFlags::Engine,
+        [](const int& n) { return n == 0 || (n >= 32 && n <= 1024 && n % 16 == 0); },
+        "Sky-view LUT width (32..1024, multiple of 16). 0 follows the quality preset."};
+    CVar<int> slices{"r.Atmosphere.AerialSlices", 0, CVarFlags::Engine,
+        [](const int& n) { return n >= 0 && n <= 64 && n % 16 == 0; },
+        "Aerial volume depth and width (16..64, multiple of 16). 0 follows the quality preset."};
+    CVar<int> viewSteps{"r.Atmosphere.ViewSteps", 48, CVarFlags::Engine, {1,128},
+        "Integration steps for sky view and lighting reference rays."};
+    CVar<int> aerialSteps{"r.Atmosphere.AerialSteps", 12, CVarFlags::Engine, {1,64},
+        "Integration steps for each aerial perspective voxel."};
+    CVar<int> specularSamples{"r.Atmosphere.SpecularSamples", 128, CVarFlags::Engine, {1,256},
+        "GGX samples per filtered sky texel."};
 };
 
 Quality& Settings()
@@ -37,9 +49,9 @@ constexpr SamplerDesc Wrap{TextureFilter::Linear,TextureAddress::Wrap,TextureAdd
 struct Params
 {
     Vector4f sun, energy, albedo;
-    Vector4f right, up, forward, grid;
+    Vector4f right, up, forward, grid, samples;
 };
-static_assert(sizeof(Params) == 7*16, "atmosphere-compute.hlsli layout");
+static_assert(sizeof(Params) == 8*16, "atmosphere-compute.hlsli layout");
 
 bool Same(const Vector4f& a, const Vector4f& b)
 {
@@ -66,7 +78,8 @@ Params Inputs(const ExtractedRenderScene& frame, const AtmosphereLayout& grid)
         {(std::max)(0.0f,rgb.x),(std::max)(0.0f,rgb.y),(std::max)(0.0f,rgb.z),h},
         {env.groundAlbedo.x,env.groundAlbedo.y,env.groundAlbedo.z,ref},
         {v._11,v._21,v._31,tx}, {v._12,v._22,v._32,ty}, {-v._13,-v._23,-v._33,farKm},
-        {float(grid.width),float(grid.height),float(grid.slices),float(grid.edge)}
+        {float(grid.width),float(grid.height),float(grid.slices),float(grid.edge)},
+        {float(Settings().viewSteps.Get()),float(Settings().aerialSteps.Get()),float(Settings().specularSamples.Get()),0}
     };
 }
 
@@ -194,9 +207,11 @@ struct PhysicalSky::State
             key.albedo.y != p.albedo.y || key.albedo.z != p.albedo.z;
         lightingDirty = multiDirty || sunId != scene.lighting.sunId || !Same(key.sun,p.sun) ||
             key.energy.x != p.energy.x || key.energy.y != p.energy.y || key.energy.z != p.energy.z ||
-            key.albedo.w != p.albedo.w || !Same(key.grid,p.grid);
+            key.albedo.w != p.albedo.w || key.grid.x != p.grid.x || key.grid.w != p.grid.w ||
+            key.samples.x != p.samples.x || key.samples.z != p.samples.z;
         skyDirty = lightingDirty || key.energy.w != p.energy.w;
-        aerialDirty = skyDirty || !Same(key.right,p.right) || !Same(key.up,p.up) ||
+        aerialDirty = skyDirty || key.grid.z != p.grid.z || key.samples.y != p.samples.y ||
+            !Same(key.right,p.right) || !Same(key.up,p.up) ||
             !Same(key.forward,p.forward) || eye.x != scene.camera.eye.x || eye.y != scene.camera.eye.y;
         if (!aerialDirty) return true;
         ++input;
@@ -261,6 +276,8 @@ struct PhysicalSky::State
     }
 };
 
+void RegisterAtmosphereCVars() { Settings(); }
+
 PhysicalSky::PhysicalSky() : state_(std::make_unique<State>()) { Settings(); }
 PhysicalSky::~PhysicalSky() = default;
 
@@ -317,7 +334,8 @@ bool PhysicalSky::Prepare(IShaderAssetLibrary& assets, const ExtractedRenderScen
         }
         s.programs = std::move(programs);
     }
-    s.layout = AtmosphereLayout(Settings().level.Get()==0);
+    s.layout = AtmosphereLayout(Settings().level.Get()==0,
+        unsigned(Settings().width.Get()), unsigned(Settings().slices.Get()));
     if (!s.Update(scene,Inputs(scene,s.layout),error,timing))
     {
         if (s.tables.trans) return false;
@@ -331,6 +349,7 @@ bool PhysicalSky::Prepare(IShaderAssetLibrary& assets, const ExtractedRenderScen
 }
 
 bool PhysicalSky::Active() const { return state_->active; }
+const AtmosphereLayout& PhysicalSky::Layout() const { return state_->layout; }
 Texture* PhysicalSky::Transmittance() const { return Active() ? state_->tables.trans.get() : nullptr; }
 Texture* PhysicalSky::MultiScattering() const { return Active() ? state_->tables.multi.get() : nullptr; }
 Texture* PhysicalSky::ReferenceSky() const { return Active() ? state_->tables.reference.get() : nullptr; }
@@ -403,6 +422,8 @@ nlohmann::json PhysicalSky::Stats() const
         {"sky_rebuilt",s.active && s.skyDirty},{"aerial_rebuilt",s.active && s.aerialDirty},
         {"sky_size",{g.width,g.height}},{"aerial_size",{g.slices,g.slices*9/16,g.slices}},
         {"camera_texture_allocations",s.cameraAllocations},
-        {"mip_count",g.levels},{"cube_edge",g.edge},{"specular_samples",128}};
+        {"mip_count",g.levels},{"cube_edge",g.edge},{"specular_samples",s.active ? unsigned(s.key.samples.z) : 0u},
+        {"view_steps",s.active ? unsigned(s.key.samples.x) : 0u},
+        {"aerial_steps",s.active ? unsigned(s.key.samples.y) : 0u}};
 }
 } // namespace Aurora

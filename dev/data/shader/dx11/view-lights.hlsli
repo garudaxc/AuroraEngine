@@ -4,8 +4,8 @@
 
 cbuffer ViewParams_Clusters : register(b10)
 {
-    float4 ClusterControl;  // modern lighting, valid sun, clustered count, tile size
-    float4 ClusterDepth;    // near, log2 scale, slices, mask words
+    float4 ClusterControl;  // mode (0 legacy, 1 modern, 2 compact point/spot without atlas), valid sun, clustered count, tile size
+    float4 ClusterDepth;    // near, log2 scale, slices, mask words (-2 for compact)
     float4 ClusterView;     // camera forward, tile rows
     float4 LightReceiver;   // excluded layer bits, receive shadows, reserved
 };
@@ -71,8 +71,17 @@ ViewLightIterator BeginViewLights(float3 relative, float2 pixel)
         float z = max(dot(relative, ClusterView.xyz), ClusterDepth.x);
         uint layer = (uint)clamp(floor(log2(z / ClusterDepth.x) * ClusterDepth.y), 0.0, ClusterDepth.z - 1.0);
         uint2 tile = uint2(pixel / ClusterControl.w);
-        it.key = int2(tile.x * (uint)ClusterDepth.w, tile.y + layer * (uint)ClusterView.w);
+        it.key = int2(tile.x * (uint)abs(ClusterDepth.w), tile.y + layer * (uint)ClusterView.w);
         it.groups = (uint)ClusterMasks.Load(int3(it.key, 0));
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        [branch] if (ClusterDepth.w < 0.0)
+        {
+            // Reuse group for packed slots and groups for their count. Slot 0 is valid.
+            uint upper = (uint)ClusterMasks.Load(int3(it.key.x + 1, it.key.y, 0));
+            it.group = (it.groups & 65535u) | (upper << 16u);
+            it.groups >>= 16u;
+        }
+#endif
     }
     return it;
 }
@@ -96,17 +105,29 @@ bool NextViewLight(inout ViewLightIterator it, float3 world, float3 eye, float3 
     }
     [loop] while ((it.bits | it.groups) != 0u)
     {
-        if (!it.bits)
+        uint index;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        [branch] if (ClusterDepth.w < 0.0)
         {
-            it.group = firstbitlow(it.groups);
-            it.groups &= (it.groups - 1u);
-            it.bits = (uint)ClusterMasks.Load(int3(it.key.x + 1 + it.group, it.key.y, 0));
-            if (!it.bits) continue;
+            index = it.group & 255u;
+            it.group >>= 8u;
+            --it.groups;
         }
-        uint index = it.group * 16u + firstbitlow(it.bits);
-        it.bits &= (it.bits - 1u);
+        else
+#endif
+        {
+            if (!it.bits)
+            {
+                it.group = firstbitlow(it.groups);
+                it.groups &= (it.groups - 1u);
+                it.bits = (uint)ClusterMasks.Load(int3(it.key.x + 1 + it.group, it.key.y, 0));
+                if (!it.bits) continue;
+            }
+            index = it.group * 16u + firstbitlow(it.bits);
+            it.bits &= (it.bits - 1u);
+        }
         float4 shape = ClusterLights.Load(int3(3,index,0));
-        if (!(receiver & (uint)shape.w)) continue;
+        if (!(receiver & ((uint)shape.w & 0xffffu))) continue;
         float4 pos = ClusterLights.Load(int3(0,index,0));
         float3 relative = world - eye;
         float3 delta = pos.xyz - relative;

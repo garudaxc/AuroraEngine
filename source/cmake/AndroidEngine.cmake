@@ -129,6 +129,29 @@ target_link_libraries(gaengine_core PRIVATE ga_mesh_simplifier PUBLIC
     ga_jolt
 )
 
+# An APK owns one application, while the platform, runtime and Vulkan targets are shared.
+set(GA_ANDROID_SAMPLE FBXViewer CACHE STRING "Android application (FBXViewer or CharacterSample)")
+if(GA_ANDROID_SAMPLE STREQUAL "CharacterSample")
+    target_compile_definitions(gaengine_core PRIVATE GA_MOBILE_RENDER=1)
+    target_compile_definitions(ga_vulkan PRIVATE GA_MOBILE_RENDER=1)
+    set(_char_dir "${GAENGINE_SOURCE_DIR}/sample/CharacterSample")
+    add_library(ga_character_core STATIC
+        "${_char_dir}/CharacterSample.cpp"
+        "${_char_dir}/DemoSession.cpp"
+        "${_char_dir}/NightLighting.cpp"
+        "${_char_dir}/InspectionSession.cpp"
+        "${_char_dir}/CharacterLocomotion.cpp"
+        "${_char_dir}/MobileControls.cpp"
+    )
+    set_target_properties(ga_character_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(ga_character_core PUBLIC "${_char_dir}")
+    target_compile_definitions(ga_character_core PUBLIC GA_ANDROID_CHARACTER=1 GA_ENABLE_AUDIO=0)
+    target_link_libraries(ga_character_core PUBLIC gaengine_core)
+    return()
+elseif(NOT GA_ANDROID_SAMPLE STREQUAL "FBXViewer")
+    message(FATAL_ERROR "Unexpected GA_ANDROID_SAMPLE=${GA_ANDROID_SAMPLE}")
+endif()
+
 # Cross-platform FBXViewer core
 add_library(ga_fbxviewer_core STATIC
     ${GA_FBXVIEWER_CORE_SOURCES}

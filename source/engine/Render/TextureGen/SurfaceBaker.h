@@ -71,6 +71,7 @@ struct SurfaceSettings
     SurfaceStorage storage;
     double targetMs=2.0;
     bool progressive = true;
+    bool archiveOnly = false;
     int failAfter = -1; // Development-only transaction fault injection.
 };
 

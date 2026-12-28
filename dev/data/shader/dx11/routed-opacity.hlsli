@@ -13,6 +13,9 @@ cbuffer MaterialParams : register(b2)
     float4 PaintTint;
     float4 GeometryEffects;
     float ShadowCoverageRed;
+#ifdef GA_MOBILE_PBR_MATERIAL
+    float MobileSolidMaterial;
+#endif
 };
 
 Texture2D BaseTexture : register(t0);

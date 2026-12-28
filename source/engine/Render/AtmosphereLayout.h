@@ -7,9 +7,10 @@ namespace Aurora
 struct AtmosphereLayout
 {
     unsigned edge, levels, slices, width, height;
-    explicit constexpr AtmosphereLayout(bool low = false)
-        : edge(low ? 32u : 64u), levels(low ? 6u : 7u), slices(low ? 16u : 32u),
-          width(low ? 96u : 192u), height(low ? 54u : 108u) {}
+    explicit constexpr AtmosphereLayout(bool low = false, unsigned skyWidth = 0, unsigned aerialSlices = 0)
+        : edge(low ? 32u : 64u), levels(low ? 6u : 7u),
+          slices(aerialSlices ? aerialSlices : (low ? 16u : 32u)),
+          width(skyWidth ? skyWidth : (low ? 96u : 192u)), height(width * 9u / 16u) {}
 
     // Matched by physical-environment.hlsli. Row zero contains the SH and
     // solar transmittance table. Every face has a one-texel filter border.

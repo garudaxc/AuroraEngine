@@ -41,8 +41,12 @@ float3 AtmoSpecular(float3 reflection, float roughness)
 {
     float3 face = AtmoFace(reflection);
     float lod = saturate(roughness)*AtmosphereGrid.y;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    return AtmoLevel(face, round(lod));
+#else
     float mip = floor(lod);
     return lerp(AtmoLevel(face,mip),AtmoLevel(face,min(AtmosphereGrid.y,mip+1)),frac(lod));
+#endif
 }
 
 #include "aerial-sampling.hlsli"

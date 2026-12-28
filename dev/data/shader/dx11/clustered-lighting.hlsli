@@ -22,6 +22,42 @@ float3 EvaluateViewDirect(float3 base, float metallic, float roughness, float3 n
             defaultLight, defaultRadiance) * shadowVisibility;
     if (!ViewHasSun()) shadowVisibility = 1.0;
     ViewLightIterator it = BeginViewLights(world - eye, pixel);
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    // Compact point/spot lists without a local shadow atlas. Directionals are
+    // the only lights in the global rig for an active Forward+ view.
+    [branch] if (ClusterControl.x > 1.5)
+    {
+        uint receiver = 65535u ^ (uint)LightReceiver.x;
+        [loop] for (uint i = 0u; i < globalCount; ++i)
+        {
+            uint mask;
+            PortraitLightSample sun = EvaluatePortraitLight(i, world, mask);
+            if (!(receiver & mask) || !any(sun.radiance > 0)) continue;
+            affecting += 1.0;
+            float r = i == 0u ? roughness : AreaLightRoughness(roughness, sun.angularRadius);
+            float3 color = EvaluatePbrDirect(base, metallic, r, normal, view, sun.L, sun.radiance);
+            if (i == 0u && ViewHasSun()) color *= shadowVisibility * AtmosphereSunTransmittance();
+            direct += color;
+        }
+        float3 relative = world - eye;
+        [loop] for (uint j = 0u; j < it.groups; ++j)
+        {
+            uint index = it.group & 255u;
+            it.group >>= 8u;
+            float4 pos = ClusterLights.Load(int3(0,index,0));
+            float4 shape = ClusterLights.Load(int3(3,index,0));
+            float3 delta = pos.xyz - relative;
+            if (!(receiver & (uint)shape.w) || dot(delta,delta) >= shape.z * shape.z) continue;
+            pos.w = clamp(pos.w, 1.0, 2.0);
+            PortraitLightSample local = EvaluateAnalyticLight(pos, ClusterLights.Load(int3(1,index,0)),
+                ClusterLights.Load(int3(2,index,0)), shape, relative, float3(0,0,0));
+            affecting += any(local.radiance > 0) ? 1.0 : 0.0;
+            direct += EvaluatePbrDirect(base, metallic, AreaLightRoughness(roughness, local.angularRadius),
+                normal, view, local.L, local.radiance);
+        }
+        return direct;
+    }
+#endif
     PortraitLightSample light;
     float visibility;
     bool firstGlobal;

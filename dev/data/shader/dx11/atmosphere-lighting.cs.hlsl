@@ -9,6 +9,7 @@ cbuffer ComputeParams : register(b0)
     float4 CameraUp;
     float4 CameraForward;
     float4 Grid;
+    float4 Samples;
 };
 Texture2D ClearSky : register(t0);
 Texture2D Transmission : register(t1);
@@ -61,9 +62,9 @@ float3 Filter(float3 n, float roughness)
     float alpha = roughness*roughness;
     float3 sum = 0;
     float weights = 0;
-    [loop] for (uint i=0; i<128; ++i)
+    [loop] for (uint i=0; i<(uint)Samples.z; ++i)
     {
-        float phi = (2.0*AtmoPi/128.0)*i;
+        float phi = (2.0*AtmoPi/Samples.z)*i;
         float v = (float)reversebits(i)*2.3283064365386963e-10;
         float z = sqrt((1-v)/(1+(alpha*alpha-1)*v));
         float3 halfDir = n*z + sqrt(saturate(1-z*z))*(t*cos(phi)+b*sin(phi));

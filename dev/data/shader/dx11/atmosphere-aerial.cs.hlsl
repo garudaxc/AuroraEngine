@@ -18,7 +18,7 @@ void Main(uint3 id : SV_DispatchThreadID)
     float d = min(CameraForward.w*u*u,AtmoBoundary(h,dir.z,ground));
     float3 S,T;
     AtmoIntegrate(Transmission,Multiple,AtmoClamp,h,dir,SunAerosol.xyz,EnergyAltitude.rgb,
-                  SunAerosol.w,d,12,S,T);
+                  SunAerosol.w,d,(uint)Samples.y,S,T);
     uint2 p = id.xy + uint2(id.z%8,id.z/8)*tile;
     Result[p] = float4(min(S,65000.0),1);
     Result[p + uint2(0,(n/8)*tile.y)] = float4(T,1);

@@ -573,7 +573,14 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
                 0, 1, &barrier, 0, nullptr, 0, nullptr);
         };
         if (desc.recordInFrame)
+        {
             record(frame_);
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+            for (uint32 i = 0; i < desc.uavBufferCount; ++i)
+                if (auto* target = dynamic_cast<BufferVulkan*>(desc.uavBuffers[i].buffer))
+                    target->lastComputeWrite = recordingSerial_;
+#endif
+        }
         else
             Upload(record);
         Profiler::Get().RecordComputeDispatch();

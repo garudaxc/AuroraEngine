@@ -162,6 +162,68 @@ struct ForwardPlusPixels
         return total * 0.25;
     }
 
+    bool CheckClusterBudgets()
+    {
+        auto& vars = GetCommandSystem();
+        auto set = [&](const char* name, const char* value) {
+            return vars.SetCVarText(name, value, CVarSource::Code) == CVarSetResult::Applied;
+        };
+        // All 128 local lights overlap at the receiver. Compare every bit
+        // against an unlimited readback with the same grid and light order.
+        FramePixels pixels;
+        auto read = [&](std::vector<float>& mask) {
+            if (!draw(true, pixels)) return false;
+            const auto& v = report.lighting;
+            const auto& g = v.grid;
+            if (!v.masks || v.localCount != 128 || g.words != 9 || g.slices != 16 || g.tile != 32)
+                return Fail("Unexpected mobile light table or cluster grid.");
+            mask.resize(size_t(g.rows) * g.columns * g.slices * g.words);
+            return GRenderDevice->ReadTexture2D(*v.masks, mask.data(), mask.size() * sizeof(float));
+        };
+        std::vector<float> full, limited;
+        if (!set("r.ForwardPlus.MaxLocalLights", "128") || !set("r.ForwardPlus.DepthSlices", "16") ||
+            !read(full) || report.lighting.maxClusterLights != 128)
+            return Fail("Full mobile light capacity was not retained.");
+        for (unsigned limit : {8u, 17u})
+        {
+            if (!set("r.ForwardPlus.MaxLightsPerTile", std::to_string(limit).c_str()) ||
+                !read(limited) || report.lighting.maxClusterLights != int(limit))
+                return Fail("Cluster light limit was ignored.");
+            for (size_t i = 0; i < full.size(); i += 9)
+            {
+                unsigned remaining = limit, groups = 0;
+                for (unsigned j = 1; j < 9; ++j)
+                {
+                    unsigned word = static_cast<unsigned>(full[i + j]), expected = 0;
+                    while (word && remaining)
+                    {
+                        expected |= word & (0u - word);
+                        word &= word - 1;
+                        --remaining;
+                    }
+                    if (expected) groups |= 1u << (j - 1);
+                    if (limited[i + j] != float(expected)) return Fail("Unstable cluster light order.");
+                }
+                if (limited[i] != float(groups)) return Fail("Truncated cluster group mismatch.");
+            }
+        }
+        // Changing only the depth slice count must replace the mask texture.
+        if (!set("r.ForwardPlus.DepthSlices","17") || !draw(true,pixels) ||
+            report.lighting.grid.slices != 17 || report.lighting.maxClusterLights != 17)
+            return Fail("Depth-only grid resize failed.");
+        const auto& grid = report.lighting.grid;
+        auto heatmap = report.info.exportTargets.find("cluster_heatmap");
+        std::vector<std::uint8_t> rgba;
+        uint32 w = 0, h = 0;
+        float lo = 0, hi = 0;
+        std::string error;
+        if (heatmap == report.info.exportTargets.end() || !heatmap->second(rgba,w,h,lo,hi,error) ||
+            w != grid.columns * 4 || h != grid.rows * 5 || hi != 17 || rgba.back() != 0)
+            return Fail("Partial heatmap row missing or invalid: " + error);
+        return set("r.ForwardPlus.MaxLocalLights","0") && set("r.ForwardPlus.DepthSlices","0") &&
+            set("r.ForwardPlus.MaxLightsPerTile","0");
+    }
+
     bool Accumulation()
     {
         // Within each group the BRDF, attenuation and direction coincide.
@@ -191,6 +253,7 @@ struct ForwardPlusPixels
             if (!draw(true, actual)) return false;
             if (report.lighting.localCount != count || report.lighting.maxClusterLights != int(count))
                 return Fail("Missing overlapping lights for " + std::to_string(count));
+            if (count == 128 && !CheckClusterBudgets()) return false;
             if (count == 256)
             {
                 lights[255]->intensity_ = 0;

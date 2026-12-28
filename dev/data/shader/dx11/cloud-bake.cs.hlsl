@@ -12,6 +12,9 @@ Texture2D Transmittance : register(t1);
 Texture2D MultiScattering : register(t2);
 Texture2D ClearSky : register(t3);
 SamplerState LinearClamp : register(s0);
+#ifdef __spirv__
+[[vk::image_format("rgba16f")]]
+#endif
 RWTexture2D<float4> CloudMap : register(u0);
 
 float2 Slice(float2 xy, uint z)

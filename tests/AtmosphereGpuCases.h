@@ -2,6 +2,7 @@
 
 #include "Core/CmdSystem.h"
 #include "Render/AtmosphereLayout.h"
+#include "Render/CloudBake.h"
 #include "Render/DiffuseSphericalHarmonics.h"
 #include "Render/PhysicalSky.h"
 #include "Render/RhiDebug.h"
@@ -145,6 +146,43 @@ inline bool Check(IShaderAssetLibrary& assets)
         return Fail("Camera LUT pool unbounded.");
     vars.SetCVarText("r.Atmosphere.Quality","0",CVarSource::Code);
     if (!prepare() || !VerifySky(sky,true)) return false;
+    const auto before = sky.LightingRevision();
+    vars.SetCVarText("r.Atmosphere.AerialSteps","6",CVarSource::Code);
+    if (!prepare() || sky.LightingRevision()!=before || !sky.Stats().at("aerial_rebuilt").get<bool>())
+        return Fail("Aerial-only sample change did not isolate the camera volume.");
+    vars.SetCVarText("r.Atmosphere.SkyWidth","80",CVarSource::Code);
+    vars.SetCVarText("r.Atmosphere.ViewSteps","24",CVarSource::Code);
+    vars.SetCVarText("r.Atmosphere.SpecularSamples","32",CVarSource::Code);
+    if (!prepare() || sky.LightingRevision()!=before+1 || sky.SkyView()->GetDesc().nWidth!=80 ||
+        sky.SkyView()->GetDesc().nHeight!=45 || sky.Stats().at("specular_samples")!=32)
+        return Fail("Sky size and sample overrides did not invalidate the lighting tables.");
+    env.clouds_.enabled = true;
+    RegisterCloudCVars();
+    vars.SetCVarText("r.Clouds.Width","128",CVarSource::Code);
+    vars.SetCVarText("r.Clouds.ViewSteps","16",CVarSource::Code);
+    vars.SetCVarText("r.Clouds.ShadowSteps","3",CVarSource::Code);
+    CloudBake clouds;
+    const auto bake = [&]() {
+        auto frame = ExtractRenderScene(scene,16.0f/9.0f);
+        ResolveViewLights(scene,frame,post,true);
+        clouds.Prepare(assets,frame,sky);
+        return GRenderDevice->FinishFrame() && clouds.Map();
+    };
+    Raw map;
+    if (!bake() || !map.Read(clouds.Map()) || map.width!=128 || map.height!=32 ||
+        !bake() || clouds.Stats().at("bake_count")!=1)
+        return Fail("Cloud map size or cache mismatch.");
+    vars.SetCVarText("r.Clouds.ShadowSteps","4",CVarSource::Code);
+    if (!bake() || clouds.Stats().at("bake_count")!=2 || clouds.Stats().at("shadow_steps")!=4)
+        return Fail("Cloud sample change did not invalidate the bake.");
+    env.clouds_.enabled = false;
+    vars.SetCVarText("r.Clouds.Width","0",CVarSource::Code);
+    vars.SetCVarText("r.Clouds.ViewSteps","0",CVarSource::Code);
+    vars.SetCVarText("r.Clouds.ShadowSteps","0",CVarSource::Code);
+    vars.SetCVarText("r.Atmosphere.SkyWidth","0",CVarSource::Code);
+    vars.SetCVarText("r.Atmosphere.ViewSteps","48",CVarSource::Code);
+    vars.SetCVarText("r.Atmosphere.AerialSteps","12",CVarSource::Code);
+    vars.SetCVarText("r.Atmosphere.SpecularSamples","128",CVarSource::Code);
     if (!sun.SetDirectionToLight({1,0,-0.2f},error) || !prepare()) return false;
     Raw night;
     if (!night.Read(sky.EnvironmentAtlas()) || night.Rgb(9,0).LengthSQ()!=0 || night.Channel(9,0,3)!=0)

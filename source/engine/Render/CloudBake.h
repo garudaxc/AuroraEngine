@@ -29,12 +29,13 @@ private:
     {
         const void* owner = nullptr;
         std::uint64_t lighting = 0;
-        uint32 width = 0, seed = 0;
+        uint32 width = 0, seed = 0, viewSteps = 0, shadowSteps = 0;
         std::array<float, 4> layer{};
         bool operator==(const Key& b) const
         {
             return owner == b.owner && lighting == b.lighting && width == b.width &&
-                seed == b.seed && layer == b.layer;
+                seed == b.seed && viewSteps == b.viewSteps && shadowSteps == b.shadowSteps &&
+                layer == b.layer;
         }
     };
     Key requestedKey_{}, publishedKey_{};

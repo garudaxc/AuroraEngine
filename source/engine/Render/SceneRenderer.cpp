@@ -209,6 +209,7 @@ bool SceneRenderer::Initialize(IShaderAssetLibrary& assets, Scene& scene, std::s
         error.clear();
     }
     if (!config.texturePack.empty()) next->dynamic.SetTexturePackPath(config.texturePack);
+    if (!config.surfaceLibrary.empty()) next->dynamic.SetSurfaceLibrary(config.surfaceLibrary);
     if (config.terrain && !next->terrain.Initialize(assets, error)) return false;
     if (config.hiZ) next->hiZ.Initialize(assets, next->hiZError);
     if (assets.Contains(PostProcess::FxaaShaderId)) next->post.Create(assets, next->fxaaError);
@@ -262,7 +263,7 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
             const bool low = quality == 1;
             const float distance = low ? (std::min)(100.0f, f.post.csm_.distanceM) : f.post.csm_.distanceM;
             if (!FitShadowCascades(frame.camera, frame.primaryLight.directionToLight, distance,
-                    low ? 2u : 4u, low ? 1024u : 2048u, f.cascadeFit))
+                    low ? 2u : 4u, ShadowCascadeTileSize(quality), f.cascadeFit))
                 f.cascadeFallback = "invalid_shadow_frustum";
             else
             {
@@ -592,7 +593,7 @@ bool SceneRenderer::State::DrawObjects(RenderFrame& f)
         air.aerial = sky.Aerial();
         air.view = {1.0f/f.sceneWidth, 1.0f/f.sceneHeight, tx, ty};
         air.inverseFar = 1.0f / AtmosphereLayout::FarCorner(camera.farPlane,tx,ty);
-        air.slices = float(air.aerial->GetDesc().nWidth / 8u - 2u);
+        air.slices = float(sky.Layout().slices);
     }
     if (f.viz == RenderVisualizationMode::Lit && !particles.Draw(error,air))
         return f.Fail("particles_draw", error);
@@ -715,6 +716,7 @@ void SceneRenderer::State::Publish(RenderFrame& f)
         {"local_shadow_tiles", lightInfo.shadowTiles}, {"local_shadow_size", lightInfo.tileSize},
         {"truncated_local", lightInfo.modern ? lightInfo.visibleLocal - lightInfo.localCount : 0u},
         {"tile_size", grid.tile}, {"grid", {grid.columns, grid.rows, grid.slices}},
+        {"max_lights_per_tile", lightInfo.maxLightsPerTile},
         {"mask_words", grid.words}, {"quality", lightInfo.low ? "low" : "standard"},
         {"table_format", "rgba32f"}, {"max_cluster_lights", nullptr}};
     if (lightInfo.invalidSun)
@@ -742,6 +744,8 @@ void SceneRenderer::State::Publish(RenderFrame& f)
     info.pipeline["fallback"]["csm"] = f.cascadeFallback;
     auto& diagnostics = info.pipeline["csm"];
     diagnostics = {{"active", csm.count > 0}, {"count", csm.count}, {"tile_size", csm.tileSize},
+        {"max_size", ShadowMaxSize()}, {"map_size", f.shadow ? f.shadow.depth->GetDesc().nWidth : 0u},
+        {"pcf_samples", f.shadow ? ShadowPcfSamples(csm.count) : 0u},
         {"atlas_size", csm.tileSize * 2}, {"quality", ShadowCascadeQuality()}, {"debug", csm.debugMode},
         {"levels", nlohmann::json::array()}};
     for (unsigned i = 0; i < csm.count; ++i)
@@ -842,7 +846,7 @@ void SceneRenderer::State::Publish(RenderFrame& f)
         expose("sky_view", sky.SkyView());
         expose("sky_transmittance", sky.Transmittance());
         expose("sky_sh", sky.EnvironmentAtlas(), false, 0, 0, 10, 1);
-        const AtmosphereLayout layout(sky.SkyView()->GetDesc().nWidth == 96);
+        const auto& layout = sky.Layout();
         for (uint32 m = 0; m < layout.levels; ++m)
         {
             const auto edge = (layout.edge >> m) + 2;

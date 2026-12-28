@@ -13,6 +13,8 @@ struct ExtractedRenderScene;
 class ViewTimings;
 class IShaderAssetLibrary;
 class Texture;
+struct AtmosphereLayout;
+void RegisterAtmosphereCVars();
 
 // All views of one physical environment are published together, before any
 // graphics pass. The sky and aerial LUTs have separate camera dependencies.
@@ -26,6 +28,7 @@ public:
         std::string& error, ViewTimings* timing = nullptr);
     bool Draw(const Matrix4f& clipToSky, std::string& error);
     bool Active() const;
+    const AtmosphereLayout& Layout() const;
     Texture* Transmittance() const;
     Texture* MultiScattering() const;
     Texture* ReferenceSky() const;

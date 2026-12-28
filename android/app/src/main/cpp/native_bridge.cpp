@@ -1,4 +1,9 @@
-﻿#include "AndroidFbxViewerApp.h"
+﻿#if defined(GA_ANDROID_CHARACTER)
+#include "AndroidCharacterApp.h"
+#else
+#include "AndroidFbxViewerApp.h"
+#include "Scene/InputInjector.h"
+#endif
 #include "AndroidFileSystem.h"
 #include "AndroidHost.h"
 #include "Core/AgentServer.h"
@@ -70,16 +75,19 @@ void CallActivityVoidMethod(jmethodID method)
     }
 }
 
+#if !defined(GA_ANDROID_CHARACTER)
 void RequestAndroidOpenFbxDialog()
 {
     CallActivityVoidMethod(g_openPickerMethod);
 }
+#endif
 
 void RequestAndroidFinish()
 {
     CallActivityVoidMethod(g_requestFinishMethod);
 }
 
+#if !defined(GA_ANDROID_CHARACTER)
 Aurora::AndroidHostCallbacks BuildHostCallbacks()
 {
     Aurora::AndroidHostCallbacks cb;
@@ -103,7 +111,9 @@ Aurora::AndroidHostCallbacks BuildHostCallbacks()
         FbxViewer::AndroidFbxViewerApp::Instance().OnSurfaceDestroyed(screen);
     };
     cb.onFrame = [](float dt) {
+        Aurora::InputInjector::Get().TickFrame(Aurora::GEventDisPatcher);
         FbxViewer::AndroidFbxViewerApp::Instance().OnFrame(dt);
+        return true;
     };
     cb.onCaptureFrame = [](Aurora::FramePixels& outPixels, bool includeUi, std::string& error) -> bool {
         return FbxViewer::AndroidFbxViewerApp::Instance().CaptureFrame(outPixels, includeUi, error);
@@ -119,6 +129,7 @@ Aurora::AndroidHostCallbacks BuildHostCallbacks()
     };
     return cb;
 }
+#endif
 
 }  // namespace
 
@@ -136,7 +147,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnCre
                                                                                     jfloat density,
                                                                                     jint dpi,
                                                                                     jstring agentMode,
-                                                                                    jstring agentSocketName)
+                                                                                    jstring agentSocketName,
+                                                                                    jstring demo)
 {
     if (g_activityGlobalRef != nullptr)
     {
@@ -177,21 +189,30 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnCre
     const std::string modeStr = JStringToStdString(env, agentMode);
     const std::string socketStr = JStringToStdString(env, agentSocketName);
 
-    FbxViewer::AndroidFbxViewerApp::Instance().SetOpenFilePickerCallback(&RequestAndroidOpenFbxDialog);
-
     Aurora::AndroidHost& host = Aurora::AndroidHost::Instance();
+#if defined(GA_ANDROID_CHARACTER)
+    const char* defaultSocket = "aurora_character";
+    auto callbacks = BuildCharacterCallbacks(JStringToStdString(env, demo));
+    callbacks.onRequestQuit = RequestAndroidFinish;
+    host.SetCallbacks(std::move(callbacks));
+#else
+    const char* defaultSocket = "aurora_agent";
+    FbxViewer::AndroidFbxViewerApp::Instance().SetOpenFilePickerCallback(&RequestAndroidOpenFbxDialog);
     host.SetCallbacks(BuildHostCallbacks());
+#endif
     host.OnAppCreate(nativeMgr, internalStr, cacheStr,
                      static_cast<float>(density), static_cast<Aurora::int32>(dpi),
                      modeStr.empty() ? "dev" : modeStr,
-                     socketStr.empty() ? "aurora_agent" : socketStr);
+                     socketStr.empty() ? defaultSocket : socketStr);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOnDestroy(JNIEnv* env, jobject)
 {
     Aurora::AndroidHost::Instance().OnAppDestroy();
     Aurora::SetAndroidAssetManager(nullptr);
+#if !defined(GA_ANDROID_CHARACTER)
     FbxViewer::AndroidFbxViewerApp::Instance().SetOpenFilePickerCallback(nullptr);
+#endif
 
     g_openPickerMethod = nullptr;
     g_requestFinishMethod = nullptr;
@@ -277,11 +298,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_gaengine_app_MainActivity_nativeOpenM
                                                                                      jobject,
                                                                                      jstring localPath)
 {
+#if !defined(GA_ANDROID_CHARACTER)
     const std::string path = JStringToStdString(env, localPath);
     if (!path.empty())
     {
         FbxViewer::AndroidFbxViewerApp::Instance().RequestOpenModel(path);
     }
+#endif
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_gaengine_app_MainActivity_nativeSendAdbMessage(JNIEnv* env,

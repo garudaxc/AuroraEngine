@@ -16,6 +16,7 @@ cbuffer ViewParams_DirectionalShadow : register(b3)
     float4 ShadowReceiverBias;
     float ShadowCascadeCount;
     float ShadowDebugMode;
+    float ShadowPcfSamples;
 };
 
 Texture2D<float> DirectionalShadowMap : register(t4);
@@ -75,10 +76,25 @@ float SampleDirectionalShadowLevel(float3 worldPosition, float3 worldNormal, flo
     if (atlas) baseBias = ShadowReceiverBias[level];
     float receiverDepth = projected.z - baseBias * (1.0 + 1.5 * sinTheta);
 
-    // 5x5 sub-texel bilinear binomial [1, 3, 3, 1] PCF (exact C1 interpolation across texels).
     float2 texelCoord = uv * float2(size);
-    [branch]
-    if (atlas && ShadowCascadeCount < 3.0)
+    [branch] if (ShadowPcfSamples == 1.0)
+        return receiverDepth <= DirectionalShadowMap.Load(int3(origin + min(int2(texelCoord), size-1),0)) ? 1.0 : 0.0;
+    [branch] if (ShadowPcfSamples == 4.0)
+    {
+        float2 p = texelCoord - 0.5;
+        int2 first = int2(floor(p));
+        float2 weight = frac(p);
+        float sum = 0;
+        [unroll] for (int j = 0; j < 2; ++j)
+        [unroll] for (int i = 0; i < 2; ++i)
+        {
+            int2 pixel = origin + clamp(first + int2(i,j), int2(0,0), size-1);
+            float lit = receiverDepth <= DirectionalShadowMap.Load(int3(pixel,0)) ? 1.0 : 0.0;
+            sum += lit * (i ? weight.x : 1.0-weight.x) * (j ? weight.y : 1.0-weight.y);
+        }
+        return sum;
+    }
+    [branch] if (ShadowPcfSamples == 9.0 || (ShadowPcfSamples == 0.0 && atlas && ShadowCascadeCount < 3.0))
     {
         int2 center = int2(texelCoord);
         float sum = 0;
@@ -90,6 +106,7 @@ float SampleDirectionalShadowLevel(float3 worldPosition, float3 worldNormal, flo
         }
         return sum / 9.0;
     }
+    // 5x5 sub-texel bilinear binomial [1, 3, 3, 1] PCF.
     int2 base = int2(floor(texelCoord));
     float2 f = texelCoord - float2(base);
 

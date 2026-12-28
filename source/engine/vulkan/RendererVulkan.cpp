@@ -826,6 +826,7 @@ void RenderDeviceVulkan::BeginFrame()
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Check(vkBeginCommandBuffer(frame_, &begin), "vkBeginCommandBuffer");
+    ++recordingSerial_;
     recording_ = true;
 }
 

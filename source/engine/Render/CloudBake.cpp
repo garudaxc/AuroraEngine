@@ -10,11 +10,22 @@ namespace Aurora
 {
 namespace
 {
-CVar<int>& CloudQuality()
+struct CloudOptions
 {
-    static CVar<int> quality{"r.Clouds.Quality", 2, CVarFlags::Engine, {0, 2},
+    CVar<int> quality{"r.Clouds.Quality", 2, CVarFlags::Engine, {0, 2},
         "Static cloud map: 0 off, 1 low (1024x256), 2 standard (2048x512)."};
-    return quality;
+    CVar<int> width{"r.Clouds.Width", 0, CVarFlags::Engine,
+        [](const int& x) { return x == 0 || (x >= 64 && x <= 4096 && x % 4 == 0); },
+        "Width of the 4:1 cloud map (64..4096, multiple of four). 0 follows the quality preset."};
+    CVar<int> viewSteps{"r.Clouds.ViewSteps", 0, CVarFlags::Engine, {0,128},
+        "View-ray steps. 0 uses the quality preset (32 or 48)."};
+    CVar<int> shadowSteps{"r.Clouds.ShadowSteps", 0, CVarFlags::Engine, {0,32},
+        "Light-ray steps. 0 uses the quality preset (4 or 6)."};
+};
+CloudOptions& Settings()
+{
+    static CloudOptions options;
+    return options;
 }
 
 bool LoadProgram(IShaderAssetLibrary& assets, const char* name, std::unique_ptr<GPUShaderObject>& out)
@@ -78,7 +89,7 @@ bool RunBake(const char* name, GPUShaderObject* shader, GPUBuffer* params, Textu
 }
 } // namespace
 
-void RegisterCloudCVars() { CloudQuality(); }
+void RegisterCloudCVars() { Settings(); }
 
 void CloudBake::Prepare(IShaderAssetLibrary& assets, const ExtractedRenderScene& scene, PhysicalSky& sky,
     ViewTimings* timing)
@@ -94,7 +105,8 @@ void CloudBake::Prepare(IShaderAssetLibrary& assets, const ExtractedRenderScene&
     supported_ = GRenderDevice && GRenderDevice->GetCapabilities().compute;
     active_ = rebuilt_ = false;
     fallback_.clear();
-    const int quality = CloudQuality().Get();
+    const auto& settings = Settings();
+    const int quality = settings.quality.Get();
     if (!requested_ || !quality || !sky.Active() || !supported_)
     {
         if (requested_) fallback_ = !quality ? "disabled_by_quality" :
@@ -108,8 +120,10 @@ void CloudBake::Prepare(IShaderAssetLibrary& assets, const ExtractedRenderScene&
 
     const auto& c = env->clouds_;
     const auto& atm = env->atmosphere_;
-    const uint32 w = quality == 1 ? 1024u : 2048u;
-    const Key key{env, sky.LightingRevision(), w, c.seed,
+    const uint32 w = settings.width.Get() ? uint32(settings.width.Get()) : (quality == 1 ? 1024u : 2048u);
+    const uint32 view = settings.viewSteps.Get() ? uint32(settings.viewSteps.Get()) : (quality == 1 ? 32u : 48u);
+    const uint32 shadow = settings.shadowSteps.Get() ? uint32(settings.shadowSteps.Get()) : (quality == 1 ? 4u : 6u);
+    const Key key{env, sky.LightingRevision(), w, c.seed, view, shadow,
         {c.baseAltitudeM, c.topAltitudeM, c.extinctionPerM, c.coverage}};
     if (!(requestedKey_ == key))
     {
@@ -169,7 +183,7 @@ void CloudBake::Prepare(IShaderAssetLibrary& assets, const ExtractedRenderScene&
     const Params p{{L.x,L.y,L.z,atm.lightingAltitudeM*0.001f},
         {E.x,E.y,E.z,atm.aerosolScale},
         {c.baseAltitudeM*0.001f,c.topAltitudeM*0.001f,c.extinctionPerM*1000.0f,c.coverage},
-        {w,w/4,quality == 1 ? 32u : 48u,quality == 1 ? 4u : 6u}};
+        {w,w/4,view,shadow}};
     bakeParams_ = Constants(p);
 #if defined(USE_DX11)
     GRenderDevice->BindShaderTexture(ShaderStage::Pixel, 1, nullptr);
@@ -198,6 +212,8 @@ nlohmann::json CloudBake::Stats() const
     return {{"requested", requested_}, {"supported", supported_}, {"active", active_},
         {"cloud_fallback", fallback_}, {"input_revision", input_}, {"published_revision", published_},
         {"cloud_rebuilt", rebuilt_}, {"bake_count", count_}, {"width", active_ ? publishedKey_.width : 0u},
-        {"height", active_ ? publishedKey_.width/4 : 0u}};
+        {"height", active_ ? publishedKey_.width/4 : 0u},
+        {"view_steps", active_ ? publishedKey_.viewSteps : 0u},
+        {"shadow_steps", active_ ? publishedKey_.shadowSteps : 0u}};
 }
 } // namespace Aurora

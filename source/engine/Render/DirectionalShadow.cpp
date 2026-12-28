@@ -25,6 +25,11 @@ struct DirectionalShadowCVars
         {0, 2}, "Requested cascades: 0 single map, 1 two 1024 tiles, 2 four 2048 tiles."};
     CVar<std::int32_t> debug{"r.Shadow.CSM.Debug", 0, CVarFlags::Engine,
         {0, 3}, "Cascade visualization: 0 lit, 1 level, 2 transition, 3 visibility."};
+    CVar<std::int32_t> maxSize{"r.Shadow.Directional.MaxSize", 8192, CVarFlags::Engine, {32, 8192},
+        "Upper bound on the side of the complete shadow texture, including all cascades."};
+    CVar<std::int32_t> pcfSamples{"r.Shadow.Directional.PcfSamples", 0, CVarFlags::Engine,
+        [](const std::int32_t& n) { return n == 0 || n == 1 || n == 4 || n == 9 || n == 25; },
+        "Depth comparisons per shadow level (1, 4, 9, 25). 0 selects 9 for two cascades and 25 otherwise."};
     // The projection needs room for its two-texel border on both sides.
     CVar<std::int32_t> mapSize{"r.Shadow.Directional.MapSize", DirectionalShadowPass::MapSize, CVarFlags::Engine,
         {5, 8192}, "Directional shadow map size in texels. Applies when the directional shadow pass is created."};
@@ -61,6 +66,30 @@ void RegisterDirectionalShadowCVars()
 
 unsigned ShadowCascadeQuality() { return static_cast<unsigned>(GetDirectionalShadowCVars().quality.Get()); }
 unsigned ShadowCascadeDebugMode() { return static_cast<unsigned>(GetDirectionalShadowCVars().debug.Get()); }
+
+unsigned ShadowMaxSize()
+{
+    const auto cap = static_cast<unsigned>(GetDirectionalShadowCVars().maxSize.Get());
+    const auto device = GRenderDevice ? GRenderDevice->GetCapabilities().maxTexture2DSize : 0u;
+    return device ? (std::min)(device, cap) : cap;
+}
+
+unsigned ShadowCascadeTileSize(unsigned quality)
+{
+    if (!quality) return 0;
+    return (std::min)(quality == 1 ? 1024u : 2048u, ShadowMaxSize() / 2u);
+}
+
+unsigned ShadowPcfSamples(unsigned cascadeCount)
+{
+    const auto requested = static_cast<unsigned>(GetDirectionalShadowCVars().pcfSamples.Get());
+    return requested ? requested : (cascadeCount == 2 ? 9u : 25u);
+}
+
+unsigned DirectionalShadowPass::GetMapSize() const
+{
+    return (std::min)(mapSize_, ShadowMaxSize());
+}
 
 bool ShadowDepthProgram::Bind(const std::shared_ptr<const ShaderAsset>& asset,
     const CVertexFactory* factory, std::string& error)
@@ -298,9 +327,11 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
     const bool hasRegularCasters = casters && count > 0;
     if (!hasRegularCasters && !extraCasters)
         return {};
+    const unsigned singleSize = GetMapSize();
     if (cascades)
     {
-        if ((cascades->count != 2 && cascades->count != 4) || !cascades->tileSize)
+        if ((cascades->count != 2 && cascades->count != 4) || !cascades->tileSize ||
+            cascades->tileSize > ShadowMaxSize() / 2u)
         {
             error = "Invalid shadow cascade layout.";
             return {};
@@ -309,7 +340,7 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         frame.worldToClip = cascades->levels[0].worldToClip;
         frame.texelWorldSize = cascades->levels[0].texelWorldSize;
     }
-    else if (!FitDirectionalShadow(sceneBounds, directionToLight, mapSize_,
+    else if (!FitDirectionalShadow(sceneBounds, directionToLight, singleSize,
             frame.worldToClip, snapToTexels, &frame.texelWorldSize))
         return {};
     const auto& cvars = GetDirectionalShadowCVars();
@@ -328,7 +359,7 @@ DirectionalShadowFrame DirectionalShadowPass::Render(
         return {};
     }
 
-    const unsigned extent = cascades ? 2u * cascades->tileSize : mapSize_;
+    const unsigned extent = cascades ? 2u * cascades->tileSize : singleSize;
     if (!resources_ || resources_->deviceGeneration != generation || resources_->asset != casterShader ||
         resources_->depth->GetDesc().nWidth != extent)
     {
@@ -467,6 +498,7 @@ void DirectionalShadowReceiver::Find(const ShaderProgram& program)
     sizes_ = program.Find(ShaderScope::View, "ShadowTexelSizes");
     biases_ = program.Find(ShaderScope::View, "ShadowReceiverBias");
     debugMode_ = program.Find(ShaderScope::View, "ShadowDebugMode");
+    pcfSamples_ = program.Find(ShaderScope::View, "ShadowPcfSamples");
     matrices_[0] = program.Find(ShaderScope::View, "ShadowWorldToClip1");
     matrices_[1] = program.Find(ShaderScope::View, "ShadowWorldToClip2");
     matrices_[2] = program.Find(ShaderScope::View, "ShadowWorldToClip3");
@@ -488,6 +520,7 @@ bool DirectionalShadowReceiver::Apply(ShaderProgram::Parameters& view,
         material.SetTexture(texture_, frame.depth);
     const auto& set = frame.cascades;
     if (cascadeCount_) ok &= view.Set(cascadeCount_, float(set.count));
+    if (pcfSamples_) ok &= view.Set(pcfSamples_, float(ShadowPcfSamples(set.count)));
     if (debugMode_) ok &= view.Set(debugMode_, set.count ? float(set.debugMode) : 0.0f);
     if (set.count)
     {

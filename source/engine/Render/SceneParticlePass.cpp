@@ -2,6 +2,7 @@
 #include "Render/SceneParticlePass.h"
 #include "Render/SceneRenderExtractor.h"
 #include "Render/TextureGen/TextureGraph.h"
+#include "Resource/TextureSource.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -138,8 +139,29 @@ bool SceneParticlePass::Prepare(const ExtractedRenderScene& scene, IShaderAssetL
         }
 #else
         (void)textures;
-        error = "Particle density textures require TextureGen.";
-        return false;
+        // A linear red channel exported from the same graph and seed as the live generator.
+        auto image = densityGraph;
+        image.replace_extension(std::to_string(pc.seed_) + ".png");
+        TextureMipPayload payload;
+        TextureTargetSpec target;
+        target.generateMips = false;
+        std::atomic<bool> cancelled{false};
+        if (!FileTextureSource(image).ProducePayload(payload, target, cancelled, error))
+            return false;
+        if (!payload.IsValid() || payload.width != 128 || payload.height != 128 ||
+            payload.format != Surface::FMT_R8G8B8A8)
+        {
+            error = "Invalid particle density texture: " + image.u8string();
+            return false;
+        }
+        const Texture::Desc desc{128, 128, 1, 1, payload.format, Surface::USAGE_DEFAULT, 0, 0};
+        density_ = device.CreateTexture2D(desc, {payload.mips[0].data(), payload.mips[0].size(), 128 * 4});
+        if (!density_)
+        {
+            error = "Cannot upload particle density texture: " + image.u8string();
+            return false;
+        }
+        densitySeed_ = pc.seed_;
 #endif
     }
     stats_ = {};

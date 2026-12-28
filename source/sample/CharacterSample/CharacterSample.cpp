@@ -5,7 +5,13 @@
 #include "NightLighting.h"
 
 #include "Core/AgentServer.h"
+#if defined(_WIN32)
 #include "Core/Application.h"
+#include "PlatformWin.h"
+#else
+#include "MobileCharacterSample.h"
+#include "MobileControls.h"
+#endif
 #include "Core/CheckpointRegistry.h"
 #include "Core/CmdSystem.h"
 #include "Core/EngineCVars.h"
@@ -14,7 +20,6 @@
 #include "Core/Reflection.h"
 #include "Physics/CameraCollision.h"
 #include "Physics/PhysicsWorld.h"
-#include "PlatformWin.h"
 #include "Render/SceneDiagnostics.h"
 #include "Render/FrameReadback.h"
 #include "Render/Gui.h"
@@ -48,6 +53,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -143,6 +149,7 @@ struct Options
     bool smoke = false;
     unsigned width = 1280;
     unsigned height = 720;
+    fs::path assetsDir;
     fs::path modelPath;
     fs::path animDir;
     fs::path pngPath;
@@ -181,17 +188,17 @@ fs::path ResolveFirstExisting(std::initializer_list<fs::path> candidates)
     return {};
 }
 
-class CharacterSampleApp final : public Application
+class CharacterGame
 {
 public:
-    explicit CharacterSampleApp(const Options& options)
-        : Application("CharacterSample"), options_(options)
+    explicit CharacterGame(const Options& options) : options_(options)
     {
         RegisterSceneComponent<CharacterControllerComponent>();
         BuildDefaultScene();
     }
 
-    void OnConfigureStartup() override
+#if defined(_WIN32)
+    void ConfigureStartup()
     {
         if (options_.noVSync)
             GetCommandSystem().SetCVarText("r.Present.VSync", "false", CVarSource::CommandLine);
@@ -199,14 +206,16 @@ public:
             GetCommandSystem().SetCVarText("r.Vulkan.ValidationLayer", "true", CVarSource::Code);
     }
 
-    bool OnInitApp() override
+#endif
+    bool Initialize()
     {
         try
         {
+            std::string error;
+#if defined(_WIN32)
             const fs::path exeDir = GetExecutableDirectory();
             const bool vk = options_.renderer == RendererType::Vulkan;
 
-            std::string error;
             const auto packPath = FindShaderPack(exeDir, "fbxviewer", vk);
             const fs::path shaderRoot = packPath.empty()
                 ? ResolveFirstExisting({
@@ -217,15 +226,22 @@ public:
                 : fs::path{};
 
             assets_ = OpenShaderAssets(shaderRoot, packPath, error);
+            options_.assetsDir = exeDir / "assets";
+#else
+            assets_ = OpenShaderAssets("fbxviewer.vulkan", {}, error);
+#endif
             if (!assets_)
                 return Fail(error.empty() ? "Could not open shader assets." : error);
 
-            demoDir_ = exeDir / "assets" / "demos";
+            demoDir_ = options_.assetsDir / "demos";
             RendererConfig config;
             config.particleDensity = demoDir_ / "clouds.json";
+#if defined(GA_PLATFORM_ANDROID)
+            config.surfaceLibrary = options_.assetsDir;
+#endif
             config.onTerrainPrepared = [this](std::string& err) { return runtime_.SyncPhysics(err); };
             if (!renderer_.Initialize(*assets_, scene_, error, config) ||
-                !LoadCharacterAndAnimations(exeDir, error) || !renderer_.PrepareSkin(model_, error))
+                !LoadCharacterAndAnimations(error) || !renderer_.PrepareSkin(model_, error))
                 return Fail(error);
 
             auto& pp = PostProcessComp();
@@ -243,6 +259,7 @@ public:
             else
                 pp.shadowMode_ = rtAvailable ? SceneShadowMode::RayTraced : SceneShadowMode::ShadowMap;
 
+#if defined(_WIN32)
             TryInitProceduralGround(exeDir);
             if (options_.Offscreen() && DemoSession::Find(options_.demo)->layout == DemoLayout::Inspection)
             {
@@ -255,6 +272,7 @@ public:
                 }
             }
 
+#endif
             PhysicsWorldConfig physCfg;
             physCfg.deterministicSingleThread = options_.Offscreen() || options_.headless;
             if (!runtime_.Physics().Initialize(physCfg))
@@ -271,8 +289,10 @@ public:
             if (!options_.Offscreen())
             {
                 input_.Attach(GEventDisPatcher);
+#if defined(_WIN32)
                 if (!EnableGui(CPlatform::MainScreen))
                     return Fail("Failed to initialize GUI.");
+#endif
             }
             return true;
         }
@@ -282,7 +302,7 @@ public:
         }
     }
 
-    void OnShutdownApp() override
+    void Shutdown()
     {
         inspection_.reset();
         if (agentServer_)
@@ -294,26 +314,34 @@ public:
         }
         characterCheckpoint_.Reset();
         agentBridge_.reset();
+#if defined(_WIN32)
         SetRelativeMouseMode(false);
+#else
+        controls_.Reset();
+#endif
         input_.Detach();
         controller_.DetachPhysics();
         runtime_.Physics().Shutdown();
         renderer_.Reset();
+#if defined(_WIN32)
         proceduralGroundTex_.reset();
         textureGen_.reset();
+#endif
         model_.Reset();
         assets_.reset();
     }
 
-    void OnUpdate(float dt) override
+    void Update(float dt)
     {
         if (options_.Offscreen())
             return;
 
         renderer_.Update(dt);
         const float clampedDt = std::clamp(dt, 0.0f, 0.05f);
+#if defined(_WIN32)
         if (clampedDt > 0.0f)
             smoothedMs_ = smoothedMs_ * 0.92f + clampedDt * 1000.0f * 0.08f;
+#endif
 
         PullComponentOverrides();
         const CharacterMoveInput move = HandleInteractiveInput();
@@ -326,7 +354,8 @@ public:
         input_.BeginNextFrame();
     }
 
-    void OnRender() override
+#if defined(_WIN32)
+    void RenderDesktop()
     {
         if (options_.Offscreen())
             return;
@@ -370,6 +399,7 @@ public:
         return true;
     }
 
+#endif
     void AttachAgent(AgentServer& server)
     {
         SceneAgentHooks hooks;
@@ -421,6 +451,12 @@ public:
                     {"views", demo_.views.size()}, {"view", demo_.view}, {"controlled", "human"}};
                 if (inspection_)
                     result.update(inspection_->Status());
+#if defined(GA_PLATFORM_ANDROID)
+                const auto& clips = locomotion_.Clips();
+                result["clips"] = {{"idle", clips.idleName}, {"walk", clips.walkName}, {"run", clips.runName},
+                                   {"jump", clips.jumpStartName}, {"air", clips.jumpLoopName}};
+                result["touch"] = controls_.Status();
+#endif
                 return AgentResponse::Ok(result);
             });
         server.RegisterCommand({"demo.select", "demo", "Load or reset a packaged CharacterSample scene.",
@@ -445,8 +481,55 @@ public:
                 return AgentResponse::Ok({{"id", demo_.Mode().id}, {"view", demo_.view}});
             });
 
-        characterCheckpoint_ = ScopedCheckpointProvider(CheckpointRegistry::Get(), "character_physics",
-            CheckpointProvider{
+        characterCheckpoint_ = ScopedCheckpointProvider(CheckpointRegistry::Get(), "character_physics", CharacterState());
+        if (SceneNode* n = scene_.FindByPath("/Character"))
+            inspector_.SelectNode(n->Id());
+    }
+
+#if defined(GA_PLATFORM_ANDROID)
+    void Touch(const TouchEvent& event) { controls_.Touch(event, demo_, inspection_ && inspection_->IsWalker()); }
+    void CancelTouches()
+    {
+        controls_.Reset();
+        input_.ClearAll();
+    }
+
+    const std::string& LastError() const { return lastError_; }
+    bool Render(bool includeUi, std::string& error)
+    {
+        const bool ok = DrawFrame(error);
+        if (includeUi)
+            controls_.Draw(demo_, inspection_ && inspection_->IsWalker(), ok ? demoError_ : error);
+        return ok;
+    }
+
+    // Surface loss can happen without an Agent. Keep CPU state separately and
+    // never carry objects from the old render device into the new generation.
+    nlohmann::json SaveSession()
+    {
+        return {{"scene", scene_.Serialize(AgentDetailLevel::Full)}, {"character", CharacterState().save()}};
+    }
+
+    bool ResumeSession(const nlohmann::json& data, std::string& error)
+    {
+        if (!scene_.Deserialize(data.at("scene"), error))
+            return false;
+        BindCharacterCallbacks();
+        UpdateCharacterMeshStats();
+        EnvComp().MarkEnvironmentDirty();
+        SetRenderVisualizationCVar(PostProcessComp().visualizationMode_);
+        if (!runtime_.FlushTerrain(true, error) || !CharacterState().restore(data.at("character"), error))
+            return false;
+        if (agentBridge_) agentBridge_->ResetForNewScene();
+        return true;
+    }
+#endif
+
+private:
+    CheckpointProvider CharacterState()
+    {
+        using json = nlohmann::json;
+        return CheckpointProvider{
                 [this]() -> nlohmann::json {
                     const auto cs = controller_.CaptureState();
                     json state = {
@@ -523,18 +606,19 @@ public:
                     return true;
                 },
                 CheckpointProvider::Phase::Dependent,
-            });
-        if (SceneNode* n = scene_.FindByPath("/Character"))
-            inspector_.SelectNode(n->Id());
+            };
     }
 
-private:
     bool LoadDemo(const std::string& id, std::string& error)
     {
         if (!DemoSession::Load(demoDir_, id, baseline_, scene_, demo_, error))
             return false;
         renderer_.Particles().Reset();
+#if defined(_WIN32)
         SetRelativeMouseMode(false);
+#else
+        controls_.Reset();
+#endif
         BindCharacterCallbacks();
         UpdateCharacterMeshStats();
         auto& pp = PostProcessComp();
@@ -781,24 +865,27 @@ private:
         }
     }
 
-    static bool Fail(const std::string& message)
+    bool Fail(const std::string& message)
     {
+        lastError_ = message;
         std::cerr << message << '\n';
         if (GLog)
             GLog->Error("%s", message.c_str());
         return false;
     }
 
-    bool LoadCharacterAndAnimations(const fs::path& exeDir, std::string& error)
+    bool LoadCharacterAndAnimations(std::string& error)
     {
         fs::path modelFile = options_.modelPath;
         if (modelFile.empty())
         {
             modelFile = ResolveFirstExisting({
-                exeDir / "assets/Xbot.glb",
-                exeDir / "Xbot.glb",
+                options_.assetsDir / "Xbot.glb",
+#if defined(_WIN32)
+                options_.assetsDir.parent_path() / "Xbot.glb",
                 fs::current_path() / "dev/data/sample/character/Xbot.glb",
-                exeDir / "../../dev/data/sample/character/Xbot.glb",
+                options_.assetsDir.parent_path() / "../../dev/data/sample/character/Xbot.glb",
+#endif
             });
         }
         if (modelFile.empty())
@@ -829,7 +916,7 @@ private:
         {
             animDir = ResolveFirstExisting({
                 modelFile.parent_path() / "animations",
-                exeDir / "assets/animations",
+                options_.assetsDir / "animations",
             });
         }
         if (!animDir.empty() && fs::is_directory(animDir))
@@ -887,6 +974,7 @@ private:
         return true;
     }
 
+#if defined(_WIN32)
     void TryInitProceduralGround(const fs::path& exeDir)
     {
         const bool vk = options_.renderer == RendererType::Vulkan;
@@ -917,8 +1005,10 @@ private:
         }
     }
 
+#endif
     CharacterMoveInput HandleInteractiveInput()
     {
+#if defined(_WIN32)
         const bool releaseRequested = input_.WasKeyPressed(KeyEvent::KEYCODE_ESCAPE) ||
             input_.WasKeyPressed(KeyEvent::KEYCODE_MENU);
         const bool releasedThisFrame = releaseRequested && IsRelativeMouseMode();
@@ -927,7 +1017,24 @@ private:
 
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_F1))
             showHud_ = !showHud_;
-        if (input_.WasKeyPressed(KeyEvent::KEYCODE_R))
+        const bool reset = input_.WasKeyPressed(KeyEvent::KEYCODE_R);
+#else
+        const auto touch = controls_.Consume();
+        if (!touch.demo.empty())
+        {
+            demoError_.clear();
+            LoadDemo(touch.demo, demoError_);
+            return {};
+        }
+        if (touch.camera)
+            SelectView((demo_.view + 1) % (demo_.views.size() + 1));
+        if (inspection_ && touch.switchActor)
+            inspection_->SwitchActor();
+        if (inspection_ && touch.door)
+            inspection_->ToggleDoor(demoError_);
+        const bool reset = touch.reset || input_.WasKeyPressed(KeyEvent::KEYCODE_R);
+#endif
+        if (reset)
         {
             if (inspection_)
             {
@@ -943,6 +1050,7 @@ private:
 
         auto& cam = CameraComp();
         const bool follow = cam.rigMode_ == CameraRigMode::Follow;
+#if defined(_WIN32)
         if (!follow && IsRelativeMouseMode())
             SetRelativeMouseMode(false);
         const bool imguiWantsMouse = ImGui::GetCurrentContext() &&
@@ -968,6 +1076,14 @@ private:
 
         const bool imguiWantsKeyboard = !IsRelativeMouseMode() &&
             ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard;
+#else
+        if (follow)
+        {
+            cam.AddOrbitDelta(touch.yaw, touch.pitch, false);
+            cam.AddZoomDelta(touch.zoom, false);
+        }
+        constexpr bool imguiWantsKeyboard = false;
+#endif
         CharacterMoveInput move{};
         move.cameraForwardXY = cam.GetForwardXY();
         move.cameraRightXY = cam.GetRightXY();
@@ -991,6 +1107,12 @@ private:
             move.sprint = input_.IsKeyDown(KeyEvent::KEYCODE_SHIFT);
             move.jumpPressed = input_.WasKeyPressed(KeyEvent::KEYCODE_SPACE);
         }
+#if defined(GA_PLATFORM_ANDROID)
+        move.moveForward = std::clamp(move.moveForward + touch.forward, -1.0f, 1.0f);
+        move.moveRight = std::clamp(move.moveRight + touch.right, -1.0f, 1.0f);
+        move.jumpPressed |= touch.jump;
+        move.sprint |= touch.sprint;
+#endif
         return move;
     }
 
@@ -1066,6 +1188,7 @@ private:
         return static_cast<bool>(lastFrame_);
     }
 
+#if defined(_WIN32)
     void DrawNightLights()
     {
         // Resolve only the authored /NightLight0..127 slots. Scene restores replace
@@ -1410,6 +1533,7 @@ private:
         return true;
     }
 
+#endif
     Options options_;
     Scene scene_;
     DemoSession demo_;
@@ -1434,14 +1558,30 @@ private:
     SkinnedModel model_;
     std::vector<Animation::NamedAnimationClip> allClips_;
 
+#if defined(GA_PLATFORM_ANDROID)
+    MobileControls controls_;
+#else
+    float smoothedMs_ = 16.67f;
     std::unique_ptr<TextureGenerator> textureGen_;
     std::shared_ptr<Texture> proceduralGroundTex_;
-    float smoothedMs_ = 16.67f;
     bool showHud_ = true;
     bool showInspector_ = false;
     bool showDetails_ = false;
+#endif
     fs::path loadedModelPath_;
     std::string lastError_;
+};
+
+#if defined(_WIN32)
+class CharacterSampleApp final : public Application, public CharacterGame
+{
+public:
+    explicit CharacterSampleApp(const Options& options) : Application("CharacterSample"), CharacterGame(options) {}
+    void OnConfigureStartup() override { ConfigureStartup(); }
+    bool OnInitApp() override { return Initialize(); }
+    void OnShutdownApp() override { Shutdown(); }
+    void OnUpdate(float dt) override { Update(dt); }
+    void OnRender() override { RenderDesktop(); }
 };
 
 unsigned ParseUnsigned(const std::wstring& value, unsigned low, unsigned high)
@@ -1607,3 +1747,87 @@ int wmain(int argc, wchar_t** argv)
         return EXIT_FAILURE;
     }
 }
+#else
+std::unique_ptr<CharacterGame> game;
+nlohmann::json savedSession;
+} // namespace
+
+namespace CharacterSample
+{
+bool Start(const std::filesystem::path& assetsDir, const std::string& demo, Aurora::AgentServer* agent,
+    std::string& error)
+{
+    if (game)
+    {
+        error = "CharacterSample already running.";
+        return false;
+    }
+    Options options;
+    options.assetsDir = assetsDir;
+    options.demo = savedSession.is_object() ? "baseline" : (demo.empty() ? "station" : demo);
+    try
+    {
+        game = std::make_unique<CharacterGame>(options);
+        if (agent) game->AttachAgent(*agent);
+        if (game->Initialize())
+        {
+            if (!savedSession.is_object() || game->ResumeSession(savedSession, error))
+            {
+                savedSession = nullptr;
+                return true;
+            }
+        }
+        else
+            error = game->LastError();
+    }
+    catch (const std::exception& e)
+    {
+        error = e.what();
+    }
+    if (game) game->Shutdown();
+    game.reset();
+    return false;
+}
+
+void Stop(bool keepSession)
+{
+    if (!keepSession) savedSession = nullptr;
+    if (!game) return;
+    if (keepSession)
+    {
+        try
+        {
+            savedSession = game->SaveSession();
+        }
+        catch (const std::exception& e)
+        {
+            if (Aurora::GLog) Aurora::GLog->Warning("Could not preserve CharacterSample state: %s", e.what());
+        }
+    }
+    game->Shutdown();
+    game.reset();
+}
+
+void Touch(const Aurora::TouchEvent& event)
+{
+    if (game) game->Touch(event);
+}
+
+void CancelTouches()
+{
+    if (game) game->CancelTouches();
+}
+
+void Update(float dt)
+{
+    if (game) game->Update(dt);
+}
+
+bool Render(bool includeUi, std::string& error)
+{
+    if (game) return game->Render(includeUi, error);
+    error = "CharacterSample not initialized.";
+    return false;
+}
+} // namespace CharacterSample
+#endif

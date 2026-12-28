@@ -503,7 +503,11 @@ struct SurfaceBaker::State
         if (!GRenderDevice) throw std::runtime_error("surface: no GPU available");
         if (!ticket.target->missing.empty())
             throw std::runtime_error("unbound surface inputs: "+json(ticket.target->missing).dump());
-        if (Cached(ticket) || TryArchive(ticket,offline) || !canDispatch) return;
+        if (Cached(ticket) || TryArchive(ticket,offline)) return;
+        if (settings.archiveOnly)
+            throw std::runtime_error("Missing or invalid prebaked surface " + ticket.target->key +
+                (ticket.archiveWarning.empty() ? std::string{} : ": " + ticket.archiveWarning));
+        if (!canDispatch) return;
         if (!GRenderDevice->SupportsCompute()) throw std::runtime_error("surface: compute unavailable");
         auto job = std::make_shared<SurfaceTicket::Job>();
         job->plan = ticket.target;

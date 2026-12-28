@@ -81,6 +81,31 @@ void EvaluateTerrainLayer(float slice, float tileScale, float useTriplanar, floa
     out float3 outAlbedo, out float3 outNormal, out float3 outOrm)
 {
     float2 uv = worldPos.xy * tileScale;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    // Preserve all splat colors, height weights and planar ORM. Only the
+    // base layer uses a detail normal, the others follow the heightfield.
+    float3 coord = float3(uv, slice);
+    outAlbedo = LayerAlbedoArray.Sample(TerrainWrapSampler, coord).rgb;
+    outOrm = LayerOrmArray.Sample(TerrainWrapSampler, coord).rgb;
+    outNormal = macroN;
+    if (slice == 0.0)
+    {
+        float3 tn = DecodeTerrainNormalXY(LayerNormalArray.Sample(TerrainWrapSampler, coord).xy);
+        outNormal = NormalizeOrZero(T * tn.x + B * tn.y + macroN * tn.z);
+    }
+
+    // The cliff layer reuses the top color and samples just the two sides.
+    [branch]
+    if (slice == 3.0 && useTriplanar > 0.5 && triFactor > 0.01)
+    {
+        float3 weights = macroN * macroN;
+        weights *= weights;
+        weights /= max(weights.x + weights.y + weights.z, 1e-5);
+        float3 sideX = LayerAlbedoArray.Sample(TerrainWrapSampler, float3(worldPos.yz * tileScale, slice)).rgb;
+        float3 sideY = LayerAlbedoArray.Sample(TerrainWrapSampler, float3(worldPos.xz * tileScale, slice)).rgb;
+        outAlbedo = lerp(outAlbedo, sideX * weights.x + sideY * weights.y + outAlbedo * weights.z, triFactor);
+    }
+#else
     SampleLayerPlanar(slice, uv, T, B, macroN, outAlbedo, outNormal, outOrm);
     [branch]
     if (useTriplanar > 0.5 && triFactor > 0.01)
@@ -91,6 +116,7 @@ void EvaluateTerrainLayer(float slice, float tileScale, float useTriplanar, floa
         outNormal = NormalizeOrZero(lerp(outNormal, triN, triFactor));
         outOrm = lerp(outOrm, triOrm, triFactor);
     }
+#endif
 }
 
 float4 Main(TerrainVertexOutput input) : SV_TARGET
@@ -190,9 +216,10 @@ float4 Main(TerrainVertexOutput input) : SV_TARGET
     // CDLOD interpolates the heightfield normal independently of the visible
     // triangle. At grazing angles small normal-map variations can flip N.V
     // across zero, dropping all direct light on isolated pixels. Keep the
-    // M3 shading normal in the visible hemisphere, leaving caster bias intact.
+    // shading normal in the visible hemisphere for both lighting paths.
+    // The caster bias above still uses the original terrain normal.
     float facing = dot(normal, viewDir);
-    if (ClusterControl.x > 0 && facing < 0.001)
+    if (facing < 0.001)
         normal = NormalizeOrZero(normal + (0.001 - facing) * viewDir);
 
     PbrLightingResult lighting;
