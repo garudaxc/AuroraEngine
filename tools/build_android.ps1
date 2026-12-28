@@ -9,11 +9,17 @@ param(
     [ValidateSet("arm64-v8a", "armeabi-v7a", "x86_64")]
     [string]$Abi = "arm64-v8a",
 
-    [ValidateSet("Debug", "Release")]
-    [string]$Config = "Debug"
+    [ValidateSet("Debug", "Profile", "Release")]
+    [string]$Config = "Debug",
+
+    [ValidateSet("FBXViewer", "CharacterSample")]
+    [string]$Sample = "FBXViewer"
 )
 
 $ErrorActionPreference = "Stop"
+if ($Config -eq "Profile" -and $Mode -ne "Apk") {
+    throw "Profile is an APK-only configuration. Use -Mode Apk -Config Profile."
+}
 $repoRoot = (Get-Item -LiteralPath (Join-Path $PSScriptRoot "..")).FullName
 $androidDir = Join-Path $repoRoot "android"
 $localProps = Join-Path $androidDir "local.properties"
@@ -123,7 +129,10 @@ function Invoke-NativeBuild {
     $srcDir = Join-Path $androidDir "app\src\main\cpp"
     $buildDir = Join-Path $repoRoot "intermediate\android\$Abi\$Config"
 
-    Write-Host "=== Android Native Build ($Abi / $Config) ==="
+    if ($Sample -eq "CharacterSample") {
+        $buildDir = Join-Path $repoRoot "intermediate\android\CharacterSample\$Abi\$Config"
+    }
+    Write-Host "=== Android Native Build ($Sample / $Abi / $Config) ==="
     Write-Host "SDK:       $sdk"
     Write-Host "NDK:       $ndkDir"
     Write-Host "CMake:     $cmakeExe"
@@ -136,6 +145,7 @@ function Invoke-NativeBuild {
         -G Ninja `
         "-DCMAKE_MAKE_PROGRAM=$ninjaExe" `
         "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
+        "-DGA_ANDROID_SAMPLE=$Sample" `
         "-DANDROID_ABI=$Abi" `
         "-DANDROID_PLATFORM=android-24" `
         "-DANDROID_STL=c++_shared" `
@@ -152,9 +162,13 @@ function Invoke-NativeBuild {
 function Invoke-ApkBuild {
     $sdk = Resolve-AndroidSdk
     $javaHome = Resolve-Java17Home
-    $task = if ($Config -eq "Release") { "assembleRelease" } else { "assembleDebug" }
+    $task = switch ($Config) {
+        "Release" { "assembleRelease" }
+        "Profile" { "assembleProfile" }
+        "Debug"   { "assembleDebug" }
+    }
 
-    Write-Host "=== Android Gradle APK Build ($task / $Abi) ==="
+    Write-Host "=== Android Gradle APK Build ($Sample / $task / $Abi) ==="
     Write-Host "SDK:       $sdk"
     Write-Host "JAVA_HOME: $javaHome"
 
@@ -201,7 +215,7 @@ function Invoke-ApkBuild {
     $env:ANDROID_HOME = $sdk
     Push-Location $androidDir
     try {
-        & $gradleCmd $task "-PgaAbi=$Abi" --no-daemon
+        & $gradleCmd $task "-PgaAbi=$Abi" "-PgaSample=$Sample" --no-daemon
         if ($LASTEXITCODE -ne 0) { throw "Gradle $task failed ($LASTEXITCODE)" }
     }
     finally {

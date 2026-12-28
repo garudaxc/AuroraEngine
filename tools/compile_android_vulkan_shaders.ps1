@@ -3,7 +3,10 @@
     Compiles dev/data/shader/dx11/*.shader to Vulkan 1.1 SPIR-V and stages sample FBX models for Android APK packaging.
 #>
 param(
-    [string]$OutputAssetsDir = ""
+    [string]$OutputAssetsDir = "",
+    [switch]$SkipFbx,
+    [switch]$MobileRender,
+    [switch]$ForceRecompile
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,13 +30,24 @@ $shaderRoot = Join-Path $repoRoot "dev\data\shader\dx11"
 $shaderOutDir = Join-Path $OutputAssetsDir "fbxviewer.vulkan"
 New-Item -ItemType Directory -Force -Path $shaderOutDir | Out-Null
 
+# The same standalone output folder can be reused for different sample profiles.
+$profileStamp = (Get-Item -LiteralPath $shaderOutDir).Parent.FullName + ".shader-profile"
+$profileKey = if ($MobileRender) { "mobile" } else { "default" }
+if (-not (Test-Path -LiteralPath $profileStamp) -or ([string](Get-Content -LiteralPath $profileStamp -Raw)).Trim() -ne $profileKey) {
+    $ForceRecompile = $true
+    # If compilation is interrupted neither profile can reuse a partially converted set.
+    Set-Content -LiteralPath $profileStamp -Value "incomplete" -Encoding Ascii
+}
+
 $manifests = Get-ChildItem -Path $shaderRoot -Filter "*.shader" -File
 if (-not $manifests) {
     throw "No .shader manifests found under $shaderRoot"
 }
 
 $includes = Get-ChildItem -Path $shaderRoot -Filter "*.hlsli" -File
-$newestIncludeTime = [datetime]::MinValue
+# Flag, compiler and validator changes also invalidate standalone invocations.
+$newestIncludeTime = (Get-Item -LiteralPath $PSCommandPath, $dxc, $validator |
+    Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc
 foreach ($inc in $includes) {
     if ($inc.LastWriteTimeUtc -gt $newestIncludeTime) {
         $newestIncludeTime = $inc.LastWriteTimeUtc
@@ -56,7 +70,7 @@ function Invoke-CompileStage {
     if ($srcTime -gt $depTime) { $depTime = $srcTime }
     if ($newestIncludeTime -gt $depTime) { $depTime = $newestIncludeTime }
 
-    if ((Test-Path $OutSpvPath) -and ((Get-Item -LiteralPath $OutSpvPath).LastWriteTimeUtc -ge $depTime)) {
+    if (-not $ForceRecompile -and (Test-Path $OutSpvPath) -and ((Get-Item -LiteralPath $OutSpvPath).LastWriteTimeUtc -ge $depTime)) {
         return
     }
 
@@ -64,7 +78,9 @@ function Invoke-CompileStage {
     if (Test-Path $tmpSpv) { Remove-Item -Force $tmpSpv }
 
     Write-Host "Compiling $Id ($Profile, $Entry) -> $([IO.Path]::GetFileName($OutSpvPath))"
-    $dxcArgs = @("-spirv", "-fspv-target-env=vulkan1.1", "-T", "${Profile}_6_0", "-E", $Entry) + $ShiftArgs + @("-Fo", $tmpSpv, $SourcePath)
+    $dxcArgs = @("-spirv", "-fspv-target-env=vulkan1.1", "-T", "${Profile}_6_0", "-E", $Entry)
+    if ($MobileRender) { $dxcArgs += @("-D", "GA_MOBILE_RENDER=1") }
+    $dxcArgs += $ShiftArgs + @("-Fo", $tmpSpv, $SourcePath)
     & $dxc @dxcArgs
     if ($LASTEXITCODE -ne 0) {
         throw "dxc.exe failed for $Id ($Profile) from $SourcePath"
@@ -85,7 +101,7 @@ foreach ($manifestFile in $manifests) {
     $manifestTime = $manifestFile.LastWriteTimeUtc
 
     $destManifest = Join-Path $shaderOutDir $manifestFile.Name
-    if (-not (Test-Path $destManifest) -or ((Get-Item -LiteralPath $destManifest).LastWriteTimeUtc -lt $manifestTime)) {
+    if ($ForceRecompile -or -not (Test-Path $destManifest) -or ((Get-Item -LiteralPath $destManifest).LastWriteTimeUtc -lt $manifestTime)) {
         Copy-Item -LiteralPath $manifestFile.FullName -Destination $destManifest -Force
     }
 
@@ -94,7 +110,7 @@ foreach ($manifestFile in $manifests) {
         $entry = if ($json.compute.entry) { [string]$json.compute.entry } else { "Main" }
         $outSpv = Join-Path $shaderOutDir "$shaderId.cs.spv"
         Invoke-CompileStage -Id $shaderId -SourcePath $src -Profile "cs" -Entry $entry `
-            -ShiftArgs @("-fvk-b-shift", "0", "0", "-fvk-t-shift", "32", "0", "-fvk-u-shift", "160", "0") `
+            -ShiftArgs @("-fvk-b-shift", "0", "0", "-fvk-t-shift", "32", "0", "-fvk-u-shift", "160", "0", "-fvk-s-shift", "192", "0") `
             -OutSpvPath $outSpv -ManifestTime $manifestTime
     } else {
         foreach ($stage in @("vertex", "pixel")) {
@@ -117,6 +133,33 @@ foreach ($manifestFile in $manifests) {
                 -OutSpvPath $outSpv -ManifestTime $manifestTime
         }
     }
+
+    # Only the mobile sample uses dedicated opaque material shaders. Keep
+    # both the original stages and defaults for all other draws.
+    if ($shaderId -in @("forward-pbr", "forward-pbr-instanced")) {
+        $solidId = "$shaderId-solid"
+        if ($MobileRender) {
+            $json.id = $solidId
+            $json.PSObject.Properties.Remove("defaults")
+            $json | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $shaderOutDir "$solidId.shader") -Encoding Ascii
+            Copy-Item -LiteralPath (Join-Path $shaderOutDir "$shaderId.vs.spv") -Destination (Join-Path $shaderOutDir "$solidId.vs.spv") -Force
+            Invoke-CompileStage -Id $solidId -Profile "ps" -Entry "Main" `
+                -SourcePath (Join-Path $shaderRoot $json.pixel.file) `
+                -ShiftArgs @("-D", "GA_MOBILE_SOLID=1", "-fvk-b-shift", "256", "0", "-fvk-t-shift", "288", "0", "-fvk-s-shift", "416", "0") `
+                -OutSpvPath (Join-Path $shaderOutDir "$solidId.ps.spv") -ManifestTime $manifestTime
+        } else {
+            foreach ($suffix in "shader", "vs.spv", "ps.spv") {
+                $stale = Join-Path $shaderOutDir "$solidId.$suffix"
+                if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Force }
+            }
+        }
+    }
+}
+
+Set-Content -LiteralPath $profileStamp -Value $profileKey -Encoding Ascii
+if ($SkipFbx) {
+    Write-Host "Prepared Android Vulkan shaders in: $OutputAssetsDir"
+    return
 }
 
 # Stage lightweight built-in FBX sample models for APK assets/sample/

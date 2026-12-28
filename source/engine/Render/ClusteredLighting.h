@@ -14,6 +14,7 @@ class IShaderAssetLibrary;
 class PostProcessComponent;
 struct ExtractedCamera;
 struct ExtractedRenderScene;
+struct ViewLights;
 
 // The CPU and both shader stages use positive view depth and the exact viewport.
 struct ClusterGrid
@@ -22,6 +23,7 @@ struct ClusterGrid
     unsigned tile = 0, words = 0;
     float nearZ = 0, logScale = 0, invProjX = 0, invProjY = 0;
     bool Configure(const ExtractedCamera& camera, unsigned w, unsigned h, bool low);
+    void FitLightDepth(const ExtractedCamera& camera, const ViewLights& lights);
     unsigned Slice(float depth) const;
     void Bounds(unsigned x, unsigned y, unsigned z, Vector3f& lo, Vector3f& hi) const;
 };
@@ -44,13 +46,14 @@ struct ViewLights
     bool modern = false, requested = false, supported = false, active = false;
     bool low = false, invalidSun = false;
     unsigned visibleLocal = 0, localCount = 0, directionalCount = 0, localShadows = 0;
+    unsigned localCapacity = 256, maxLightsPerTile = 0;
     int maxClusterLights = -1;
     std::string fallback;
     ClusterGrid grid;
     Texture* table = nullptr;
     Texture* masks = nullptr;
     Vector3f forward = Vector3f::UNIT_Y;
-    unsigned Capacity() const { return low ? 64u : 256u; }
+    unsigned Capacity() const { return localCapacity; }
     bool Bind(const ShaderProgram& program, ShaderProgram::Parameters& view,
         ShaderProgram::Parameters& material, const LightRig& directions) const;
 };

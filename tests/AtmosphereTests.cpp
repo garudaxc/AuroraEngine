@@ -1,4 +1,7 @@
+#include "Core/CmdSystem.h"
 #include "Render/AtmosphereLayout.h"
+#include "Render/CloudBake.h"
+#include "Render/PhysicalSky.h"
 #include "Scene/SceneComponents.h"
 #include "Render/DiffuseSphericalHarmonics.h"
 
@@ -132,6 +135,20 @@ int main()
     TestLayer();
     TestAtlas(false);
     TestAtlas(true);
+    RegisterAtmosphereCVars();
+    RegisterCloudCVars();
+    const auto& vars = GetCommandSystem();
+    const AtmosphereLayout custom(false, 80, 16);
+    Check(custom.width == 80 && custom.height == 45 && custom.edge == 64 &&
+        custom.slices == 16 && custom.AerialWidth() == 144 && custom.AerialHeight() == 44,
+        "sky dimensions are independent of the preset");
+    Check(vars.ValidateCVarText("r.Atmosphere.AerialSlices","15")==CVarSetResult::InvalidValue &&
+        vars.ValidateCVarText("r.Atmosphere.SkyWidth","31")==CVarSetResult::InvalidValue &&
+        vars.ValidateCVarText("r.Atmosphere.ViewSteps","0")==CVarSetResult::InvalidValue &&
+        vars.ValidateCVarText("r.Clouds.Width","511")==CVarSetResult::InvalidValue &&
+        vars.ValidateCVarText("r.Clouds.Width","512")==CVarSetResult::Applied &&
+        vars.ValidateCVarText("r.Clouds.ShadowSteps","3")==CVarSetResult::Applied,
+        "cloud and atmosphere grid constraints");
     TestHarmonics(32);
     TestHarmonics(64);
     TestTransmission();

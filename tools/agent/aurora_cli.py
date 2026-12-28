@@ -79,7 +79,7 @@ def _help_tree() -> Dict[str, Any]:
             "scene": "Query, duplicate, export-template, expand offline, or batch --file FILE [--capture PNG --check-errors].",
             "render": "Query capabilities, lights, node-status, material-status, visibility or stats for the last rendered scene.",
             "camera": "Project, screen-ray, unproject, screen-bounds or frustum using the rendered viewport.",
-            "verify": "Run verification suites (smoke | playthrough | demo | rhi | cross-backend | android | harmonyos | all).",
+            "verify": "Run verification suites (smoke | playthrough | demo | rhi | cross-backend | android | android-character | harmonyos | all).",
             "smoke-fbx": "Run end-to-end Phase 0 verification against FBXViewer.",
         },
     }
@@ -1092,14 +1092,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver = sub.add_parser("verify", help="Run automated verification suite")
     p_ver.add_argument(
         "--suite",
-        choices=["smoke", "playthrough", "demo", "rhi", "cross-backend", "android", "harmonyos", "all"],
+        choices=["smoke", "playthrough", "demo", "rhi", "cross-backend", "android", "android-character", "harmonyos", "all"],
         default="playthrough",
     )
     p_ver.add_argument("--renderer", choices=["vulkan", "dx11"], default="vulkan")
     p_ver.add_argument("--fbx-viewer", type=Path)
     p_ver.add_argument("--fbx-viewer-dx11", type=Path)
     p_ver.add_argument("--character-sample", type=Path)
-    p_ver.add_argument("--scenario", choices=SCENARIOS, help="Run one CharacterSample scenario with --suite demo")
+    p_ver.add_argument("--scenario", choices=SCENARIOS, help="Run one demo or android-character scenario")
     p_ver.add_argument("--serial", help="Device serial (for --suite android or harmonyos)")
     p_ver.add_argument("--package", default="com.gaengine.app", help="Android package name (for --suite android)")
     p_ver.add_argument("--bundle", default="com.gaengine.fbxviewer", help="HarmonyOS bundle name (for --suite harmonyos)")
@@ -1143,11 +1143,15 @@ def main() -> int:
             )
             return 0
         if args.subcommand == "verify":
-            _assert(args.scenario is None or args.suite == "demo", "--scenario requires --suite demo")
+            _assert(args.scenario is None or args.suite in ("demo", "android-character"), "--scenario requires demo or android-character")
             if args.suite in ("demo", "all"):
                 _assert(args.character_sample is not None, f"--character-sample is required for {args.suite}")
             if args.suite == "demo":
                 run_demo_suite(args.character_sample, args.renderer, args.out_dir, args.scenario)
+                return 0
+            if args.suite == "android-character":
+                from verify_android_character import run_android_character_suite
+                run_android_character_suite(args.serial, args.out_dir, args.scenario)
                 return 0
             if args.suite == "android":
                 run_android_fbxviewer_suite(args.serial, args.out_dir, package=args.package)

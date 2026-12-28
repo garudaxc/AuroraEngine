@@ -37,6 +37,7 @@ public:
     // Links a shared TextureGenerator or shaderpack path for procedural PBR material generation.
     void SetTextureGenerator(TextureGenerator* external);
     void SetTexturePackPath(const std::filesystem::path& packPath);
+    void SetSurfaceLibrary(const std::filesystem::path& root);
     bool HasTextureGenerator() const;
     TextureGen::SurfaceBaker* ResolveSurfaceBaker();
     nlohmann::json SurfaceStats() const;
@@ -195,6 +196,7 @@ private:
         ShaderProgram::Parameter emissiveMap;
         ShaderProgram::Parameter alphaCutoff;
         ShaderProgram::Parameter useMaterialFactors;
+        ShaderProgram::Parameter mobileSolidMaterial;
         ShaderProgram::Parameter metallicFactor;
         ShaderProgram::Parameter roughnessFactor;
         ShaderProgram::Parameter baseColorFactor;
@@ -205,7 +207,11 @@ private:
         ShaderProgram::Parameter drawLodLevel, paintTint, geometryEffects;
         ShaderProgram::Parameter baseSampler;
 
-        bool Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error);
+        std::unique_ptr<PbrProgramState> solid;
+        bool useSolid = false;
+        bool Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error,
+            const std::shared_ptr<const ShaderAsset>& solidAsset = {});
+        void SetTransform(const Matrix4f& transform, const Matrix4f& normal);
         void Reset();
     };
 
@@ -220,8 +226,8 @@ private:
         const FogSettings* fog,
         RenderVisualizationMode vizMode,
         std::string& error);
-    bool BindSubMaterial(PbrProgramState& state, const GpuMeshEntry& entry, const GpuSubMesh& subMesh,
-        const GpuDrivenMaterialOverride& factors, uint32_t lod, bool& isNoCull);
+    PbrProgramState& BindSubMaterial(PbrProgramState& state, const GpuMeshEntry& entry, const GpuSubMesh& subMesh,
+        const GpuDrivenMaterialOverride& factors, uint32_t lod, bool& isNoCull, bool& useOverride);
     void DrawModelEntry(PbrProgramState& state,
         const ExtractedModelDraw& draw,
         const GpuMeshEntry& entry,
@@ -255,6 +261,7 @@ private:
     std::uint64_t deviceGeneration_ = 0;
     std::shared_ptr<const ShaderAsset> shaderAsset_;
     std::shared_ptr<const ShaderAsset> instancedShaderAsset_;
+    std::shared_ptr<const ShaderAsset> solidShaderAsset_, solidInstancedShaderAsset_;
     std::shared_ptr<const ShaderAsset> depthShaderAsset_;
     std::shared_ptr<const ShaderAsset> depthInstancedShaderAsset_;
     std::shared_ptr<const ShaderAsset> cutoutShaderAsset_, cutoutInstancedShaderAsset_;
@@ -275,6 +282,7 @@ private:
     std::unique_ptr<TextureGenerator> ownedTextureGen_;
 #endif
     std::filesystem::path texturePackPath_;
+    std::filesystem::path surfaceLibrary_;
     bool textureGenWarned_ = false;
 
     std::unique_ptr<Texture> whiteTex_;

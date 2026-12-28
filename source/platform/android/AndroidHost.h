@@ -66,10 +66,13 @@ struct AndroidHostCallbacks
 {
     std::function<void()> onCoreStarted;
     std::function<void()> onCoreStopping;
+    std::function<void()> onPause;
     std::function<bool(CScreenAndroid* screen, ANativeWindow* window)> onSurfaceCreated;
     std::function<void(CScreenAndroid* screen, ANativeWindow* window, int width, int height)> onSurfaceChanged;
     std::function<void(CScreenAndroid* screen)> onSurfaceDestroyed;
-    std::function<void(float dt)> onFrame;
+    // Each application ticks InputInjector once inside its profiled update.
+    // False propagates render/present failures to sim.step.
+    std::function<bool(float dt)> onFrame;
     std::function<bool(FramePixels& outPixels, bool includeUi, std::string& error)> onCaptureFrame;
     std::function<bool(std::string& error)> onRenderDiagnosticFrame;
     std::function<void()> onRequestQuit;
@@ -143,7 +146,7 @@ private:
 
     void WorkerLoop(std::shared_ptr<std::promise<void>> startupFence);
     void HandleCommand(Command& cmd, bool& outQuit);
-    void ExecuteSingleFrame(float dt);
+    bool ExecuteSingleFrame(float dt);
     AndroidMessageReply ProcessMessage(const AndroidMessage& message);
     String ProcessAgentRequestJson(const String& requestJson);
     void TeardownSurface();

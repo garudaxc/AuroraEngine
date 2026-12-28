@@ -241,6 +241,7 @@ struct TextureVulkan final : Texture
 struct BufferVulkan final : GPUBuffer
 {
     explicit BufferVulkan(const GPUBufferDesc& desc) : GPUBuffer(desc) {}
+    uint64 lastComputeWrite = 0;
     std::unique_ptr<BufferStorage> storage;
     std::vector<uint8> uniformBytes;
 };
@@ -759,6 +760,7 @@ private:
     std::vector<VkSemaphore> renderFinished_;
     Framebuffer* activeFramebuffer_ = nullptr;
     bool recording_ = false;
+    uint64 recordingSerial_ = 0;
     bool failed_ = false;
     bool extendedStorage_ = false;
     uint32 timestampBits_ = 0;

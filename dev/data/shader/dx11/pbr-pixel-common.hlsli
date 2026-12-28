@@ -4,6 +4,9 @@
 #include "pbr-vertex.hlsli"
 #include "pbr-lighting.hlsli"
 #include "fog.hlsli"
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+#define GA_MOBILE_PBR_MATERIAL 1
+#endif
 #include "routed-opacity.hlsli"
 #include "rtao.hlsli"
 #include "rt-shadow.hlsli"
@@ -14,8 +17,26 @@ Texture2D NormalMap : register(t1);
 Texture2D OrmMap : register(t2);
 Texture2D EmissiveMap : register(t7);
 
-float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool isFrontFace)
+void EvaluateForwardPbrMaterial(PbrVertexOutput input, float4 instanceColor, bool isFrontFace,
+    out float3 base, out float ao, out float roughness, out float metallic, out float3 emissive, out float3 normal)
 {
+#ifdef GA_MOBILE_PBR_MATERIAL
+    // BindSubMaterial only opts in for the engine's white/flat defaults
+    // without clipping, tint or geometry effects. Keep lighting shared.
+#ifndef GA_MOBILE_SOLID
+    [branch] if (MobileSolidMaterial > 0.5)
+#endif
+    {
+        base = instanceColor.rgb * BaseColorFactor.rgb;
+        ao = 1.0;
+        roughness = RoughnessFactor;
+        metallic = MetallicFactor;
+        emissive = EmissiveFactor.rgb;
+        normal = NormalizeOrZero(input.normal) * (isFrontFace ? 1.0 : -1.0);
+        return;
+    }
+#endif
+#ifndef GA_MOBILE_SOLID
     const float2 uv = TextureUv(input.uv0);
     float4 baseSample;
     [branch]
@@ -41,13 +62,18 @@ float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool
         clip(baseSample.a * alphaScale - AlphaCutoff);
     }
 
-    float3 base = baseSample.rgb;
+    base = baseSample.rgb;
     const float4 orm = OrmMap.Sample(BaseSampler, uv);
     const float aoStrength = UseMaterialFactors > 0.5 ? saturate(OcclusionStrength) : 1.0;
-    float ao = lerp(1.0, orm.r, aoStrength);
-    float roughness = orm.g;
-    float metallic = orm.b;
-    float3 emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
+    ao = lerp(1.0, orm.r, aoStrength);
+    roughness = orm.g;
+    metallic = orm.b;
+#ifdef GA_MOBILE_PBR_MATERIAL
+    [branch] if (UseMaterialFactors > 0.5 && all(EmissiveFactor.rgb == 0.0))
+        emissive = 0.0;
+    else
+#endif
+        emissive = EmissiveMap.Sample(BaseSampler, uv).rgb;
     float paint = min(orm.a, min(base.r, min(base.g,base.b)));
     if (any(GeometryEffects != 0))
     {
@@ -73,7 +99,7 @@ float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool
         emissive *= EmissiveFactor.rgb;
     }
 
-    float3 normal = NormalizeOrZero(input.normal) * (isFrontFace ? 1.0 : -1.0);
+    normal = NormalizeOrZero(input.normal) * (isFrontFace ? 1.0 : -1.0);
     if (abs(input.tangent.w) > 0.5)
     {
         float3 tangent = NormalizeOrZero(input.tangent.xyz - normal * dot(normal, input.tangent.xyz));
@@ -86,6 +112,14 @@ float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool
                 normal = NormalizeOrZero(transformed);
         }
     }
+#endif
+}
+
+float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool isFrontFace)
+{
+    float3 base, emissive, normal;
+    float ao, roughness, metallic;
+    EvaluateForwardPbrMaterial(input, instanceColor, isFrontFace, base, ao, roughness, metallic, emissive, normal);
     const float materialAo = saturate(ao);
     const float rtao = SampleScreenAo(input.position.xy);
     const float combinedAo = materialAo * lerp(1.0, rtao, saturate(RtaoStrength));

@@ -20,7 +20,28 @@ struct Options
     CVar<bool> enabled{"r.ForwardPlus.Enabled", true, CVarFlags::Engine,
         "Allow clustered lighting on views explicitly requesting it."};
     CVar<bool> low{"r.ForwardPlus.Low", false, CVarFlags::Engine,
-        "Use 64 pixel tiles, 16 depth slices and at most 64 local lights."};
+        "Use preset defaults of 64 pixel tiles, 16 depth slices and 64 local lights."};
+    CVar<int> capacity{"r.ForwardPlus.MaxLocalLights", 0, CVarFlags::Engine, {0, 256},
+        "Local lights per view. 0 selects the quality preset."};
+    CVar<int> tile{"r.ForwardPlus.TileSize", 0, CVarFlags::Engine,
+        [](const int& x) { return x == 0 || (x >= 8 && x <= 128); },
+        "Tile edge in pixels, 8..128. 0 selects the quality preset."};
+    CVar<int> slices{"r.ForwardPlus.DepthSlices", 0, CVarFlags::Engine, {0, 64},
+        "Logarithmic depth slices. 0 selects the quality preset."};
+    CVar<int> perTile{"r.ForwardPlus.MaxLightsPerTile", 0, CVarFlags::Engine, {0, 256},
+        "Local lights per XY tile and depth slice. 0 keeps all. Android budgets 1..8 rank by "
+        "priority then peak radiance. Larger budgets and desktop use the view's ranked order."};
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    CVar<bool> compact{"r.ForwardPlus.CompactIndices", true, CVarFlags::Engine,
+        "Use two R32F texels per cluster for budgets 1..4 and view capacities above 16."};
+    CVar<bool> reuse{"r.ForwardPlus.ReuseMasks", true, CVarFlags::Engine,
+        "Reuse the previous cluster masks while all compute inputs are identical."};
+#endif
+
+    unsigned Capacity(bool lowQuality) const
+    {
+        return capacity.Get() ? static_cast<unsigned>(capacity.Get()) : (lowQuality ? 64u : 256u);
+    }
 };
 Options& Settings()
 {
@@ -84,6 +105,16 @@ struct alignas(16) Params
 using Row = std::array<Vector4f, 4>;
 static_assert(sizeof(Params) == 96 && sizeof(Row) == 64, "cluster shader ABI");
 
+// The sign selects the encoding in both shaders. With <=16 view slots
+// the ordinary mask already takes two texels and retains its original ABI.
+float MaskStride(const ViewLights& lights)
+{
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    if (lights.grid.words == 2 && lights.Capacity() > 16) return -2.0f;
+#endif
+    return static_cast<float>(lights.grid.words);
+}
+
 unsigned BitCount(unsigned mask)
 {
     unsigned count = 0;
@@ -92,7 +123,7 @@ unsigned BitCount(unsigned mask)
 }
 
 bool ReadCounts(const ClusterGrid& grid, const Texture& texture,
-    unsigned& peak, std::vector<unsigned>* counts)
+    unsigned& peak, std::vector<unsigned>* counts, unsigned compactLights)
 {
     const auto size = static_cast<std::size_t>(grid.rows) * grid.columns * grid.slices;
     std::vector<float> values(size * grid.words);
@@ -103,6 +134,30 @@ bool ReadCounts(const ClusterGrid& grid, const Texture& texture,
     {
         const float* bits = values.data() + i * grid.words;
         unsigned count = 0, groups = 0;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        if (compactLights)
+        {
+            // Integer-valued floats: low pair plus count, then high pair.
+            if (grid.words != 2 || !(bits[0] >= 0 && bits[0] < 5 * 65536 &&
+                bits[1] >= 0 && bits[1] < 65536) ||
+                std::floor(bits[0]) != bits[0] || std::floor(bits[1]) != bits[1])
+                return false;
+            const unsigned header = static_cast<unsigned>(bits[0]);
+            count = header >> 16;
+            unsigned indices = (header & 65535u) | (static_cast<unsigned>(bits[1]) << 16);
+            unsigned previous = 0;
+            for (unsigned j = 0; j < count; ++j)
+            {
+                const unsigned slot = indices & 255u;
+                if (slot >= compactLights || (j && slot <= previous)) return false;
+                previous = slot;
+                indices >>= 8;
+            }
+            if (indices) return false;
+        }
+        else
+#endif
+        {
         for (unsigned word = 1; word < grid.words; ++word)
         {
             if (!(bits[word] >= 0.0f && bits[word] <= 65535.0f) || std::floor(bits[word]) != bits[word])
@@ -111,6 +166,7 @@ bool ReadCounts(const ClusterGrid& grid, const Texture& texture,
             if (bits[word] != 0.0f) groups |= 1u << (word - 1);
         }
         if (bits[0] != static_cast<float>(groups)) return false;
+        }
         if (counts) (*counts)[i] = count;
         peak = (std::max)(peak, count);
     }
@@ -128,9 +184,10 @@ bool ClusterGrid::Configure(const ExtractedCamera& c, unsigned w, unsigned h, bo
         !(c.proj._11 > 0 && c.proj._22 > 0)) return false;
     width = w;
     height = h;
-    tile = low ? 64 : 32;
-    words = low ? 5 : 17;
-    slices = low ? 16 : 24;
+    const auto& settings = Settings();
+    tile = settings.tile.Get() ? static_cast<unsigned>(settings.tile.Get()) : (low ? 64u : 32u);
+    words = 1u + (settings.Capacity(low) + 15u) / 16u;
+    slices = settings.slices.Get() ? static_cast<unsigned>(settings.slices.Get()) : (low ? 16u : 24u);
     columns = (w + tile - 1) / tile;
     rows = (h + tile - 1) / tile;
     nearZ = c.nearPlane;
@@ -138,6 +195,29 @@ bool ClusterGrid::Configure(const ExtractedCamera& c, unsigned w, unsigned h, bo
     invProjY = 1.0f / c.proj._22;
     logScale = static_cast<float>(slices) / std::log2(c.farPlane / nearZ);
     return std::isfinite(logScale) && logScale > 0;
+}
+
+void ClusterGrid::FitLightDepth(const ExtractedCamera& camera, const ViewLights& lights)
+{
+    // Keep the camera projection intact. Both shader stages use this same log interval.
+    // Pixels beyond it clamp to an end slice, where the range test rejects every light.
+    float lo = camera.farPlane, hi = camera.nearPlane;
+    for (const auto& item : lights.candidates)
+    {
+        const auto& light = item.light;
+        if (item.slot < 0 || light.type == LightType::Directional) continue;
+        const float depth = (light.position - camera.eye).Dot(camera.forward);
+        const float radius = (std::max)(0.05f, light.range) + 0.001f;
+        lo = (std::min)(lo, depth - radius);
+        hi = (std::max)(hi, depth + radius);
+    }
+    lo = (std::max)(lo, camera.nearPlane);
+    hi = (std::min)(hi, camera.farPlane);
+    if (hi > lo + 0.05f)
+    {
+        nearZ = lo;
+        logScale = static_cast<float>(slices) / std::log2(hi / lo);
+    }
 }
 
 unsigned ClusterGrid::Slice(float depth) const
@@ -167,6 +247,8 @@ void ResolveViewLights(const Scene& scene, ExtractedRenderScene& frame,
     const bool physical = env && env->mode_ == SceneEnvironmentMode::PhysicalSky;
     v.requested = post.forwardPlus_.enabled;
     v.low = Settings().low.Get();
+    v.localCapacity = Settings().Capacity(v.low);
+    v.maxLightsPerTile = static_cast<unsigned>(Settings().perTile.Get());
     v.modern = eligible && (v.requested || physical || post.csm_.enabled);
     v.forward = frame.camera.forward;
     if (!v.modern)
@@ -244,7 +326,7 @@ bool ViewLights::Bind(const ShaderProgram& program, ShaderProgram::Parameters& v
     return view.Set(control, Vector4f(modern ? 1.0f : 0.0f, sunId != InvalidNodeId ? 1.0f : 0.0f,
                count, static_cast<float>(grid.tile))) &&
         view.Set(program.Find(ShaderScope::View, "ClusterDepth"),
-            Vector4f(grid.nearZ, grid.logScale, static_cast<float>(grid.slices), static_cast<float>(grid.words))) &&
+            Vector4f(grid.nearZ, grid.logScale, static_cast<float>(grid.slices), MaskStride(*this))) &&
         view.Set(program.Find(ShaderScope::View, "ClusterView"),
             Vector4f(forward.x, forward.y, forward.z, static_cast<float>(grid.rows))) &&
         material.SetTexture(program.FindShaderResource(ShaderValueType::Texture2D, "ClusterLights"), table) &&
@@ -259,9 +341,22 @@ struct ClusteredLighting::State
     ClusterGrid grid;
     std::vector<Row> uploaded;
     bool empty = true;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    Params builtParams{};
+    bool canReuse = false;
+#endif
 
-    bool Prepare(IShaderAssetLibrary& assets, const ClusterGrid& g, std::string& error)
+    unsigned CompactLightCount() const
     {
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        if (builtParams.depth.w < 0) return static_cast<unsigned>(uploaded.size());
+#endif
+        return 0;
+    }
+
+    bool Prepare(IShaderAssetLibrary& assets, const ViewLights& lights, std::string& error)
+    {
+        const auto& g = lights.grid;
         if (!shader)
         {
             const auto asset = assets.Load("cluster-build", error);
@@ -279,13 +374,14 @@ struct ClusteredLighting::State
             params = GRenderDevice->CreateBuffer(cb);
             if (!params) return false;
         }
-        if (!table || grid.words != g.words)
+        const unsigned tableRows = ((lights.Capacity() + 15) / 16) * 16;
+        if (!table || table->GetDesc().nHeight != tableRows)
         {
             // At 512m a half-float can move the centre of a small lamp by 25 cm.
             // FP32 costs only 16 KiB for all 256 entries and preserves narrow beams.
             Texture::Desc desc{};
             desc.nWidth = 4;
-            desc.nHeight = (g.words - 1) * 16;
+            desc.nHeight = tableRows;
             desc.nDepth = desc.nMipLevels = 1;
             desc.nUsage = Surface::USAGE_DEFAULT;
             desc.nFormat = Surface::FMT_A32B32G32R32F;
@@ -294,8 +390,11 @@ struct ClusteredLighting::State
             uploaded.clear();
             if (!table) return false;
         }
-        if (!masks || grid.columns != g.columns || grid.rows != g.rows || grid.words != g.words)
+        if (!masks || grid.columns != g.columns || grid.rows != g.rows || grid.slices != g.slices || grid.words != g.words)
         {
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+            canReuse = false;
+#endif
             Texture::Desc desc{};
             desc.nWidth = g.columns * g.words;
             desc.nHeight = g.rows * g.slices;
@@ -322,10 +421,16 @@ struct ClusteredLighting::State
             if (l.type == LightType::Directional || item.slot < 0) continue;
             const auto p = l.position - frame.camera.eye;
             const auto& d = l.directionToLight;
+            // The fourth component is unused by analytic light evaluation.
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+            const float priority = static_cast<float>(item.priority);
+#else
+            constexpr float priority = 0.0f;
+#endif
             data[item.slot] = {Vector4f(p.x, p.y, p.z, static_cast<float>(l.type)),
                 Vector4f(d.x, d.y, d.z, (std::max)(l.radius, 0.01f)),
                 Vector4f(l.color.x, l.color.y, l.color.z, l.intensity),
-                Vector4f(l.innerCos, l.outerCos, (std::max)(l.range, 0.05f), 0.0f)};
+                Vector4f(l.innerCos, l.outerCos, (std::max)(l.range, 0.05f), priority)};
         }
         unsigned first = 0, end = lights.localCount;
         const auto same = [&](unsigned i) {
@@ -333,9 +438,18 @@ struct ClusteredLighting::State
         };
         while (first < end && same(first)) ++first;
         while (end > first && same(end - 1)) --end;
-        if (first < end && !GRenderDevice->UploadTextureRows(*table, 0, first, end - first,
-                {data.data() + first, (end - first) * sizeof(Row), sizeof(Row)}))
-            return false;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        // A shorter, otherwise identical prefix also changes the set of candidates.
+        canReuse = canReuse && first == end && uploaded.size() == data.size();
+#endif
+        if (first < end)
+        {
+            // If the upload fails, the next frame must restore every row.
+            uploaded.clear();
+            if (!GRenderDevice->UploadTextureRows(*table, 0, first, end - first,
+                    {data.data() + first, (end - first) * sizeof(Row), sizeof(Row)}))
+                return false;
+        }
         uploaded = std::move(data);
         return true;
     }
@@ -348,9 +462,12 @@ struct ClusteredLighting::State
         const Params data{
             {float(g.columns), float(g.rows), float(g.slices), float(g.tile)},
             {float(g.width), float(g.height), g.invProjX, g.invProjY},
-            {g.nearZ, g.logScale, float(frame.lighting.localCount), float(g.words)},
+            {g.nearZ, g.logScale, float(frame.lighting.localCount), MaskStride(frame.lighting)},
             {right.x, right.y, right.z, 0}, {up.x, up.y, up.z, 0},
-            {c.forward.x, c.forward.y, c.forward.z, 0}};
+            {c.forward.x, c.forward.y, c.forward.z, float(frame.lighting.maxLightsPerTile)}};
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        if (canReuse && std::memcmp(&builtParams, &data, sizeof(data)) == 0) return true;
+#endif
         if (!GRenderDevice->UpdateBuffer(*params, &data, sizeof(data))) return false;
         const ComputeBufferBinding cb{0, params.get()};
         const ComputeTextureBinding srv{0, TextureView{table.get(), TextureView::kAllMips, 0}};
@@ -368,7 +485,11 @@ struct ClusteredLighting::State
         d.groupCountZ = g.slices;
         d.recordInFrame = true;
         d.debugName = "ClusterBuild";
-        return GRenderDevice->DispatchCompute(d);
+        if (!GRenderDevice->DispatchCompute(d)) return false;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        builtParams = data;
+#endif
+        return true;
     }
 };
 
@@ -378,6 +499,15 @@ ClusteredLighting::~ClusteredLighting() = default;
 void ClusteredLighting::Build(IShaderAssetLibrary& assets, ExtractedRenderScene& frame,
     unsigned width, unsigned height, bool hdr, bool exact)
 {
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    // Invalidate before any early return or exception, including an empty
+    // light table. Only a successful build below can publish or reuse masks.
+    if (state_)
+    {
+        state_->canReuse = !state_->empty && Settings().reuse.Get();
+        state_->empty = true;
+    }
+#endif
     auto& v = frame.lighting;
     v.supported = GRenderDevice->SupportsCompute() && assets.Contains("cluster-build") &&
         GRenderDevice->SupportsTextureFormat(Surface::FMT_R32F) &&
@@ -393,14 +523,20 @@ void ClusteredLighting::Build(IShaderAssetLibrary& assets, ExtractedRenderScene&
     {
         if (!state_) state_ = std::make_unique<State>();
         auto& s = *state_;
-        s.empty = v.localCount == 0;
-        if (s.empty)
+        if (!v.localCount)
         {
+            s.empty = true;
             v.active = true;
             v.maxClusterLights = 0;
             return;
         }
-        if (!s.Prepare(assets, v.grid, detail)) v.fallback = detail.empty() ? "cluster_allocation_failed" : detail;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        v.grid.FitLightDepth(frame.camera, v);
+        if (Settings().compact.Get() && v.maxLightsPerTile > 0 && v.maxLightsPerTile <= 4 &&
+            v.Capacity() > 16)
+            v.grid.words = 2;
+#endif
+        if (!s.Prepare(assets, v, detail)) v.fallback = detail.empty() ? "cluster_allocation_failed" : detail;
         else if (!s.Upload(frame)) v.fallback = "light_upload_failed";
         else if (!s.Dispatch(frame)) v.fallback = "cluster_dispatch_failed";
         else
@@ -408,11 +544,10 @@ void ClusteredLighting::Build(IShaderAssetLibrary& assets, ExtractedRenderScene&
             v.active = true;
             v.table = s.table.get();
             v.masks = s.masks.get();
-            if (exact)
-            {
-                unsigned peak = 0;
-                if (ReadCounts(v.grid, *v.masks, peak, nullptr)) v.maxClusterLights = static_cast<int>(peak);
-            }
+            unsigned peak = 0;
+            if (exact && !ReadCounts(v.grid, *v.masks, peak, nullptr, s.CompactLightCount())) return;
+            if (exact) v.maxClusterLights = static_cast<int>(peak);
+            s.empty = false;
             return;
         }
     }
@@ -430,25 +565,29 @@ bool ClusteredLighting::Export(std::vector<std::uint8_t>& rgba, unsigned& width,
     const auto& grid = state_->grid;
     std::vector<unsigned> counts;
     unsigned peak;
-    if (!ReadCounts(grid, *state_->masks, peak, &counts))
+    if (!ReadCounts(grid, *state_->masks, peak, &counts, state_->CompactLightCount()))
     {
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        state_->empty = true;
+#endif
         error = "Invalid cluster mask or failed GPU readback.";
         return false;
     }
     // Adjacent depth slices left to right, then top to bottom.
-    const unsigned across = grid.slices == 24 ? 6 : 4;
+    const unsigned across = grid.slices == 24 ? 6u : (std::min)(4u, grid.slices);
     width = grid.columns * across;
-    height = grid.rows * (grid.slices / across);
+    height = grid.rows * ((grid.slices + across - 1) / across);
     minimum = static_cast<float>(*std::min_element(counts.begin(), counts.end()));
     maximum = static_cast<float>(peak);
-    rgba.resize(static_cast<std::size_t>(width) * height * 4);
+    rgba.assign(static_cast<std::size_t>(width) * height * 4, 0u);
     for (unsigned z = 0; z < grid.slices; ++z)
         for (unsigned y = 0; y < grid.rows; ++y)
             for (unsigned x = 0; x < grid.columns; ++x)
             {
                 const unsigned n = counts[(z * grid.rows + y) * grid.columns + x];
                 const float t = (std::min)(1.0f, std::log2(1.0f + n) / 6.0f);
-                const auto pos = ((z / across * grid.rows + y) * width + z % across * grid.columns + x) * 4;
+                const auto row = static_cast<std::size_t>(z / across * grid.rows + y);
+                const auto pos = (row * width + z % across * grid.columns + x) * 4;
                 rgba[pos] = static_cast<std::uint8_t>(t * 255);
                 rgba[pos+1] = static_cast<std::uint8_t>((1 - std::abs(2*t - 1)) * 180);
                 rgba[pos+2] = static_cast<std::uint8_t>((1 - t) * 64);

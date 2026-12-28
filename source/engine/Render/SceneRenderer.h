@@ -21,6 +21,8 @@ struct RendererConfig
     bool useVisualizationCVar = true;
     unsigned shadowSize = 0; // Use r.Shadow.Directional.MapSize unless overridden.
     std::filesystem::path texturePack, particleDensity;
+    // A non-empty library selects prebaked surfaces only, without a compute shader pack.
+    std::filesystem::path surfaceLibrary;
     std::function<bool(StudioEnvironment&, const ExtractedRenderScene&, std::string&)> buildEnvironment;
     std::function<bool(std::string&)> onTerrainPrepared;
 };

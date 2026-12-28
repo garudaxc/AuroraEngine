@@ -10,7 +10,7 @@ void Main(uint3 id : SV_DispatchThreadID)
     bool ground;
     float d = AtmoBoundary(h,dir.z,ground);
     float3 S,T;
-    AtmoIntegrate(Transmission,Multiple,AtmoClamp,h,dir,sun,EnergyAltitude.rgb,SunAerosol.w,d,48,S,T);
+    AtmoIntegrate(Transmission,Multiple,AtmoClamp,h,dir,sun,EnergyAltitude.rgb,SunAerosol.w,d,(uint)Samples.x,S,T);
     if (ground)
     {
         float mu = ((AtmoR+h)*sun.z+d*dot(dir,sun))/AtmoR;

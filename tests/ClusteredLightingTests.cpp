@@ -1,3 +1,4 @@
+#include "Core/CmdSystem.h"
 #include "Render/SceneRenderExtractor.h"
 #include <cmath>
 #include <cstdio>
@@ -91,6 +92,86 @@ int main()
         if (l.light.type != LightType::Directional && l.slot >= 0)
             check(l.slot == static_cast<int>(selected++), "stable ascending local indices");
     check(selected == 256, "unique local slots");
+    auto& vars = GetCommandSystem();
+    const auto set = [&](const char* name, const char* value) {
+        check(vars.SetCVarText(name, value, CVarSource::Code) == CVarSetResult::Applied, name);
+    };
+    set("r.ForwardPlus.MaxLocalLights", "128");
+    set("r.ForwardPlus.TileSize", "32");
+    set("r.ForwardPlus.DepthSlices", "16");
+    set("r.ForwardPlus.MaxLightsPerTile", "8");
+    set("r.ForwardPlus.Low", "true");
+    f = extract();
+    check(f.lighting.localCount == 128 && f.lighting.maxLightsPerTile == 8 &&
+        f.lighting.visibleLocal == 261, "tile limit must not truncate local light list");
+    check(grid.Configure(camera, 1921, 1081, f.lighting.low) && grid.tile == 32 &&
+        grid.columns == 61 && grid.rows == 34 && grid.words == 9 && grid.slices == 16,
+        "explicit settings override the low preset");
+    // Mobile fits log slices to the selected light volumes. Use the heights and
+    // ranges in the overhead night view, plus two deliberately irrelevant lights.
+    {
+        ExtractedCamera overhead = camera;
+        overhead.eye = {0, 0, 46};
+        overhead.forward = {0, 0, -1};
+        ViewLights lights;
+        lights.candidates.resize(4);
+        auto& spot = lights.candidates[0];
+        spot.slot = 0;
+        spot.light.type = LightType::Spot;
+        spot.light.position = {21, -10, 3.84f};
+        spot.light.range = 7.4f;
+        auto& point = lights.candidates[1];
+        point.slot = 1;
+        point.light.type = LightType::Point;
+        point.light.position = {-21, 10, 1.12f};
+        point.light.range = 4.8f;
+        lights.candidates[2].slot = 0; // Directional slot shares the same index.
+        lights.candidates[2].light.range = 1000;
+        lights.candidates[3].light.type = LightType::Point; // Not selected.
+        lights.candidates[3].light.range = 1000;
+        for (unsigned slices : {8u, 16u, 32u})
+        {
+            set("r.ForwardPlus.DepthSlices", std::to_string(slices).c_str());
+            check(grid.Configure(overhead, 2280, 1080, false), "night grid");
+            const float originalScale = grid.logScale;
+            grid.FitLightDepth(overhead, {});
+            check(grid.nearZ == overhead.nearPlane && grid.logScale == originalScale,
+                "empty selection preserves camera range");
+            grid.FitLightDepth(overhead, lights);
+            Vector3f lo, hi;
+            grid.Bounds(0, 0, slices - 1, lo, hi);
+            check(std::abs(grid.nearZ - 34.759f) < 0.0001f && std::abs(hi.z - 49.681f) < 0.0001f,
+                "only selected local lights contribute to the fitted range");
+            check(grid.Slice(1) == 0 && grid.Slice(500) == slices - 1, "fitted slice limits");
+            grid.Bounds(0, 0, grid.Slice(46), lo, hi);
+            check(lo.z <= 46 && hi.z >= 46 && hi.z - lo.z < 2.1f, "night floor depth inversion");
+        }
+        point.light.range = 1000;
+        grid.FitLightDepth(overhead, lights);
+        Vector3f lo, hi;
+        grid.Bounds(0, 0, grid.slices - 1, lo, hi);
+        check(grid.nearZ == overhead.nearPlane && std::abs(hi.z - overhead.farPlane) < 0.001f,
+            "near and far are clamped to the camera planes");
+    }
+    for (unsigned budget : {0u, 1u, 4u, 8u, 48u, 256u})
+    {
+        set("r.ForwardPlus.MaxLightsPerTile", std::to_string(budget).c_str());
+        const auto view = extract();
+        check(view.lighting.maxLightsPerTile == budget && view.lighting.localCount == 128 &&
+            view.lighting.visibleLocal == 261, "cluster budgets preserve the view light table");
+    }
+    set("r.ForwardPlus.DepthSlices", "16");
+    set("r.ForwardPlus.MaxLocalLights", "129");
+    check(grid.Configure(camera, 1920, 1080, false) && grid.words == 10, "partial mask word");
+    check(vars.ValidateCVarText("r.ForwardPlus.MaxLocalLights","257") == CVarSetResult::InvalidValue &&
+        vars.ValidateCVarText("r.ForwardPlus.TileSize","1") == CVarSetResult::InvalidValue &&
+        vars.ValidateCVarText("r.ForwardPlus.MaxLightsPerTile","-1") == CVarSetResult::InvalidValue,
+        "invalid cluster budgets");
+    set("r.ForwardPlus.MaxLocalLights", "0");
+    set("r.ForwardPlus.TileSize", "0");
+    set("r.ForwardPlus.DepthSlices", "0");
+    set("r.ForwardPlus.MaxLightsPerTile", "0");
+    set("r.ForwardPlus.Low", "false");
     post.forwardPlus_.enabled = false;
     post.csm_.enabled = true;
     f = extract();

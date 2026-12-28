@@ -11,6 +11,9 @@ namespace Aurora
 void RegisterDirectionalShadowCVars();
 unsigned ShadowCascadeQuality();
 unsigned ShadowCascadeDebugMode();
+unsigned ShadowMaxSize();
+unsigned ShadowCascadeTileSize(unsigned quality);
+unsigned ShadowPcfSamples(unsigned cascadeCount);
 
 // Shared by the depth prepass and regular, instanced and indirect shadow draws.
 class ShadowDepthProgram
@@ -55,7 +58,7 @@ public:
     DirectionalShadowPass();
     explicit DirectionalShadowPass(unsigned mapSizeOverride);
     ~DirectionalShadowPass();
-    unsigned GetMapSize() const { return mapSize_; }
+    unsigned GetMapSize() const;
     DirectionalShadowFrame Render(const std::shared_ptr<const ShaderAsset>& casterShader,
         const AABB& sceneBounds, const Vector3f& directionToLight, const ShadowCasterDraw* casters,
         size_t count, std::string& error, bool snapToTexels = true,
@@ -84,7 +87,7 @@ public:
 
 private:
     ShaderProgram::Parameter enabled_, worldToClip_, texelWorldSize_, normalBias_, depthBias_, texture_;
-    ShaderProgram::Parameter cascadeCount_, splits_, blends_, sizes_, biases_, viewDepth_, debugMode_;
+    ShaderProgram::Parameter cascadeCount_, splits_, blends_, sizes_, biases_, viewDepth_, debugMode_, pcfSamples_;
     std::array<ShaderProgram::Parameter, 3> matrices_;
 };
 

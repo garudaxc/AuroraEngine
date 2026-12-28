@@ -276,7 +276,7 @@ def check_special(c, name, out, report):
             report["skipped"] = "Hardware ray tracing unsupported. Shadow map fallback verified."
 
 
-def check_outdoor_lighting(c, out, report):
+def check_outdoor_lighting(c, out, report, *, mobile=False):
     """Inspect the first published frame and the actual GPU attachments, not only scene intent."""
     def frame(label):
         c.render_refresh()
@@ -308,16 +308,23 @@ def check_outdoor_lighting(c, out, report):
 
     wait_materials(c)
     p = frame("initial")
-    require(p["clouds"]["active"] and p["clouds"]["width"] == 2048, p["clouds"])
-    require(p["csm"]["count"] == 4 and p["csm"]["tile_size"] == 2048, p["csm"])
+    cloud_width, cascades, tile = (512, 2, 512) if mobile else (2048, 4, 2048)
+    require(p["clouds"]["active"] and p["clouds"]["width"] == cloud_width, p["clouds"])
+    require(p["csm"]["count"] == cascades and p["csm"]["tile_size"] == tile, p["csm"])
+    require(p["atmosphere"]["mip_count"] == (6 if mobile else 7), p["atmosphere"])
     require(4 < p["forward_plus"]["local_count"] <= 128, p["forward_plus"])
     c.checkpoint_save("outdoor")
     snapshot(c, out / "yard.png")
-    for i in range(4):
+    for i in range(cascades):
         _, lo, hi = export(f"csm{i}", "yard")
         require(0 <= lo <= hi <= 1, (i, lo, hi))
         require(lo < hi, f"Empty cascade {i}")
-    export("cluster_heatmap", "yard")
+    _, _, peak = export("cluster_heatmap", "yard")
+    if mobile:
+        fp = p["forward_plus"]
+        require(0 < peak <= fp["max_lights_per_tile"] and not fp["truncated_local"], fp)
+        work_lights = c.scene_query(path_prefix="/WorkLight", components=["Light"], count_only=True)["result"]
+        require(work_lights["count"] == 128, work_lights)
     export("sky_view", "yard")
     export("aerial_transmittance15", "yard")
     count = p["clouds"]["bake_count"]
@@ -327,21 +334,28 @@ def check_outdoor_lighting(c, out, report):
         shot = snapshot(c, out / f"{mode}.png")
         require(shot.is_file(), f"Missing diagnostic {mode}")
     edit("/PostProcess", "PostProcess", visualization_mode="lit")
-    for i in (2, 5, 6, 3):
+    for i in (2, 5, 6, 4, 3):
         view(i)
         state = frame(f"view{i}")
         require(state["clouds"]["bake_count"] == count, state["clouds"])
+        fp = state["forward_plus"]
+        require(fp["visible_local"] == fp["local_count"] and not fp["truncated_local"], fp)
+        if mobile and i == 4:
+            require(fp["local_count"] == 128, fp)
         snapshot(c, out / f"view{i}.png")
     # A metallic probe must actually differ from the grey diffuse reference.
     edit("/PostProcess", "PostProcess", visualization_mode="metallic")
     c.render_refresh()
     w, h, pixels = decode_png_rgb(snapshot(c, out / "metallic.png"))
-    grey, metal = (pixels[3 * ((h//2)*w + int(w*u))] for u in (0.3, 0.7))
+    # Vertical FOV is fixed. Scale probe offsets to the actual display aspect.
+    probes = [int(w / 2 + dx * h * 16 / 9) for dx in (-.2, .2)]
+    grey, metal = (pixels[3 * ((h//2)*w + x)] for x in probes)
     require(grey < 8 and metal > 247, ("Invalid probe materials", grey, metal))
     edit("/PostProcess", "PostProcess", visualization_mode="lit")
     state = frame("lit")
     lighting = state["atmosphere"]["lighting_revision"]
-    fixed = ("sky_sh", *(f"sky_mip{i}" for i in range(7)), *(f"csm{i}" for i in range(4)),
+    fixed = ("sky_sh", *(f"sky_mip{i}" for i in range(state["atmosphere"]["mip_count"])),
+             *(f"csm{i}" for i in range(cascades)),
              "aerial_transmittance15")
     before = [export(t, "before") for t in fixed]
     tr = export("cloud_transmittance", "before")
@@ -357,7 +371,7 @@ def check_outdoor_lighting(c, out, report):
     _, _, clear_pixels = decode_png_rgb(out / "view3.png")
     _, _, dense_pixels = decode_png_rgb(out / "denser.png")
     require(clear_pixels != dense_pixels, "Editing coverage must change the visible sky")
-    for x in (int(w * 0.3), int(w * 0.7)):
+    for x in probes:
         for y in range(h//2 - 12, h//2 + 12):
             start = 3 * (y * w + x - 12)
             require(clear_pixels[start:start + 72] == dense_pixels[start:start + 72],
@@ -396,16 +410,21 @@ def check_outdoor_lighting(c, out, report):
     snapshot(c, out / "twilight.png")
     c.cvar_set("r.Shadow.CSM.Quality", 1)
     c.cvar_set("r.Clouds.Quality", 1)
+    if mobile:
+        # Exercise preset defaults independently of the explicit view capacity in mobile.cfg.
+        c.cvar_set("r.ForwardPlus.MaxLocalLights", 0)
     c.cvar_set("r.ForwardPlus.Low", True)
     c.cvar_set("r.Atmosphere.Quality", 0)
     low = frame("low")
     require(low["forward_plus"]["local_capacity"] == 64 and low["forward_plus"]["truncated_local"] > 0, low)
     require(low["atmosphere"]["cube_edge"] == 32 and low["atmosphere"]["mip_count"] == 6, low)
-    require(low["csm"]["count"] == 2 and low["clouds"]["width"] == 1024, low)
-    c.cvar_set("r.Shadow.CSM.Quality", 2)
-    c.cvar_set("r.Clouds.Quality", 2)
+    require(low["csm"]["count"] == 2 and low["clouds"]["width"] == (512 if mobile else 1024), low)
+    c.cvar_set("r.Shadow.CSM.Quality", 1 if mobile else 2)
+    c.cvar_set("r.Clouds.Quality", 1 if mobile else 2)
+    if mobile:
+        c.cvar_set("r.ForwardPlus.MaxLocalLights", 128)
     c.cvar_set("r.ForwardPlus.Low", False)
-    c.cvar_set("r.Atmosphere.Quality", 1)
+    c.cvar_set("r.Atmosphere.Quality", 0 if mobile else 1)
     edit("/Environment", "Environment", sun_node="/WorkLight0")
     c.render_refresh()
     invalid = c.render_stats(detail="full")["result"]["pipeline"]
@@ -415,7 +434,7 @@ def check_outdoor_lighting(c, out, report):
     c.request("demo.select", {"id": "inspection"})
     c.checkpoint_restore("outdoor")
     restored = frame("restored")
-    require(restored["clouds"]["width"] == 2048, restored["clouds"])
+    require(restored["clouds"]["width"] == cloud_width, restored["clouds"])
     require(tr == export("cloud_transmittance", "restored"), "Restored cloud field differs")
 
 

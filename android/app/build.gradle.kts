@@ -4,8 +4,13 @@ plugins {
     id("com.android.application")
 }
 
-val generatedAssetsDir = layout.buildDirectory.dir("generated/ga_assets")
 val repoRootDir = rootProject.projectDir.parentFile
+val gaSample = providers.gradleProperty("gaSample").getOrElse("FBXViewer")
+require(gaSample == "CharacterSample" || gaSample == "FBXViewer")
+val isCharacter = gaSample == "CharacterSample"
+val shaderAssets = layout.buildDirectory.dir(if (isCharacter) "generated/ga_character_shaders" else "generated/ga_assets")
+val characterAssets = File(repoRootDir, "intermediate/android/character-assets")
+val characterIndex = layout.buildDirectory.dir("generated/ga_character_index")
 
 val localProperties = Properties()
 val localPropertiesFile = rootProject.file("local.properties")
@@ -58,7 +63,8 @@ android {
     ndkVersion = resolvedNdkVersion
 
     defaultConfig {
-        applicationId = "com.gaengine.app"
+        applicationId = if (isCharacter) "com.gaengine.character" else "com.gaengine.app"
+        manifestPlaceholders["gaAppLabel"] = if (isCharacter) "CharacterSample" else "@string/app_name"
         minSdk = 24
         targetSdk = 34
         versionCode = 1
@@ -68,14 +74,14 @@ android {
             if (gaAbi != null) {
                 abiFilters += listOf(gaAbi)
             } else {
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+                abiFilters += if (isCharacter) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }
         }
 
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
-                val cmakeArgs = mutableListOf("-DANDROID_STL=c++_shared")
+                val cmakeArgs = mutableListOf("-DANDROID_STL=c++_shared", "-DGA_ANDROID_SAMPLE=$gaSample")
                 val vulkanSdk = System.getenv("VULKAN_SDK")
                 if (!vulkanSdk.isNullOrBlank()) {
                     cmakeArgs += "-DGA_VULKAN_SDK=$vulkanSdk"
@@ -94,11 +100,22 @@ android {
         release {
             isMinifyEnabled = false
         }
+        create("profile") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DGA_ANDROID_PROFILE=ON"
+                }
+            }
+        }
     }
 
-    sourceSets["main"].assets.srcDirs(
-        "src/main/assets",
-        generatedAssetsDir.get().asFile
+    sourceSets["main"].assets.setSrcDirs(
+        if (isCharacter) listOf(shaderAssets.get().asFile, characterAssets, characterIndex.get().asFile)
+        else listOf(file("src/main/assets"), shaderAssets.get().asFile)
     )
 
     externalNativeBuild {
@@ -113,10 +130,18 @@ android {
 
 val prepareVulkanAssets by tasks.registering(Exec::class) {
     val script = File(repoRootDir, "tools/compile_android_vulkan_shaders.ps1")
-    val outDir = generatedAssetsDir.get().asFile
+    val outDir = shaderAssets.get().asFile
+    inputs.property("sample", gaSample)
+    if (!isCharacter) inputs.dir(File(repoRootDir, "tests/assets/fbx"))
+    System.getenv("VULKAN_SDK")?.let {
+        inputs.file(File(it, "Bin/dxc.exe"))
+        inputs.file(File(it, "Bin/spirv-val.exe"))
+    }
     inputs.dir(File(repoRootDir, "dev/data/shader/dx11"))
     inputs.file(script)
     outputs.dir(outDir)
+    // Gradle checks content hashes. Avoid packaging stale shaders after manifest changes.
+    doFirst { outDir.deleteRecursively() }
     commandLine(
         "powershell",
         "-NoProfile",
@@ -125,12 +150,25 @@ val prepareVulkanAssets by tasks.registering(Exec::class) {
         "-File",
         script.absolutePath,
         "-OutputAssetsDir",
-        outDir.absolutePath
+        outDir.absolutePath,
+        "-ForceRecompile"
     )
+    if (isCharacter) args("-SkipFbx", "-MobileRender")
+}
+
+// The native loaders enumerate real directories. Ship an index so extraction on
+// the Android worker is versioned by content, including offline surface archives.
+val prepareCharacterIndex by tasks.registering(Exec::class) {
+    val index = characterIndex.get().file("character-index.json").asFile
+    // Check the staged bytes against the publication on every Character APK build.
+    // The helper only rewrites changed files and invokes the desktop baker if needed.
+    commandLine("python", "-B", File(repoRootDir, "tools/prepare_android_character.py").absolutePath,
+        "--if-needed", "--apk-index", index.absolutePath)
 }
 
 tasks.named("preBuild") {
     dependsOn(prepareVulkanAssets)
+    if (isCharacter) dependsOn(prepareCharacterIndex)
 }
 
 dependencies {

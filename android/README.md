@@ -1,6 +1,8 @@
-﻿# GaEngine Android (Vulkan 1.1 + 跨平台 FBXViewer)
+# GaEngine Android（Vulkan 1.1、FBXViewer 和 CharacterSample）
 
-本目录为 **Gradle + CMake NDK** 工程：Java `SurfaceView` + JNI + **独立 Native 渲染/工作线程 (`AndroidHost`)** + **Vulkan 1.1 RHI (`ga_vulkan`)** + **跨平台 FBXViewer (`ga_fbxviewer_core`)**。
+本目录为 **Gradle + CMake NDK** 工程：Java `SurfaceView` + JNI + **独立 Native 渲染/工作线程 (`AndroidHost`)** + **Vulkan 1.1 RHI (`ga_vulkan`)**。默认构建 FBXViewer（`ga_fbxviewer_core`）。加入 `-Sample CharacterSample` 即可构建独立的角色示例（`ga_character_core`）。
+
+CharacterSample 使用短边 1080 的移动性能档，最多 128 盏局部灯入表、每簇 4 盏。详见[参数](../docs/architecture/mobile-rendering.md)、[验收数据](../docs/architecture/android-character-performance.md)和[复跑命令](../docs/agent/skills/android-device-testing.md)。
 
 > **关于 Android GLES 支持的说明**：
 > 本构建链路已移除 Android OpenGL ES / EGL（`OpenGLContextEGL`、`GLESRenderDeviceAndroid`、`AndroidOpenGLTestApp`、`GLESv3` / `EGL`），统一切换为 **Vulkan 1.1**。原有 GLES 源码仍完整保留在仓库（`source/platform/android/` 与 `android/app/src/main/cpp/`）中作为历史参考，未被删除。
@@ -46,7 +48,11 @@
 .\tools\build_android.ps1 -Mode All
 ```
 
-## APK 内置资产与真机功能
+## CharacterSample
+
+先准备桌面 Vulkan 版 CharacterSample 用于烘焙材质和粒子密度图，再从仓库根目录执行 `.\tools\build_android.ps1 -Sample CharacterSample -Mode Apk -Abi arm64-v8a`。应用包名为 `com.gaengine.character`，默认场景为 `station`，Agent 使用 `aurora_character`。完整步骤见[真机测试指南](../docs/agent/skills/android-device-testing.md#4-charactersample-构建与真机运行)。
+
+## FBXViewer 内置资产与真机功能
 
 构建期间 `prepareVulkanAssets` 任务会调用 [`tools/compile_android_vulkan_shaders.ps1`](../tools/compile_android_vulkan_shaders.ps1) 自动生成并打包到 `android/app/build/generated/ga_assets/`：
 

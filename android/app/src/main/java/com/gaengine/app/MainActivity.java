@@ -42,7 +42,10 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private static final int TOUCH_UP = 2;
     private static final int TOUCH_CANCEL = 3;
 
+    private static final int CHARACTER_SHORT_EDGE = 1080;
     private SurfaceView surfaceView;
+    private int surfaceWidth;
+    private int surfaceHeight;
     private ActivityResultLauncher<String[]> openDocumentLauncher;
     private ExecutorService adbMessageExecutor;
     private AdbMessageReceiver adbMessageReceiver;
@@ -55,7 +58,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             float density,
             int dpi,
             String agentMode,
-            String agentSocketName);
+            String agentSocketName,
+            String demo);
 
     private native void nativeOnDestroy();
 
@@ -85,8 +89,13 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
         Intent launchIntent = getIntent();
         String agentMode = "dev";
-        String agentSocket = "aurora_agent";
+        String agentSocket = "";
+        String demo = "";
         if (launchIntent != null) {
+            String extraDemo = launchIntent.getStringExtra("demo");
+            if (extraDemo != null) {
+                demo = extraDemo.trim();
+            }
             String extraMode = launchIntent.getStringExtra("agent_mode");
             if (extraMode != null && !extraMode.trim().isEmpty()) {
                 agentMode = extraMode.trim();
@@ -105,9 +114,20 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 dm.density,
                 dm.densityDpi,
                 agentMode,
-                agentSocket);
+                agentSocket,
+                demo);
 
         surfaceView = new SurfaceView(this);
+        if (getPackageName().equals("com.gaengine.character")) {
+            // Recompute the buffer aspect when the usable display area changes.
+            surfaceView.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                int width = r - l;
+                int height = b - t;
+                if (width <= 0 || height <= 0) return;
+                float scale = CHARACTER_SHORT_EDGE / (float) Math.min(width, height);
+                surfaceView.getHolder().setFixedSize(Math.round(width * scale), Math.round(height * scale));
+            });
+        }
         surfaceView.getHolder().addCallback(this);
         FrameLayout root = new FrameLayout(this);
         root.addView(
@@ -118,6 +138,10 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         setContentView(root);
         applyFullscreen();
 
+        // CharacterSample uses its dedicated local Agent socket only.
+        if (getPackageName().equals("com.gaengine.character")) {
+            return;
+        }
         adbMessageExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "GaEngineAdbMsg");
             t.setDaemon(true);
@@ -260,17 +284,32 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         if (width > 0 && height > 0) {
+            surfaceWidth = width;
+            surfaceHeight = height;
             nativeSurfaceChanged(holder.getSurface(), width, height);
         }
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceWidth = surfaceHeight = 0;
         nativeSurfaceDestroyed();
     }
 
     @Override
     public void surfaceRedrawNeeded(SurfaceHolder holder) {
+    }
+
+    private void forwardTouch(int action, MotionEvent event, int index) {
+        int w = surfaceView.getWidth();
+        int h = surfaceView.getHeight();
+        float x = event.getX(index);
+        float y = event.getY(index);
+        if (surfaceWidth > 0 && surfaceHeight > 0 && w > 0 && h > 0) {
+            x *= (float) surfaceWidth / w;
+            y *= (float) surfaceHeight / h;
+        }
+        nativeOnTouch(action, event.getPointerId(index), x, y);
     }
 
     @Override
@@ -280,26 +319,26 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 final int idx = event.getActionIndex();
-                nativeOnTouch(TOUCH_DOWN, event.getPointerId(idx), event.getX(idx), event.getY(idx));
+                forwardTouch(TOUCH_DOWN, event, idx);
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
                 final int count = event.getPointerCount();
                 for (int i = 0; i < count; ++i) {
-                    nativeOnTouch(TOUCH_MOVE, event.getPointerId(i), event.getX(i), event.getY(i));
+                    forwardTouch(TOUCH_MOVE, event, i);
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
                 final int idx = event.getActionIndex();
-                nativeOnTouch(TOUCH_UP, event.getPointerId(idx), event.getX(idx), event.getY(idx));
+                forwardTouch(TOUCH_UP, event, idx);
                 return true;
             }
             case MotionEvent.ACTION_CANCEL: {
                 final int count = event.getPointerCount();
                 for (int i = 0; i < count; ++i) {
-                    nativeOnTouch(TOUCH_CANCEL, event.getPointerId(i), event.getX(i), event.getY(i));
+                    forwardTouch(TOUCH_CANCEL, event, i);
                 }
                 return true;
             }

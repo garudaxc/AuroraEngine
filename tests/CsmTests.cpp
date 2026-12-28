@@ -1,5 +1,7 @@
 #include "Core/stdheader.h"
 #include "Render/SceneRenderExtractor.h"
+#include "Core/CmdSystem.h"
+#include "Render/DirectionalShadow.h"
 #include "Render/ShadowRender.h"
 #include "Render/RenderVisualization.h"
 
@@ -94,6 +96,23 @@ int main()
     camera.proj = Matrix4f::OrthoRH(21, 15, camera.nearPlane, camera.farPlane);
     CheckFit(camera, Vector3f::UNIT_Y, 4, 2048);
     Stability();
+    RegisterDirectionalShadowCVars();
+    DirectionalShadowPass single(4096);
+    Check(single.GetMapSize() == 4096 && ShadowCascadeTileSize(1) == 1024 && ShadowCascadeTileSize(2) == 2048,
+        "desktop shadow sizes");
+    Check(ShadowPcfSamples(0) == 25 && ShadowPcfSamples(2) == 9 && ShadowPcfSamples(4) == 25, "desktop PCF");
+    auto& vars = GetCommandSystem();
+    vars.SetCVarText("r.Shadow.Directional.MaxSize","1025",CVarSource::Code);
+    Check(single.GetMapSize() == 1025 && ShadowCascadeTileSize(1) == 512 && ShadowCascadeTileSize(2) == 512,
+        "runtime hard limit covers single maps and the entire atlas");
+    for (unsigned taps : {1u,4u,9u,25u})
+    {
+        vars.SetCVarText("r.Shadow.Directional.PcfSamples",std::to_string(taps),CVarSource::Code);
+        Check(ShadowPcfSamples(0)==taps && ShadowPcfSamples(2)==taps && ShadowPcfSamples(4)==taps, "PCF override");
+    }
+    Check(vars.ValidateCVarText("r.Shadow.Directional.PcfSamples","5")==CVarSetResult::InvalidValue,
+        "invalid PCF count accepted");
+    CheckFit(Camera(), Vector3f::UNIT_Z, 2, ShadowCascadeTileSize(1));
     ShadowCascadeSet set;
     Check(!FitShadowCascades(camera, Vector3f::ZERO, 300, 4, 2048, set), "zero direction");
     Check(!FitShadowCascades(camera, Vector3f::UNIT_Z, camera.nearPlane, 4, 2048, set), "empty interval");

@@ -1593,6 +1593,8 @@ class AndroidAdbSession:
         activity: str = ".MainActivity",
         socket_name: str = "aurora_agent",
         agent_mode: str = "dev",
+        demo: Optional[str] = None,
+        clear_logs: bool = True,
         launch: bool = True,
         force_stop: bool = True,
         wait_surface_ready: bool = True,
@@ -1605,6 +1607,8 @@ class AndroidAdbSession:
         self.activity = activity
         self.socket_name = socket_name
         self.agent_mode = agent_mode
+        self.demo = demo
+        self.clear_logs = clear_logs
         self.launch = launch
         self.force_stop = force_stop
         self.wait_surface_ready = wait_surface_ready
@@ -1644,7 +1648,8 @@ class AndroidAdbSession:
         self._forward_created = True
         try:
             if self.launch:
-                self.clear_logcat()
+                if self.clear_logs:
+                    self.clear_logcat()
                 self._run_adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False, timeout_s=10.0)
                 self._run_adb("shell", "wm", "dismiss-keyguard", check=False, timeout_s=10.0)
                 if self.force_stop:
@@ -1655,6 +1660,7 @@ class AndroidAdbSession:
                     "-n", f"{self.package}/{self.activity}",
                     "--es", "agent_mode", self.agent_mode,
                     "--es", "agent_socket", self.socket_name,
+                    *(["--es", "demo", self.demo] if self.demo else []),
                     timeout_s=25.0,
                 )
 

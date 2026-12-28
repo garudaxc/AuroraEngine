@@ -3,14 +3,104 @@ cbuffer ComputeParams : register(b0)
 {
     float4 Grid;          // columns, rows, slices, tile size
     float4 Projection;    // width, height, inverse X/Y projection scale
-    float4 Depth;         // near, log2 scale, light count, words per cluster
+    float4 Depth;         // near, log2 scale, light count, words per cluster (-2 for compact)
     float4 Right;
     float4 Up;
-    float4 Forward;
+    float4 Forward;       // xyz: camera axis, w: local light budget per cluster (0 unlimited)
 };
 Texture2D<float4> Lights : register(t0);
 RWTexture2D<float> ClusterMasks : register(u0);
 groupshared uint Votes[64];
+
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+// Each of the four clusters owns up to 16 words of 16 lights.
+groupshared uint Keys[4 * 256];
+groupshared uint Cutoff[4];
+
+bool OutsideSpot(float3 pos, float3 lo, float3 hi, float radius, float outerCos, uint index)
+{
+    float3 d = normalize(Lights.Load(int3(1, index, 0)).xyz);
+    float3 axis = -float3(dot(d, Right.xyz), dot(d, Up.xyz), dot(d, Forward.xyz));
+    float epsilon = max(0.001, 0.00001 * hi.z);
+    // For half-angles <= 45 degrees, the sphere through apex and rim
+    // encloses the entire sector and is smaller than the range sphere.
+    if (outerCos >= 0.707107)
+    {
+        float r = radius / (2.0 * outerCos);
+        float3 center = pos + axis * r;
+        float3 gap = center - clamp(center, lo, hi);
+        if (dot(gap, gap) > (r + epsilon) * (r + epsilon)) return true;
+    }
+    // Support plane tangent to the cone, facing the box centre.
+    // Reject only when even the nearest box corner is outside the plane.
+    float3 u = (lo + hi) * 0.5 - pos;
+    float3 radial = u - axis * dot(u, axis);
+    float r2 = dot(radial, radial);
+    if (r2 <= 1e-9) return false;
+    float3 plane = radial * rsqrt(r2) * outerCos - axis * sqrt(saturate(1.0 - outerCos * outerCos));
+    return dot(plane, u) > dot(abs(plane), (hi - lo) * 0.5) + epsilon;
+}
+
+uint LightKey(uint index, float distanceSq, float4 spotRange)
+{
+    // Peak incident radiance at the nearest point of the box, before BRDF
+    // and angular falloff. Match the smooth range attenuation in multi-light.
+    float4 power = Lights.Load(int3(2, index, 0));
+    float ratio = distanceSq / (spotRange.z * spotRange.z);
+    float w = saturate(1.0 - ratio * ratio);
+    float score = power.a * max(power.r, max(power.g, power.b)) * w * w / max(distanceSq, 1e-6);
+    // Descending priority (-100..100), positive float exponent + 8 mantissa
+    // bits, then ascending CPU slot. Zero is reserved for an empty entry.
+    uint priority = (uint)(clamp(spotRange.w, -100.0, 100.0) + 101.0);
+    return (priority << 24) | ((asuint(max(0.0, score)) >> 15) << 8) | (255u - index);
+}
+
+// One linear pass over set bits per overflowing cluster. Each insertion into
+// a descending four-key vector shifts at most four entries in parallel.
+uint FindCutoff(uint row, uint words, uint limit)
+{
+    uint total = 0u;
+    [loop] for (uint j = 0u; j < words; ++j) total += countbits(Votes[row * 16u + j]);
+    if (total <= limit) return 0u;
+    uint4 top = 0u, next = 0u;
+    [loop] for (uint word = 0u; word < words; ++word)
+    {
+        uint candidates = Votes[row * 16u + word];
+        [loop] while (candidates != 0u)
+        {
+            uint key = Keys[row * 256u + word * 16u + firstbitlow(candidates)];
+            candidates &= candidates - 1u;
+            if (limit > 4u)
+            {
+                uint carry = min(top.w, key);
+                next = max(next, uint4(carry, min(next.xyz, carry)));
+            }
+            top = max(top, uint4(key, min(top.xyz, key)));
+        }
+    }
+    return (limit > 4u ? next : top)[(limit - 1u) & 3u];
+}
+
+// Pack the same ascending slots as the two-level mask walk. Both output
+// integers fit exactly in an R32F texel, including slot 0 and slot 255.
+void WriteCompact(uint2 base, uint offset, uint words)
+{
+    uint count = 0u, indices = 0u;
+    [loop] for (uint g = 0u; g < words; ++g)
+    {
+        uint bits = Votes[offset + g];
+        [loop] while (bits != 0u)
+        {
+            uint index = g * 16u + firstbitlow(bits);
+            bits &= bits - 1u;
+            indices |= index << (count * 8u);
+            ++count;
+        }
+    }
+    ClusterMasks[base] = (float)((indices & 65535u) | (count << 16u));
+    ClusterMasks[base + uint2(1u, 0u)] = (float)(indices >> 16u);
+}
+#endif
 
 [numthreads(16, 4, 1)]
 void Main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
@@ -18,9 +108,18 @@ void Main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     uint x = group.x * 4u + lane.y;
     uint y = group.y;
     uint z = group.z;
-    uint words = (uint)Depth.w;
-    uint2 base = uint2(x * words, y + z * (uint)Grid.y);
+    uint stride = (uint)abs(Depth.w);
+    uint words = stride;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    bool compact = Depth.w < 0.0;
+    if (compact) words = 1u + ((uint)Depth.z + 15u) / 16u;
+#endif
+    uint2 base = uint2(x * stride, y + z * (uint)Grid.y);
     uint member = 0u;
+    uint limit = (uint)Forward.w;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    bool rank = limit > 0u && limit <= 8u && limit < (uint)Depth.z;
+#endif
     bool valid = x < (uint)Grid.x && lane.x < words - 1u;
     if (valid)
     {
@@ -37,16 +136,72 @@ void Main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         {
             uint index = lane.x * 16u + bit;
             if (index >= (uint)Depth.z) break;
-            float3 pos = Lights.Load(int3(0, index, 0)).xyz;
-            float3 c = float3(dot(pos, Right.xyz), dot(pos, Up.xyz), dot(pos, Forward.xyz));
-            float radius = Lights.Load(int3(3, index, 0)).z + max(0.0001, 0.00001 * limits.y);
+            float4 pos = Lights.Load(int3(0, index, 0));
+            float4 spotRange = Lights.Load(int3(3, index, 0));
+            float3 c = float3(dot(pos.xyz, Right.xyz), dot(pos.xyz, Up.xyz), dot(pos.xyz, Forward.xyz));
+            float radius = spotRange.z + max(0.0001, 0.00001 * limits.y);
             float3 delta = c - clamp(c, lo, hi);
             if (dot(delta, delta) <= radius * radius)
+            {
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+                if (pos.w > 1.5 && OutsideSpot(c, lo, hi, radius, spotRange.y, index)) continue;
+                if (rank) Keys[lane.y * 256u + index] = LightKey(index, dot(delta, delta), spotRange);
+#endif
                 member |= 1u << bit;
+            }
         }
-        ClusterMasks[base + uint2(1u + lane.x, 0)] = (float)member;
     }
-    Votes[lane.y * 16u + lane.x] = member != 0u ? (1u << lane.x) : 0u;
+    uint offset = lane.y * 16u;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    // Uniform branches: padded lanes also participate in every barrier.
+    [branch] if (rank)
+    {
+        Votes[offset + lane.x] = member;
+        GroupMemoryBarrierWithGroupSync();
+        if (lane.x == 0u) Cutoff[lane.y] = FindCutoff(lane.y, words - 1u, limit);
+        GroupMemoryBarrierWithGroupSync();
+        uint threshold = Cutoff[lane.y];
+        if (threshold != 0u)
+        {
+            uint candidates = member;
+            [loop] while (candidates != 0u)
+            {
+                uint bit = firstbitlow(candidates);
+                candidates &= candidates - 1u;
+                if (Keys[lane.y * 256u + lane.x * 16u + bit] < threshold)
+                    member &= ~(1u << bit);
+            }
+        }
+    }
+    else
+#endif
+    // Larger budgets and desktop keep the ranked view prefix.
+    [branch] if (limit > 0u && limit < (uint)Depth.z)
+    {
+        Votes[offset + lane.x] = countbits(member);
+        GroupMemoryBarrierWithGroupSync();
+        uint prior = 0;
+        [unroll] for (uint j = 0; j < 16u; ++j)
+            if (j < lane.x) prior += Votes[offset + j];
+        GroupMemoryBarrierWithGroupSync();
+        if (prior >= limit) member = 0u;
+        else
+        {
+            [loop] while (countbits(member) > limit - prior)
+                member ^= 1u << firstbithigh(member);
+        }
+    }
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    [branch] if (compact)
+    {
+        Votes[offset + lane.x] = member;
+        GroupMemoryBarrierWithGroupSync();
+        if (lane.x == 0u && valid) WriteCompact(base, offset, words - 1u);
+        return;
+    }
+#endif
+    if (valid) ClusterMasks[base + uint2(1u + lane.x, 0)] = (float)member;
+    Votes[offset + lane.x] = member != 0u ? (1u << lane.x) : 0u;
     GroupMemoryBarrierWithGroupSync();
     if (lane.x == 0u && valid)
     {

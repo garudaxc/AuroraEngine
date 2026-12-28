@@ -12,6 +12,9 @@ cbuffer MaterialParams : register(b2)
     float DrawLodLevel;
     float4 PaintTint;
     float4 GeometryEffects;
+#ifdef GA_MOBILE_PBR_MATERIAL
+    float MobileSolidMaterial;
+#endif
 };
 
 Texture2D BaseTexture : register(t0);

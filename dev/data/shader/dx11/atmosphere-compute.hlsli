@@ -9,6 +9,7 @@ cbuffer ComputeParams : register(b0)
     float4 CameraUp;         // unit axis, tan(vertical fov/2)
     float4 CameraForward;    // unit axis, radial far corner in km
     float4 Grid;             // sky width/height, aerial slice count, IBL edge
+    float4 Samples;          // sky steps, aerial steps, specular samples, reserved
 };
 
 #ifdef __spirv__

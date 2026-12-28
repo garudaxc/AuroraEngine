@@ -9,11 +9,11 @@
     <application
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${gaAppLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.GaEngineAndroid">
         <activity
-            android:name=".MainActivity"
+            android:name="${applicationId}.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:screenOrientation="landscape">

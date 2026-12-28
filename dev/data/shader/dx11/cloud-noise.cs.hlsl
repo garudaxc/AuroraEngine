@@ -4,6 +4,9 @@ cbuffer ComputeParams : register(b0)
     uint Seed;
     uint3 Padding;
 };
+#ifdef __spirv__
+[[vk::image_format("rgba16f")]]
+#endif
 RWTexture2D<float4> Noise : register(u0);
 
 float Random(uint3 p)

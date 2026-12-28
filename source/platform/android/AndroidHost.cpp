@@ -459,14 +459,13 @@ String AndroidHost::ProcessAgentRequestJson(const String& requestJson)
 #endif
 }
 
-void AndroidHost::ExecuteSingleFrame(float dt)
+bool AndroidHost::ExecuteSingleFrame(float dt)
 {
-    InputInjector::Get().TickFrame(GEventDisPatcher);
-    if (mCallbacks.onFrame)
-    {
-        mCallbacks.onFrame(dt);
-    }
+    if (!mCallbacks.onFrame)
+        return false;
+    const bool frameOk = mCallbacks.onFrame(dt);
     SimulationControl::Get().RecordAdvancedFrame(dt);
+    return frameOk;
 }
 
 void AndroidHost::TeardownSurface()
@@ -732,6 +731,8 @@ void AndroidHost::HandleCommand(Command& cmd, bool& outQuit)
     case CommandType::Pause:
         mResumed = false;
         mTimer.Stop();
+        if (mSurfaceReady && mCallbacks.onPause)
+            mCallbacks.onPause();
         if (GLog != nullptr)
         {
             GLog->Info("AndroidHost: OnPause");
@@ -897,8 +898,7 @@ void AndroidHost::WorkerLoop(std::shared_ptr<std::promise<void>> startupFence)
     hooks.stepOneFrame = [this](float dt) -> bool {
         if (!mSurfaceReady)
             return false;
-        ExecuteSingleFrame(dt);
-        return true;
+        return ExecuteSingleFrame(dt);
     };
     hooks.captureFrame = [this](FramePixels& outPixels, bool includeUi, std::string& error) -> bool {
         if (!mSurfaceReady || !mCallbacks.onCaptureFrame)

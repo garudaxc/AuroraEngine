@@ -1,4 +1,5 @@
 #include "Render/SceneDynamicRenderer.h"
+#include "Core/CmdSystem.h"
 #include "Core/DeterministicRandom.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
@@ -34,6 +35,11 @@ namespace Aurora
 {
 namespace
 {
+
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+CVar<bool> mobileSolidPass{"r.Mobile.SolidPass", true, CVarFlags::Engine,
+    "Use the dedicated opaque shader for untextured mobile PBR draws."};
+#endif
 
 constexpr bool kHasGpuTextureGen =
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
@@ -298,7 +304,8 @@ std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticV
 
 } // namespace
 
-bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error)
+bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error,
+    const std::shared_ptr<const ShaderAsset>& solidAsset)
 {
     Reset();
     if (!asset)
@@ -335,6 +342,7 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
     emissiveMap = program->FindShaderResource(ShaderValueType::Texture2D, "EmissiveMap");
     alphaCutoff = program->Find(ShaderScope::Material, "AlphaCutoff");
     useMaterialFactors = program->Find(ShaderScope::Material, "UseMaterialFactors");
+    mobileSolidMaterial = program->Find(ShaderScope::Material, "MobileSolidMaterial");
     metallicFactor = program->Find(ShaderScope::Material, "MetallicFactor");
     roughnessFactor = program->Find(ShaderScope::Material, "RoughnessFactor");
     baseColorFactor = program->Find(ShaderScope::Material, "BaseColorFactor");
@@ -346,17 +354,35 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
     geometryEffects = program->Find(ShaderScope::Material, "GeometryEffects");
     drawLodLevel = program->Find(ShaderScope::Material, "DrawLodLevel");
     baseSampler = program->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
+    if (solidAsset)
+    {
+        auto variant = std::make_unique<PbrProgramState>();
+        std::string variantError;
+        if (variant->Bind(solidAsset, variantError))
+            solid = std::move(variant);
+        else if (GLog)
+            GLog->Warning("SceneDynamicRenderer: solid shader unavailable, using forward PBR: %s", variantError.c_str());
+    }
     return true;
+}
+
+void SceneDynamicRenderer::PbrProgramState::SetTransform(const Matrix4f& transform, const Matrix4f& normal)
+{
+    if (world) object.Set(world, transform);
+    if (normalTransform) object.Set(normalTransform, normal);
+    if (useSolid) solid->SetTransform(transform, normal);
 }
 
 void SceneDynamicRenderer::PbrProgramState::Reset()
 {
+    useSolid = false;
+    solid.reset();
     program.reset();
 }
 
 bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
 {
-    if (!standard_.Bind(shaderAsset_, error))
+    if (!standard_.Bind(shaderAsset_, error, solidShaderAsset_))
         return false;
 
     static_assert(sizeof(GltfStaticVertex)==48 && sizeof(GpuInstanceData)==64);
@@ -389,7 +415,7 @@ bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
     if (instancedShaderAsset_)
     {
         std::string instErr;
-        if (!instanced_.Bind(instancedShaderAsset_, instErr) && GLog)
+        if (!instanced_.Bind(instancedShaderAsset_, instErr, solidInstancedShaderAsset_) && GLog)
             GLog->Warning("SceneDynamicRenderer: instanced shader bind failed: %s", instErr.c_str());
     }
     else
@@ -440,6 +466,15 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
         return false;
     }
     shaderAsset_ = std::move(shader);
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    if (assets.Contains("forward-pbr-solid") && assets.Contains("forward-pbr-instanced-solid"))
+    {
+        solidShaderAsset_ = assets.Load("forward-pbr-solid", error);
+        if (!solidShaderAsset_) return false;
+        solidInstancedShaderAsset_ = assets.Load("forward-pbr-instanced-solid", error);
+        if (!solidInstancedShaderAsset_) return false;
+    }
+#endif
     maskedShaderAsset_ = assets.Load("forward-pbr-masked",error);
     if (!maskedShaderAsset_) return false;
     maskedInstancedShaderAsset_ = assets.Load("forward-pbr-masked-instanced",error);
@@ -482,6 +517,7 @@ void SceneDynamicRenderer::Reset()
     instanceCache_.clear();
     ResetOwnedTextureGenerator();
     externalTextureGen_ = nullptr;
+    surfaceLibrary_.clear();
     textureGenWarned_ = false;
     whiteTex_.reset();
     blackTex_.reset();
@@ -501,6 +537,8 @@ void SceneDynamicRenderer::Reset()
     cutoutInstancedShaderAsset_.reset();
     shaderAsset_.reset();
     instancedShaderAsset_.reset();
+    solidShaderAsset_.reset();
+    solidInstancedShaderAsset_.reset();
     depthShaderAsset_.reset();
     depthInstancedShaderAsset_.reset();
     initialized_ = false;
@@ -720,8 +758,25 @@ std::string SceneDynamicRenderer::BuildProceduralKey(const ModelComponent& model
     return ss.str();
 }
 
+void SceneDynamicRenderer::SetSurfaceLibrary(const std::filesystem::path& root)
+{
+    if (surfaceLibrary_ == root) return;
+    surfaceBaker_.reset();
+    surfaceLibrary_ = root;
+}
+
 TextureGen::SurfaceBaker* SceneDynamicRenderer::ResolveSurfaceBaker()
 {
+    if (!surfaceBaker_ && GRenderDevice && !surfaceLibrary_.empty())
+    {
+        // The archive reader and marking atlas uploader are independent of TextureGenerator.
+        auto baker = std::make_unique<TextureGen::SurfaceBaker>(std::filesystem::path{});
+        auto settings = baker->Settings();
+        settings.storage.library = surfaceLibrary_;
+        settings.archiveOnly = true;
+        baker->Configure(settings, false, false);
+        surfaceBaker_ = std::move(baker);
+    }
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
     if (!surfaceBaker_ && GRenderDevice)
     {
@@ -748,6 +803,9 @@ try
     auto* baker = ResolveSurfaceBaker();
     if (!baker) throw std::runtime_error("No surface baker available");
     const auto action=request.value("operation","configure");
+    if (!surfaceLibrary_.empty() && (action != "configure" || request.contains("library_dir") ||
+            request.contains("cache_dir")))
+        throw std::runtime_error("This application uses a fixed prebaked surface library.");
     if (action=="bake" || action=="prewarm")
     {
         MeshGen::ProceduralMaterialDesc material;
@@ -2382,6 +2440,11 @@ bool SceneDynamicRenderer::BindCommonViewState(PbrProgramState& state,
 {
     if (!state.program)
         return false;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    state.useSolid = state.solid && mobileSolidPass.Get();
+    if (state.useSolid && !BindCommonViewState(*state.solid, extracted, environment, shadowFrame, fog, vizMode, error))
+        return false;
+#endif
     if (state.viewProj) state.view.Set(state.viewProj, extracted.camera.viewProj);
     if (state.camPos) state.view.Set(state.camPos, extracted.camera.eye);
     if (extracted.hasPrimaryLight)
@@ -2420,12 +2483,13 @@ bool SceneDynamicRenderer::BindCommonViewState(PbrProgramState& state,
     return true;
 }
 
-bool SceneDynamicRenderer::BindSubMaterial(PbrProgramState& state, const GpuMeshEntry& entry, const GpuSubMesh& sm,
-    const GpuDrivenMaterialOverride& factors, uint32_t lodIndex, bool& isNoCull)
+SceneDynamicRenderer::PbrProgramState& SceneDynamicRenderer::BindSubMaterial(PbrProgramState& regular,
+    const GpuMeshEntry& entry, const GpuSubMesh& sm, const GpuDrivenMaterialOverride& factors,
+    uint32_t lodIndex, bool& isNoCull, bool& useOverride)
 {
     static constexpr RasterizerDesc kBackCull{true,CullMode::Back,FillMode::Solid};
     static constexpr RasterizerDesc kNoCull{true,CullMode::None,FillMode::Solid};
-    const bool useOverride = factors.overrideMaterial ||
+    useOverride = factors.overrideMaterial ||
         sm.materialIndex < 0 ||
         static_cast<std::size_t>(sm.materialIndex) >= entry.materials.size();
 
@@ -2486,6 +2550,21 @@ bool SceneDynamicRenderer::BindSubMaterial(PbrProgramState& state, const GpuMesh
         isNoCull = doubleSided;
     }
 
+    bool solid = false;
+    if (regular.mobileSolidMaterial)
+    {
+        // Inspect resolved bindings, including procedural slots with no maps.
+        // A user-supplied texture of any size must still take the sampled path.
+        solid = baseTex && nrmTex && emiTex &&
+            baseTex == whiteTex_.get() && ormTex == whiteTex_.get() && nrmTex == flatNormalTex_.get() &&
+            (emiTex == whiteTex_.get() || emiTex == blackTex_.get()) &&
+            cutoff <= 0.0f && tint.w == 0.0f &&
+            effects.x == 0.0f && effects.y == 0.0f && effects.z == 0.0f && effects.w == 0.0f;
+        if (solid && emiTex == blackTex_.get())
+            emiFactor = Vector4f(0, 0, 0, 1);
+    }
+    auto& state = solid && regular.useSolid ? *regular.solid : regular;
+    if (state.mobileSolidMaterial) state.material.Set(state.mobileSolidMaterial, solid ? 1.0f : 0.0f);
     if (state.paintTint) state.material.Set(state.paintTint,tint);
     if (state.geometryEffects) state.material.Set(state.geometryEffects,effects);
     if (state.baseTexture) state.material.SetTexture(state.baseTexture, baseTex);
@@ -2502,7 +2581,7 @@ bool SceneDynamicRenderer::BindSubMaterial(PbrProgramState& state, const GpuMesh
     if (state.normalScale) state.material.Set(state.normalScale, nrmScale);
     if (state.occlusionStrength) state.material.Set(state.occlusionStrength, occStrength);
     if (state.drawLodLevel) state.material.Set(state.drawLodLevel, static_cast<float>(lodIndex));
-    return useOverride;
+    return state;
 }
 
 void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
@@ -2513,8 +2592,7 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
     std::uint32_t instanceCount,
     CVertexFactory& factory)
 {
-    if (state.world) state.object.Set(state.world, draw.world);
-    if (state.normalTransform) state.object.Set(state.normalTransform, draw.normalTransform);
+    state.SetTransform(draw.world, draw.normalTransform);
 
     static constexpr RasterizerDesc kBackCull{true, CullMode::Back, FillMode::Solid};
     const GpuDrivenMaterialOverride factors{draw.model->overrideMaterial_,draw.model->baseColor_,draw.model->metallic_,
@@ -2533,7 +2611,8 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
     for (std::size_t subIdx = subBegin; subIdx < subEnd; ++subIdx)
     {
         const auto& sm = entry.subMeshes[subIdx];
-        const bool useOverride = BindSubMaterial(state,entry,sm,factors,lodIndex,isNoCull);
+        bool useOverride;
+        auto& bound = BindSubMaterial(state,entry,sm,factors,lodIndex,isNoCull,useOverride);
         RenderOperator op(
             entry.buffer.get(),
             RenderOperator::PT_TRIANGLELIST,
@@ -2547,7 +2626,7 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
             op.InstanceCount = instanceCount;
             op.FirstInstance = 0u;
         }
-        if (state.program->Draw(op, state.view, state.material, state.object))
+        if (bound.program->Draw(op, bound.view, bound.material, bound.object))
         {
             ++draw.submittedDraws;
             if (useOverride)
@@ -2631,6 +2710,8 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                     scale=draw.model->forcedLod_>=0?-1.f:size*GetGpuDrivenSettings().lodBias/std::tan(fov);
                 }
                 standard_.object.Set(standard_.markingLodScale,scale);
+                if (standard_.useSolid && standard_.solid->markingLodScale)
+                    standard_.solid->object.Set(standard_.solid->markingLodScale,scale);
             }
             DrawModelEntry(entry->vertexMasks ? masked_ : standard_,draw,*entry,lodIdx,nullptr,0u,
                            entry->vertexMasks ? maskedFactory_ : vertexFactory_);
@@ -2678,10 +2759,8 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
             const GPUBuffer* visBuf = gpuDriven_.VisibleInstancesBuffer();
             if (argsBuf && visBuf)
             {
-                if (maskedInstanced_.world) maskedInstanced_.object.Set(maskedInstanced_.world, Matrix4f::IDENTITY);
-                if (maskedInstanced_.normalTransform) maskedInstanced_.object.Set(maskedInstanced_.normalTransform, Matrix4f::IDENTITY);
-                if (instanced_.world) instanced_.object.Set(instanced_.world, Matrix4f::IDENTITY);
-                if (instanced_.normalTransform) instanced_.object.Set(instanced_.normalTransform, Matrix4f::IDENTITY);
+                maskedInstanced_.SetTransform(Matrix4f::IDENTITY, Matrix4f::IDENTITY);
+                instanced_.SetTransform(Matrix4f::IDENTITY, Matrix4f::IDENTITY);
 
                 static constexpr RasterizerDesc kBackCull{true, CullMode::Back, FillMode::Solid};
                 bool isNoCull = false;
@@ -2723,7 +2802,8 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                             if (smIdx >= entry.subMeshes.size())
                                 break;
                             const auto& sm = entry.subMeshes[smIdx];
-                            const bool useOverride = BindSubMaterial(state,entry,sm,batch.materialOverride,lodIdx,isNoCull);
+                            bool useOverride;
+                            auto& bound = BindSubMaterial(state,entry,sm,batch.materialOverride,lodIdx,isNoCull,useOverride);
                             IndirectDrawDesc ind{};
                             ind.geometryBuffer = batch.geometry;
                             ind.instanceBuffer = visBuf;
@@ -2734,7 +2814,7 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                             ind.primType = RenderOperator::PT_TRIANGLELIST;
                             ind.debugName = "GpuDrivenOpaqueIndirect";
 
-                            if (state.program->DrawIndirect(ind,state.view,state.material,state.object))
+                            if (bound.program->DrawIndirect(ind,bound.view,bound.material,bound.object))
                             {
                                 ++batchSubmitted;
                                 if (useOverride)
