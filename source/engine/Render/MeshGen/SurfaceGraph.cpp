@@ -478,21 +478,49 @@ void CompileSurface(const json& material,ProceduralMaterialDesc& desc)
 }
 json SurfaceSchema()
 {
-    return {{"schema_version",1},{"max_layers",16},{"max_expanded_nodes",2048},{"max_dispatches",4096},
-            {"forms",{"nodes + outputs","layers"}},{"default_resolution",512},{"resolution_range",{16,2048}},
-            {"channel_types",{{"base_color","linear_rgb"},{"ao","scalar"},{"roughness","scalar"},{"metallic","scalar"},
-                {"height","scalar"},{"normal","tangent_xyz"},{"paint_contribution","scalar"},{"opacity","scalar"},
-                {"emissive","linear_rgb"}}},
-            {"presets",{"bare_steel","neutral_paint","oxidized_steel","rubber","wood","stone"}},
-            {"mask_presets",{"paint_coverage","rust_patches","scratches","dust"}},
-            {"inputs",{"constant","recipe","asset"}},{"tint_mode",{"none","paint"}},
-            {"geometry_effects",{"axis","convex","concave","occlusion","optional"}},
-            {"physical_outputs",{"base","normal","orm","emissive"}},
-            {"example",{{"surface_graph",{{"schema_version",1},{"layers",json::array({
-                {{"id","metal"},{"preset","bare_steel"}},
-                {{"id","paint"},{"preset","neutral_paint"},{"tintable",true},
-                    {"mask",{{"preset","paint_coverage"},{"amount",.85}}}},
-                {{"id","rust"},{"preset","oxidized_steel"},{"mask",{{"preset","rust_patches"},{"amount",.38}}}}})},
-                {"tint_mode","paint"}}},{"paint_tint","#c25629"}}}};
+    static const json schema = json::parse(R"({
+        "channel_types":{
+            "ao":"scalar",
+            "base_color":"linear_rgb",
+            "emissive":"linear_rgb",
+            "height":"scalar",
+            "metallic":"scalar",
+            "normal":"tangent_xyz",
+            "opacity":"scalar",
+            "paint_contribution":"scalar",
+            "roughness":"scalar"
+        },
+        "default_resolution":512,
+        "example":{
+            "paint_tint":"#c25629",
+            "surface_graph":{
+                "layers":[
+                    {"id":"metal","preset":"bare_steel"},
+                    {
+                        "id":"paint",
+                        "mask":{"amount":0.85,"preset":"paint_coverage"},
+                        "preset":"neutral_paint",
+                        "tintable":true
+                    },
+                    {"id":"rust","mask":{"amount":0.38,"preset":"rust_patches"},"preset":"oxidized_steel"}
+                ],
+                "schema_version":1,
+                "tint_mode":"paint"
+            }
+        },
+        "forms":["nodes + outputs","layers"],
+        "geometry_effects":["axis","convex","concave","occlusion","optional"],
+        "inputs":["constant","recipe","asset"],
+        "mask_presets":["paint_coverage","rust_patches","scratches","dust"],
+        "max_dispatches":4096,
+        "max_expanded_nodes":2048,
+        "max_layers":16,
+        "physical_outputs":["base","normal","orm","emissive"],
+        "presets":["bare_steel","neutral_paint","oxidized_steel","rubber","wood","stone"],
+        "resolution_range":[16,2048],
+        "schema_version":1,
+        "tint_mode":["none","paint"]
+    })");
+    return schema;
 }
 } // namespace Aurora::MeshGen

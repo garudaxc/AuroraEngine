@@ -460,8 +460,7 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
         .Field("terrain_clearance", &CameraComponent::terrainClearance_).Range(0.0, 5.0).Unit("meters").Default(0.25f)
         .Field("resolved_orbit_distance", &CameraComponent::resolvedOrbitDistance_).ReadOnly().Unit("meters")
         .Action("look_at", "Point camera at a world-space target position.",
-            nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"target"})},
-                {"properties", nlohmann::json{{"target", nlohmann::json{{"type", "array"}}}}}},
+            R"({"properties":{"target":{"type":"array"}},"required":["target"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](CameraComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 Vector3f target;
@@ -480,9 +479,11 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
                 return c.Serialize(AgentDetailLevel::Summary);
             })
         .Action("align_view", "Align orbit camera to front/back/top/bottom/left/right axis.",
-            nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"axis"})},
-                {"properties", nlohmann::json{{"axis", nlohmann::json{{"type", "string"},
-                    {"enum", nlohmann::json::array({"front", "back", "top", "bottom", "left", "right"})}}}}}},
+            R"({
+                "properties":{"axis":{"enum":["front","back","top","bottom","left","right"],"type":"string"}},
+                "required":["axis"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             [](CameraComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 if (!args.contains("axis") || !args["axis"].is_string() || !c.AlignAxis(args["axis"].get_ref<const std::string&>()))
@@ -495,7 +496,7 @@ const TypeDesc& CameraComponent::StaticTypeDesc()
                 return c.Serialize(AgentDetailLevel::Summary);
             })
         .Action("fit_bounds", "Fit camera distance and target to scene bounds.",
-            nlohmann::json{{"type", "object"}, {"properties", nlohmann::json{{"aspect", nlohmann::json{{"type", "number"}}}}}},
+            R"({"properties":{"aspect":{"type":"number"}},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](CameraComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 Scene* scene = c.OwnerScene();
@@ -705,8 +706,7 @@ const TypeDesc& ModelComponent::StaticTypeDesc()
         .Field("active_lod", &ModelComponent::activeLod_).ReadOnly()
         .Field("has_skeleton", &ModelComponent::hasSkeleton_).ReadOnly()
         .Action("load_asset", "Load a 3D asset file onto this model component.",
-            nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"path"})},
-                {"properties", nlohmann::json{{"path", nlohmann::json{{"type", "string"}}}}}},
+            R"({"properties":{"path":{"type":"string"}},"required":["path"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](ModelComponent& m, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 if (!args.contains("path") || !args["path"].is_string())
@@ -843,10 +843,7 @@ const TypeDesc& ParticleSystemComponent::StaticTypeDesc()
         .Field("gas_opacity", &ParticleSystemComponent::gasOpacity_).Range(0.0, 4.0).Default(1.0f)
         .Field("sim_time", &ParticleSystemComponent::simTime_).ReadOnly().Unit("seconds")
         .Action("reset", "Restart GPU particle simulation with optional seed or count.",
-            nlohmann::json{{"type", "object"}, {"properties", nlohmann::json{
-                {"seed", nlohmann::json{{"type", "integer"}}},
-                {"count", nlohmann::json{{"type", "integer"}}},
-            }}},
+            R"({"properties":{"count":{"type":"integer"},"seed":{"type":"integer"}},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](ParticleSystemComponent& p, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 if (const auto it = args.find("seed"); it != args.end())

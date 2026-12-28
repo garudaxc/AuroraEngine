@@ -244,7 +244,7 @@ json BuildJsonSchema(const TypeDesc& desc)
             {"name", a.name},
             {"summary", a.summary},
             {"permission", AgentPermissionName(a.permission)},
-            {"params_schema", a.paramsSchema},
+            {"params_schema", a.paramsSchema.Get()},
         });
     }
 

@@ -47,20 +47,20 @@ uint32_t Fade(const Json& p, float fallback)
 Commands::Commands(AgentServer& server, Mixer& mixer) : AgentCommandScope(server)
 {
     constexpr auto read = Permission::ReadOnly, write = Permission::RuntimeMutate;
-    Add("audio.schema", "Supported audio formats and synthesis operators", Json::object(), read,
+    Add("audio.schema", "Supported audio formats and synthesis operators", R"({})"_schema, read,
         [](const Json&, bool) { return Schema(); });
-    Add("audio.status", "Mixer clock, buses, buffers and device state", Json::object(), read,
+    Add("audio.status", "Mixer clock, buses, buffers and device state", R"({})"_schema, read,
         [&mixer](const Json&, bool) { return mixer.Status(); });
-    Add("audio.validate", "Validate a bounded procedural recipe", {{"recipe", "object"}}, read,
+    Add("audio.validate", "Validate a bounded procedural recipe", R"({"recipe":"object"})"_schema, read,
         [](const Json& p, bool)
         {
             std::string error;
             auto valid = ValidateRecipe(p.at("recipe"), error);
             return Json{{"valid", valid}, {"error", error}};
         });
-    Add("audio.search", "Search mounted audio IDs", {{"query", "string?"}}, read,
+    Add("audio.search", "Search mounted audio IDs", R"({"query":"string?"})"_schema, read,
         [&mixer](const Json& p, bool full) { return mixer.Assets(p.value("query", ""), full); });
-    Add("audio.inspect", "Inspect a source or cue", {{"id", "string"}}, read,
+    Add("audio.inspect", "Inspect a source or cue", R"({"id":"string"})"_schema, read,
         [&mixer](const Json& p, bool)
         {
             auto id = p.at("id").get<std::string>();
@@ -73,12 +73,14 @@ Commands::Commands(AgentServer& server, Mixer& mixer) : AgentCommandScope(server
             return Json{{"assets", result}};
         });
     for (bool stream : {false, true})
-        Add(stream ? "audio.streams" : "audio.voices", "List live source cursors and buffering", Json::object(), read,
+        Add(stream ? "audio.streams" : "audio.voices", "List live source cursors and buffering", R"({})"_schema, read,
             [&mixer, stream](const Json&, bool full) { return mixer.Voices(stream, full); });
-    const Json request = {{"cue", "string"},         {"loop", "bool?"},          {"tag", "string?"},
-                          {"position", "vec3?"},     {"velocity", "vec3?"},      {"forward", "vec3?"},
-                          {"gain", "[0,4]"},         {"pitch", "[0.125,4]"},     {"seed", "uint64?"},
-                          {"surface_id", "string?"}, {"delay_frames", "uint32?"}};
+    static const auto request = R"({
+        "cue":"string", "loop":"bool?", "tag":"string?",
+        "position":"vec3?", "velocity":"vec3?", "forward":"vec3?",
+        "gain":"[0,4]", "pitch":"[0.125,4]", "seed":"uint64?",
+        "surface_id":"string?", "delay_frames":"uint32?"
+    })"_schema;
     auto render = [&mixer](const Json& p, bool save)
     {
         auto frames = uint32_t(Value(p, "seconds", 1, .001f, save ? 60.f : 5.f) * SampleRate + .5f);
@@ -104,13 +106,20 @@ Commands::Commands(AgentServer& server, Mixer& mixer) : AgentCommandScope(server
         }
         return result;
     };
-    auto preview = request;
-    preview["seconds"] = "0.001..5";
-    Add("audio.preview", "Render a cue to an isolated meter", preview, read,
+    Add("audio.preview", "Render a cue to an isolated meter",
+        AgentSchema::Deferred([] {
+            auto spec = request.Get();
+            spec["seconds"] = "0.001..5";
+            return spec;
+        }), read,
         [render](const Json& p, bool) { return render(p, false); });
-    preview["path"] = "output.wav";
-    preview["seconds"] = "0.001..60";
-    Add("audio.export", "Write an isolated stereo WAV", preview, Permission::AssetPersist,
+    Add("audio.export", "Write an isolated stereo WAV",
+        AgentSchema::Deferred([] {
+            auto spec = request.Get();
+            spec["path"] = "output.wav";
+            spec["seconds"] = "0.001..60";
+            return spec;
+        }), Permission::AssetPersist,
         [render](const Json& p, bool) { return render(p, true); });
     Add("audio.play", "Play a mounted cue", request, write,
         [&mixer](const Json& p, bool)
@@ -128,7 +137,7 @@ Commands::Commands(AgentServer& server, Mixer& mixer) : AgentCommandScope(server
                 throw std::invalid_argument(error);
             return Json{{"submitted", true}};
         });
-    Add("audio.reload", "Validate and swap the mounted catalog", Json::object(), write,
+    Add("audio.reload", "Validate and swap the mounted catalog", R"({})"_schema, write,
         [&mixer](const Json&, bool)
         {
             std::string error;
@@ -136,7 +145,7 @@ Commands::Commands(AgentServer& server, Mixer& mixer) : AgentCommandScope(server
                 throw std::invalid_argument(error);
             return mixer.Status();
         });
-    Add("audio.set_bus", "Set internal gain and mute", {{"bus", "string"}, {"gain", "[0,4]"}, {"mute", "bool?"}}, write,
+    Add("audio.set_bus", "Set internal gain and mute", R"({"bus":"string","gain":"[0,4]","mute":"bool?"})"_schema, write,
         [&mixer](const Json& p, bool)
         {
             Require(mixer.SetBus(p.at("bus").get<std::string>(), Value(p, "gain", 1, 0, 4), p.value("mute", false)),
@@ -146,14 +155,19 @@ Commands::Commands(AgentServer& server, Mixer& mixer) : AgentCommandScope(server
     for (auto op : {"pause", "resume", "stop", "seek", "crossfade"})
     {
         std::string operation = op;
-        Json spec = {{"handle", "uint64"}};
+        auto spec = R"({"handle":"uint64"})"_schema;
         if (operation == "seek")
-            spec["frame"] = "source PCM frame";
-        if (operation == "crossfade")
-            spec.update(request);
-        if (operation == "stop" || operation == "crossfade")
-            spec["fade_s"] = "0..60";
-        Add("audio." + operation, "Control an active voice", spec, write,
+            spec = R"({"handle":"uint64","frame":"source PCM frame"})"_schema;
+        else if (operation == "stop")
+            spec = R"({"handle":"uint64","fade_s":"0..60"})"_schema;
+        else if (operation == "crossfade")
+            spec = AgentSchema::Deferred([] {
+                auto fade = request.Get();
+                fade["handle"] = "uint64";
+                fade["fade_s"] = "0..60";
+                return fade;
+            });
+        Add("audio." + operation, "Control an active voice", std::move(spec), write,
             [&mixer, operation](const Json& p, bool)
             {
                 auto handle = Id(p);

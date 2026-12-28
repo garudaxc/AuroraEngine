@@ -21,7 +21,7 @@ protected:
     using Json = nlohmann::json;
     using Permission = AgentPermission;
     using Handler = std::function<Json(const Json&, bool)>;
-    void Add(const std::string& name, const char* description, Json schema, Permission permission, Handler handler)
+    void Add(const std::string& name, const char* description, AgentSchema schema, Permission permission, Handler handler)
     {
         server_.RegisterCommand(
             {name, name.substr(0, name.find('.')), description, std::move(schema), permission, true},

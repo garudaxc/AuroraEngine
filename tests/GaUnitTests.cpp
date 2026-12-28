@@ -2295,6 +2295,54 @@ void TestAgentServerCore()
     SimulationControl::Get().Reset();
 }
 
+void TestAgentCommandSchemas()
+{
+    using nlohmann::json;
+    AgentServer server;
+    auto registerProbe = [&](AgentSchema schema) {
+        server.RegisterCommand({"test.probe", "test", "Schema probe", std::move(schema)},
+            [](const json&, const AgentRequestContext&) { return AgentResponse::Ok("pong"); });
+    };
+    auto capabilities = [&](const char* detail, const char* prefix = "test.probe", const char* category = "test") {
+        return server.DispatchEnvelope({
+            {"command", "agent.capabilities"}, {"detail", detail},
+            {"params", {{"prefix", prefix}, {"category", category}}},
+        });
+    };
+
+    static int builds;
+    builds = 0;
+    registerProbe(AgentSchema::Deferred([] { return json{{"version", ++builds}}; }));
+    server.RegisterAlias("probe", "test.probe");
+    GA_CHECK(server.DispatchEnvelope({{"command", "probe"}, {"detail", "full"}})["result"] == "pong");
+    const auto summary = capabilities("summary");
+    GA_CHECK(summary["truncated"] == true && summary["omitted"] == json::array({"params_schema"}));
+    GA_CHECK(summary["result"]["count"] == 1 && !summary["result"]["commands"][0].contains("params_schema"));
+    GA_CHECK(capabilities("full", "test.other")["result"]["count"] == 0);
+    GA_CHECK(capabilities("full", "test.probe", "other")["result"]["count"] == 0);
+    GA_CHECK(builds == 0);
+
+    const auto full = capabilities("full");
+    GA_CHECK(builds == 1 && full["result"]["commands"][0]["params_schema"]["version"] == 1);
+    GA_CHECK(full["result"]["aliases"]["probe"] == "test.probe");
+    GA_CHECK(capabilities("full") == full && builds == 1);
+
+    // Replacing the command must replace its cached schema without invalidating its alias.
+    json dynamicSchema{{"version", 2}};
+    registerProbe(dynamicSchema);
+    dynamicSchema["version"] = 3;
+    GA_CHECK(server.DispatchEnvelope({{"command", "probe"}})["result"] == "pong");
+    GA_CHECK(capabilities("full")["result"]["commands"][0]["params_schema"]["version"] == 2);
+    registerProbe(R"(null)"_schema);
+    const auto nullSchema = capabilities("full");
+    const auto& command = nullSchema["result"]["commands"][0];
+    GA_CHECK(command.contains("params_schema") && command["params_schema"].is_null());
+    GA_CHECK(capabilities("full") == nullSchema);
+    registerProbe(R"({})"_schema);
+    GA_CHECK(capabilities("full")["result"]["commands"][0]["params_schema"] == json::object());
+    GA_CHECK(builds == 1);
+}
+
 void TestInputInjectorAndReplay()
 {
     EventDispatcher dispatcher;
@@ -5409,6 +5457,7 @@ int main()
     TestLogRingBuffer();
     TestSimulationControl();
     TestAgentServerCore();
+    TestAgentCommandSchemas();
     TestInputInjectorAndReplay();
     TestTouchInputInjectorAndAgentCommands();
     TestInspectHubAndWaitUntil();

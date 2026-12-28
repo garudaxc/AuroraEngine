@@ -1959,7 +1959,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.schema", "scene", "Return JSON schemas for registered scene components.",
-            json{{"type", "object"}, {"properties", json{{"component", json{{"type", "string"}}}}}},
+            R"({"properties":{"component":{"type":"string"}},"type":"object"})"_schema,
             AgentPermission::ReadOnly, true},
         [](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             if (params.contains("component") && !params["component"].is_string())
@@ -1977,10 +1977,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.tree", "scene", "Return scene hierarchy tree (summary omits transforms/props).",
-            json{{"type", "object"}, {"properties", json{
-                {"root", json{}},
-                {"max_depth", json{{"type", "integer"}}},
-            }}},
+            R"({"properties":{"max_depth":{"type":"integer"},"root":null},"type":"object"})"_schema,
             AgentPermission::ReadOnly, true},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             const SceneNode* root = &scene_.Root();
@@ -2008,19 +2005,22 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.query", "scene", "Query scene nodes by name, path prefix, tags, components, or limit.",
-            json{{"type", "object"}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-                {"path_prefix", json{{"type", "string"}}},
-                {"tag", json{{"type", "string"}}},
-                {"components", json{{"type", "array"}}},
-                {"active_only", json{{"type", "boolean"}}},
-                {"limit", json{{"type", "integer"}}},
-                {"offset", json{{"type", "integer"}}},
-                {"count_only", json{{"type", "boolean"}}},
-                {"fields", json{{"type", "array"}, {"items", json{{"type", "string"}}}}},
-                {"bounds_contains_point", json{{"type", "array"}}},
-                {"bounds_intersects", json{{"type", "object"}}},
-            }}},
+            R"({
+                "properties":{
+                    "active_only":{"type":"boolean"},
+                    "bounds_contains_point":{"type":"array"},
+                    "bounds_intersects":{"type":"object"},
+                    "components":{"type":"array"},
+                    "count_only":{"type":"boolean"},
+                    "fields":{"items":{"type":"string"},"type":"array"},
+                    "limit":{"type":"integer"},
+                    "name":{"type":"string"},
+                    "offset":{"type":"integer"},
+                    "path_prefix":{"type":"string"},
+                    "tag":{"type":"string"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly, true},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             return QueryScene(scene_, params, ctx);
@@ -2028,16 +2028,19 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.overlaps", "scene", "Detect overlapping 3D world AABBs between scene nodes.",
-            json{{"type", "object"}, {"properties", json{
-                {"node", json{}},
-                {"nodes", json{{"type", "array"}}},
-                {"against", json{{"type", "object"}}},
-                {"ignore_hierarchy", json{{"type", "boolean"}}},
-                {"min_penetration", json{{"type", "number"}}},
-                {"limit", json{{"type", "integer"}}},
-                {"offset", json{{"type", "integer"}}},
-                {"count_only", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "against":{"type":"object"},
+                    "count_only":{"type":"boolean"},
+                    "ignore_hierarchy":{"type":"boolean"},
+                    "limit":{"type":"integer"},
+                    "min_penetration":{"type":"number"},
+                    "node":null,
+                    "nodes":{"type":"array"},
+                    "offset":{"type":"integer"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly, true},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             return QueryOverlaps(scene_, params, ctx);
@@ -2045,21 +2048,25 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.query_spatial", "scene", "Query scene nodes via the incremental dynamic BVH (aabb, sphere, frustum or ray).",
-            json{{"type", "object"}, {"required", json::array({"shape"})}, {"properties", json{
-                {"shape", json{{"type", "string"}, {"enum", json::array({"aabb", "sphere", "frustum", "ray"})}}},
-                {"min", json{{"type", "array"}}},
-                {"max", json{{"type", "array"}}},
-                {"center", json{{"type", "array"}}},
-                {"radius", json{{"type", "number"}}},
-                {"origin", json{{"type", "array"}}},
-                {"direction", json{{"type", "array"}}},
-                {"max_distance", json{{"type", "number"}}},
-                {"aspect", json{{"type", "number"}}},
-                {"categories", json{{"type", "array"}}},
-                {"limit", json{{"type", "integer"}}},
-                {"offset", json{{"type", "integer"}}},
-                {"count_only", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "aspect":{"type":"number"},
+                    "categories":{"type":"array"},
+                    "center":{"type":"array"},
+                    "count_only":{"type":"boolean"},
+                    "direction":{"type":"array"},
+                    "limit":{"type":"integer"},
+                    "max":{"type":"array"},
+                    "max_distance":{"type":"number"},
+                    "min":{"type":"array"},
+                    "offset":{"type":"integer"},
+                    "origin":{"type":"array"},
+                    "radius":{"type":"number"},
+                    "shape":{"enum":["aabb","sphere","frustum","ray"],"type":"string"}
+                },
+                "required":["shape"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly, true},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             return QuerySpatial(scene_, params, ctx);
@@ -2067,7 +2074,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.get_node", "scene", "Inspect a single scene node by id or path.",
-            json{{"type", "object"}, {"required", json::array({"node"})}, {"properties", json{{"node", json{}}}}},
+            R"({"properties":{"node":null},"required":["node"],"type":"object"})"_schema,
             AgentPermission::ReadOnly, true},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             if (!params.contains("node"))
@@ -2138,14 +2145,17 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.create_node", "scene", "Create a node with optional transform and components.",
-            json{{"type", "object"}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-                {"parent", json{}},
-                {"active", json{{"type", "boolean"}}},
-                {"tags", json{{"type", "array"}}},
-                {"transform", json{{"type", "object"}}},
-                {"components", json{{"type", "object"}}},
-            }}},
+            R"({
+                "properties":{
+                    "active":{"type":"boolean"},
+                    "components":{"type":"object"},
+                    "name":{"type":"string"},
+                    "parent":null,
+                    "tags":{"type":"array"},
+                    "transform":{"type":"object"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [singleNodeOp](const json& params, const AgentRequestContext&) -> AgentResponse {
             return singleNodeOp(params, "create_node", "scene_edit_failed");
@@ -2153,10 +2163,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.delete_node", "scene", "Delete a node and its descendants.",
-            json{{"type", "object"}, {"required", json::array({"node"})}, {"properties", json{
-                {"node", json{}},
-                {"force", json{{"type", "boolean"}}},
-            }}},
+            R"({"properties":{"force":{"type":"boolean"},"node":null},"required":["node"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate, false},
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("node"))
@@ -2180,15 +2187,19 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.duplicate_node", "scene", "Deep-copy a subtree and override properties of the copy's root.",
-            json{{"type", "object"}, {"required", json::array({"node"})}, {"properties", json{
-                {"node", json{}},
-                {"parent", json{}},
-                {"name", json{{"type", "string"}}},
-                {"active", json{{"type", "boolean"}}},
-                {"tags", json{{"type", "array"}}},
-                {"transform", json{{"type", "object"}}},
-                {"components", json{{"type", "object"}}},
-            }}},
+            R"({
+                "properties":{
+                    "active":{"type":"boolean"},
+                    "components":{"type":"object"},
+                    "name":{"type":"string"},
+                    "node":null,
+                    "parent":null,
+                    "tags":{"type":"array"},
+                    "transform":{"type":"object"}
+                },
+                "required":["node"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [this, singleNodeOp](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -2209,11 +2220,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.reparent_node", "scene", "Move a node under another parent.",
-            json{{"type", "object"}, {"required", json::array({"node", "parent"})}, {"properties", json{
-                {"node", json{}},
-                {"parent", json{}},
-                {"keep_world_transform", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{"keep_world_transform":{"type":"boolean"},"node":null,"parent":null},
+                "required":["node","parent"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (params.contains("keep_world_transform") && !params["keep_world_transform"].is_boolean())
@@ -2233,11 +2244,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.add_component", "scene", "Attach a component to a node with optional initial props.",
-            json{{"type", "object"}, {"required", json::array({"node", "type"})}, {"properties", json{
-                {"node", json{}},
-                {"type", json{{"type", "string"}}},
-                {"props", json{{"type", "object"}}},
-            }}},
+            R"({
+                "properties":{"node":null,"props":{"type":"object"},"type":{"type":"string"}},
+                "required":["node","type"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -2284,10 +2295,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.remove_component", "scene", "Remove a component from a node.",
-            json{{"type", "object"}, {"required", json::array({"node", "type"})}, {"properties", json{
-                {"node", json{}},
-                {"type", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"node":null,"type":{"type":"string"}},"required":["node","type"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate, false},
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -2310,15 +2318,19 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.set", "scene", "Patch a node's metadata, local/world transform, and component fields.",
-            json{{"type", "object"}, {"required", json::array({"node"})}, {"properties", json{
-                {"node", json{}},
-                {"name", json{{"type", "string"}}},
-                {"active", json{{"type", "boolean"}}},
-                {"tags", json{{"type", "array"}}},
-                {"transform", json{{"type", "object"}}},
-                {"components", json{{"type", "object"}}},
-                {"dry_run", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "active":{"type":"boolean"},
+                    "components":{"type":"object"},
+                    "dry_run":{"type":"boolean"},
+                    "name":{"type":"string"},
+                    "node":null,
+                    "tags":{"type":"array"},
+                    "transform":{"type":"object"}
+                },
+                "required":["node"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("node"))
@@ -2398,12 +2410,16 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.invoke", "scene", "Invoke a reflected Action on a node's component.",
-            json{{"type", "object"}, {"required", json::array({"node", "component", "action"})}, {"properties", json{
-                {"node", json{}},
-                {"component", json{{"type", "string"}}},
-                {"action", json{{"type", "string"}}},
-                {"args", json{{"type", "object"}}},
-            }}},
+            R"({
+                "properties":{
+                    "action":{"type":"string"},
+                    "args":{"type":"object"},
+                    "component":{"type":"string"},
+                    "node":null
+                },
+                "required":["node","component","action"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -2465,10 +2481,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.batch", "scene", "Apply scene edits atomically, including duplicate_node, set_where, delete_where, $ref and $ref/child paths.",
-            json{{"type", "object"}, {"required", json::array({"ops"})}, {"properties", json{
-                {"ops", json{{"type", "array"}}},
-                {"compact", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{"compact":{"type":"boolean"},"ops":{"type":"array"}},
+                "required":["ops"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [this, rollback](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             if (!params.contains("ops") || !params["ops"].is_array() || params["ops"].empty())
@@ -2546,20 +2563,23 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.spawn_primitive", "scene", "Convenience command to spawn a procedural primitive node.",
-            json{{"type", "object"}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-                {"parent", json{}},
-                {"primitive", json{{"type", "string"}, {"enum", json::array({"box", "sphere", "plane", "cylinder", "cone"})}}},
-                {"size", json{{"type", "array"}}},
-                {"segments", json{{"type", "integer"}}},
-                {"position", json{{"type", "array"}}},
-                {"rotation_euler_deg", json{{"type", "array"}}},
-                {"scale", json{{"type", "array"}}},
-                {"base_color", json{{"type", "array"}}},
-                {"metallic", json{{"type", "number"}}},
-                {"roughness", json{{"type", "number"}}},
-                {"emissive", json{{"type", "array"}}},
-            }}},
+            R"({
+                "properties":{
+                    "base_color":{"type":"array"},
+                    "emissive":{"type":"array"},
+                    "metallic":{"type":"number"},
+                    "name":{"type":"string"},
+                    "parent":null,
+                    "position":{"type":"array"},
+                    "primitive":{"enum":["box","sphere","plane","cylinder","cone"],"type":"string"},
+                    "rotation_euler_deg":{"type":"array"},
+                    "roughness":{"type":"number"},
+                    "scale":{"type":"array"},
+                    "segments":{"type":"integer"},
+                    "size":{"type":"array"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [singleNodeOp](const json& params, const AgentRequestContext&) -> AgentResponse {
             return singleNodeOp(params, "spawn_primitive", "spawn_failed");
@@ -2567,12 +2587,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.load_model", "scene", "Load a glTF/GLB (or host-supported FBX) model into a node.",
-            json{{"type", "object"}, {"required", json::array({"path"})}, {"properties", json{
-                {"path", json{{"type", "string"}}},
-                {"node", json{}},
-                {"name", json{{"type", "string"}}},
-                {"parent", json{}},
-            }}},
+            R"({
+                "properties":{"name":{"type":"string"},"node":null,"parent":null,"path":{"type":"string"}},
+                "required":["path"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [singleNodeOp](const json& params, const AgentRequestContext&) -> AgentResponse {
             return singleNodeOp(params, "load_model", "model_load_failed");
@@ -2580,7 +2599,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.undo", "scene", "Undo the last scene mutation.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate, false},
         [this](const json&, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -2595,7 +2614,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.redo", "scene", "Redo a previously undone scene mutation.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate, false},
         [this](const json&, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -2610,7 +2629,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.export", "scene", "Export the full scene hierarchy and components as JSON.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly, false},
         [this](const json&, const AgentRequestContext&) -> AgentResponse {
             return AgentResponse::Ok(scene_.Serialize(AgentDetailLevel::Full), AgentDetailLevel::Full);
@@ -2618,9 +2637,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.save", "scene", "Atomically save the scene JSON document to disk.",
-            json{{"type", "object"}, {"required", json::array({"path"})}, {"properties", json{
-                {"path", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"path":{"type":"string"}},"required":["path"],"type":"object"})"_schema,
             AgentPermission::AssetPersist, false},
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("path") || !params["path"].is_string())
@@ -2634,10 +2651,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"scene.load", "scene", "Load and replace the scene from a JSON file or inline document.",
-            json{{"type", "object"}, {"properties", json{
-                {"path", json{{"type", "string"}}},
-                {"document", json{{"type", "object"}}},
-            }}},
+            R"({"properties":{"document":{"type":"object"},"path":{"type":"string"}},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate, false},
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
             json before = scene_.Serialize(AgentDetailLevel::Full);
@@ -2697,10 +2711,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
     registerCmd(
         AgentCommandSpec{
             "prefab.dependents", "prefab", "Find affected prefab recipes and placed roots.",
-            json{{"type", "object"},
-                 {"required", {"asset", "kind"}},
-                 {"properties",
-                  {{"asset", {{"type", "string"}}}, {"kind", {{"enum", {"mesh", "material", "prefab"}}}}}}},
+            R"({
+                "properties":{"asset":{"type":"string"},"kind":{"enum":["mesh","material","prefab"]}},
+                "required":["asset","kind"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly, false},
         [this](const json& params, const AgentRequestContext& ctx) -> AgentResponse
         {
@@ -2750,30 +2765,62 @@ void SceneAgentBridge::Attach(AgentServer& server)
     for (const std::string command : {"prefab.schema", "prefab.validate", "prefab.inspect"})
     {
         registerCmd(
-            AgentCommandSpec{command, "prefab", "Describe or inspect a procedural assembly.", json{{"type", "object"}},
+            AgentCommandSpec{command, "prefab", "Describe or inspect a procedural assembly.", R"({"type":"object"})"_schema,
                              AgentPermission::ReadOnly, false},
             [this, command](const json& params, const AgentRequestContext& ctx) -> AgentResponse
             {
                 if (command == "prefab.schema")
-                    return AgentResponse::Ok(
-                        json{{"schema_version", 1},
-                             {"max_lods", 4},
-                             {"lod_fields", {"level", "screen_size", "segments_scale", "simplify_ratio", "simplify_error",
-                                             "simplify_min_angle_deg", "simplify_max_edge"}},
-                             {"max_parts", 4096},
-                             {"max_depth", 8},
-                             {"nested_part", {{"id", "left"}, {"prefab", "door_unit"}, {"params", {{"width", 1.2}}}}},
-                             {"joint_path_example", "left/door"},
-                             {"anchor_path_example", "left/door.latch"},
-                             {"batch_ops", {"define_prefab", "spawn_prefab", "set_prefab_params", "extract_prefab"}},
-                             {"parts",
-                              {"id", "mesh", "prefab", "params", "material", "tint", "anchors", "attach", "position",
-                               "rotation_euler_deg", "mesh_offset", "mobility", "joint", "collider", "repeat", "when",
-                               "last_lod","markings"}},
-                          {"placement_fields",{"placement_id","serial","variant","labels"}},
-                          {"markings",{{"glyphs","0-9 A-Z -./:+#_ space"},{"icons",{"arrow","warning","up"}},
-                                       {"max_characters",32},{"max_segments",256},{"page_size",1024},{"max_pages",4}}}},
-                        ctx.detail);
+                {
+                    static const auto schema = R"({
+                        "anchor_path_example":"left/door.latch",
+                        "batch_ops":["define_prefab","spawn_prefab","set_prefab_params","extract_prefab"],
+                        "joint_path_example":"left/door",
+                        "lod_fields":[
+                            "level",
+                            "screen_size",
+                            "segments_scale",
+                            "simplify_ratio",
+                            "simplify_error",
+                            "simplify_min_angle_deg",
+                            "simplify_max_edge"
+                        ],
+                        "markings":{
+                            "glyphs":"0-9 A-Z -./:+#_ space",
+                            "icons":["arrow","warning","up"],
+                            "max_characters":32,
+                            "max_pages":4,
+                            "max_segments":256,
+                            "page_size":1024
+                        },
+                        "max_depth":8,
+                        "max_lods":4,
+                        "max_parts":4096,
+                        "nested_part":{"id":"left","params":{"width":1.2},"prefab":"door_unit"},
+                        "parts":[
+                            "id",
+                            "mesh",
+                            "prefab",
+                            "params",
+                            "material",
+                            "tint",
+                            "anchors",
+                            "attach",
+                            "position",
+                            "rotation_euler_deg",
+                            "mesh_offset",
+                            "mobility",
+                            "joint",
+                            "collider",
+                            "repeat",
+                            "when",
+                            "last_lod",
+                            "markings"
+                        ],
+                        "placement_fields":["placement_id","serial","variant","labels"],
+                        "schema_version":1
+                    })"_schema;
+                    return AgentResponse::Ok(schema.Get(), ctx.detail);
+                }
                 std::string error;
                 PrefabInstance local;
                 const PrefabInstance* source = &local;
@@ -2801,14 +2848,17 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"mesh.validate", "mesh", "Validate a procedural MeshGraph (and optional materials) on CPU and optionally evaluate stats.",
-            json{{"type", "object"}, {"properties", json{
-                {"mesh_graph", json{{"type", "object"}}},
-                {"file", json{{"type", "string"}}},
-                {"asset", json{{"type", "string"}}},
-                {"params", json{{"type", "object"}}},
-                {"materials", json{{"type", "object"}}},
-                {"evaluate", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "asset":{"type":"string"},
+                    "evaluate":{"type":"boolean"},
+                    "file":{"type":"string"},
+                    "materials":{"type":"object"},
+                    "mesh_graph":{"type":"object"},
+                    "params":{"type":"object"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly, false},
         [this, resolveMatsForValidation](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             std::string err;
@@ -2909,14 +2959,18 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"mesh.define", "mesh", "Define or update a named procedural mesh or material asset in the scene library.",
-            json{{"type", "object"}, {"required", json::array({"name"})}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-                {"kind", json{{"type", "string"}, {"enum", json::array({"mesh", "material"})}}},
-                {"mesh_graph", json{{"type", "object"}}},
-                {"file", json{{"type", "string"}}},
-                {"materials", json{{"type", "object"}}},
-                {"material", json{{"type", "object"}}},
-            }}},
+            R"({
+                "properties":{
+                    "file":{"type":"string"},
+                    "kind":{"enum":["mesh","material"],"type":"string"},
+                    "material":{"type":"object"},
+                    "materials":{"type":"object"},
+                    "mesh_graph":{"type":"object"},
+                    "name":{"type":"string"}
+                },
+                "required":["name"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [this, rollback](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("name") || !params["name"].is_string())
@@ -2959,7 +3013,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
     };
     registerCmd(
         AgentCommandSpec{"mesh.list", "mesh", "List named procedural meshes and materials stored in the scene.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly, false},
         [this, visitReferences](const json&, const AgentRequestContext& ctx) -> AgentResponse {
             std::unordered_map<std::string, std::size_t> meshRefs;
@@ -2991,10 +3045,11 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"mesh.inspect", "mesh", "Inspect a named procedural mesh or material definition.",
-            json{{"type", "object"}, {"required", json::array({"name"})}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-                {"kind", json{{"type", "string"}, {"enum", json::array({"mesh", "material"})}}},
-            }}},
+            R"({
+                "properties":{"kind":{"enum":["mesh","material"],"type":"string"},"name":{"type":"string"}},
+                "required":["name"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly, false},
         [this](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("name") || !params["name"].is_string())
@@ -3026,11 +3081,15 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"mesh.delete", "mesh", "Delete a named procedural mesh or material from the scene library.",
-            json{{"type", "object"}, {"required", json::array({"name"})}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-                {"kind", json{{"type", "string"}, {"enum", json::array({"mesh", "material"})}}},
-                {"force", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "force":{"type":"boolean"},
+                    "kind":{"enum":["mesh","material"],"type":"string"},
+                    "name":{"type":"string"}
+                },
+                "required":["name"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate, false},
         [this, visitReferences](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("name") || !params["name"].is_string())
@@ -3066,13 +3125,17 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"mesh.export", "mesh", "Bake and export a procedural mesh asset or node to a standard .glb file.",
-            json{{"type", "object"}, {"required", json::array({"path"})}, {"properties", json{
-                {"path", json{{"type", "string"}}},
-                {"asset", json{{"type", "string"}}},
-                {"node", json{}},
-                {"params", json{{"type", "object"}}},
-                {"bake_textures", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "asset":{"type":"string"},
+                    "bake_textures":{"type":"boolean"},
+                    "node":null,
+                    "params":{"type":"object"},
+                    "path":{"type":"string"}
+                },
+                "required":["path"],
+                "type":"object"
+            })"_schema,
             AgentPermission::AssetPersist, false},
         [this, resolveMatsForValidation](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("path") || !params["path"].is_string())
@@ -3180,7 +3243,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"texture.list_recipes", "texture", "List built-in TextureGen JSON recipes.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly, true},
         [](const json&, const AgentRequestContext& ctx) -> AgentResponse {
             const auto recipes = MeshGen::ListBuiltinTextureRecipes();
@@ -3198,13 +3261,16 @@ void SceneAgentBridge::Attach(AgentServer& server)
 
     registerCmd(
         AgentCommandSpec{"texture.validate", "texture", "Validate a TextureGraph recipe/JSON or ProceduralMaterial definition offline.",
-            json{{"type", "object"}, {"properties", json{
-                {"graph", json{{"type", "object"}}},
-                {"recipe", json{{"type", "string"}}},
-                {"graph_node", json{{"type", "string"}}},
-                {"materials", json{{"type", "object"}}},
-                {"tileable", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "graph":{"type":"object"},
+                    "graph_node":{"type":"string"},
+                    "materials":{"type":"object"},
+                    "recipe":{"type":"string"},
+                    "tileable":{"type":"boolean"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly, false},
         [resolveMatsForValidation](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             std::string err;

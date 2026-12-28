@@ -406,18 +406,72 @@ json Properties(std::initializer_list<std::pair<const char*, const char*>> field
         result[field.first] = *field.second ? json{{"type", field.second}} : json::object();
     return result;
 }
+
+// Each mesh command extends a copy of the common source contract on first use.
+json MeshSourceSchema()
+{
+    static const auto source = R"({
+        "type":"object",
+        "properties":{"mesh_graph":{"type":"object"},"asset":{"type":"string"},"node":{},
+                      "graph_node":{"type":"string"},"params":{"type":"object"}},
+        "oneOf":[{"required":["node"]},{"required":["mesh_graph"]},{"required":["asset"]}]
+    })"_schema;
+    return source.Get();
+}
+
+json SampleSchema(bool field)
+{
+    auto schema = MeshSourceSchema();
+    auto& properties = schema["properties"];
+    properties["points"] = {{"type", "array"}, {"minItems", 1}, {"maxItems", MaxSamples}};
+    properties["space"] = {{"enum", {"local", "world"}}, {"default", "local"}};
+    if (field)
+        properties.update(Properties({{"base_z", "number"}, {"scale_z", "number"}, {"epsilon", "number"}}));
+    schema["required"] = {"points"};
+    return schema;
+}
+
+json InspectionSchema(bool preview)
+{
+    auto schema = MeshSourceSchema();
+    auto& properties = schema["properties"];
+    properties.update(Properties({{"group", "string"}, {"lod", "integer"}, {"finalized", "boolean"},
+        {"intersections", "boolean"}, {"require_closed", "boolean"}, {"min_angle_deg", "number"}, {"max_edge", "number"}}));
+    if (preview)
+    {
+        properties.update(Properties({{"path", "string"}, {"resolution", "integer"}, {"bounds", "object"},
+            {"mode", "string"}, {"axis", "string"}, {"slice", "number"}, {"base_z", "number"}, {"scale_z", "number"}}));
+        schema["required"] = {"path"};
+    }
+    return schema;
+}
+
+json ScatterSchema()
+{
+    auto schema = MeshSourceSchema();
+    auto& properties = schema["properties"];
+    properties.update(Properties({{"target_node", ""}, {"seed", "integer"}, {"align_normal", "boolean"},
+        {"max_slope_deg", "number"}, {"min_distance", "number"}, {"offset_along_normal", "number"},
+        {"yaw_range_deg", "array"}, {"scale_range", "array"}}));
+    properties["count"] = {{"type", "integer"}, {"minimum", 1}, {"maximum", InstanceComponent::kMaxInstances}};
+    schema["required"] = {"target_node", "count"};
+    return schema;
+}
+
+json TextureMaterialSchema()
+{
+    static const auto material = R"({"type":"object","properties":{
+        "material":{"type":"object"},"material_name":{"type":"string"},"variant":{"type":"string"}
+    }})"_schema;
+    return material.Get();
+}
 } // namespace
 
 void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
 {
-    auto add = [&](std::string name, const char* summary, json properties, AgentPermission permission,
-                   AgentCommandHandler handler, bool detail = false, json required = json::array()) {
+    auto add = [&](std::string name, const char* summary, AgentSchema schema, AgentPermission permission,
+                   AgentCommandHandler handler, bool detail = false) {
         registeredCommands_.push_back(name);
-        json schema{{"type", "object"}, {"properties", std::move(properties)}};
-        if (!required.empty()) schema["required"] = std::move(required);
-        if (schema["properties"].contains("mesh_graph"))
-            for (const auto* key : {"node", "mesh_graph", "asset"})
-                schema["oneOf"].push_back(json{{"required", json::array({key})}});
         server.RegisterCommand({name, name.substr(0, name.find('.')), summary, std::move(schema), permission, detail},
             [handler = std::move(handler)](const json& p, const AgentRequestContext& ctx) {
                 try { return handler(p, ctx); }
@@ -427,7 +481,7 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
             });
     };
     add("mesh.schema", "Describe MeshGen operators, port types, examples and budgets. op selects one full entry.",
-        Properties({{"op", "string"}}), AgentPermission::ReadOnly,
+        R"({"type":"object","properties":{"op":{"type":"string"}}})"_schema, AgentPermission::ReadOnly,
         [](const json& p, const AgentRequestContext& ctx) {
             const auto op = p.value("op", "");
             auto detail = op.empty() ? ctx.detail : AgentDetailLevel::Full;
@@ -442,25 +496,19 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
             return AgentResponse::Ok(std::move(schema), detail);
         }, true);
 
-    json source = Properties({{"mesh_graph", "object"}, {"asset", "string"}, {"node", ""},
-        {"graph_node", "string"}, {"params", "object"}});
-    json sample = source;
-    sample["points"] = {{"type", "array"}, {"minItems", 1}, {"maxItems", MaxSamples}};
-    sample["space"] = {{"enum", {"local", "world"}}, {"default", "local"}};
     add("mesh.sample_surface", "Project XY points down onto the topmost triangle. Returns hits, Z, UV, material and slope.",
-        sample, AgentPermission::ReadOnly, [this](const json& p, const AgentRequestContext&) {
+        AgentSchema::Deferred([] { return SampleSchema(false); }), AgentPermission::ReadOnly,
+        [this](const json& p, const AgentRequestContext&) {
             return SampleSource(scene_, p, true);
-        }, false, {"points"});
-    sample.update(Properties({{"base_z", "number"}, {"scale_z", "number"}, {"epsilon", "number"}}));
+        });
     add("mesh.sample_field", "Sample height2d or sdf2d at XY, sdf3d at XYZ. Returns values, gradients and positions.",
-        sample, AgentPermission::ReadOnly, [this](const json& p, const AgentRequestContext&) {
+        AgentSchema::Deferred([] { return SampleSchema(true); }), AgentPermission::ReadOnly,
+        [this](const json& p, const AgentRequestContext&) {
             return SampleSource(scene_, p, false);
-        }, false, {"points"});
-    json inspection = source;
-    inspection.update(Properties({{"group", "string"}, {"lod", "integer"}, {"finalized", "boolean"},
-        {"intersections", "boolean"}, {"require_closed", "boolean"}, {"min_angle_deg", "number"}, {"max_edge", "number"}}));
+        });
     add("mesh.diagnose", "Inspect topology, triangle quality, UVs and optional intersections in local space.",
-        inspection, AgentPermission::ReadOnly, [this](const json& p, const AgentRequestContext& ctx) {
+        AgentSchema::Deferred([] { return InspectionSchema(false); }), AgentPermission::ReadOnly,
+        [this](const json& p, const AgentRequestContext& ctx) {
             MeshNodeValue value;
             MeshQuality report;
             std::string error;
@@ -468,27 +516,22 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
                 return Invalid(error);
             return ProceduralQuality::QualityReport(value, p, report, ctx.detail);
         }, true);
-    json preview = inspection;
-    preview.update(Properties({{"path", "string"}, {"resolution", "integer"}, {"bounds", "object"},
-        {"mode", "string"}, {"axis", "string"}, {"slice", "number"}, {"base_z", "number"}, {"scale_z", "number"}}));
     add("mesh.preview", "Preview a local field, SDF slice or triangle mesh to PNG without spawning a scene node.",
-        preview, AgentPermission::AssetPersist, [this](const json& p, const AgentRequestContext&) {
+        AgentSchema::Deferred([] { return InspectionSchema(true); }), AgentPermission::AssetPersist,
+        [this](const json& p, const AgentRequestContext&) {
             MeshNodeValue value;
             std::string error;
             if (!InspectSource(scene_, p, value, error)) return Invalid(error);
             return PreviewMeshNode(value, p);
-        }, false, {"path"});
-    json scatter = source;
-    scatter.update(Properties({{"target_node", ""}, {"seed", "integer"}, {"align_normal", "boolean"},
-        {"max_slope_deg", "number"}, {"min_distance", "number"}, {"offset_along_normal", "number"},
-        {"yaw_range_deg", "array"}, {"scale_range", "array"}}));
-    scatter["count"] = {{"type", "integer"}, {"minimum", 1}, {"maximum", InstanceComponent::kMaxInstances}};
+        });
     add("mesh.scatter_instances", "Replace target Model's Instance records with world-space surface placements in one edit.",
-        scatter, AgentPermission::RuntimeMutate, [this](const json& p, const AgentRequestContext&) {
+        AgentSchema::Deferred(ScatterSchema), AgentPermission::RuntimeMutate,
+        [this](const json& p, const AgentRequestContext&) {
             return Scatter(scene_, *this, p);
-        }, false, {"target_node", "count"});
+        });
     add("instance.query", "Read a page of local instance records without changing history or revision.",
-        Properties({{"node", ""}, {"offset", "integer"}, {"limit", "integer"}}), AgentPermission::ReadOnly,
+        R"({"type":"object","properties":{"node":{},"offset":{"type":"integer"},"limit":{"type":"integer"}},
+            "required":["node"]})"_schema, AgentPermission::ReadOnly,
         [this](const json& p, const AgentRequestContext&) {
             std::string error;
             if (!p.contains("node")) return Invalid("Expected node.");
@@ -499,10 +542,11 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
             bool ok = false;
             auto result = comp->InvokeAction("query_instances", p, ok, error);
             return ok ? AgentResponse::Ok(std::move(result)) : Invalid(error);
-        }, false, {"node"});
+        });
 
     add("texture.schema", "Describe TextureGen operators, parameters, examples and recipe graphs with required inputs.",
-        Properties({{"op", "string"}, {"recipe", "string"}}), AgentPermission::ReadOnly,
+        R"({"type":"object","properties":{"op":{"type":"string"},"recipe":{"type":"string"}}})"_schema,
+        AgentPermission::ReadOnly,
         [](const json& p, const AgentRequestContext& ctx) {
             const auto detail = p.contains("op") || p.contains("recipe") ? AgentDetailLevel::Full : ctx.detail;
             return AgentResponse::Ok(DescribeTextureSchema(detail == AgentDetailLevel::Full, p.value("recipe", ""),
@@ -525,10 +569,13 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
     };
     for (const std::string action:{"bake","prewarm"})
     {
-        auto properties=Properties({{"material","object"},{"material_name","string"},{"variant","string"}});
-        if (action=="bake") properties["output_dir"]={{"type","string"}};
+        auto schema = action == "bake" ? AgentSchema::Deferred([] {
+            auto result = TextureMaterialSchema();
+            result["properties"]["output_dir"]["type"] = "string";
+            return result;
+        }) : AgentSchema::Deferred(TextureMaterialSchema);
         add("texture."+action,action=="bake"?"Publish one verified linear KTX2 material set.":
-            "Populate the configured local surface cache.",properties,AgentPermission::AssetPersist,
+            "Populate the configured local surface cache.",std::move(schema),AgentPermission::AssetPersist,
             [this,action,resolveMaterial](const json& p,const AgentRequestContext&) {
                 if (!hooks_.onSurfaceTool) return AgentResponse::Fail("unsupported","No surface baker");
                 auto params=p;
@@ -544,10 +591,13 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
             });
     }
     add("texture.configure", "Configure material jobs and cache budgets, or explicitly retry failed requests.",
-        Properties({{"budget_bytes","integer"},{"idle_bytes","integer"},{"tile_edge","integer"},
-            {"preview_edge","integer"},{"max_dispatches","integer"},{"progressive","boolean"},
-            {"gpu_target_ms","number"},{"cache_dir","string"},{"cache_bytes","integer"},{"library_dir","string"},{"max_upload_bytes","integer"},
-            {"retry","boolean"},{"clear_cache","boolean"},{"fail_after","integer"}}),
+        R"({"type":"object","properties":{
+            "budget_bytes":{"type":"integer"},"idle_bytes":{"type":"integer"},"tile_edge":{"type":"integer"},
+            "preview_edge":{"type":"integer"},"max_dispatches":{"type":"integer"},"progressive":{"type":"boolean"},
+            "gpu_target_ms":{"type":"number"},"cache_dir":{"type":"string"},"cache_bytes":{"type":"integer"},
+            "library_dir":{"type":"string"},"max_upload_bytes":{"type":"integer"},"retry":{"type":"boolean"},
+            "clear_cache":{"type":"boolean"},"fail_after":{"type":"integer"}
+        }})"_schema,
         AgentPermission::RuntimeMutate, [this](const json& p, const AgentRequestContext&) {
             if (!hooks_.onSurfaceTool) return AgentResponse::Fail("unsupported","No surface baker");
             json result;
@@ -558,10 +608,14 @@ void SceneAgentBridge::RegisterProceduralCommands(AgentServer& server)
             return AgentResponse::Ok(std::move(result));
         });
     add("texture.preview", "Evaluate a graph, recipe or material output at a mip. Request path, uv samples or both.",
-        Properties({{"graph", "object"}, {"recipe", "string"}, {"graph_node", "string"}, {"path", "string"},
-            {"resolution", "integer"}, {"width", "integer"}, {"height", "integer"}, {"channel", "string"},
-            {"measure_gpu", "boolean"}, {"tileable", "boolean"}, {"seed", "integer"}, {"uv", "array"},
-            {"material","object"},{"material_name","string"},{"variant","string"},{"output","string"},{"mip","integer"}}),
+        AgentSchema::Deferred([] {
+            auto schema = TextureMaterialSchema();
+            schema["properties"].update(Properties({{"graph", "object"}, {"recipe", "string"},
+                {"graph_node", "string"}, {"path", "string"}, {"resolution", "integer"}, {"width", "integer"},
+                {"height", "integer"}, {"channel", "string"}, {"measure_gpu", "boolean"}, {"tileable", "boolean"},
+                {"seed", "integer"}, {"uv", "array"}, {"output", "string"}, {"mip", "integer"}}));
+            return schema;
+        }),
         AgentPermission::AssetPersist, [this,resolveMaterial](const json& p, const AgentRequestContext&) {
             if (!hooks_.onPreviewTexture)
                 return AgentResponse::Fail("unsupported", "Application has no GPU TextureGen preview hook.");

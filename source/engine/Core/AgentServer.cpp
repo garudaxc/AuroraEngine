@@ -815,11 +815,14 @@ void AgentServer::RegisterBuiltinCommands()
             "agent.capabilities",
             "core",
             "List registered agent commands and their permissions/schemas.",
-            json{{"type", "object"}, {"properties", json{
-                {"category", json{{"type", "string"}}},
-                {"prefix", json{{"type", "string"}}},
-                {"detail", json{{"type", "string"}, {"enum", json::array({"summary", "full"})}}},
-            }}},
+            R"({
+                "properties":{
+                    "category":{"type":"string"},
+                    "detail":{"enum":["summary","full"],"type":"string"},
+                    "prefix":{"type":"string"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             true,
         },
@@ -855,7 +858,7 @@ void AgentServer::RegisterBuiltinCommands()
                     {"supports_detail_level", entry.spec.supportsDetailLevel},
                 };
                 if (ctx.detail == AgentDetailLevel::Full)
-                    item["params_schema"] = entry.spec.paramsSchema;
+                    item["params_schema"] = entry.spec.paramsSchema.Get();
                 else
                     omittedSchemas = true;
                 list.push_back(std::move(item));
@@ -882,7 +885,7 @@ void AgentServer::RegisterBuiltinCommands()
             "agent.status",
             "core",
             "Get current agent mode, revision, simulation snapshot, and host info.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -904,10 +907,10 @@ void AgentServer::RegisterBuiltinCommands()
             "cvar.list",
             "cvar",
             "List registered CVars filtered by optional prefix.",
-            json{{"type", "object"}, {"properties", json{
-                {"prefix", json{{"type", "string"}}},
-                {"limit", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 500}}},
-            }}},
+            R"({
+                "properties":{"limit":{"maximum":500,"minimum":1,"type":"integer"},"prefix":{"type":"string"}},
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             true,
         },
@@ -971,9 +974,7 @@ void AgentServer::RegisterBuiltinCommands()
             "cvar.describe",
             "cvar",
             "Describe a single CVar including value, default, range, source, and help.",
-            json{{"type", "object"}, {"required", json::array({"name"})}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"name":{"type":"string"}},"required":["name"],"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -993,10 +994,11 @@ void AgentServer::RegisterBuiltinCommands()
             "cvar.set",
             "cvar",
             "Update a registered CVar value for this session.",
-            json{{"type", "object"}, {"required", json::array({"name", "value"})}, {"properties", json{
-                {"name", json{{"type", "string"}}},
-                {"value", json{{"description", "bool, integer, float, or string"}}},
-            }}},
+            R"({
+                "properties":{"name":{"type":"string"},"value":{"description":"bool, integer, float, or string"}},
+                "required":["name","value"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1031,9 +1033,7 @@ void AgentServer::RegisterBuiltinCommands()
             "cmd.exec",
             "core",
             "Execute a console command line through CommandSystem.",
-            json{{"type", "object"}, {"required", json::array({"line"})}, {"properties", json{
-                {"line", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"line":{"type":"string"}},"required":["line"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1055,11 +1055,14 @@ void AgentServer::RegisterBuiltinCommands()
             "logs.query",
             "logs",
             "Query structured log entries from the in-memory ring buffer.",
-            json{{"type", "object"}, {"properties", json{
-                {"since_seq", json{{"type", "integer"}, {"minimum", 0}}},
-                {"min_severity", json{{"type", "string"}, {"enum", json::array({"error", "warning", "info"})}}},
-                {"limit", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 2048}}},
-            }}},
+            R"({
+                "properties":{
+                    "limit":{"maximum":2048,"minimum":1,"type":"integer"},
+                    "min_severity":{"enum":["error","warning","info"],"type":"string"},
+                    "since_seq":{"minimum":0,"type":"integer"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             true,
         },
@@ -1124,7 +1127,7 @@ void AgentServer::RegisterBuiltinCommands()
             "profiler.snapshot",
             "profiler",
             "Get structured profiler summary, memory stats, and latest frame snapshot.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             true,
         },
@@ -1140,7 +1143,7 @@ void AgentServer::RegisterBuiltinCommands()
             "profiler.startup",
             "profiler",
             "Get structured startup timing milestones, top-level phases, and hotspot aggregations.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             true,
         },
@@ -1165,10 +1168,11 @@ void AgentServer::RegisterBuiltinCommands()
             "profiler.diff",
             "profiler",
             "Diff a baseline profiler snapshot against current (or provided) snapshot.",
-            json{{"type", "object"}, {"required", json::array({"baseline"})}, {"properties", json{
-                {"baseline", json{{"type", "object"}}},
-                {"current", json{{"type", "object"}}},
-            }}},
+            R"({
+                "properties":{"baseline":{"type":"object"},"current":{"type":"object"}},
+                "required":["baseline"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -1212,7 +1216,7 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.pause",
             "sim",
             "Pause realtime simulation progression.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1226,7 +1230,7 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.resume",
             "sim",
             "Resume realtime simulation progression.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1240,10 +1244,13 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.step",
             "sim",
             "Pause (if running) and advance simulation deterministically by N frames.",
-            json{{"type", "object"}, {"properties", json{
-                {"frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 600}}},
-                {"dt", json{{"type", "number"}, {"exclusiveMinimum", 0}, {"maximum", 1.0}}},
-            }}},
+            R"({
+                "properties":{
+                    "dt":{"exclusiveMinimum":0,"maximum":1.0,"type":"number"},
+                    "frames":{"maximum":600,"minimum":1,"type":"integer"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1295,9 +1302,7 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.set_fixed_dt",
             "sim",
             "Set a fixed timestep (> 0) for realtime frames, or <= 0 to restore wall clock.",
-            json{{"type", "object"}, {"required", json::array({"dt"})}, {"properties", json{
-                {"dt", json{{"type", "number"}}},
-            }}},
+            R"({"properties":{"dt":{"type":"number"}},"required":["dt"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1317,9 +1322,7 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.set_seed",
             "sim",
             "Set the shared simulation random seed.",
-            json{{"type", "object"}, {"required", json::array({"seed"})}, {"properties", json{
-                {"seed", json{{"type", "integer"}, {"minimum", 0}}},
-            }}},
+            R"({"properties":{"seed":{"minimum":0,"type":"integer"}},"required":["seed"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1341,7 +1344,7 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.quit",
             "sim",
             "Request graceful application shutdown.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ProcessControl,
             false,
         },
@@ -1357,10 +1360,11 @@ void AgentServer::RegisterBuiltinCommands()
             "capture.screenshot",
             "capture",
             "Capture the current rendered frame to PNG and return basic image statistics.",
-            json{{"type", "object"}, {"required", json::array({"output"})}, {"properties", json{
-                {"output", json{{"type", "string"}}},
-                {"include_ui", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{"include_ui":{"type":"boolean"},"output":{"type":"string"}},
+                "required":["output"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -1422,7 +1426,7 @@ void AgentServer::RegisterBuiltinCommands()
             "inspect.list",
             "inspect",
             "List registered runtime inspect nodes.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -1439,9 +1443,7 @@ void AgentServer::RegisterBuiltinCommands()
             "inspect.get",
             "inspect",
             "Query structured runtime state by dotted or slash-separated path.",
-            json{{"type", "object"}, {"properties", json{
-                {"path", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"path":{"type":"string"}},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             true,
         },
@@ -1466,13 +1468,17 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.wait_until",
             "sim",
             "Pause and step simulation until an inspect path satisfies a condition or max_frames expires.",
-            json{{"type", "object"}, {"required", json::array({"path", "value"})}, {"properties", json{
-                {"path", json{{"type", "string"}}},
-                {"op", json{{"type", "string"}, {"enum", json::array({"eq", "neq", "gt", "gte", "lt", "lte", "contains"})}}},
-                {"value", json{{"description", "Target value to compare against"}}},
-                {"max_frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 600}}},
-                {"dt", json{{"type", "number"}, {"exclusiveMinimum", 0}, {"maximum", 1.0}}},
-            }}},
+            R"({
+                "properties":{
+                    "dt":{"exclusiveMinimum":0,"maximum":1.0,"type":"number"},
+                    "max_frames":{"maximum":600,"minimum":1,"type":"integer"},
+                    "op":{"enum":["eq","neq","gt","gte","lt","lte","contains"],"type":"string"},
+                    "path":{"type":"string"},
+                    "value":{"description":"Target value to compare against"}
+                },
+                "required":["path","value"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1557,9 +1563,7 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.checkpoint_save",
             "sim",
             "Save a named checkpoint across all registered checkpoint domains.",
-            json{{"type", "object"}, {"required", json::array({"id"})}, {"properties", json{
-                {"id", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"id":{"type":"string"}},"required":["id"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1580,9 +1584,7 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.checkpoint_restore",
             "sim",
             "Restore a previously saved named checkpoint.",
-            json{{"type", "object"}, {"required", json::array({"id"})}, {"properties", json{
-                {"id", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"id":{"type":"string"}},"required":["id"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1603,7 +1605,7 @@ void AgentServer::RegisterBuiltinCommands()
             "sim.checkpoint_list",
             "sim",
             "List saved checkpoints.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -1617,10 +1619,11 @@ void AgentServer::RegisterBuiltinCommands()
             "input.key_tap",
             "input",
             "Schedule a 1-frame key tap (down on frame N, up on frame N+1).",
-            json{{"type", "object"}, {"required", json::array({"key"})}, {"properties", json{
-                {"key", json{{"type", "string"}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{"delay_frames":{"maximum":600,"minimum":0,"type":"integer"},"key":{"type":"string"}},
+                "required":["key"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1643,11 +1646,15 @@ void AgentServer::RegisterBuiltinCommands()
             "input.key_hold",
             "input",
             "Schedule holding a key for N frames.",
-            json{{"type", "object"}, {"required", json::array({"key"})}, {"properties", json{
-                {"key", json{{"type", "string"}}},
-                {"frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 600}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{
+                    "delay_frames":{"maximum":600,"minimum":0,"type":"integer"},
+                    "frames":{"maximum":600,"minimum":1,"type":"integer"},
+                    "key":{"type":"string"}
+                },
+                "required":["key"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1680,12 +1687,16 @@ void AgentServer::RegisterBuiltinCommands()
             "input.mouse_move",
             "input",
             "Schedule a mouse move event in pixel or normalized [0..1] coordinates.",
-            json{{"type", "object"}, {"required", json::array({"x", "y"})}, {"properties", json{
-                {"x", json{{"type", "number"}}},
-                {"y", json{{"type", "number"}}},
-                {"normalized", json{{"type", "boolean"}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{
+                    "delay_frames":{"maximum":600,"minimum":0,"type":"integer"},
+                    "normalized":{"type":"boolean"},
+                    "x":{"type":"number"},
+                    "y":{"type":"number"}
+                },
+                "required":["x","y"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1708,14 +1719,18 @@ void AgentServer::RegisterBuiltinCommands()
             "input.mouse_button",
             "input",
             "Schedule a mouse button down/up event.",
-            json{{"type", "object"}, {"required", json::array({"button", "down", "x", "y"})}, {"properties", json{
-                {"button", json{{"type", "string"}, {"enum", json::array({"left", "right", "middle"})}}},
-                {"down", json{{"type", "boolean"}}},
-                {"x", json{{"type", "number"}}},
-                {"y", json{{"type", "number"}}},
-                {"normalized", json{{"type", "boolean"}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{
+                    "button":{"enum":["left","right","middle"],"type":"string"},
+                    "delay_frames":{"maximum":600,"minimum":0,"type":"integer"},
+                    "down":{"type":"boolean"},
+                    "normalized":{"type":"boolean"},
+                    "x":{"type":"number"},
+                    "y":{"type":"number"}
+                },
+                "required":["button","down","x","y"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1741,14 +1756,18 @@ void AgentServer::RegisterBuiltinCommands()
             "input.mouse_drag",
             "input",
             "Schedule a multi-frame mouse drag from [x0, y0] to [x1, y1].",
-            json{{"type", "object"}, {"required", json::array({"from", "to"})}, {"properties", json{
-                {"button", json{{"type", "string"}, {"enum", json::array({"left", "right", "middle"})}}},
-                {"from", json{{"type", "array"}, {"minItems", 2}, {"maxItems", 2}}},
-                {"to", json{{"type", "array"}, {"minItems", 2}, {"maxItems", 2}}},
-                {"frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 300}}},
-                {"normalized", json{{"type", "boolean"}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{
+                    "button":{"enum":["left","right","middle"],"type":"string"},
+                    "delay_frames":{"maximum":600,"minimum":0,"type":"integer"},
+                    "frames":{"maximum":300,"minimum":1,"type":"integer"},
+                    "from":{"maxItems":2,"minItems":2,"type":"array"},
+                    "normalized":{"type":"boolean"},
+                    "to":{"maxItems":2,"minItems":2,"type":"array"}
+                },
+                "required":["from","to"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1794,13 +1813,17 @@ void AgentServer::RegisterBuiltinCommands()
             "input.mouse_wheel",
             "input",
             "Schedule a mouse wheel scroll event.",
-            json{{"type", "object"}, {"required", json::array({"steps"})}, {"properties", json{
-                {"steps", json{{"type", "number"}}},
-                {"x", json{{"type", "number"}}},
-                {"y", json{{"type", "number"}}},
-                {"normalized", json{{"type", "boolean"}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{
+                    "delay_frames":{"maximum":600,"minimum":0,"type":"integer"},
+                    "normalized":{"type":"boolean"},
+                    "steps":{"type":"number"},
+                    "x":{"type":"number"},
+                    "y":{"type":"number"}
+                },
+                "required":["steps"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1824,13 +1847,17 @@ void AgentServer::RegisterBuiltinCommands()
             "input.touch_tap",
             "input",
             "Schedule a 1-frame touch tap (down on frame N, up on frame N+1).",
-            json{{"type", "object"}, {"required", json::array({"x", "y"})}, {"properties", json{
-                {"x", json{{"type", "number"}}},
-                {"y", json{{"type", "number"}}},
-                {"pointer_id", json{{"type", "integer"}}},
-                {"normalized", json{{"type", "boolean"}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{
+                    "delay_frames":{"maximum":600,"minimum":0,"type":"integer"},
+                    "normalized":{"type":"boolean"},
+                    "pointer_id":{"type":"integer"},
+                    "x":{"type":"number"},
+                    "y":{"type":"number"}
+                },
+                "required":["x","y"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1853,14 +1880,18 @@ void AgentServer::RegisterBuiltinCommands()
             "input.touch_drag",
             "input",
             "Schedule a multi-frame single-finger touch drag from [x0, y0] to [x1, y1].",
-            json{{"type", "object"}, {"required", json::array({"from", "to"})}, {"properties", json{
-                {"from", json{{"type", "array"}, {"minItems", 2}, {"maxItems", 2}}},
-                {"to", json{{"type", "array"}, {"minItems", 2}, {"maxItems", 2}}},
-                {"frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 300}}},
-                {"pointer_id", json{{"type", "integer"}}},
-                {"normalized", json{{"type", "boolean"}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{
+                    "delay_frames":{"maximum":600,"minimum":0,"type":"integer"},
+                    "frames":{"maximum":300,"minimum":1,"type":"integer"},
+                    "from":{"maxItems":2,"minItems":2,"type":"array"},
+                    "normalized":{"type":"boolean"},
+                    "pointer_id":{"type":"integer"},
+                    "to":{"maxItems":2,"minItems":2,"type":"array"}
+                },
+                "required":["from","to"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1904,14 +1935,18 @@ void AgentServer::RegisterBuiltinCommands()
             "input.touch_pinch",
             "input",
             "Schedule a multi-frame two-finger pinch gesture around center [cx, cy].",
-            json{{"type", "object"}, {"required", json::array({"center", "start_distance", "end_distance"})}, {"properties", json{
-                {"center", json{{"type", "array"}, {"minItems", 2}, {"maxItems", 2}}},
-                {"start_distance", json{{"type", "number"}, {"exclusiveMinimum", 0}}},
-                {"end_distance", json{{"type", "number"}, {"exclusiveMinimum", 0}}},
-                {"frames", json{{"type", "integer"}, {"minimum", 1}, {"maximum", 300}}},
-                {"normalized", json{{"type", "boolean"}}},
-                {"delay_frames", json{{"type", "integer"}, {"minimum", 0}, {"maximum", 600}}},
-            }}},
+            R"({
+                "properties":{
+                    "center":{"maxItems":2,"minItems":2,"type":"array"},
+                    "delay_frames":{"maximum":600,"minimum":0,"type":"integer"},
+                    "end_distance":{"exclusiveMinimum":0,"type":"number"},
+                    "frames":{"maximum":300,"minimum":1,"type":"integer"},
+                    "normalized":{"type":"boolean"},
+                    "start_distance":{"exclusiveMinimum":0,"type":"number"}
+                },
+                "required":["center","start_distance","end_distance"],
+                "type":"object"
+            })"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1974,7 +2009,7 @@ void AgentServer::RegisterBuiltinCommands()
             "input.clear",
             "input",
             "Clear all pending injected input events and release held keys/buttons.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -1988,7 +2023,7 @@ void AgentServer::RegisterBuiltinCommands()
             "input.record_start",
             "input",
             "Start recording dispatched key and mouse events.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -2002,7 +2037,7 @@ void AgentServer::RegisterBuiltinCommands()
             "input.record_stop",
             "input",
             "Stop input recording and return captured events.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -2019,9 +2054,7 @@ void AgentServer::RegisterBuiltinCommands()
             "input.replay",
             "input",
             "Replay a list of previously recorded input events.",
-            json{{"type", "object"}, {"required", json::array({"events"})}, {"properties", json{
-                {"events", json{{"type", "array"}}},
-            }}},
+            R"({"properties":{"events":{"type":"array"}},"required":["events"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },
@@ -2047,7 +2080,7 @@ void AgentServer::RegisterBuiltinCommands()
             "rhi.capture_frame",
             "rhi",
             "Capture a structured RHI frame model (passes, draws, dispatches, resources).",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             true,
         },
@@ -2076,7 +2109,7 @@ void AgentServer::RegisterBuiltinCommands()
             "rhi.list_passes",
             "rhi",
             "List passes from the most recent rhi.capture_frame.",
-            json{{"type", "object"}, {"properties", json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -2090,9 +2123,11 @@ void AgentServer::RegisterBuiltinCommands()
             "rhi.inspect_work",
             "rhi",
             "Inspect a single draw or compute dispatch record from the last captured RHI frame.",
-            json{{"type", "object"}, {"required", json::array({"work_index"})}, {"properties", json{
-                {"work_index", json{{"type", "integer"}, {"minimum", 0}}},
-            }}},
+            R"({
+                "properties":{"work_index":{"minimum":0,"type":"integer"}},
+                "required":["work_index"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -2113,11 +2148,15 @@ void AgentServer::RegisterBuiltinCommands()
             "rhi.dump_pass_target",
             "rhi",
             "Re-render a diagnostic frame and save the specified pass color/depth target to PNG.",
-            json{{"type", "object"}, {"required", json::array({"pass_index", "output"})}, {"properties", json{
-                {"pass_index", json{{"type", "integer"}, {"minimum", 0}}},
-                {"attachment", json{{"type", "string"}, {"enum", json::array({"color", "depth"})}}},
-                {"output", json{{"type", "string"}}},
-            }}},
+            R"({
+                "properties":{
+                    "attachment":{"enum":["color","depth"],"type":"string"},
+                    "output":{"type":"string"},
+                    "pass_index":{"minimum":0,"type":"integer"}
+                },
+                "required":["pass_index","output"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -2190,12 +2229,16 @@ void AgentServer::RegisterBuiltinCommands()
             "rhi.pick_pixel",
             "rhi",
             "Read the raw RGBA/depth float value of a pixel from a pass render target.",
-            json{{"type", "object"}, {"required", json::array({"pass_index", "x", "y"})}, {"properties", json{
-                {"pass_index", json{{"type", "integer"}, {"minimum", 0}}},
-                {"attachment", json{{"type", "string"}, {"enum", json::array({"color", "depth"})}}},
-                {"x", json{{"type", "integer"}, {"minimum", 0}}},
-                {"y", json{{"type", "integer"}, {"minimum", 0}}},
-            }}},
+            R"({
+                "properties":{
+                    "attachment":{"enum":["color","depth"],"type":"string"},
+                    "pass_index":{"minimum":0,"type":"integer"},
+                    "x":{"minimum":0,"type":"integer"},
+                    "y":{"minimum":0,"type":"integer"}
+                },
+                "required":["pass_index","x","y"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -2256,12 +2299,16 @@ void AgentServer::RegisterBuiltinCommands()
             "asset.validate",
             "asset",
             "Validate a scene_preset or texture_graph JSON asset offline.",
-            json{{"type", "object"}, {"required", json::array({"kind"})}, {"properties", json{
-                {"kind", json{{"type", "string"}, {"enum", json::array({"scene_preset", "texture_graph"})}}},
-                {"path", json{{"type", "string"}}},
-                {"document", json{{"type", "object"}}},
-                {"tileable", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "document":{"type":"object"},
+                    "kind":{"enum":["scene_preset","texture_graph"],"type":"string"},
+                    "path":{"type":"string"},
+                    "tileable":{"type":"boolean"}
+                },
+                "required":["kind"],
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -2311,12 +2358,16 @@ void AgentServer::RegisterBuiltinCommands()
             "asset.patch",
             "asset",
             "Apply validated JSON patch operations to an asset file with dry-run and rollback token.",
-            json{{"type", "object"}, {"required", json::array({"path", "kind", "ops"})}, {"properties", json{
-                {"path", json{{"type", "string"}}},
-                {"kind", json{{"type", "string"}}},
-                {"ops", json{{"type", "array"}}},
-                {"dry_run", json{{"type", "boolean"}}},
-            }}},
+            R"({
+                "properties":{
+                    "dry_run":{"type":"boolean"},
+                    "kind":{"type":"string"},
+                    "ops":{"type":"array"},
+                    "path":{"type":"string"}
+                },
+                "required":["path","kind","ops"],
+                "type":"object"
+            })"_schema,
             AgentPermission::AssetPersist,
             false,
         },
@@ -2345,9 +2396,7 @@ void AgentServer::RegisterBuiltinCommands()
             "asset.rollback",
             "asset",
             "Rollback a previously applied asset.patch using its token.",
-            json{{"type", "object"}, {"required", json::array({"token"})}, {"properties", json{
-                {"token", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"token":{"type":"string"}},"required":["token"],"type":"object"})"_schema,
             AgentPermission::AssetPersist,
             false,
         },
@@ -2369,9 +2418,7 @@ void AgentServer::RegisterBuiltinCommands()
             "asset.summary",
             "asset",
             "Summarize mounted scanned asset libraries by category, biome, scale class, and GPU compressed format support.",
-            json{{"type", "object"}, {"properties", json{
-                {"biome", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"biome":{"type":"string"}},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -2409,20 +2456,23 @@ void AgentServer::RegisterBuiltinCommands()
             "asset.search",
             "asset",
             "Search mounted scanned assets by keyword, category, biome, tags, physical size, triangle budget, or shading model.",
-            json{{"type", "object"}, {"properties", json{
-                {"query", json{{"type", "string"}}},
-                {"category", json{{"type", "string"}}},
-                {"subcategory", json{{"type", "string"}}},
-                {"biome", json{{"type", "string"}}},
-                {"tags", json{{"type", "array"}, {"items", json{{"type", "string"}}}}},
-                {"min_size_m", json{{"type", "number"}}},
-                {"max_size_m", json{{"type", "number"}}},
-                {"scale_class", json{{"type", "string"}}},
-                {"max_lod0_tris", json{{"type", "integer"}}},
-                {"shading_model", json{{"type", "string"}}},
-                {"offset", json{{"type", "integer"}}},
-                {"limit", json{{"type", "integer"}}},
-            }}},
+            R"({
+                "properties":{
+                    "biome":{"type":"string"},
+                    "category":{"type":"string"},
+                    "limit":{"type":"integer"},
+                    "max_lod0_tris":{"type":"integer"},
+                    "max_size_m":{"type":"number"},
+                    "min_size_m":{"type":"number"},
+                    "offset":{"type":"integer"},
+                    "query":{"type":"string"},
+                    "scale_class":{"type":"string"},
+                    "shading_model":{"type":"string"},
+                    "subcategory":{"type":"string"},
+                    "tags":{"items":{"type":"string"},"type":"array"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             true,
         },
@@ -2514,10 +2564,10 @@ void AgentServer::RegisterBuiltinCommands()
             "asset.inspect",
             "asset",
             "Return full metrics, LODs, material slots, VRAM estimate, and preview_sheet_path for one or more asset IDs.",
-            json{{"type", "object"}, {"properties", json{
-                {"id", json{{"type", "string"}}},
-                {"ids", json{{"type", "array"}, {"items", json{{"type", "string"}}}}},
-            }}},
+            R"({
+                "properties":{"id":{"type":"string"},"ids":{"items":{"type":"string"},"type":"array"}},
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -2563,18 +2613,21 @@ void AgentServer::RegisterBuiltinCommands()
             "asset.recommend_palette",
             "asset",
             "Recommend a color-coherent outdoor asset palette (surfaces, trees, shrubs, rocks, debris) using CIE Lab distance.",
-            json{{"type", "object"}, {"properties", json{
-                {"biome", json{{"type", "string"}}},
-                {"theme", json{{"type", "string"}}},
-                {"mood", json{{"type", "string"}}},
-                {"target_albedo_range", json{{"type", "array"}}},
-                {"terrain_surfaces", json{{"type", "integer"}}},
-                {"hero_trees", json{{"type", "integer"}}},
-                {"shrubs", json{{"type", "integer"}}},
-                {"large_rocks", json{{"type", "integer"}}},
-                {"medium_rocks", json{{"type", "integer"}}},
-                {"small_debris", json{{"type", "integer"}}},
-            }}},
+            R"({
+                "properties":{
+                    "biome":{"type":"string"},
+                    "hero_trees":{"type":"integer"},
+                    "large_rocks":{"type":"integer"},
+                    "medium_rocks":{"type":"integer"},
+                    "mood":{"type":"string"},
+                    "shrubs":{"type":"integer"},
+                    "small_debris":{"type":"integer"},
+                    "target_albedo_range":{"type":"array"},
+                    "terrain_surfaces":{"type":"integer"},
+                    "theme":{"type":"string"}
+                },
+                "type":"object"
+            })"_schema,
             AgentPermission::ReadOnly,
             false,
         },
@@ -2634,9 +2687,7 @@ void AgentServer::RegisterBuiltinCommands()
             "asset.reload_catalog",
             "asset",
             "Hot-reload catalog.json from all mounted asset libraries (optionally mounting an additional library directory).",
-            json{{"type", "object"}, {"properties", json{
-                {"library", json{{"type", "string"}}},
-            }}},
+            R"({"properties":{"library":{"type":"string"}},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             false,
         },

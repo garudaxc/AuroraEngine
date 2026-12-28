@@ -334,10 +334,9 @@ bool DrawTypeInspectorGui(void* obj, const TypeDesc& desc, const char* idPrefix,
             // Only auto-render parameterless actions as buttons; parameterized actions are invoked via Agent.
             if (action.permission == AgentPermission::ReadOnly)
                 continue;
-            const bool hasRequired = action.paramsSchema.is_object() &&
-                action.paramsSchema.contains("required") &&
-                action.paramsSchema["required"].is_array() &&
-                !action.paramsSchema["required"].empty();
+            const auto& schema = action.paramsSchema.Get();
+            const bool hasRequired = schema.is_object() && schema.contains("required") &&
+                schema["required"].is_array() && !schema["required"].empty();
             if (hasRequired)
                 continue;
             const std::string btn = action.name + suffix;

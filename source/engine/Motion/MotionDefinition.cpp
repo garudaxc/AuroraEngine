@@ -1,4 +1,5 @@
 #include "Motion/MotionDetail.h"
+#include "Core/AgentTypes.h"
 #include "Scene/Scene.h"
 #include <algorithm>
 
@@ -375,13 +376,14 @@ catch (const std::exception& ex)
 
 Json Schema()
 {
-    return {{"schema_version", 1},
-            {"tick_hz", 60},
-            {"rig", "prefab"},
-            {"joints", {"hinge", "slider"}},
-            {"responses", {"linear", "smooth", "spring"}},
-            {"collision", "hold_and_resume"},
-            {"ops", {"define_motion", "bind_motion", "set_motion_controls", "unbind_motion"}},
-            {"events", {"drive_started", "blocked", "unblocked", "settled", "settled_closed", "foot_down"}}};
+    static const auto schema = R"({
+        "schema_version":1, "tick_hz":60, "rig":"prefab",
+        "joints":["hinge","slider"],
+        "responses":["linear","smooth","spring"],
+        "collision":"hold_and_resume",
+        "ops":["define_motion","bind_motion","set_motion_controls","unbind_motion"],
+        "events":["drive_started","blocked","unblocked","settled","settled_closed","foot_down"]
+    })"_schema;
+    return schema.Get();
 }
 } // namespace Aurora::Motion

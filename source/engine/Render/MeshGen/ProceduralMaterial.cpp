@@ -224,13 +224,16 @@ std::vector<TextureRecipeInfo> ListBuiltinTextureRecipes()
 
 json DescribeTextureSchema(bool full, const std::string& recipe, const std::string& op)
 {
-    json result = {{"operators", DescribeTextureOperators(full && recipe.empty(), op)},
-        {"max_nodes", 512}, {"external_inputs_supported", true},
-        {"surface_graph",SurfaceSchema()},
-        {"material_channels", {"base_color", "normal", "metallic", "roughness", "ao", "opacity", "emissive"}},
-        {"preview", {{"default_resolution", 256}, {"min_resolution", 1}, {"max_resolution", 2048},
-            {"seed", 42}, {"tileable", false}, {"channels", {"auto", "rgba", "rgb", "r", "g", "b", "a"}},
-            {"max_uv_samples", 64}, {"max_pixel_dispatches", 134217728}}}};
+    static const json base = json::parse(R"({
+        "max_nodes":512, "external_inputs_supported":true,
+        "material_channels":["base_color","normal","metallic","roughness","ao","opacity","emissive"],
+        "preview":{"default_resolution":256,"min_resolution":1,"max_resolution":2048,
+            "seed":42,"tileable":false,"channels":["auto","rgba","rgb","r","g","b","a"],
+            "max_uv_samples":64,"max_pixel_dispatches":134217728}
+    })");
+    json result = base;
+    result["operators"] = DescribeTextureOperators(full && recipe.empty(), op);
+    result["surface_graph"] = SurfaceSchema();
     if (!recipe.empty())
     {
         auto doc = ReadBuiltinRecipe(recipe);
@@ -246,9 +249,12 @@ json DescribeTextureSchema(bool full, const std::string& recipe, const std::stri
     }
     if (full && recipe.empty() && op.empty())
     {
-        result["material"] = {{"resolution", 512}, {"min_resolution", 16}, {"max_resolution", 2048},
-            {"seed", 42}, {"tileable", true}, {"shared_graph_example", {{"recipe", "rock"},
-                {"outputs", {{"base_color", "surface"}, {"height", "stone"}, {"roughness", "noise"}}}}}};
+        static const json material = json::parse(R"({
+            "resolution":512,"min_resolution":16,"max_resolution":2048,"seed":42,"tileable":true,
+            "shared_graph_example":{"recipe":"rock",
+                "outputs":{"base_color":"surface","height":"stone","roughness":"noise"}}
+        })");
+        result["material"] = material;
     }
     return result;
 }

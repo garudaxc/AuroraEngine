@@ -25,6 +25,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Core/SimulationControl.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/InspectHub.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/CheckpointRegistry.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/AgentSchema.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/AgentServer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/Reflection.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/Serialization.cpp

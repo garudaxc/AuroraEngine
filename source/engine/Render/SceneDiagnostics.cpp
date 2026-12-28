@@ -779,63 +779,86 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
         detail, material && !full);
 }
 
+namespace
+{
+
+json PageSchema()
+{
+    static const auto page = R"({"type":"object","properties":{
+        "offset":{"type":"integer"},"limit":{"type":"integer"},"count_only":{"type":"boolean"}
+    }})"_schema;
+    return page.Get();
+}
+
+json NodeQuerySchema()
+{
+    auto schema = PageSchema();
+    auto& properties = schema["properties"];
+    properties["node"] = json::object();
+    properties["nodes"]["type"] = "array";
+    properties["fields"]["type"] = "array";
+    return schema;
+}
+
+} // namespace
+
 SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std::vector<std::string>& registered)
     : server_(server), scene_(scene)
 {
-    const std::pair<const char*, const char*> commands[] = {
-        {"render.capabilities", "Backend, PBR limits, active HDR, shadow and GPU-driven capabilities."},
-        {"render.stats", "RHI draw, triangle, GPU-driven culling and spatial index counters per pass, excluding UI."},
-        {"render.culling", "GPU-driven frustum/distance/Hi-Z culling rates, cluster early-out and per-LOD counts."},
-        {"render.lights", "All scene lights ordered by selection rank, slot and exclusion reason."},
-        {"render.node_status", "Per-model render route, resources, submissions and shadows."},
-        {"render.material_status", "Material values and warnings. Use full detail for per-slot texture generation, fallbacks and cache stats."},
-        {"render.visibility", "Frame bounds, frustum and submission evidence, without assuming pixel visibility."},
-        {"camera.project", "Project world points to top-left framebuffer pixels and device depth."},
-        {"camera.screen_ray", "Compute world rays from framebuffer pixels."},
-        {"camera.unproject", "Map pixels to the given device depth or world plane [nx,ny,nz,d]."},
-        {"camera.screen_bounds", "Clipped screen rectangles of node or subtree bounds."},
-        {"camera.frustum", "Current view-projection matrix and world-space clipping planes."},
-    };
-    for (auto [command, summary] : commands)
+    const auto noParams = R"({"type":"object","properties":{}})"_schema;
+    const auto nodes = AgentSchema::Deferred(NodeQuerySchema);
+    const auto subtree = AgentSchema::Deferred([] {
+        auto schema = NodeQuerySchema();
+        schema["properties"]["include_children"]["type"] = "boolean";
+        return schema;
+    });
+    const auto materials = AgentSchema::Deferred([] {
+        auto schema = NodeQuerySchema();
+        schema["properties"]["warnings_only"]["type"] = "boolean";
+        return schema;
+    });
+    struct Command
     {
-        const std::string name = command;
-        json properties = json::object();
-        if (name == "camera.project")
-            properties["points"] = {{"type", "array"}};
-        else if (name == "camera.unproject" || name == "camera.screen_ray")
-        {
-            properties["pixels"] = {{"type", "array"}};
-            if (name == "camera.unproject")
-            {
-                properties["depth"] = {{"type", "number"}};
-                properties["depths"] = {{"type", "array"}};
-                properties["plane"] = {{"type", "array"}};
-            }
-        }
-        else if (name == "render.culling")
-        {
-            properties = {{"offset", {{"type", "integer"}}}, {"limit", {{"type", "integer"}}},
-                {"count_only", {{"type", "boolean"}}}};
-        }
-        else if (name != "camera.frustum" && name != "render.stats" && name != "render.capabilities")
-        {
-            properties = {{"node", json::object()}, {"nodes", {{"type", "array"}}}, {"fields", {{"type", "array"}}},
-                {"offset", {{"type", "integer"}}}, {"limit", {{"type", "integer"}}}, {"count_only", {{"type", "boolean"}}}};
-            if (name == "render.visibility" || name == "camera.screen_bounds")
-                properties["include_children"] = {{"type", "boolean"}};
-            if (name == "render.material_status")
-                properties["warnings_only"] = {{"type", "boolean"}};
-        }
+        const char* name;
+        const char* summary;
+        AgentSchema schema;
+    };
+    const Command commands[] = {
+        {"render.capabilities", "Backend, PBR limits, active HDR, shadow and GPU-driven capabilities.", noParams},
+        {"render.stats", "RHI draw, triangle, GPU-driven culling and spatial index counters per pass, excluding UI.", noParams},
+        {"render.culling", "GPU-driven frustum/distance/Hi-Z culling rates, cluster early-out and per-LOD counts.",
+            AgentSchema::Deferred(PageSchema)},
+        {"render.lights", "All scene lights ordered by selection rank, slot and exclusion reason.", nodes},
+        {"render.node_status", "Per-model render route, resources, submissions and shadows.", nodes},
+        {"render.material_status", "Material values and warnings. Use full detail for per-slot texture generation, fallbacks and cache stats.", materials},
+        {"render.visibility", "Frame bounds, frustum and submission evidence, without assuming pixel visibility.", subtree},
+        {"camera.project", "Project world points to top-left framebuffer pixels and device depth.",
+            R"({"type":"object","properties":{"points":{"type":"array"}}})"_schema},
+        {"camera.screen_ray", "Compute world rays from framebuffer pixels.",
+            R"({"type":"object","properties":{"pixels":{"type":"array"}}})"_schema},
+        {"camera.unproject", "Map pixels to the given device depth or world plane [nx,ny,nz,d].",
+            R"({"type":"object","properties":{"pixels":{"type":"array"},"depth":{"type":"number"},
+                "depths":{"type":"array"},"plane":{"type":"array"}}})"_schema},
+        {"camera.screen_bounds", "Clipped screen rectangles of node or subtree bounds.", subtree},
+        {"camera.frustum", "Current view-projection matrix and world-space clipping planes.", noParams},
+    };
+    for (const auto& command : commands)
+    {
+        const std::string name = command.name;
         registered.push_back(name);
-        server.RegisterCommand({name, name.substr(0, name.find('.')), summary,
-            {{"type", "object"}, {"properties", properties}}, AgentPermission::ReadOnly, true},
-            [this, name, properties](const json& p, const AgentRequestContext& ctx) {
+        server.RegisterCommand({name, name.substr(0, name.find('.')), command.summary,
+            command.schema, AgentPermission::ReadOnly, true},
+            [this, name, schema = command.schema](const json& p, const AgentRequestContext& ctx) {
                 if (!frame_)
                     return AgentResponse::Fail("frame_unavailable", "No scene frame published by this application yet.",
                         "Capture a screenshot or step the simulation in CharacterSample or FBXViewer.");
-                for (auto it = p.begin(); it != p.end(); ++it)
-                    if (!properties.contains(it.key()))
-                        return AgentResponse::Fail("invalid_params", "Unsupported parameter: " + it.key());
+                if (!p.empty())
+                {
+                    const auto& properties = schema.Get().at("properties");
+                    for (auto it = p.begin(); it != p.end(); ++it)
+                        if (!properties.contains(it.key()))
+                            return AgentResponse::Fail("invalid_params", "Unsupported parameter: " + it.key());
+                }
                 auto response = frame_->Query(name, p, ctx.detail);
                 if (response.ok)
                 {
@@ -855,10 +878,11 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
     registered.push_back("texture.wait");
     server.RegisterCommand({"texture.wait", "texture",
         "Advance render resources without simulation. Wait for visible or selected material sets at target quality.",
-        {{"type","object"},{"properties",{
-            {"node",json::object()},{"nodes",{{"type","array"}}},{"scope",{{"enum",{"visible","all"}}}},
-            {"quality",{{"enum",{"target","preview"}}}},{"generation",{{"type","integer"}}},
-            {"timeout_ms",{{"type","integer"}}},{"max_frames",{{"type","integer"}}}}}},
+        R"({"type":"object","properties":{
+            "node":{},"nodes":{"type":"array"},"scope":{"enum":["visible","all"]},
+            "quality":{"enum":["target","preview"]},"generation":{"type":"integer"},
+            "timeout_ms":{"type":"integer"},"max_frames":{"type":"integer"}
+        }})"_schema,
         AgentPermission::ReadOnly,false},
         [this](const json& p,const AgentRequestContext& ctx) -> AgentResponse {
             using Clock = std::chrono::steady_clock;
@@ -975,7 +999,7 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
     registered.push_back("render.refresh");
     server.RegisterCommand({"render.refresh", "render",
         "Render one diagnostic frame without advancing simulation or reading back pixels, refreshing render.* and camera.* snapshots.",
-        {{"type", "object"}, {"properties", json::object()}}, AgentPermission::ReadOnly, false},
+        noParams, AgentPermission::ReadOnly, false},
         [this](const json&, const AgentRequestContext& ctx) -> AgentResponse {
             std::string error;
             if (!server_.HasRenderDiagnosticFrame())
@@ -1004,10 +1028,9 @@ SceneDiagnostics::SceneDiagnostics(AgentServer& server, const Scene& scene, std:
     registered.push_back("rhi.export_target");
     server.RegisterCommand({"rhi.export_target", "rhi",
         "Export depth pre-pass ('scene_depth') or Hi-Z pyramid mip ('hiz_mip0'..'hiz_mip15') to PNG with depth stats.",
-        {{"type", "object"}, {"required", json::array({"attachment", "output"})}, {"properties", {
-            {"attachment", {{"type", "string"}}},
-            {"output", {{"type", "string"}}},
-        }}}, AgentPermission::ReadOnly, false},
+        R"({"type":"object","required":["attachment","output"],"properties":{
+            "attachment":{"type":"string"},"output":{"type":"string"}
+        }})"_schema, AgentPermission::ReadOnly, false},
         [this](const json& p, const AgentRequestContext&) -> AgentResponse {
             if (!frame_ || !frame_->info.exportHiZ)
                 return AgentResponse::Fail("unavailable", "No depth pre-pass / Hi-Z target available on this host.",

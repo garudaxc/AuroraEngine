@@ -2,8 +2,10 @@
 
 #include "tinygltf/json.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -87,12 +89,50 @@ struct AgentRequestContext
     std::uint64_t currentFrame = 0;
 };
 
+// Literal schemas borrow static storage. Registration and summary queries do not
+// build JSON trees. Runtime-provided schemas still own their JSON values.
+class AgentSchema
+{
+public:
+    using Factory = nlohmann::json (*)();
+
+    AgentSchema() = default;
+    AgentSchema(nlohmann::json value);
+    AgentSchema(nlohmann::json::initializer_list_t fields) : AgentSchema(nlohmann::json(fields)) {}
+    AgentSchema(const AgentSchema& other);
+    AgentSchema& operator=(const AgentSchema& other);
+    AgentSchema(AgentSchema&&) noexcept = default;
+    AgentSchema& operator=(AgentSchema&&) noexcept = default;
+
+    static AgentSchema Deferred(Factory factory)
+    {
+        AgentSchema schema;
+        schema.factory_ = factory;
+        return schema;
+    }
+
+    const nlohmann::json& Get() const;
+
+private:
+    friend AgentSchema operator""_schema(const char*, std::size_t);
+    const char* text_ = "{}";
+    Factory factory_ = nullptr;
+    mutable std::shared_ptr<const nlohmann::json> cached_;
+};
+
+inline AgentSchema operator""_schema(const char* text, std::size_t)
+{
+    AgentSchema schema;
+    schema.text_ = text;
+    return schema;
+}
+
 struct AgentCommandSpec
 {
     std::string name;
     std::string category;
     std::string summary;
-    nlohmann::json paramsSchema = nlohmann::json::object();
+    AgentSchema paramsSchema;
     AgentPermission permission = AgentPermission::ReadOnly;
     bool supportsDetailLevel = false;
 };

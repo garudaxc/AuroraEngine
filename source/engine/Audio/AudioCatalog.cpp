@@ -1,4 +1,5 @@
 #include "Audio/AudioDetail.h"
+#include "Core/AgentTypes.h"
 #include <fstream>
 #include <set>
 
@@ -298,14 +299,18 @@ Catalog Compile(const Json& document, const fs::path& root, const PackageIndex* 
 
 Json Schema()
 {
-    return {{"schema_version", 1},
-            {"rate", SampleRate},
-            {"buses", Buses},
-            {"max_voices", MaxVoices},
-            {"max_streams", MaxStreams},
-            {"formats", {"wav", "flac", "mp3"}},
-            {"policies", {"auto", "stream", "resident"}},
-            {"operators", {"sine", "noise", "lowpass", "gain", "delay", "envelope", "mix", "pitch"}},
-            {"loop", "[start,end) in source PCM frames"}};
+    static const auto schema = R"({
+        "schema_version":1,
+        "formats":["wav","flac","mp3"],
+        "policies":["auto","stream","resident"],
+        "operators":["sine","noise","lowpass","gain","delay","envelope","mix","pitch"],
+        "loop":"[start,end) in source PCM frames"
+    })"_schema;
+    auto result = schema.Get();
+    result["rate"] = SampleRate;
+    result["buses"] = Buses;
+    result["max_voices"] = MaxVoices;
+    result["max_streams"] = MaxStreams;
+    return result;
 }
 } // namespace Aurora::Audio

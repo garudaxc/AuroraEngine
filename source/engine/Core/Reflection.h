@@ -127,7 +127,7 @@ struct ActionDesc
 {
     std::string name;
     std::string summary;
-    nlohmann::json paramsSchema = nlohmann::json::object();
+    AgentSchema paramsSchema;
     AgentPermission permission = AgentPermission::RuntimeMutate;
     std::function<nlohmann::json(void* obj, const nlohmann::json& params, bool& ok, std::string& error)> invoke;
 };
@@ -775,7 +775,7 @@ public:
         return *this;
     }
 
-    TypeBuilder& Action(std::string name, std::string summary, nlohmann::json paramsSchema,
+    TypeBuilder& Action(std::string name, std::string summary, AgentSchema paramsSchema,
         AgentPermission permission,
         std::function<nlohmann::json(T&, const nlohmann::json&, bool& ok, std::string& error)> fn)
     {

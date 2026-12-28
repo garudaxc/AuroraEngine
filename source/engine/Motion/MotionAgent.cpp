@@ -21,18 +21,18 @@ uint64_t Integer(const Json& p, const char* name, uint64_t fallback, uint64_t ma
 Commands::Commands(AgentServer& server, Runtime& runtime) : AgentCommandScope(server)
 {
     constexpr auto read = Permission::ReadOnly, write = Permission::RuntimeMutate;
-    Add("motion.schema", "List motion operations and joint types", Json::object(), read,
+    Add("motion.schema", "List motion operations and joint types", R"({})"_schema, read,
         [](const Json&, bool) { return Schema(); });
-    Add("motion.validate", "Check a motion definition without binding it", {{"definition", "object"}}, read,
+    Add("motion.validate", "Check a motion definition without binding it", R"({"definition":"object"})"_schema, read,
         [](const Json& p, bool)
         {
             std::string error;
             bool ok = Validate(p.at("definition"), nullptr, error);
             return Json{{"valid", ok}, {"rig_checked", false}, {"error", error}};
         });
-    Add("motion.status", "Simulation clock and active instances", Json::object(), read,
+    Add("motion.status", "Simulation clock and active instances", R"({})"_schema, read,
         [&runtime](const Json&, bool) { return runtime.Status(); });
-    Add("motion.inspect", "Read a published pose and its controller", {{"instance_id", "string"}}, read,
+    Add("motion.inspect", "Read a published pose and its controller", R"({"instance_id":"string"})"_schema, read,
         [&runtime](const Json& p, bool full)
         {
             auto result = runtime.Inspect(p.at("instance_id").get<std::string>(), full);
@@ -40,14 +40,14 @@ Commands::Commands(AgentServer& server, Runtime& runtime) : AgentCommandScope(se
             return result;
         });
     Add("motion.events", "Read events after a cursor",
-        {{"epoch", "uint64?"}, {"cursor", "uint64?"}, {"limit", "1..256"}, {"instance_id", "string?"}}, read,
+        R"({"epoch":"uint64?","cursor":"uint64?","limit":"1..256","instance_id":"string?"})"_schema, read,
         [&runtime](const Json& p, bool)
         {
             return runtime.Events(Integer(p, "epoch", 0), Integer(p, "cursor", 0), size_t(Integer(p, "limit", 64, 256)),
                                   p.value("instance_id", ""));
         });
     Add("motion.preview", "Sample unconstrained joint drives on a copy",
-        {{"instance_id", "string"}, {"controls", "object?"}, {"ticks", "0..3600"}}, read,
+        R"({"instance_id":"string","controls":"object?","ticks":"0..3600"})"_schema, read,
         [&runtime](const Json& p, bool)
         {
             Json out;
@@ -58,14 +58,8 @@ Commands::Commands(AgentServer& server, Runtime& runtime) : AgentCommandScope(se
             return out;
         });
     Add("motion.input", "Schedule one finite input lease, superseding earlier overlapping requests",
-        {{"instance_id", "string"},
-         {"tick", "uint64?"},
-         {"epoch", "uint64?"},
-         {"ticks", "1..3600"},
-         {"forward", "[-1,1]"},
-         {"turn", "[-1,1]"},
-         {"controls", "object?"}},
-        write,
+        R"({"instance_id":"string","tick":"uint64?","epoch":"uint64?","ticks":"1..3600",
+            "forward":"[-1,1]","turn":"[-1,1]","controls":"object?"})"_schema, write,
         [&runtime](const Json& p, bool)
         {
             Input q;
@@ -86,7 +80,7 @@ Commands::Commands(AgentServer& server, Runtime& runtime) : AgentCommandScope(se
                         {"start", q.tick},
                         {"end_exclusive", q.tick + q.duration}};
         });
-    Add("motion.release", "Cancel all queued controls for an instance", {{"instance_id", "string"}}, write,
+    Add("motion.release", "Cancel all queued controls for an instance", R"({"instance_id":"string"})"_schema, write,
         [&runtime](const Json& p, bool)
         {
             Require(Integer(p, "epoch", runtime.Epoch()) == runtime.Epoch(), "stale input epoch");

@@ -82,6 +82,12 @@ Windows 使用 C++17、MSVC、CMake 和 Ninja。[统一脚本](../../tools/build
 3. 在暂停态执行 `render refresh` 刷新快照。用 `render node-status`、`render material-status`、`render culling` 和截图定位提交、回退或遮挡。对照 `render_serial` 与 `stale`，避免读取编辑前的结果。
 4. 区分编辑失败与编辑后捕获失败。若 `result.committed=true`，保留已提交内容，只重试失败的后续步骤。可参考[运行时指南](../agent/skills/runtime-inspect-and-play.md)和[双应用试玩](../agent/skills/fbxviewer-and-character-playthrough.md)。
 
+### 注册 Agent 命令与组件动作
+
+[AgentSchema](../../source/engine/Core/AgentTypes.h) 支持直接传入静态 JSON 字面量，例如 `R"({"type":"object","properties":{}})"_schema`。命令注册和 `agent.capabilities` 的摘要查询只保留描述，完整查询先按类别和前缀筛选，再通过 `Get()` 解析并缓存命中的 Schema。组件动作的完整查询、检查器的必填参数判断和渲染诊断的参数校验也会按需读取。
+
+依赖引擎上限或共享字段的描述用 `AgentSchema::Deferred` 和无捕获函数构造。工厂应无副作用，首次并发读取时可能构造多次，只保留一份结果。也可传入已构造的 `nlohmann::json`。依赖当前场景、设备和配方目录的查询结果仍由处理函数实时生成。修改后用 `TestAgentCommandSchemas` 和 [Windows 管道测试](../../tools/agent/tests/test_windows_pipe.py) 检查筛选、缓存与完整参数描述。
+
 ## 三、平台与样例的实际覆盖
 
 | 入口 | 主要用途 | 本次证据 |

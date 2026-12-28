@@ -2366,17 +2366,17 @@ namespace
 // All examples can be evaluated by adding the example node to this shared set.
 json SchemaExampleNodes()
 {
-    return {
-        {"disc", {{"op", "circle_2d"}, {"radius", 0.4}}},
-        {"rect", {{"op", "box_2d"}, {"size", {1, 0.5}}}},
-        {"hill", {{"op", "radial_height"}, {"radius", 2}}},
-        {"noise", {{"op", "noise_height"}, {"seed", 7}}},
-        {"ball", {{"op", "sphere"}, {"radius", 0.5}}},
-        {"cube", {{"op", "box"}, {"size", {1, 1, 1}}}},
-        {"ground", {{"op", "heightfield_to_mesh"}, {"height", "hill"}, {"size_xy", {5, 5}}, {"resolution_xy", 8}}},
-        {"hard_box", {{"op", "mesh_beveled_box"}, {"size", {1, 1, 1}}}},
-        {"post", {{"op", "contour_extrude"}, {"profile", "disc"}, {"height", 1}, {"resolution", 24}}},
-    };
+    return json::parse(R"({
+        "ball":{"op":"sphere","radius":0.5},
+        "cube":{"op":"box","size":[1,1,1]},
+        "disc":{"op":"circle_2d","radius":0.4},
+        "ground":{"height":"hill","op":"heightfield_to_mesh","resolution_xy":8,"size_xy":[5,5]},
+        "hard_box":{"op":"mesh_beveled_box","size":[1,1,1]},
+        "hill":{"op":"radial_height","radius":2},
+        "noise":{"op":"noise_height","seed":7},
+        "post":{"height":1,"op":"contour_extrude","profile":"disc","resolution":24},
+        "rect":{"op":"box_2d","size":[1,0.5]}
+    })");
 }
 
 json SchemaExample(const std::string& op, PortType output)

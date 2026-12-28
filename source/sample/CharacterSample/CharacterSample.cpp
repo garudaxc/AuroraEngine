@@ -89,7 +89,7 @@ public:
             .Field("target_anchor_height", &CharacterControllerComponent::targetAnchorHeight_).Range(0.4, 2.5).Unit("meters").Default(1.25f)
             .Field("mouse_sensitivity", &CharacterControllerComponent::mouseSensitivity_).Range(0.0005, 0.02).Default(0.0028f)
             .Action("reset", "Reset character controller, locomotion, and camera to origin.",
-                nlohmann::json{{"type", "object"}, {"properties", nlohmann::json::object()}},
+                R"({"properties":{},"type":"object"})"_schema,
                 AgentPermission::RuntimeMutate,
                 [](CharacterControllerComponent& c, const nlohmann::json&, bool& ok, std::string&) -> nlohmann::json {
                     c.resetRequested_ = true;
@@ -409,7 +409,7 @@ public:
         agentServer_ = &server;
         using json = nlohmann::json;
         server.RegisterCommand({"demo.status", "demo", "Current demo, view and controlled actor.",
-            {{"type", "object"}}, AgentPermission::ReadOnly, false},
+            R"({"type":"object"})"_schema, AgentPermission::ReadOnly, false},
             [this](const json&, const AgentRequestContext&) {
                 json result = {{"id", demo_.id}, {"views", demo_.views.size()}, {"view", demo_.view}, {"controlled", "human"}};
                 if (inspection_)
@@ -417,7 +417,7 @@ public:
                 return AgentResponse::Ok(result);
             });
         server.RegisterCommand({"demo.select", "demo", "Load or reset a packaged CharacterSample scene.",
-            {{"type", "object"}, {"required", {"id"}}, {"properties", {{"id", {{"type", "string"}}}}}},
+            R"({"properties":{"id":{"type":"string"}},"required":["id"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate, false},
             [this](const json& p, const AgentRequestContext&) {
                 std::string error;
@@ -428,7 +428,7 @@ public:
                 return AgentResponse::Ok({{"id", demo_.id}, {"views", demo_.views.size()}, {"view", demo_.view}});
             });
         server.RegisterCommand({"demo.view", "demo", "Select a fixed camera (1-based), or 0 to follow.",
-            {{"type", "object"}, {"required", {"index"}}, {"properties", {{"index", {{"type", "integer"}}}}}},
+            R"({"properties":{"index":{"type":"integer"}},"required":["index"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate, false},
             [this](const json& p, const AgentRequestContext&) {
                 if (!p.contains("index") || !p["index"].is_number_integer() || p["index"] < 0 ||

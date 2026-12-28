@@ -370,7 +370,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
 {
     terrainPhysicsState_.reset(new TerrainPhysicsState());
 
-    auto add = [&](const char* name, const char* category, const char* description, json schema,
+    auto add = [&](const char* name, const char* category, const char* description, AgentSchema schema,
                    AgentPermission permission, bool supportsDetail, AgentCommandHandler handler) {
         registeredCommands_.push_back(name);
         server.RegisterCommand(
@@ -550,9 +550,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("terrain.summary", "terrain",
         "Summarize terrain nodes, dimensions, resolutions, texture source kinds, build progress and VRAM usage.",
-        json{{"type", "object"}, {"properties", json{
-            {"node", json{}},
-        }}},
+        R"({"properties":{"node":null},"type":"object"})"_schema,
         AgentPermission::ReadOnly, true,
         [this, getOrBuildTerrainField](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
             std::string err;
@@ -666,10 +664,15 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("terrain.sample", "terrain",
         "Batch sample terrain world height, unit normal, slope angle and 4-layer splat weights at XY points (1..4096).",
-        json{{"type", "object"}, {"required", json::array({"points"})}, {"properties", json{
-            {"node", json{}},
-            {"points", json{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxTerrainSamples}}},
-        }}},
+        AgentSchema::Deferred([] {
+            auto schema = json::parse(R"({
+                "properties":{"node":null,"points":{"minItems":1,"type":"array"}},
+                "required":["points"],
+                "type":"object"
+            })");
+            schema["properties"]["points"]["maxItems"] = kMaxTerrainSamples;
+            return schema;
+        }),
         AgentPermission::ReadOnly, false,
         [this, getOrBuildTerrainField](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("points") || !params["points"].is_array() ||
@@ -717,36 +720,39 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("terrain.set_recipe", "terrain",
         "Atomically update terrain procedural recipe or external texture sources, push undo snapshot, and optionally rebuild synchronously.",
-        json{{"type", "object"}, {"properties", json{
-            {"node", json{}},
-            {"create_if_missing", json{{"type", "boolean"}}},
-            {"sync", json{{"type", "boolean"}}},
-            {"recipe", json{{"type", "object"}}},
-            {"preset", json{{"type", "string"}}},
-            {"seed", json{{"type", "integer"}}},
-            {"world_size_xy", json{{"type", "array"}}},
-            {"min_height", json{{"type", "number"}}},
-            {"max_height", json{{"type", "number"}}},
-            {"heightmap_resolution", json{{"type", "integer"}}},
-            {"splatmap_resolution", json{{"type", "integer"}}},
-            {"layer_texture_resolution", json{{"type", "integer"}}},
-            {"patch_grid_size", json{{"type", "integer"}}},
-            {"lod_distance_scale", json{{"type", "number"}}},
-            {"lod_morph_start", json{{"type", "number"}}},
-            {"triplanar_slope_min_deg", json{{"type", "number"}}},
-            {"triplanar_slope_max_deg", json{{"type", "number"}}},
-            {"height_source", json{{"type", "object"}}},
-            {"splat_source", json{{"type", "object"}}},
-            {"height_ops", json{{"type", "array"}}},
-            {"splat_ops", json{{"type", "array"}}},
-            {"layers", json{{"type", "array"}}},
-            {"macro_variation", json{{"type", "object"}}},
-            {"visible", json{{"type", "boolean"}}},
-            {"cast_shadow", json{{"type", "boolean"}}},
-            {"receive_shadow", json{{"type", "boolean"}}},
-            {"collision_enabled", json{{"type", "boolean"}}},
-            {"wireframe", json{{"type", "boolean"}}},
-        }}},
+        R"({
+            "properties":{
+                "cast_shadow":{"type":"boolean"},
+                "collision_enabled":{"type":"boolean"},
+                "create_if_missing":{"type":"boolean"},
+                "height_ops":{"type":"array"},
+                "height_source":{"type":"object"},
+                "heightmap_resolution":{"type":"integer"},
+                "layer_texture_resolution":{"type":"integer"},
+                "layers":{"type":"array"},
+                "lod_distance_scale":{"type":"number"},
+                "lod_morph_start":{"type":"number"},
+                "macro_variation":{"type":"object"},
+                "max_height":{"type":"number"},
+                "min_height":{"type":"number"},
+                "node":null,
+                "patch_grid_size":{"type":"integer"},
+                "preset":{"type":"string"},
+                "receive_shadow":{"type":"boolean"},
+                "recipe":{"type":"object"},
+                "seed":{"type":"integer"},
+                "splat_ops":{"type":"array"},
+                "splat_source":{"type":"object"},
+                "splatmap_resolution":{"type":"integer"},
+                "sync":{"type":"boolean"},
+                "triplanar_slope_max_deg":{"type":"number"},
+                "triplanar_slope_min_deg":{"type":"number"},
+                "visible":{"type":"boolean"},
+                "wireframe":{"type":"boolean"},
+                "world_size_xy":{"type":"array"}
+            },
+            "type":"object"
+        })"_schema,
         AgentPermission::RuntimeMutate, false,
         [this, applyTerrainEdit](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (params.contains("sync") && !params["sync"].is_boolean())
@@ -832,28 +838,32 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("terrain.sculpt", "terrain",
         "Append a non-destructive sculpt or splat paint operator (undoable via scene.undo) and optionally rebuild.",
-        json{{"type", "object"}, {"required", json::array({"op"})}, {"properties", json{
-            {"node", json{}},
-            {"op", json{{"type", "string"}}},
-            {"center_xy", json{{"type", "array"}}},
-            {"center", json{{"type", "array"}}},
-            {"points_xy", json{{"type", "array"}}},
-            {"points", json{{"type", "array"}}},
-            {"radius", json{{"type", "number"}}},
-            {"falloff", json{{"type", "number"}}},
-            {"target_height", json{{"type", "number"}}},
-            {"delta_height", json{{"type", "number"}}},
-            {"width", json{{"type", "number"}}},
-            {"layer", json{{"type", "integer"}}},
-            {"strength", json{{"type", "number"}}},
-            {"blend", json{{"type", "string"}}},
-            {"weight", json{{"type", "number"}}},
-            {"steps", json{{"type", "integer"}}},
-            {"smoothness", json{{"type", "number"}}},
-            {"iterations", json{{"type", "integer"}}},
-            {"talus_angle_deg", json{{"type", "number"}}},
-            {"sync", json{{"type", "boolean"}}},
-        }}},
+        R"({
+            "properties":{
+                "blend":{"type":"string"},
+                "center":{"type":"array"},
+                "center_xy":{"type":"array"},
+                "delta_height":{"type":"number"},
+                "falloff":{"type":"number"},
+                "iterations":{"type":"integer"},
+                "layer":{"type":"integer"},
+                "node":null,
+                "op":{"type":"string"},
+                "points":{"type":"array"},
+                "points_xy":{"type":"array"},
+                "radius":{"type":"number"},
+                "smoothness":{"type":"number"},
+                "steps":{"type":"integer"},
+                "strength":{"type":"number"},
+                "sync":{"type":"boolean"},
+                "talus_angle_deg":{"type":"number"},
+                "target_height":{"type":"number"},
+                "weight":{"type":"number"},
+                "width":{"type":"number"}
+            },
+            "required":["op"],
+            "type":"object"
+        })"_schema,
         AgentPermission::RuntimeMutate, false,
         [this, applyTerrainEdit](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (!params.contains("op") || !params["op"].is_string())
@@ -1006,9 +1016,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("terrain.flush", "terrain",
         "Block until all in-flight async terrain texture loads, builds and worker compressions finish and upload to GPU.",
-        json{{"type", "object"}, {"properties", json{
-            {"node", json{}},
-        }}},
+        R"({"properties":{"node":null},"type":"object"})"_schema,
         AgentPermission::RuntimeMutate, false,
         [this, getOrBuildTerrainField, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -1073,7 +1081,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("physics.status", "physics",
         "Inspect Jolt physics world status, terrain collider resolution, static/instance bodies and character state.",
-        json{{"type", "object"}, {"properties", json::object()}},
+        R"({"properties":{},"type":"object"})"_schema,
         AgentPermission::ReadOnly, false,
         [this, ensurePhysicsWorld](const json&, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -1105,14 +1113,21 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("physics.raycast", "physics",
         "Cast a single ray or a batch of rays (1..1024) against Jolt physics terrain and static colliders.",
-        json{{"type", "object"}, {"properties", json{
-            {"origin", json{{"type", "array"}}},
-            {"direction", json{{"type", "array"}}},
-            {"max_distance", json{{"type", "number"}}},
-            {"layers", json{{"type", "array"}}},
-            {"ignore_node", json{}},
-            {"rays", json{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxPhysicsBatchRays}}},
-        }}},
+        AgentSchema::Deferred([] {
+            auto schema = json::parse(R"({
+                "properties":{
+                    "direction":{"type":"array"},
+                    "ignore_node":null,
+                    "layers":{"type":"array"},
+                    "max_distance":{"type":"number"},
+                    "origin":{"type":"array"},
+                    "rays":{"minItems":1,"type":"array"}
+                },
+                "type":"object"
+            })");
+            schema["properties"]["rays"]["maxItems"] = kMaxPhysicsBatchRays;
+            return schema;
+        }),
         AgentPermission::ReadOnly, false,
         [this, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -1204,16 +1219,20 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("physics.sweep", "physics",
         "Sweep a sphere, capsule, or box shape from 'from' to 'to' against Jolt physics colliders.",
-        json{{"type", "object"}, {"required", json::array({"from", "to"})}, {"properties", json{
-            {"shape", json{{"type", "string"}, {"enum", json::array({"sphere", "capsule", "box"})}}},
-            {"radius", json{{"type", "number"}}},
-            {"height", json{{"type", "number"}}},
-            {"half_extents", json{{"type", "array"}}},
-            {"from", json{{"type", "array"}}},
-            {"to", json{{"type", "array"}}},
-            {"layers", json{{"type", "array"}}},
-            {"ignore_node", json{}},
-        }}},
+        R"({
+            "properties":{
+                "from":{"type":"array"},
+                "half_extents":{"type":"array"},
+                "height":{"type":"number"},
+                "ignore_node":null,
+                "layers":{"type":"array"},
+                "radius":{"type":"number"},
+                "shape":{"enum":["sphere","capsule","box"],"type":"string"},
+                "to":{"type":"array"}
+            },
+            "required":["from","to"],
+            "type":"object"
+        })"_schema,
         AgentPermission::ReadOnly, false,
         [this, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
             std::string err;
@@ -1289,17 +1308,24 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // ========================================================================
     add("physics.drop_to_ground", "physics",
         "Compute multi-point ground placement for a node or XY points; when apply=true (requires dev mode), writes transform and pushes undo.",
-        json{{"type", "object"}, {"properties", json{
-            {"node", json{}},
-            {"points", json{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxDropPoints}}},
-            {"footprint_radius_m", json{{"type", "number"}}},
-            {"sink_m", json{{"type", "number"}}},
-            {"align_to_normal", json{{"type", "boolean"}}},
-            {"max_slope_deg", json{{"type", "number"}}},
-            {"start_z", json{{"type", "number"}}},
-            {"max_distance", json{{"type", "number"}}},
-            {"apply", json{{"type", "boolean"}}},
-        }}},
+        AgentSchema::Deferred([] {
+            auto schema = json::parse(R"({
+                "properties":{
+                    "align_to_normal":{"type":"boolean"},
+                    "apply":{"type":"boolean"},
+                    "footprint_radius_m":{"type":"number"},
+                    "max_distance":{"type":"number"},
+                    "max_slope_deg":{"type":"number"},
+                    "node":null,
+                    "points":{"minItems":1,"type":"array"},
+                    "sink_m":{"type":"number"},
+                    "start_z":{"type":"number"}
+                },
+                "type":"object"
+            })");
+            schema["properties"]["points"]["maxItems"] = kMaxDropPoints;
+            return schema;
+        }),
         AgentPermission::ReadOnly, false,
         [this, ensurePhysicsWorld](const json& params, const AgentRequestContext&) -> AgentResponse {
             if (params.contains("apply") && !params["apply"].is_boolean())

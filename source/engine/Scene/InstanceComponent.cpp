@@ -1070,10 +1070,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
         .Property<AABB>("local_bounds", [](const InstanceComponent& c) { return c.LocalBounds(); })
             .ReadOnly()
         .Action("regenerate", "Force rebuild of instances with optional seed or stream_id.",
-            nlohmann::json{{"type", "object"}, {"properties", nlohmann::json{
-                {"seed", nlohmann::json{{"type", "integer"}}},
-                {"stream_id", nlohmann::json{{"type", "integer"}}},
-            }}},
+            R"({"properties":{"seed":{"type":"integer"},"stream_id":{"type":"integer"}},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](InstanceComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 if (const auto it = args.find("seed"); it != args.end())
@@ -1102,9 +1099,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
                 return c.Serialize(AgentDetailLevel::Summary);
             })
         .Action("randomize_seed", "Deterministically advance seed and regenerate instances.",
-            nlohmann::json{{"type", "object"}, {"properties", nlohmann::json{
-                {"salt", nlohmann::json{{"type", "integer"}}},
-            }}},
+            R"({"properties":{"salt":{"type":"integer"}},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](InstanceComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 std::uint64_t salt = c.GenerationRevision() + 1ull;
@@ -1123,7 +1118,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
                 return c.Serialize(AgentDetailLevel::Summary);
             })
         .Action("bake_to_explicit", "Bake procedurally generated instances into explicit_instances and switch mode to explicit.",
-            nlohmann::json{{"type", "object"}, {"properties", nlohmann::json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](InstanceComponent& c, const nlohmann::json&, bool& ok, std::string&) -> nlohmann::json {
                 c.BakeToExplicit();
@@ -1131,8 +1126,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
                 return c.Serialize(AgentDetailLevel::Summary);
             })
         .Action("set_instances", "Replace explicit_instances and switch mode to explicit.",
-            nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"instances"})},
-                {"properties", nlohmann::json{{"instances", nlohmann::json{{"type", "array"}}}}}},
+            R"({"properties":{"instances":{"type":"array"}},"required":["instances"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](InstanceComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 if (!args.contains("instances"))
@@ -1153,8 +1147,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
                 return c.Serialize(AgentDetailLevel::Summary);
             })
         .Action("append_instances", "Append records to explicit_instances and switch mode to explicit.",
-            nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"instances"})},
-                {"properties", nlohmann::json{{"instances", nlohmann::json{{"type", "array"}}}}}},
+            R"({"properties":{"instances":{"type":"array"}},"required":["instances"],"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](InstanceComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 if (!args.contains("instances"))
@@ -1181,7 +1174,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
                 return c.Serialize(AgentDetailLevel::Summary);
             })
         .Action("clear_instances", "Clear explicit_instances.",
-            nlohmann::json{{"type", "object"}, {"properties", nlohmann::json::object()}},
+            R"({"properties":{},"type":"object"})"_schema,
             AgentPermission::RuntimeMutate,
             [](InstanceComponent& c, const nlohmann::json&, bool& ok, std::string&) -> nlohmann::json {
                 c.ClearExplicitInstances();
@@ -1190,10 +1183,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
                 return c.Serialize(AgentDetailLevel::Summary);
             })
         .Action("query_instances", "Query generated instances with pagination (offset, limit).",
-            nlohmann::json{{"type", "object"}, {"properties", nlohmann::json{
-                {"offset", nlohmann::json{{"type", "integer"}}},
-                {"limit", nlohmann::json{{"type", "integer"}}},
-            }}},
+            R"({"properties":{"limit":{"type":"integer"},"offset":{"type":"integer"}},"type":"object"})"_schema,
             AgentPermission::ReadOnly,
             [](InstanceComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                 std::uint64_t offset = 0;

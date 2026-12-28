@@ -46,6 +46,39 @@ def raw_status(client: AuroraPipeClient, size: int) -> dict:
 
 @unittest.skipUnless(os.name == "nt" and EXE, "requires Windows and AURORA_AGENT_TEST_EXE")
 class WindowsPipeTests(unittest.TestCase):
+    def test_command_and_action_schemas(self) -> None:
+        # Inspection also registers the scoped motion and optional audio commands.
+        with tempfile.TemporaryDirectory(prefix="aurora_schema_") as logs:
+            session = AuroraSession(EXE, renderer=RENDERER, headless=True, log_dir=logs,
+                                    extra_args=["--demo", "inspection"])
+            with session as client:
+                summary = client.capabilities()["result"]
+                filtered = client.capabilities(prefix="texture.", detail="full")["result"]
+                full = client.capabilities(detail="full")["result"]
+                self.assertEqual(full, client.capabilities(detail="full")["result"])
+                self.assertEqual(summary["commands"], [
+                    {k: v for k, v in cmd.items() if k != "params_schema"} for cmd in full["commands"]
+                ])
+                self.assertEqual(filtered["commands"], [
+                    cmd for cmd in full["commands"] if cmd["name"].startswith("texture.")
+                ])
+                schemas = {cmd["name"]: cmd["params_schema"] for cmd in full["commands"]}
+                self.assertEqual(len(schemas), full["count"])
+                self.assertIsNone(schemas["scene.tree"]["properties"]["root"])
+                self.assertEqual(schemas["mesh.sample_field"]["properties"]["node"], {})
+                self.assertIn("output_dir", schemas["texture.bake"]["properties"])
+                self.assertNotIn("output_dir", schemas["texture.prewarm"]["properties"])
+                self.assertIn("instance_id", schemas["motion.input"])
+                if "audio.play" in schemas:
+                    self.assertIn("fade_s", schemas["audio.crossfade"])
+                    self.assertNotIn("fade_s", schemas["audio.play"])
+
+                components = client.scene_schema(detail="full")["result"]["components"]
+                actions = {a["name"]: a["params_schema"] for a in components["Camera"]["actions"]}
+                self.assertEqual(actions["look_at"]["required"], ["target"])
+                self.assertEqual(client.logs(min_severity="error")["result"]["count"], 0)
+            self.assertNotIn("Validation Error", "".join(session.read_output()))
+
     def test_named_session_beacon(self) -> None:
         """Use a fresh Python process per command, just like an interactive CLI user."""
         name = "beacon-" + uuid.uuid4().hex

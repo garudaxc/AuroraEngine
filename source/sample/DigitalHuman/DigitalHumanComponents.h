@@ -188,6 +188,7 @@ public:
     const void* ReflectedPtr() const override { return this; }
     static const Aurora::TypeDesc& StaticTypeDesc()
     {
+        using Aurora::operator""_schema;
         static const Aurora::TypeDesc desc = Aurora::TypeBuilder<DigitalHumanMaterialComponent>(
             "DigitalHumanMaterial", "Skin SSS, eye refraction, hair shading, and portrait presets")
             .Field("enabled", &DigitalHumanMaterialComponent::enabled_).Summary().Default(true)
@@ -221,8 +222,7 @@ public:
             .Field("hair_transmission", &DigitalHumanMaterialComponent::hairTransmission_).Range(0.0, 2.5).Default(0.85f)
             .Field("hair_fringe_two_pass", &DigitalHumanMaterialComponent::hairFringeTwoPass_).Default(true)
             .Action("apply_camera_preset", "Move PortraitCamera to a preset framing.",
-                nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"preset"})},
-                    {"properties", nlohmann::json{{"preset", nlohmann::json{{"type", "string"}}}}}},
+                R"({"properties":{"preset":{"type":"string"}},"required":["preset"],"type":"object"})"_schema,
                 Aurora::AgentPermission::RuntimeMutate,
                 [](DigitalHumanMaterialComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                     if (!args.contains("preset") || !args["preset"].is_string())
@@ -245,8 +245,7 @@ public:
                     return c.Serialize(Aurora::AgentDetailLevel::Summary);
                 })
             .Action("apply_light_preset", "Update /Lights nodes to a portrait lighting preset.",
-                nlohmann::json{{"type", "object"}, {"required", nlohmann::json::array({"preset"})},
-                    {"properties", nlohmann::json{{"preset", nlohmann::json{{"type", "string"}}}}}},
+                R"({"properties":{"preset":{"type":"string"}},"required":["preset"],"type":"object"})"_schema,
                 Aurora::AgentPermission::RuntimeMutate,
                 [](DigitalHumanMaterialComponent& c, const nlohmann::json& args, bool& ok, std::string& err) -> nlohmann::json {
                     if (!args.contains("preset") || !args["preset"].is_string())
