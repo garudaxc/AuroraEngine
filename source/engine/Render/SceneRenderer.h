@@ -21,7 +21,7 @@ struct RendererConfig
     bool customEnvironmentForwardPlus = false; // Host shaders bind ViewLights even with custom HDRI.
     bool useVisualizationCVar = true;
     unsigned shadowSize = 0; // Use r.Shadow.Directional.MapSize unless overridden.
-    std::filesystem::path texturePack, particleDensity;
+    std::filesystem::path texturePack, particleDensity, oceanDetail;
     // A non-empty library selects prebaked surfaces only, without a compute shader pack.
     std::filesystem::path surfaceLibrary;
     std::function<bool(StudioEnvironment&, const ExtractedRenderScene&, std::string&)> buildEnvironment;

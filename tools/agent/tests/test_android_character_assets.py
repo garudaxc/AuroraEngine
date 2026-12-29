@@ -32,11 +32,13 @@ class MobileQualityConfigTests(unittest.TestCase):
             "Shadow.Directional": ("MaxSize", "PcfSamples"),
             "Atmosphere": ("Quality", "SkyWidth", "AerialSlices", "ViewSteps", "AerialSteps", "SpecularSamples"),
             "Clouds": ("Quality", "Width", "ViewSteps", "ShadowSteps"),
+            "Ocean": ("PerformanceSkipBloom",),
         }
         self.assertEqual(set(values), {f"r.{name}.{key}" for name, keys in budgets.items() for key in keys})
         self.assertEqual(values.getint("r.ForwardPlus.MaxLocalLights"), 128)
         self.assertEqual(values.getint("r.ForwardPlus.MaxLightsPerTile"), 4)
         self.assertEqual(values.getint("r.Shadow.Directional.PcfSamples"), 4)
+        self.assertTrue(values.getboolean("r.Ocean.PerformanceSkipBloom"))
 
 
 class BakeCacheTests(unittest.TestCase):
@@ -182,6 +184,13 @@ class AndroidCharacterApkTests(unittest.TestCase):
                 self.assertEqual((fmt, width, height, levels), (
                     {"rgba8": 37, "rgba16f": 97}[output["format"]], output["width"], output["height"],
                     output["levels"]), path)
+        detail = "demos/ocean-detail.ktx2"
+        referenced.add(detail)
+        self.assertIn("demos/ocean.json", files)
+        header = self.apk.read("assets/" + detail)[:44]
+        self.assertEqual(header[:12], b"\xabKTX 20\xbb\r\n\x1a\n")
+        fmt, _, width, height, _, _, _, levels = struct.unpack_from("<8I", header, 12)
+        self.assertEqual((fmt, width, height, levels), (37, 512, 512, 10))
         self.assertEqual(referenced, {n for n in files if n.endswith(".ktx2")})
         seeds = {p["seed"] for scene in ("station", "particles")
                  for node in json.loads(self.apk.read(f"assets/demos/{scene}.json"))["nodes"]

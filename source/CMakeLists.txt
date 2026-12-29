@@ -370,6 +370,11 @@ if(TARGET ga_fbxviewer_core)
     set_tests_properties(FBXViewerCoreTests PROPERTIES LABELS "cpu")
 endif()
 
+add_executable(OceanTests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/OceanTests.cpp)
+target_link_libraries(OceanTests PRIVATE engine)
+add_test(NAME OceanTests COMMAND OceanTests)
+set_tests_properties(OceanTests PROPERTIES LABELS "cpu")
+
 add_executable(P4Tests ${CMAKE_CURRENT_SOURCE_DIR}/../tests/P4Tests.cpp)
 target_link_libraries(P4Tests PRIVATE engine)
 target_compile_definitions(P4Tests PRIVATE "GA_P4_ROOT=\"${CMAKE_CURRENT_SOURCE_DIR}/..\"")

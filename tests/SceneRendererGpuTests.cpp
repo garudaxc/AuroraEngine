@@ -7,6 +7,7 @@
 #include "Render/RhiDebug.h"
 #include "Render/SceneRenderer.h"
 #include "AtmosphereGpuCases.h"
+#include "OceanGpuCases.h"
 #include "Shader/ShaderPackPaths.h"
 #include "System/Platform.h"
 #include <algorithm>
@@ -508,6 +509,8 @@ public:
         if (failed.status != FrameStatus::Failed || failed.error != "intentional draw failure" ||
             report.published != 1 || attempts != 1)
             return Fail("A failed draw was replayed or published.");
+        // The failed draw still recorded commands that reference renderer-owned buffers.
+        if (!GRenderDevice->FinishFrame()) return Fail("Cannot finish the failed draw before renderer reset.");
         renderer_.Reset();
         if (renderer_.Render(scene_, view).status != FrameStatus::Failed || report.published != 1)
             return Fail("A reset renderer retained its device state.");
@@ -519,6 +522,7 @@ public:
         if (!CheckHdrPaths(w, h) || !CheckImage(w, h)) return false;
         if (!CheckLighting(w, h)) return false;
         if (!AtmosphereGpuCases::Check(*assets_)) return false;
+        if (!OceanGpuCases::Check(*assets_)) return false;
         std::cout << "HDR, shadow, subviewport, error propagation and reinitialization passed. "
                   << red << " red pixels.\n";
         return true;

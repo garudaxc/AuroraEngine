@@ -19,6 +19,58 @@ def wait_surface(c, ready):
     raise AssertionError(f"surface_ready={ready} not reached: {host}")
 
 
+def check_ocean_lifecycle(serial, directory):
+    """Recreate the native surface and verify both the sea clock and GPU resources."""
+    directory.mkdir(parents=True, exist_ok=True)
+    session = AndroidAdbSession(serial=serial, package=PACKAGE, socket_name=SOCKET,
+                                demo="ocean", clear_logs=False, startup_timeout_s=120)
+    report = {"passed": False}
+    try:
+        with session:
+            c = DeviceClient(session)
+            c.pause()
+            c.request("demo.select", {"id": "ocean"})
+            c.step(48, 1/30)
+
+            def capture(name):
+                c.render_refresh()
+                sea = c.render_stats(detail="full")["result"]["pipeline"]["ocean"]
+                require(sea["active"] and sea["detail_loaded"] and sea["waves"]["active"], sea)
+                c.screenshot(directory / (name + ".png"), include_ui=False)
+                report[name] = sea
+                return sea
+
+            initial = report["initial"] = wait_surface(c, True)
+            before = capture("before")
+            session._run_adb("shell", "input", "keyevent", "KEYCODE_HOME")
+            report["background"] = wait_surface(c, False)
+            session._run_adb("shell", "am", "start", "-W", "--activity-single-top",
+                             "-n", PACKAGE + "/.MainActivity")
+            resumed = report["resumed"] = wait_surface(c, True)
+            require(resumed["device_generation"] != initial["device_generation"], resumed)
+            require(c.status()["result"]["simulation"]["mode"] == "paused", "Pause state lost")
+            after = capture("after")
+            for field in ("time_s", "performance", "preset", "skip_bloom"):
+                require(before[field] == after[field], (field, before, after))
+            for index, label in enumerate(("breeze", "swell", "crossing", "storm")):
+                c.scene_set("/Ocean", components={"Ocean": {"preset": index}})
+                for fast in (0, 1):
+                    c.cvar_set("r.Ocean.Performance", fast)
+                    sea = capture(label + ("-performance" if fast else "-full"))
+                    require(sea["preset"] == index and sea["performance"] == bool(fast), sea)
+            c.step(2, DT)
+            require(capture("advanced")["time_s"] > after["time_s"], "Stopped ocean clock")
+            errors = report["errors"] = c.logs(min_severity="error", limit=50)["result"]
+            pid = session._run_adb("shell", "pidof", PACKAGE).stdout.strip()
+            log = session._run_adb("logcat", "-d", "--pid", pid).stdout
+            (directory / "logcat.txt").write_text(log, encoding="utf-8")
+            require(not errors["count"] and "Validation Error" not in log, errors)
+            report["passed"] = True
+    finally:
+        (directory / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        session._run_adb("shell", "am", "force-stop", PACKAGE, check=False)
+
+
 def check_lifecycle(serial, directory):
     directory.mkdir(parents=True, exist_ok=True)
     report = {}
@@ -92,5 +144,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial")
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--ocean", action="store_true", help="Test the ocean demo and compare all four sea states.")
     args = parser.parse_args()
-    check_lifecycle(args.serial, args.out_dir)
+    if args.ocean:
+        check_ocean_lifecycle(args.serial, args.out_dir)
+    else:
+        check_lifecycle(args.serial, args.out_dir)

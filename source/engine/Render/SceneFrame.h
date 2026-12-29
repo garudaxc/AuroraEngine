@@ -104,6 +104,8 @@ struct SceneViewRequest
 
     SceneViewRequest() = default;
     SceneViewRequest(unsigned w, unsigned h) : width(w), height(h), viewport{0, 0, w, h} {}
+    double oceanTime = -1; // Negative uses the engine simulation clock.
+
     bool FullViewport() const
     {
         return !viewport.x && !viewport.y && viewport.width == width && viewport.height == height;

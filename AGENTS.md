@@ -13,6 +13,7 @@
   - `source/engine/Render/`：渲染通道、`SceneRenderer`、`FrameComposer`、`SceneRenderExtractor`、`SceneDynamicRenderer`、`SceneParticlePass`、`SceneSkinnedPass`、`SceneInspectorUi`、`ProceduralMesh`、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`MeshGen/`、`TextureGen/`。程序化 Agent 命令见 `source/engine/Scene/ProceduralAgent.cpp` 和 `SceneAgentBridge.cpp`。
   - `source/platform/windows/`：`entry.cpp`（主循环、Headless、AgentServer 挂载）、`NamedPipe.cpp`、`FrameReadbackWin.cpp`。
   - `source/sample/`：`CharacterSample`（主验收 Demo）、`FBXViewer`、`DigitalHuman`、`ScenePlayer`。
+  - 写实外海使用 `CharacterSample --demo ocean`。海况、程序化细节、实帧录制与 Android 性能复测见[外海指南](docs/architecture/ocean.md)。
   - `tests/`：`GaUnitTests.cpp`、`MeshGenTests.cpp`、`TextureGenTest.cpp`、`P4Tests.cpp` 与测试资产。
   - `tools/agent/`：零依赖 Python SDK（`aurora_client.py`）、CLI（`aurora_cli.py`）、Windows 命名会话（`agent_sessions.py`）与双应用自动试玩套件（`playthrough_suite.py`）。
   - [tools/agent/examples/](tools/agent/examples/) 存放场景与模板示例，[tools/agent/tests/](tools/agent/tests/) 存放 Python 回归测试。

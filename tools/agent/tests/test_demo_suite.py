@@ -12,6 +12,7 @@ AGENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(AGENT), *sys.path]):
     import aurora_cli as cli
     import verify_demo
+    import verify_android_character
 
 
 class DemoSuiteTests(unittest.TestCase):
@@ -46,6 +47,7 @@ class DemoSuiteTests(unittest.TestCase):
             "stress": {"ridge": "ridge", "depot": "depot"},
             "particles": {"standard": "particles"},
             "night-lighting": {"standard": "night-lighting"},
+            "ocean": {"standard": "ocean"},
         })
         self.assertNotIn("night-lighting", verify_demo.DAILY)
         with patch.object(cli, "run_demo_suite") as verify:
@@ -53,6 +55,18 @@ class DemoSuiteTests(unittest.TestCase):
                                           "night-lighting", "--character-sample", "CharacterSample.exe",
                                           "--out-dir", "frames"), 0)
             verify.assert_called_once_with(Path("CharacterSample.exe"), "vulkan", Path("frames"), "night-lighting")
+
+    def test_ocean_is_opt_in_on_both_hosts(self):
+        self.assertNotIn("ocean", verify_demo.DAILY)
+        with patch.object(cli, "run_demo_suite") as desktop:
+            self.assertEqual(self.run_cli("--suite", "demo", "--scenario", "ocean",
+                                          "--character-sample", "CharacterSample.exe", "--out-dir", "frames"), 0)
+            desktop.assert_called_once_with(Path("CharacterSample.exe"), "vulkan", Path("frames"), "ocean")
+        self.assertNotIn("ocean", verify_android_character.MOBILE)
+        with patch.object(verify_android_character, "run_android_character_suite") as android:
+            self.assertEqual(self.run_cli("--suite", "android-character", "--scenario", "ocean",
+                                          "--serial", "phone", "--out-dir", "frames"), 0)
+            android.assert_called_once_with("phone", Path("frames"), "ocean")
 
     def test_daily_collects_all_results_even_on_failure(self):
         with tempfile.TemporaryDirectory() as folder:

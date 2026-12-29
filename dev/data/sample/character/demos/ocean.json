@@ -1,0 +1,29 @@
+{
+  "spawn": [0, 0, 1.8],
+  "yaw_deg": 85,
+  "initial_view": 1,
+  "views": [
+    {"name": "Crossing seas", "eye": [-4, 18, 4.4], "target": [2, 50, 0], "fov": 55},
+    {"name": "At the crests", "eye": [-4, 18, 2.05], "target": [-19, 53, 1], "fov": 62},
+    {"name": "Aerial survey", "eye": [35, -76, 110], "target": [0, 8, 0], "fov": 51},
+    {"name": "Sun glitter", "eye": [14, 12, 4], "target": [6, 45, 1], "fov": 53}
+  ],
+  "Camera": {"near_plane": 0.1, "far_plane": 3000},
+  "Light": {
+    "direction_to_light": [-0.18358, 0.86365, 0.46947],
+    "color": [1, 0.98, 0.95], "intensity": 7.6, "cast_shadows": false
+  },
+  "Environment": {
+    "mode": "physical_sky", "sun_node": "/SunLight", "show_sky": true,
+    "infinite_ground_enabled": false,
+    "atmosphere": {"sea_level_m": 0, "lighting_altitude_m": 0, "ground_albedo": [0.04, 0.07, 0.09], "aerosol_scale": 1},
+    "clouds": {"enabled": true, "seed": 17, "coverage": 0.22, "base_altitude_m": 1500, "top_altitude_m": 2500, "extinction_per_m": 0.004}
+  },
+  "PostProcess": {
+    "exposure_ev": -0.1, "shadow_mode": "off", "fxaa_enabled": true,
+    "bloom": {"enabled": true, "intensity": 0.15, "threshold": 1.2}
+  },
+  "nodes": [
+    {"name": "Ocean", "components": {"Ocean": {"seed": 431, "preset": 2, "direction_deg": 0}}}
+  ]
+}

@@ -170,6 +170,8 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect, const 
             out.environment = envNode->template GetComponent<EnvironmentComponent>();
         }
     }
+    if (auto* oceanNode = findFirstRegistered("Ocean"))
+        out.ocean = oceanNode->template GetComponent<OceanComponent>();
     if (auto* ppNode = findFirstRegistered("PostProcess"))
         out.postProcess = ppNode->template GetComponent<PostProcessComponent>();
     if (const auto* ids = scenePtr->ComponentNodes("ParticleSystem"))

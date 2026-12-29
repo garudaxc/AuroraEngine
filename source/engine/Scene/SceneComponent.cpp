@@ -186,6 +186,7 @@ void RegisterBuiltinSceneComponents(SceneComponentRegistry* registry)
         RegisterSceneComponent<AudioSource>(&target);
         RegisterSceneComponent<ModelComponent>(&target);
         RegisterSceneComponent<EnvironmentComponent>(&target);
+        RegisterSceneComponent<OceanComponent>(&target);
         RegisterSceneComponent<PostProcessComponent>(&target);
         RegisterSceneComponent<ParticleSystemComponent>(&target);
         RegisterSceneComponent<InstanceComponent>(&target);

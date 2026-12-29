@@ -24,6 +24,7 @@ DEMO_MODES = {
     "inspection": ("yard", "inspection"),
     "outdoor-lighting": ("yard", "daylight"),
     "night-lighting": ("night-lighting", "standard"),
+    "ocean": ("ocean", "standard"),
 }
 SCENARIOS = tuple(DEMO_MODES)
 DAILY = ("baseline", "station", "particles")
@@ -108,6 +109,140 @@ def check_particles(c, out, report):
     c.render_refresh()
     p = c.render_stats()["result"]["particles"]
     require(p["draws"] == 0 and p["buffer_bytes"] == 0, p)
+
+
+def check_ocean(c, out, report, *, mobile=False):
+    """Run a paused, deterministic ocean sequence. Android uses stats only."""
+    frames = report["ocean_frames"] = {}
+
+    def frame(label, preset=2, fast=mobile):
+        refreshed = c.render_refresh()["result"]
+        stats = c.render_stats(detail="full")["result"]
+        require(not stats["stale"] and stats["render_serial"] == refreshed["render_serial"], refreshed)
+        require(not stats["submitted_models"] and not stats["terrain"]["count"], "Hidden geometry in ocean demo")
+        p = stats["pipeline"]
+        require(p["hdr"] and p["atmosphere"]["active"] and p["clouds"]["active"], p)
+        sea = frames[label] = p["ocean"]
+        waves = sea["waves"]
+        require(sea["active"] and sea["detail_loaded"] and waves["active"], sea)
+        require((waves["bands"], waves["resolution"]) == ((2, 128) if fast else (3, 256)), waves)
+        # This reports the normalized spectral coefficients, not GPU readback.
+        require(waves["slope_variance"] > 0 and
+                math.isclose(waves["hm0_m"], waves["target_hm0_m"], rel_tol=1e-4), waves)
+        require(sea["preset"] == preset and sea["performance"] == fast and sea["patches"] > 0, sea)
+        require(sea["triangles"] == 2 * sea["patches"] * sea["grid"]**2, sea)
+        require(math.isfinite(sea["time_s"]), sea)
+        return sea["time_s"]
+
+    def edit(**fields):
+        revision = c.scene_get_node("/Ocean")["revision"]
+        c.scene_set("/Ocean", components={"Ocean": fields}, expected_revision=revision)
+
+    def ocean_crop(label):
+        # Omit the entire sky and the near-horizon transition. A screenshot
+        # containing only the procedural sky can still pass a luma test.
+        path = snapshot(c, out / f"{label}.png")
+        width, height, rgb = decode_png_rgb(path)
+        return rgb[3 * width * (height * 3 // 5):3 * width * (height * 9 // 10)]
+
+    def mae(a, b):
+        require(len(a) == len(b) and a, "Inconsistent ocean crop dimensions")
+        return sum(abs(x-y) for x, y in zip(a, b)) / len(a)
+
+    first = frame("startup")
+    demo = c.request("demo.select", {"id": "ocean"})["result"]
+    require(demo["view"] == 1 and demo["views"] == 4 and first >= 0, demo)
+    c.step(12, DT)
+    before = frame("crossing")
+    require(abs(before - 12*DT) < 1e-5, "Ocean clock did not reset on demo reload")
+    if not mobile:
+        base = ocean_crop("crossing")
+        require(base == ocean_crop("paused"), "Paused redraw changed water pixels")
+    require(frame("paused") == before, "A diagnostic draw advanced the ocean")
+    paused = frames["paused"]["waves"]
+    require(paused["dispatches"] == 0 and paused["updates"] == frames["crossing"]["waves"]["updates"], paused)
+    c.checkpoint_save("open-sea")
+    c.step(12, DT)
+    after = frame("advanced")
+    require(abs(after - before - 12*DT) < 1e-5, (before, after))
+    if not mobile:
+        report["motion_mae"] = mae(base, ocean_crop("advanced"))
+        require(report["motion_mae"] > 0.2, "Water pixels did not move after 12 steps")
+
+    expected_heights = ((0.15, .25), (.25, 1.8), (1.2, 1.8), (4.2, 1.6))
+    for label in ("crossing", "advanced"):
+        require(math.isclose(frames[label]["waves"]["target_hm0_m"], math.hypot(*expected_heights[2])), frames[label])
+    # The camera and lighting are fixed. Switch presets without advancing time.
+    for preset, label in ((0, "breeze"), (1, "swell"), (3, "storm")):
+        edit(preset=preset)
+        require(frame(label, preset) == after, "Changing weather advanced the ocean")
+        require(math.isclose(frames[label]["waves"]["target_hm0_m"], math.hypot(*expected_heights[preset])),
+                frames[label])
+        if not mobile:
+            pixels = ocean_crop(label)
+            if preset == 0:
+                calm = pixels
+            else:
+                diff = report[label + "_vs_breeze_mae"] = mae(calm, pixels)
+                require(diff > 0.2, (label, diff))
+    if not mobile:
+        for bad in ({"preset": 4}, {"wind_tp_s": 1}, {"swell_angle_deg": -230}):
+            invalid = c.scene_set("/Ocean", components={"Ocean": bad}, dry_run=True, raise_on_error=False)
+            require(not invalid["ok"], ("Invalid ocean patch accepted", bad))
+        edit(preset=2, performance=1, direction_deg=45, wind_hs_m=1.4, swell_tp_s=8)
+        frame("performance", fast=True)
+        override = frames["performance"]["waves"]
+        require(abs(override["wind_hs_m"] - 1.4) < 1e-5 and override["swell_tp_s"] == 8 and
+                override["wind_direction_deg"] == 45, override)
+        snapshot(c, out / "performance.png")
+
+    # Switching away clears GPU history. Measure the appearance difference
+    # separately from the restored scene state and simulation clock.
+    c.request("demo.select", {"id": "baseline"})
+    c.render_refresh()
+    require(not c.render_stats(detail="full")["result"]["pipeline"].get("ocean", {}).get("active"),
+            "Ocean leaked into the baseline scene")
+    c.checkpoint_restore("open-sea")
+    require(abs(frame("restored") - before) < 1e-5, "Ocean clock lost on checkpoint restore")
+    restored = c.scene_get_node("/Ocean")["result"]["components"]["Ocean"]
+    require(restored["seed"] == 431 and restored["preset"] == 2 and restored["wind_hs_m"] == 0, restored)
+    if mobile:
+        return
+
+    report["restored_mae"] = mae(base, ocean_crop("restored"))
+    for index, name in ((2, "crests"), (3, "aerial"), (4, "glitter")):
+        c.request("demo.view", {"index": index})
+        require(abs(frame(name) - before) < 1e-5, "Moving the camera advanced the ocean")
+        snapshot(c, out / f"{name}.png")
+    try:
+        for mode, label in enumerate(("height", "slope", "foam", "lod", "sun"), 1):
+            c.cvar_set("r.Ocean.Debug", mode)
+            frame(label)
+            require(frames[label]["debug"] == mode, frames[label])
+            c.screenshot(out / f"debug-{label}.png", include_ui=False)
+    finally:
+        c.cvar_set("r.Ocean.Debug", 0)
+    c.request("demo.view", {"index": 1})
+    enabled = ocean_crop("enabled")
+    c.checkpoint_save("sky-test")
+    for label, sun in (("noon", [0, .18, .984]), ("sunset", [-.2, .975, .09])):
+        c.scene_set("/SunLight", components={"Light": {"direction_to_light": sun}},
+                    expected_revision=c.scene_get_node("/SunLight")["revision"])
+        require(abs(frame(label) - before) < 1e-5, "Lighting edit advanced the ocean")
+        diff = report[label + "_lighting_mae"] = mae(enabled, ocean_crop(label))
+        require(diff > 0.2, (label, diff))
+    c.scene_set("/Environment", components={"Environment": {"clouds": {"coverage": .76}}},
+                expected_revision=c.scene_get_node("/Environment")["revision"])
+    frame("overcast")
+    snapshot(c, out / "overcast.png")
+    c.checkpoint_restore("sky-test")
+    frame("daylight-restored")
+    edit(enabled=False)
+    c.render_refresh()
+    require(not c.render_stats(detail="full")["result"]["pipeline"].get("ocean", {}).get("active"),
+            "Disabling the component still submitted water")
+    report["water_vs_sky_mae"] = mae(enabled, ocean_crop("sky-only"))
+    require(report["water_vs_sky_mae"] > 1, "Water did not contribute to the visible frame")
 
 
 def check_station(c, out, report):
@@ -505,6 +640,8 @@ def run_case(executable, renderer, name, out, report):
                 check_particles(c, out, report)
             elif name == "station":
                 check_station(c, out, report)
+            elif name == "ocean":
+                check_ocean(c, out, report)
             elif name == "projectors":
                 check_projectors(c, out, report)
             elif name == "outdoor-lighting":
@@ -537,7 +674,8 @@ def run_demo_suite(executable: Path, renderer: str, out_dir: Path, scenario: str
     report = dict(renderer=renderer, executable=str(executable), dt=DT, cases={})
     demos = executable.parent / "assets" / "demos"
     report["sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in [executable, *sorted(demos.glob("*.json")), *sorted(executable.parent.glob("*.shaderpack"))]}
+                        for p in [executable, *sorted(demos.glob("*.json")), *sorted(demos.glob("ocean-*.ktx2")),
+                                  *sorted(executable.parent.glob("*.shaderpack"))]}
     old = os.environ.get("GA_TEST_VK_VALIDATION")
     failures = []
     try:

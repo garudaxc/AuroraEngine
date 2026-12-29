@@ -56,7 +56,7 @@ def measure(session, c, seconds):
                 above_34ms=sum(ms > 34 for ms in intervals), worst_ms=max(intervals))
 
 
-def run(serial, name, view, seconds, out):
+def run(serial, name, view, seconds, out, profile="performance"):
     out.mkdir(exist_ok=True, parents=True)
     session = AndroidAdbSession(serial=serial, package=PACKAGE, socket_name=SOCKET,
                                 demo=name, clear_logs=False, startup_timeout_s=90)
@@ -66,12 +66,20 @@ def run(serial, name, view, seconds, out):
             c.pause()
             settings = mobile_settings(c)
             c.request("demo.view", {"index": view})
+            if name == "ocean":
+                c.cvar_set("r.Ocean.Performance", int(profile == "performance"))
             c.cvar_set("prof.Enabled", False)
             c.step(12, DT)
             host = c.status()["result"]["host"]
-            fp = c.render_stats(detail="full")["result"]["pipeline"]["forward_plus"]
-            require(min(host["width"], host["height"]) == 1080 and fp["active"]
-                    and fp["max_lights_per_tile"] == 4 and not fp["truncated_local"], fp)
+            pipeline = c.render_stats(detail="full")["result"]["pipeline"]
+            fp = pipeline["forward_plus"]
+            require(min(host["width"], host["height"]) == 1080, host)
+            if name == "ocean":
+                ocean = pipeline.get("ocean", {})
+                require(ocean.get("active") and ocean["performance"] == (profile == "performance")
+                        and ocean["detail_loaded"], pipeline)
+            else:
+                require(fp["active"] and fp["max_lights_per_tile"] == 4 and not fp["truncated_local"], fp)
             if (name, view) in (("night-lighting", 2), ("outdoor-lighting", 4)):
                 require(fp["local_count"] == 128, fp)
             c.screenshot(out / "view.png", include_ui=False)
@@ -99,6 +107,8 @@ def run(serial, name, view, seconds, out):
             require(pid.isdigit(), "CharacterSample stopped")
             log = session._run_adb("logcat", "-d", "--pid", pid).stdout
             (out / "logcat.txt").write_text(log, encoding="utf-8")
+            if name == "ocean":
+                result.update(profile=profile, ocean=ocean)
             result.update(host=host, scene=name, view=view, settings=settings, forward_plus=fp,
                           errors=errors, validation_errors=log.count("Validation Error"))
             (out / "report.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -113,13 +123,22 @@ if __name__ == "__main__":
     parser.add_argument("--serial", required=True)
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--scenario", choices=("outdoor-lighting", "night-lighting"))
+    parser.add_argument("--scenario", choices=("outdoor-lighting", "night-lighting", "ocean"))
+    parser.add_argument("--ocean-profile", choices=("full", "performance", "both"), default="both")
+    parser.add_argument("--ocean-view", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--orbit", action="store_true", help="Rotate the follow camera for up to 300 frames")
     args = parser.parse_args()
     if not 2 <= args.seconds <= 600:
         parser.error("--seconds must be between 2 and 600")
     cases = (("outdoor-lighting", 0), ("night-lighting", 0)) if args.orbit else (
         ("outdoor-lighting", 1), ("night-lighting", 2), ("outdoor-lighting", 4), ("night-lighting", 1))
+    if args.scenario == "ocean":
+        if args.orbit:
+            parser.error("Ocean comparisons use a fixed camera.")
+        for profile in ("full", "performance"):
+            if args.ocean_profile in ("both", profile):
+                run(args.serial, "ocean", args.ocean_view, args.seconds,
+                    args.out_dir / f"ocean-{args.ocean_view}-{profile}", profile)
     for case, index in cases:
         if not args.scenario or args.scenario == case:
             run(args.serial, case, index, args.seconds, args.out_dir / f"{case}-{index}")

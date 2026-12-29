@@ -18,6 +18,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Core/Reflection.h"
+#include "Core/SimulationControl.h"
 #include "Physics/CameraCollision.h"
 #include "Physics/PhysicsWorld.h"
 #include "Render/SceneDiagnostics.h"
@@ -236,6 +237,7 @@ public:
             demoDir_ = options_.assetsDir / "demos";
             RendererConfig config;
             config.particleDensity = demoDir_ / "clouds.json";
+            config.oceanDetail = demoDir_ / "ocean-detail.ktx2";
 #if defined(GA_PLATFORM_ANDROID)
             config.surfaceLibrary = options_.assetsDir;
 #endif
@@ -361,7 +363,7 @@ public:
             return;
 
         GuiNewFrame();
-        if (showHud_)
+        if (demo_.IsOcean() ? showOceanHud_ : showHud_)
             DrawHud();
         uint viewW = 0, viewH = 0;
         GRenderDevice->GetFrameBufferSize(viewW, viewH);
@@ -448,7 +450,7 @@ public:
             R"({"type":"object"})"_schema, AgentPermission::ReadOnly, false},
             [this](const json&, const AgentRequestContext&) {
                 json result = {{"id", demo_.Mode().id}, {"group", demo_.Group().id}, {"mode", demo_.Mode().mode},
-                    {"views", demo_.views.size()}, {"view", demo_.view}, {"controlled", "human"}};
+                    {"views", demo_.views.size()}, {"view", demo_.view}, {"controlled", demo_.IsOcean() ? "camera" : "human"}};
                 if (inspection_)
                     result.update(inspection_->Status());
 #if defined(GA_PLATFORM_ANDROID)
@@ -482,8 +484,7 @@ public:
             });
 
         characterCheckpoint_ = ScopedCheckpointProvider(CheckpointRegistry::Get(), "character_physics", CharacterState());
-        if (SceneNode* n = scene_.FindByPath("/Character"))
-            inspector_.SelectNode(n->Id());
+        SelectDemoNode();
     }
 
 #if defined(GA_PLATFORM_ANDROID)
@@ -526,6 +527,11 @@ public:
 #endif
 
 private:
+    double OceanTime() const
+    {
+        return (std::max)(0.0, SimulationControl::Get().TotalSimTime() - oceanEpoch_);
+    }
+
     CheckpointProvider CharacterState()
     {
         using json = nlohmann::json;
@@ -552,6 +558,8 @@ private:
                         {"sliding", cs.sliding},
                         {"resolved_orbit_distance", CameraComp().resolvedOrbitDistance_},
                     };
+                    if (!scene_.ComponentNodes("Ocean")->empty())
+                        state["ocean_time_s"] = OceanTime();
                     if (inspection_)
                         state["inspection"] = inspection_->Capture();
                     return state;
@@ -559,6 +567,12 @@ private:
                 [this](const nlohmann::json& data, std::string& error) -> bool {
                     if (!data.is_object())
                         return true;
+                    const double savedOceanTime = data.value("ocean_time_s", 0.0);
+                    if (!std::isfinite(savedOceanTime) || savedOceanTime < 0)
+                    {
+                        error = "Invalid ocean time in checkpoint.";
+                        return false;
+                    }
                     if (data.contains("demo") && !demo_.Restore(data.at("demo"), error))
                         return false;
                     if (!runtime_.SyncPhysics(error))
@@ -602,6 +616,9 @@ private:
                     }
                     cam.resolvedOrbitDistance_ = data.value("resolved_orbit_distance", cam.orbitDistance_);
                     ApplyCameraCollisionToComponent(runtime_.Physics(), cam, 0.0f, false);
+                    // The host restores simulation settings, but its global
+                    // counter keeps advancing. Restore only the ocean clock.
+                    oceanEpoch_ = SimulationControl::Get().TotalSimTime() - savedOceanTime;
                     PushCharacterToScene();
                     return true;
                 },
@@ -613,6 +630,7 @@ private:
     {
         if (!DemoSession::Load(demoDir_, id, baseline_, scene_, demo_, error))
             return false;
+        oceanEpoch_ = SimulationControl::Get().TotalSimTime();
         renderer_.Particles().Reset();
 #if defined(_WIN32)
         SetRelativeMouseMode(false);
@@ -633,8 +651,14 @@ private:
             return false;
         if (agentBridge_)
             agentBridge_->ResetForNewScene();
-        inspector_.SelectNode(scene_.FindByPath("/Character")->Id());
+        SelectDemoNode();
         return true;
+    }
+
+    void SelectDemoNode()
+    {
+        if (auto* node = scene_.FindByPath(demo_.IsOcean() ? "/Ocean" : "/Character"))
+            inspector_.SelectNode(node->Id());
     }
 
     bool ConfigureInspection(std::string& error)
@@ -1016,7 +1040,10 @@ private:
             SetRelativeMouseMode(false);
 
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_F1))
-            showHud_ = !showHud_;
+        {
+            bool& visible = demo_.IsOcean() ? showOceanHud_ : showHud_;
+            visible = !visible;
+        }
         const bool reset = input_.WasKeyPressed(KeyEvent::KEYCODE_R);
 #else
         const auto touch = controls_.Consume();
@@ -1062,6 +1089,12 @@ private:
         }
 
         const float sens = CharComp() ? CharComp()->mouseSensitivity_ : 0.0028f;
+        if (demo_.IsOcean() && cam.rigMode_ == CameraRigMode::Free && !imguiWantsMouse)
+        {
+            const bool look = input_.IsMouseButtonDown(InputState::MouseButton::Right);
+            LookOverOcean(look ? -input_.MoveDeltaX() * sens : 0.f,
+                          look ? input_.MoveDeltaY() * sens : 0.f, input_.WheelDelta());
+        }
         if (follow && IsRelativeMouseMode())
         {
             cam.AddOrbitDelta(-input_.RawDeltaX() * sens, input_.RawDeltaY() * sens, false);
@@ -1077,6 +1110,8 @@ private:
         const bool imguiWantsKeyboard = !IsRelativeMouseMode() &&
             ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard;
 #else
+        if (demo_.IsOcean() && cam.rigMode_ == CameraRigMode::Free)
+            LookOverOcean(touch.yaw, touch.pitch, touch.zoom);
         if (follow)
         {
             cam.AddOrbitDelta(touch.yaw, touch.pitch, false);
@@ -1089,6 +1124,10 @@ private:
         move.cameraRightXY = cam.GetRightXY();
         if (!imguiWantsKeyboard)
         {
+            if (demo_.IsOcean())
+                for (unsigned i = 0; i <= demo_.views.size() && i < 10; ++i)
+                    if (input_.WasKeyPressed(KeyEvent::KEYCODE_0 + i))
+                        SelectView(i);
             if (input_.IsKeyDown(KeyEvent::KEYCODE_W) || input_.IsKeyDown(KeyEvent::KEYCODE_UP))
                 move.moveForward += 1.0f;
             if (input_.IsKeyDown(KeyEvent::KEYCODE_S) || input_.IsKeyDown(KeyEvent::KEYCODE_DOWN))
@@ -1116,6 +1155,21 @@ private:
         return move;
     }
 
+    void LookOverOcean(float yawDelta, float pitchDelta, float zoom)
+    {
+        auto& camera = CameraComp();
+        if (yawDelta != 0 || pitchDelta != 0)
+        {
+            const auto f = camera.GetForward();
+            const float yaw = std::atan2(f.y, f.x) + yawDelta;
+            const float pitch = std::clamp(std::asin(std::clamp(f.z, -1.f, 1.f)) - pitchDelta, -1.54f, 1.54f);
+            const float cp = std::cos(pitch);
+            camera.Owner()->LookAt(camera.GetEye() + Vector3f(cp * std::cos(yaw), cp * std::sin(yaw), std::sin(pitch)));
+        }
+        if (zoom != 0)
+            camera.fovDeg_ = std::clamp(camera.fovDeg_ - 3.f * zoom, 20.f, 90.f);
+    }
+
     void StepCharacterAndCamera(float dt, const CharacterMoveInput& move)
     {
         GA_PROFILE_SCOPE_CAT("StepCharacterAndCamera", ProfileCategory::Update);
@@ -1126,6 +1180,22 @@ private:
             {
                 demoError_ = error;
                 Fail(error);
+            }
+            return;
+        }
+        // The hidden actor has no collision plane on the open ocean. Keep the
+        // orbit anchor fixed and let the free camera explore the wave field.
+        if (demo_.IsOcean())
+        {
+            auto& camera = CameraComp();
+            if (camera.rigMode_ != CameraRigMode::Free)
+                camera.StepRig(dt);
+            else if (move.moveForward != 0 || move.moveRight != 0)
+            {
+                const auto direction = camera.GetForward() * move.moveForward + camera.GetRightXY() * move.moveRight;
+                auto eye = camera.GetEye() + direction * (dt * (move.sprint ? 35.f : 6.f));
+                eye.z = (std::max)(eye.z, EnvComp().atmosphere_.seaLevelM + 1.25f);
+                camera.Owner()->SetWorldPosition(eye);
             }
             return;
         }
@@ -1171,6 +1241,8 @@ private:
         uint width = 0, height = 0;
         GRenderDevice->GetFrameBufferSize(width, height);
         SceneViewRequest view(width, height);
+        if (!scene_.ComponentNodes("Ocean")->empty())
+            view.oceanTime = OceanTime();
         view.synchronousTerrain = options_.Offscreen() || options_.headless;
         // An explicit async override is used by performance captures. Keep the
         // usual deterministic headless diagnostics for all other sessions.
@@ -1308,6 +1380,29 @@ private:
             load(demo_.Mode());
         if (demo_.Mode().layout == DemoLayout::Night)
             DrawNightLights();
+        if (demo_.IsOcean())
+        {
+            if (auto* ocean = scene_.FindFirstComponent<OceanComponent>(false))
+            {
+                int preset = ocean->preset_;
+                ImGui::SetNextItemWidth(rowWidth);
+                if (ImGui::Combo("##Sea state", &preset, "Light breeze\0Long swell\0Crossing seas\0Strong wind\0"))
+                {
+                    auto before = agentBridge_ ? agentBridge_->CaptureUndoState() : nlohmann::json();
+                    if (ocean->ApplyPatch({{"preset", preset}}, false, demoError_) && agentBridge_)
+                        agentBridge_->CommitExternalEdit(std::move(before), "ui.ocean_preset");
+                }
+            }
+            ImGui::TextDisabled("1-4 views   0 orbit   RMB look   F1 hide");
+            ImGui::TextDisabled("WASD fly   Shift fast   Wheel zoom   R reset");
+            ImGui::Checkbox("Scene Inspector", &showInspector_);
+            if (!demoError_.empty())
+                ImGui::TextWrapped("%s", demoError_.c_str());
+            ImGui::End();
+            if (showInspector_)
+                inspector_.DrawWindow("Scene Inspector", scene_, agentBridge_.get(), &showInspector_);
+            return;
+        }
         if (lastFrame_.recoverable)
             ImGui::TextWrapped("%s", lastFrame_.error.c_str());
         if (!demoError_.empty())
@@ -1430,6 +1525,15 @@ private:
 
     bool RunSmokeChecks()
     {
+        if (demo_.IsOcean())
+        {
+            if (!scene_.FindFirstComponent<OceanComponent>() || EnvComp().infiniteGroundEnabled_)
+                return Fail("Smoke failed: missing ocean or visible ground.");
+            if (!CheckSmokeFrame())
+                return false;
+            std::cout << options_.BackendName() << " CharacterSample ocean smoke passed\n";
+            return true;
+        }
         if (!inspection_)
             return CheckLocomotion();
 
@@ -1537,6 +1641,7 @@ private:
     Options options_;
     Scene scene_;
     DemoSession demo_;
+    double oceanEpoch_ = 0;
     fs::path demoDir_;
     nlohmann::json baseline_;
     std::string demoError_;
@@ -1565,6 +1670,7 @@ private:
     std::unique_ptr<TextureGenerator> textureGen_;
     std::shared_ptr<Texture> proceduralGroundTex_;
     bool showHud_ = true;
+    bool showOceanHud_ = false;
     bool showInspector_ = false;
     bool showDetails_ = false;
 #endif

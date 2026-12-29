@@ -6,6 +6,7 @@
 #include "Render/DirectionalShadow.h"
 #include "Render/GpuDrivenScene.h"
 #include "Render/CloudBake.h"
+#include "Render/OceanRenderer.h"
 #include "Render/PhysicalSky.h"
 #include "Render/ClusteredLighting.h"
 #include "Render/RenderVisualization.h"
@@ -122,6 +123,7 @@ namespace Aurora
 		RegisterGpuDrivenCVars();
 		RegisterAtmosphereCVars();
 		RegisterCloudCVars();
+		RegisterOceanCVars();
 		RegisterForwardPlusCVars();
 		RegisterTextureAsyncCVars();
 		RegisterRenderVisualizationCVars();
