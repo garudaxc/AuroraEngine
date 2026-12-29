@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "resolution": 512,
+  "seed": 76103,
+  "slope_rms": 0.30,
+  "channels": {"rg": "slopeNormal", "b": "filaments", "a": "patches"},
+  "graph": {
+    "nodes": {
+      "curl": {"op": "FBM", "frequency": 8, "octaves": 4, "gain": 0.46, "offset": 728},
+      "bend": {"op": "FBM", "frequency": 11, "octaves": 3, "gain": 0.51, "offset": 941},
+      "capillary": {"op": "FBM", "frequency": 43, "octaves": 3, "gain": 0.43, "offset": 162},
+      "sway": {"op": "Warp", "source": "capillary", "field": "curl", "x": 0.036, "y": -0.052},
+      "height": {"op": "Warp", "source": "sway", "field": "bend", "x": 0.012, "y": 0.029},
+      "slopeNormal": {"op": "NormalFromHeight", "source": "height", "strength": 1.5, "flip_y": true},
+      "cells": {"op": "Voronoi", "frequency": 42, "edges": true, "offset": 749},
+      "stretched": {"op": "Warp", "source": "cells", "field": "curl", "x": 0.14, "y": 0.09},
+      "warped": {"op": "Warp", "source": "stretched", "field": "bend", "x": 0.008, "y": -0.13},
+      "cellInteriors": {"op": "Levels", "source": "warped", "low": 0.022, "high": 0.28, "exponent": 1.25},
+      "filaments": {"op": "Invert", "source": "cellInteriors"},
+      "breakup": {"op": "FBM", "frequency": 16, "octaves": 5, "gain": 0.66, "offset": 416},
+      "patches": {"op": "Levels", "source": "breakup", "low": 0.26, "high": 0.74, "exponent": 1.0}
+    },
+    "output": "slopeNormal"
+  }
+}

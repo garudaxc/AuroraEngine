@@ -112,6 +112,9 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HiZPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/CloudBake.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/OceanRenderer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/OceanSpectrum.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/OceanWaves.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/ClusteredLighting.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/PhysicalSky.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp

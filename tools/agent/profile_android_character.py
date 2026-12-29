@@ -13,11 +13,23 @@ from aurora_client import AndroidAdbSession, decode_png_rgb
 from verify_android_character import (DeviceClient, DT, PACKAGE, SOCKET, QUALITY_VARIANTS,
                                       _summary, mobile_settings, require, validate_light_budget)
 
-VIEWS = {"outdoor-lighting": 1, "night-lighting": 2, "projectors": 1}
+VIEWS = {"outdoor-lighting": 1, "night-lighting": 2, "projectors": 1, "ocean": 1}
+OCEAN_VARIANTS = {
+    "sky": {"r.Ocean.Enabled": False},
+    "full": {"r.Ocean.Performance": 0},
+    "performance": {"r.Ocean.Performance": 1},
+    "with_bloom": {"r.Ocean.Performance": 1, "r.Ocean.PerformanceSkipBloom": False},
+    "flat": {"r.Ocean.Performance": 0, "r.Ocean.Probe": 1},
+    "grid16": {"r.Ocean.Performance": 0, "r.Ocean.Probe": 2},
+    "no_cloud": {"r.Ocean.Performance": 0, "r.Ocean.Probe": 3},
+    "no_foam": {"r.Ocean.Performance": 0, "r.Ocean.Probe": 4},
+    "frozen": {"r.Ocean.Performance": 0, "r.Ocean.Probe": 5},
+}
 
 
 def variant(label, installed):
-    return {**installed, **({} if label == "default" else QUALITY_VARIANTS[label])}
+    overrides = OCEAN_VARIANTS if "r.Ocean.Enabled" in installed else QUALITY_VARIANTS
+    return {**installed, **({} if label == "default" else overrides[label])}
 
 
 def capture_frames(c, count, warmup, mode):
@@ -141,6 +153,11 @@ def run(args, scene):
             report["config"] = mobile_settings(c)
             original = {k: item["value"] for k, item in report["config"].items()}
             original["prof.Enabled"] = c.cvar_describe("prof.Enabled")["result"]["value"]
+            if scene == "ocean":
+                for name in ("r.Ocean.Enabled", "r.Ocean.Performance", "r.Ocean.Probe"):
+                    original[name] = c.cvar_describe(name)["result"]["value"]
+                c.scene_set("/Ocean", components={"Ocean": {"preset": args.sea_state}})
+                report["sea_state"] = args.sea_state
             current = original.copy()
             c.checkpoint_save("profile")
             reference = None
@@ -157,10 +174,29 @@ def run(args, scene):
                     c.checkpoint_restore("profile")
                     if scene != "projectors":
                         c.request("demo.view", {"index": view})
+                    if scene == "ocean" and args.coverage:
+                        # A 55-degree vertical FOV. Choose pitch to place the mathematical
+                        # horizon at the desired scan line. Real coverage varies with waves.
+                        angle = math.tan(math.radians(55/2)) * (1 - args.coverage / 50)
+                        c.scene_set("/MainCamera", transform={"position": [0, 0, 6.8],
+                                    "look_at": [9, 32, 6.8 + math.hypot(9, 32)*angle]},
+                                    components={"Camera": {"fov_deg": 55}})
+                        report["target_coverage_pct"] = args.coverage
                     c.render_refresh()
                     pipeline = c.render_stats(detail="full")["result"]["pipeline"]
                     fp = pipeline["forward_plus"]
-                    validate_light_budget(fp, settings)
+                    if scene == "ocean":
+                        ocean = pipeline.get("ocean", {})
+                        if label == "sky":
+                            require(not ocean.get("active"), pipeline)
+                        else:
+                            fast = settings["r.Ocean.Performance"] != 0
+                            require(ocean.get("active") and ocean["performance"] == fast
+                                    and ocean["probe"] == settings["r.Ocean.Probe"]
+                                    and ocean["preset"] == args.sea_state and ocean["detail_loaded"], ocean)
+                            require(ocean["waves"]["bands"] == (2 if fast else 3), ocean)
+                    else:
+                        validate_light_budget(fp, settings)
                     if scene == "outdoor-lighting":
                         require(pipeline["csm"]["pcf_samples"] == settings["r.Shadow.Directional.PcfSamples"],
                                 pipeline["csm"])
@@ -189,6 +225,8 @@ def run(args, scene):
                                identical=shot == reference, forward_plus=fp, coverage=coverage,
                                metrics=stats, material_bindings=materials)
                     run["pss_kib"] = int(pss[1]) if pss else None
+                    if scene == "ocean":
+                        run["ocean"] = ocean
                     report["runs"].append(run)
                     require(len(rows) == args.frames and coverage["gpu_valid"] == args.frames, coverage)
                     require(all(r["kind"] == "step" for r in rows), "Unexpected diagnostic frames")
@@ -222,6 +260,8 @@ if __name__ == "__main__":
     p.add_argument("--serial")
     p.add_argument("--scenario", choices=VIEWS)
     p.add_argument("--view", type=int)
+    p.add_argument("--sea-state", type=int, choices=range(4), default=2)
+    p.add_argument("--coverage", type=int, choices=(25, 60, 90), help="Ocean target screen coverage in percent")
     p.add_argument("--mode", choices=["frame", "passes"], default="passes")
     p.add_argument("--variants", default="default", help="Comma-separated quality runs, e.g. default,lights8,pcf9,tile64,default")
     p.add_argument("--probe-check", action="store_true",
@@ -232,8 +272,9 @@ if __name__ == "__main__":
     args = p.parse_args()
     if not (1 <= args.frames <= 256 and 0 <= args.warmup <= 120):
         p.error("Use 1..256 samples and 0..120 warmup frames.")
+    variants = OCEAN_VARIANTS if args.scenario == "ocean" else QUALITY_VARIANTS
     for label in args.variants.split(","):
-        if label != "default" and label not in QUALITY_VARIANTS:
-            p.error(f"Unknown variant {label}. Choices: default, {', '.join(QUALITY_VARIANTS)}")
+        if label != "default" and label not in variants:
+            p.error(f"Unknown variant {label}. Choices: default, {', '.join(variants)}")
     for name in [args.scenario] if args.scenario else ["outdoor-lighting", "night-lighting"]:
         run(args, name)

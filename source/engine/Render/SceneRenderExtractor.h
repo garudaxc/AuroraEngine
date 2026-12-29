@@ -100,6 +100,7 @@ struct ExtractedRenderScene
 
     const EnvironmentComponent* environment = nullptr;
     EnvironmentComponent* mutableEnvironment = nullptr;
+    const OceanComponent* ocean = nullptr;
     const PostProcessComponent* postProcess = nullptr;
     const ParticleSystemComponent* particles = nullptr;
     ParticleSystemComponent* mutableParticles = nullptr;

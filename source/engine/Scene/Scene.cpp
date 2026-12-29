@@ -194,6 +194,7 @@ std::vector<NodeId>* Scene::FindComponentRegistryList(std::string_view typeName)
     if (typeName == "Camera") return &cameraNodes_;
     if (typeName == "Light") return &lightNodes_;
     if (typeName == "Environment") return &environmentNodes_;
+    if (typeName == "Ocean") return &oceanNodes_;
     if (typeName == "PostProcess") return &postProcessNodes_;
     if (typeName == "Terrain") return &terrainNodes_;
     if (typeName == "ParticleSystem") return &particleNodes_;
@@ -212,6 +213,7 @@ void Scene::ClearComponentRegistries()
     cameraNodes_.clear();
     lightNodes_.clear();
     environmentNodes_.clear();
+    oceanNodes_.clear();
     postProcessNodes_.clear();
     terrainNodes_.clear();
     particleNodes_.clear();
@@ -1021,6 +1023,7 @@ void Scene::AdoptContents(Scene&& loaded)
     cameraNodes_ = std::move(loaded.cameraNodes_);
     lightNodes_ = std::move(loaded.lightNodes_);
     environmentNodes_ = std::move(loaded.environmentNodes_);
+    oceanNodes_ = std::move(loaded.oceanNodes_);
     postProcessNodes_ = std::move(loaded.postProcessNodes_);
     terrainNodes_ = std::move(loaded.terrainNodes_);
     particleNodes_ = std::move(loaded.particleNodes_);

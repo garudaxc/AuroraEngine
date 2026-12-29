@@ -195,7 +195,14 @@ void Assemble(const std::filesystem::path& directory, DemoLayout layout, const j
         for (const char* key : {"Light", "Environment", "PostProcess"})
             if (components.contains(key) && recipe.contains(key))
                 components[key].merge_patch(recipe.at(key));
-        if (layout == DemoLayout::Particles && child.at("name") == "Character")
+        if (layout == DemoLayout::Ocean)
+        {
+            if (components.contains("Camera"))
+                components["Camera"].merge_patch(recipe.at("Camera"));
+            if (components.contains("Terrain"))
+                components["Terrain"]["enabled"] = false;
+        }
+        if ((layout == DemoLayout::Particles || layout == DemoLayout::Ocean) && child.at("name") == "Character")
             components.at("Model")["visible"] = false;
     }
 
@@ -215,6 +222,7 @@ void Assemble(const std::filesystem::path& directory, DemoLayout layout, const j
         break;
     case DemoLayout::Character:
     case DemoLayout::Particles:
+    case DemoLayout::Ocean:
         break;
     }
 
@@ -249,6 +257,7 @@ const std::vector<DemoGroup>& DemoSession::Groups()
             {"depot", "depot", "Depot", DemoLayout::Depot}}},
         {"particles", "Particles", {{"particles", "standard", "Standard", DemoLayout::Particles}}},
         {"night-lighting", "Night lighting", {{"night-lighting", "standard", "Standard", DemoLayout::Night}}},
+        {"ocean", "Open ocean", {{"ocean", "standard", "Standard", DemoLayout::Ocean}}},
     };
     return groups;
 }

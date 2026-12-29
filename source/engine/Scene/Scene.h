@@ -134,7 +134,7 @@ public:
     void MarkSpatialRemoved(NodeId id) const { spatialIndex_.MarkNodeRemoved(id); }
 
     // Fast O(K) component-node registry for globally scarce components
-    // ("Camera", "Light", "Environment", "PostProcess", "Terrain", "ParticleSystem", "Motion", "AudioSource").
+    // ("Camera", "Light", "Environment", "Ocean", "PostProcess", "Terrain", "ParticleSystem", "Motion", "AudioSource").
     const std::vector<NodeId>* ComponentNodes(std::string_view typeName) const;
     void RegisterComponentNode(std::string_view typeName, NodeId id);
     void UnregisterComponentNode(std::string_view typeName, NodeId id);
@@ -180,6 +180,7 @@ private:
     std::vector<NodeId> cameraNodes_;
     std::vector<NodeId> lightNodes_;
     std::vector<NodeId> environmentNodes_;
+    std::vector<NodeId> oceanNodes_;
     std::vector<NodeId> postProcessNodes_;
     std::vector<NodeId> terrainNodes_;
     std::vector<NodeId> particleNodes_;

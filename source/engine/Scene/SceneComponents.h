@@ -306,6 +306,39 @@ private:
     bool environmentDirty_ = true;
 };
 
+// The ocean spans world XY at the atmosphere's sea level. Wave direction is
+// measured from +Y towards +X, independently of the owner's local transform.
+class OceanComponent final : public SceneComponent
+{
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
+    static const TypeDesc& StaticTypeDesc();
+    std::unique_ptr<SceneComponent> Clone() const override;
+
+    unsigned seed_ = 431;
+    int preset_ = 2;
+    float directionDeg_ = 0;
+    float amplitude_ = 1;
+    float choppiness_ = 1;
+    float foam_ = 1;
+    float detail_ = 1;
+    int performance_ = -1;
+
+    // Zero inherits from the selected sea state. A zero crossing angle is
+    // meaningful, so only the angle uses a different sentinel.
+    float windHs_ = 0;
+    float windTp_ = 0;
+    float windSpread_ = 0;
+    float windGamma_ = 0;
+    float swellHs_ = 0;
+    float swellTp_ = 0;
+    float swellSpread_ = 0;
+    float swellGamma_ = 0;
+    float swellAngleDeg_ = -360;
+};
+
 enum class SceneShadowMode : std::uint8_t
 {
     Off = 0,

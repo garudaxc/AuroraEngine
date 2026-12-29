@@ -41,6 +41,7 @@ private:
     bool menu_ = false;
     Frame pending_;
     std::chrono::steady_clock::time_point lastFrame_{};
+    std::chrono::steady_clock::time_point lastOceanTouch_{};
     float frameMs_ = 0;
 };
 } // namespace CharacterSample

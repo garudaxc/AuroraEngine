@@ -69,6 +69,8 @@ void MobileControls::Touch(const TouchEvent& event, const DemoSession& demo, boo
     }
     const int id = event.PointerId;
     if (id < 0) return;
+    if (demo.IsOcean())
+        lastOceanTouch_ = std::chrono::steady_clock::now();
     if (event.Type == TouchEvent::TouchUp)
     {
         if (id == stick_.id) stick_ = {};
@@ -100,7 +102,7 @@ void MobileControls::Touch(const TouchEvent& event, const DemoSession& demo, boo
         else if (ui.reset.Contains(x,y)) pending_.reset = true;
         else if (inspection && ui.actor.Contains(x,y)) pending_.switchActor = true;
         else if (inspection && ui.door.Contains(x,y)) pending_.door = true;
-        else if (!walker && Distance(x, y, ui.Jump()) <= 49) pending_.jump = true;
+        else if (!walker && !demo.IsOcean() && Distance(x, y, ui.Jump()) <= 49) pending_.jump = true;
         else if (!walker && Distance(x, y, ui.Run()) <= 39) sprint_ = id;
         else if (stick_.id < 0 && Distance(x, y, ui.Stick()) <= 90) stick_.id = id;
         else if (look_.id < 0) look_ = {id, x, y};
@@ -164,6 +166,11 @@ nlohmann::json MobileControls::Status() const
 void MobileControls::Draw(const DemoSession& demo, bool walker, const std::string& error) const
 {
     Layout ui;
+    // The ocean is a clean full-screen view until touched. Keep the existing
+    // menu, view cycling and camera controls available on device.
+    if (demo.IsOcean() && !menu_ && error.empty() && stick_.id < 0 && look_.id < 0 && sprint_ < 0 &&
+        std::chrono::steady_clock::now() - lastOceanTouch_ > std::chrono::seconds(3))
+        return;
     auto* draw = ImGui::GetForegroundDrawList();
     auto* font = ImGui::GetFont();
     constexpr ImU32 bg = IM_COL32(10,21,32,192), accent = IM_COL32(88,218,209,255);
@@ -211,8 +218,9 @@ void MobileControls::Draw(const DemoSession& demo, bool walker, const std::strin
         stick_.id >= 0 ? accent : rim, 48);
     if (!walker)
     {
-        circle(ui.Jump(), 46, "Jump", true);
-        circle(ui.Run(), 36, "Run", sprint_ >= 0);
+        if (!demo.IsOcean())
+            circle(ui.Jump(), 46, "Jump", true);
+        circle(ui.Run(), 36, demo.IsOcean() ? "Fast" : "Run", sprint_ >= 0);
     }
     if (!error.empty())
         text(ui.width/2, ui.height-24, error.c_str(), IM_COL32(255,155,120,255), 12);

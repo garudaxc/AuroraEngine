@@ -8,6 +8,8 @@
 #include "Render/PhysicalSky.h"
 #include "Render/HiZPass.h"
 #include "Render/CloudBake.h"
+#include "Render/OceanRenderer.h"
+#include "Core/SimulationControl.h"
 #include "Render/AtmosphereLayout.h"
 #include "Render/SceneDynamicRenderer.h"
 #include "Render/SceneParticlePass.h"
@@ -108,6 +110,7 @@ struct SceneRenderer::State
     SceneParticlePass particles;
     HiZPass hiZ;
     CloudBake clouds;
+    OceanRenderer ocean;
     ViewTimings timings;
     ClusteredLighting clusters;
     PostProcess post;
@@ -334,9 +337,11 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
         return f.Fail("particles", error);
 
     f.showSky = f.view.showSky.value_or(!frame.environment || frame.environment->showSky_);
-    f.showGround = lighting->ground && frame.terrains.empty() &&
+    if (!OceanRenderer::Enabled() || f.viz != RenderVisualizationMode::Lit)
+        frame.ocean = nullptr;
+    f.showGround = lighting->ground && frame.terrains.empty() && !frame.ocean &&
         (!frame.environment || frame.environment->infiniteGroundEnabled_);
-    const bool linear = f.showSky || f.showGround || f.visible || frame.particles ||
+    const bool linear = f.showSky || f.showGround || f.visible || frame.particles || frame.ocean ||
         !frame.terrains.empty() || !frame.dynamicModels.empty() || dynamic.HasGpuDrivenBatches() ||
         (f.source && (f.source->beforeDynamic || f.source->afterDynamic || f.source->transparent));
     result.hdr = lighting->hdr && (f.view.hdr == HdrPolicy::Required ||
@@ -584,7 +589,10 @@ bool SceneRenderer::State::DrawObjects(RenderFrame& f)
         if (!dynamic.DrawOpaque(frame, lighting->environment, &f.shadow, &fog, f.viz, error))
             return f.Fail("dynamic_draw", error);
     }
-    if (f.source && (!Submit(f, f.source->afterDynamic) || !Submit(f, f.source->transparent))) return false;
+    if (f.source && !Submit(f, f.source->afterDynamic)) return false;
+    if (frame.ocean && !ocean.Draw(frame, lighting->environment, clouds.Map(), error))
+        return f.Fail("ocean_draw", error);
+    if (f.source && !Submit(f, f.source->transparent)) return false;
     ParticleAtmosphere air;
     if (sky.Active() && frame.particles)
     {
@@ -628,7 +636,9 @@ bool SceneRenderer::State::Compose(RenderFrame& f)
             // An unsuccessful FXAA output may already have written the external
             // depth. Replay against the cleared active depth, without re-culling.
             auto* depth = result.hiZ && !result.replayed ? hiZ.DepthTarget() : nullptr;
-            if (!lighting->hdr.Draw(v.width, v.height, sky, f.post.exposureEv_, f.post.bloom_,
+            auto bloom = f.post.bloom_;
+            if (f.scene.ocean && ocean.SkipBloom()) bloom.enabled = false;
+            if (!lighting->hdr.Draw(v.width, v.height, sky, f.post.exposureEv_, bloom,
                     f.viz, objects, error, depth, &this->sky, f.image, f.scene.camera.proj))
                 return ok ? f.Fail("hdr_draw", error) : false;
         }
@@ -692,6 +702,7 @@ void SceneRenderer::State::Publish(RenderFrame& f)
             {"rt_shadow", f.post.shadowMode_ == SceneShadowMode::RayTraced}}},
         {"fallback", {{"depth", result.depthFallback}, {"shadow", result.shadowFallback}, {"rtao", result.aoFallback},
             {"fxaa", result.fxaaFallback}, {"environment", result.environmentFallback}}}};
+    if (f.scene.ocean) info.pipeline["ocean"] = ocean.Stats();
     auto* imageDepth = f.image.NeedsDepth() ? lighting->hdr.ImageDepth() : nullptr;
     info.pipeline["image"] = {{"render_scale", f.image.renderScale},
         {"resolution", {f.sceneWidth, f.sceneHeight}}, {"depth", imageDepth != nullptr},
@@ -960,6 +971,19 @@ FrameResult SceneRenderer::Render(Scene& scene, const SceneViewRequest& view,
     } guard{state.timings};
     if (!state.Prepare(scene, frame)) return output;
     state.clouds.Prepare(*state.assets, frame.scene, state.sky, &state.timings);
+    if (frame.scene.ocean)
+    {
+        std::string error;
+        const double t = view.oceanTime >= 0 ? view.oceanTime : SimulationControl::Get().TotalSimTime();
+        if (!ViewTimings::Measure(&state.timings, ViewTimings::OceanSimulation, [&] {
+            return state.ocean.Prepare(*state.assets, frame.scene, state.config.oceanDetail, t, error);
+        }))
+        {
+            frame.Fail("ocean_prepare", error);
+            return output;
+        }
+    }
+    else state.ocean.Reset();
     state.Depth(frame);
     if (!ViewTimings::Measure(&state.timings, ViewTimings::Shadows, [&] { return state.Shadows(scene, frame); }) ||
         !state.Cull(frame))

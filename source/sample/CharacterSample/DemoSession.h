@@ -7,7 +7,7 @@
 
 namespace CharacterSample
 {
-enum class DemoLayout { Character, Station, Daylight, Inspection, Ridge, Depot, Particles, Night };
+enum class DemoLayout { Character, Station, Daylight, Inspection, Ridge, Depot, Particles, Night, Ocean };
 
 struct DemoMode
 {
@@ -38,6 +38,7 @@ struct DemoSession
     static const DemoMode* Find(std::string_view id, const DemoGroup** group = nullptr);
     const DemoGroup& Group() const { return *group_; }
     const DemoMode& Mode() const { return *mode_; }
+    bool IsOcean() const { return Mode().layout == DemoLayout::Ocean; }
     static bool Load(const std::filesystem::path& directory, const std::string& name,
         const nlohmann::json& baseline, Aurora::Scene& scene, DemoSession& result, std::string& error);
 

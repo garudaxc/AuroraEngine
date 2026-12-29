@@ -885,6 +885,65 @@ std::unique_ptr<SceneComponent> EnvironmentComponent::Clone() const
 }
 
 // ============================================================================
+// OceanComponent
+// ============================================================================
+
+const TypeDesc& OceanComponent::StaticTypeDesc()
+{
+    // Validate the gap between the preset sentinel and the first physical
+    // value during archive loading, scene.set and scene.batch dry runs alike.
+    auto overrideRange = [](float low, float inherit = 0.f) {
+        return [=](const FieldDesc& field, const nlohmann::json& value, std::string& error) {
+            float v;
+            if (!ReflectionDetail::FieldTraits<float>::FromJson(value, v, field.minValue, field.maxValue, error))
+                return false;
+            if (v == inherit || v >= low)
+                return true;
+            error = field.help;
+            return false;
+        };
+    };
+    static const TypeDesc desc = TypeBuilder<OceanComponent>("Ocean", "Open ocean at the atmospheric sea level")
+        .Field("enabled", &OceanComponent::enabled_).Summary().Default(true)
+        .Field("seed", &OceanComponent::seed_).Summary().Default(431u)
+        .Field("preset", &OceanComponent::preset_).Summary().Range(0, 3).Default(2)
+            .Help("0 light breeze, 1 long swell, 2 crossing seas, 3 strong wind.")
+        .Field("direction_deg", &OceanComponent::directionDeg_).Summary().Range(-360, 360).Unit("degrees").Default(0.f)
+            .Help("Wind wave propagation from +Y toward +X.")
+        .Field("amplitude", &OceanComponent::amplitude_).Summary().Range(0, 4).Default(1.f)
+        .Field("choppiness", &OceanComponent::choppiness_).Range(0, 2).Default(1.f)
+        .Field("foam", &OceanComponent::foam_).Range(0, 4).Default(1.f)
+        .Field("detail", &OceanComponent::detail_).Range(0, 4).Default(1.f)
+        .Field("performance", &OceanComponent::performance_).Summary().Range(-1, 1).Default(-1)
+            .Help("-1 platform default, 0 full, 1 performance.")
+        .Field("wind_hs_m", &OceanComponent::windHs_).Range(0, 12).Unit("meters").Default(0.f)
+            .Help("Wind wave significant height, 0 inherits the preset.")
+        .Field("wind_tp_s", &OceanComponent::windTp_).Range(0, 20).Unit("seconds").Default(0.f)
+            .Help("Wind wave peak period in [2,20], or 0 for the preset.").Validate(overrideRange(2))
+        .Field("wind_spread_deg", &OceanComponent::windSpread_).Range(0, 90).Unit("degrees").Default(0.f)
+            .Help("Wind wave directional half-width in [8,90], or 0 for the preset.").Validate(overrideRange(8))
+        .Field("wind_gamma", &OceanComponent::windGamma_).Range(0, 10).Default(0.f)
+            .Help("Wind wave peak enhancement in [1,10], or 0 for the preset.").Validate(overrideRange(1))
+        .Field("swell_hs_m", &OceanComponent::swellHs_).Range(0, 12).Unit("meters").Default(0.f)
+            .Help("Swell significant height, 0 inherits the preset.")
+        .Field("swell_tp_s", &OceanComponent::swellTp_).Range(0, 20).Unit("seconds").Default(0.f)
+            .Help("Swell peak period in [2,20], or 0 for the preset.").Validate(overrideRange(2))
+        .Field("swell_spread_deg", &OceanComponent::swellSpread_).Range(0, 90).Unit("degrees").Default(0.f)
+            .Help("Swell directional half-width in [8,90], or 0 for the preset.").Validate(overrideRange(8))
+        .Field("swell_gamma", &OceanComponent::swellGamma_).Range(0, 10).Default(0.f)
+            .Help("Swell peak enhancement in [1,10], or 0 for the preset.").Validate(overrideRange(1))
+        .Field("swell_angle_deg", &OceanComponent::swellAngleDeg_).Range(-360, 180).Unit("degrees").Default(-360.f)
+            .Help("Angle relative to wind waves in [-180,180], or -360 for the preset.").Validate(overrideRange(-180, -360))
+        .Build();
+    return desc;
+}
+
+std::unique_ptr<SceneComponent> OceanComponent::Clone() const
+{
+    return std::make_unique<OceanComponent>(*this);
+}
+
+// ============================================================================
 // PostProcessComponent
 // ============================================================================
 
