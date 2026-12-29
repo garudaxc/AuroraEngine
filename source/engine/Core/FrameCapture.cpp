@@ -34,7 +34,7 @@ struct Record
     char kind[16]{}, present[20]{};
     double wall = 0, gpu = -1;
     const char* status = "missing";
-    std::array<U64, 12> queries{};
+    std::array<U64, FrameCapture::MaxViewIntervals> queries{};
     unsigned queryCount = 0;
     std::array<Span, 128> passes{};
     std::array<Span, 80> cpu{};

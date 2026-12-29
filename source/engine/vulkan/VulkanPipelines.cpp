@@ -203,6 +203,8 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
 {
     const auto* shader = dynamic_cast<const ShaderVulkan*>(desc.shader);
     bool blocked = !outputStack_.empty();
+    if (blocked && !activeFramebuffer_ && desc.CanRunBetweenPasses(output_.color, output_.depth))
+        blocked = false;
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
     // An outer logical pass (e.g. FXAA) can remain on the stack between
     // physical passes. A texture dispatch does not modify its saved output.

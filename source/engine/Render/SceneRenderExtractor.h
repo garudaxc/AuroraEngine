@@ -125,6 +125,7 @@ struct ExtractRenderOptions
 {
     bool enableFrustumCulling = true;
     const ExtractedCamera* fallbackCamera = nullptr;
+    const ExtractedCamera* overrideCamera = nullptr;
 };
 
 ExtractedRenderScene ExtractRenderScene(Scene& scene, float viewportAspect);

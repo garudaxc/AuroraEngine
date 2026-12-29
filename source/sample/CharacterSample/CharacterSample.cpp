@@ -500,7 +500,8 @@ public:
     {
         const bool ok = DrawFrame(error);
         if (includeUi)
-            controls_.Draw(demo_, inspection_ && inspection_->IsWalker(), ok ? demoError_ : error);
+            controls_.Draw(demo_, inspection_ && inspection_->IsWalker(),
+                PostProcessComp().reflections_.planar, ok ? demoError_ : error);
         return ok;
     }
 
@@ -1059,6 +1060,14 @@ private:
             inspection_->SwitchActor();
         if (inspection_ && touch.door)
             inspection_->ToggleDoor(demoError_);
+        if (touch.togglePlanar)
+        {
+            auto& pp = PostProcessComp();
+            auto before = agentBridge_ ? agentBridge_->CaptureUndoState() : nlohmann::json();
+            if (pp.ApplyPatch({{"reflections", {{"planar", !pp.reflections_.planar}}}},
+                              false, demoError_) && agentBridge_)
+                agentBridge_->CommitExternalEdit(std::move(before), "ui.reflections");
+        }
         const bool reset = touch.reset || input_.WasKeyPressed(KeyEvent::KEYCODE_R);
 #endif
         if (reset)
@@ -1380,6 +1389,21 @@ private:
             load(demo_.Mode());
         if (demo_.Mode().layout == DemoLayout::Night)
             DrawNightLights();
+        if (std::string_view(demo_.Mode().id) == "studio-reflections")
+        {
+            auto& pp = PostProcessComp();
+            auto next = pp.reflections_;
+            bool changed = ImGui::Checkbox("Planar", &next.planar);
+            ImGui::SameLine();
+            changed |= ImGui::Checkbox("Screen space", &next.ssr);
+            if (changed)
+            {
+                auto before = agentBridge_ ? agentBridge_->CaptureUndoState() : nlohmann::json();
+                if (pp.ApplyPatch({{"reflections", {{"planar", next.planar}, {"ssr", next.ssr}}}},
+                                  false, demoError_) && agentBridge_)
+                    agentBridge_->CommitExternalEdit(std::move(before), "ui.reflections");
+            }
+        }
         if (demo_.IsOcean())
         {
             if (auto* ocean = scene_.FindFirstComponent<OceanComponent>(false))

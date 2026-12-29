@@ -12,7 +12,7 @@ from aurora_client import AndroidAdbSession, decode_png_rgb
 from verify_android_touch import check_touch
 from verify_demo import (DEMO_MODES, DT, check_inspection, check_ocean, check_outdoor_lighting,
                          check_particles, check_projectors, check_special, check_station,
-                         require, snapshot)
+                         check_studio_reflections, require, snapshot)
 from verify_night_lighting import check_night_lighting
 
 PACKAGE = "com.gaengine.character"
@@ -178,6 +178,8 @@ def _run_case(c, name, out, report):
         check_particles(c, out, report)
     elif name == "ocean":
         check_ocean(c, out, report, mobile=True)
+    elif name == "studio-reflections":
+        check_studio_reflections(c, out, report, mobile=True)
     elif name == "inspection":
         check_inspection(c, out, report)
         check_latch(c, report)

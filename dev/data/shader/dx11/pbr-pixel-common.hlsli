@@ -8,10 +8,15 @@
 #define GA_MOBILE_PBR_MATERIAL 1
 #endif
 #include "routed-opacity.hlsli"
+#if !defined(GA_MOBILE_REFLECTIONS) || !defined(GA_REFLECTION_RECEIVER)
 #include "rtao.hlsli"
+#endif
 #include "rt-shadow.hlsli"
 #include "visualization.hlsli"
 #include "clustered-lighting.hlsli"
+#ifdef GA_REFLECTION_RECEIVER
+#include "reflections.hlsli"
+#endif
 
 Texture2D NormalMap : register(t1);
 Texture2D OrmMap : register(t2);
@@ -121,8 +126,14 @@ float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool
     float ao, roughness, metallic;
     EvaluateForwardPbrMaterial(input, instanceColor, isFrontFace, base, ao, roughness, metallic, emissive, normal);
     const float materialAo = saturate(ao);
+#if defined(GA_MOBILE_REFLECTIONS) && defined(GA_REFLECTION_RECEIVER)
+    // No screen-space RT maps on mobile. Use t9 for the coarse mirror.
+    const float rtao = 1.0;
+    const float combinedAo = materialAo;
+#else
     const float rtao = SampleScreenAo(input.position.xy);
     const float combinedAo = materialAo * lerp(1.0, rtao, saturate(RtaoStrength));
+#endif
     const float satMetallic = saturate(metallic);
     const float satRoughness = saturate(roughness);
     const float3 lightDir = NormalizeOrZero(LightDirection);
@@ -136,9 +147,13 @@ float4 EvaluateForwardPbrPixel(PbrVertexOutput input, float4 instanceColor, bool
     const float3 f0 = lerp(0.04, base, satMetallic);
     const float nv = saturate(dot(normal, viewDir));
     const float3 envFresnel = f0 + (max(1.0 - satRoughness, f0) - f0) * pow(1.0 - nv, 5.0);
+    float3 specular = SampleSpecularEnvironment(reflect(-viewDir, normal), satRoughness);
+#ifdef GA_REFLECTION_RECEIVER
+    specular = ResolveReflection(specular, input.worldPosition, normal, viewDir, satRoughness);
+#endif
     lighting.indirect = saturate(combinedAo) * ((1.0 - envFresnel) * (1.0 - satMetallic) *
         base * SampleDiffuseEnvironment(normal) +
-        envFresnel * SampleSpecularEnvironment(reflect(-viewDir, normal), satRoughness));
+        envFresnel * specular);
     float affecting;
     lighting.shadowVisibility = shadowVisibility;
     lighting.direct = EvaluateViewDirect(base, satMetallic, satRoughness, normal, viewDir,

@@ -571,7 +571,8 @@ bool RendererDx11::SetShaderSampler(ShaderStage stage, uint32 slot, const Sample
 
 bool RendererDx11::DispatchCompute(const ComputeDispatchDesc& desc)
 {
-    if (!D3D11Device || !ImmediateContext || !SupportsCompute() || !renderPassStack_.empty() ||
+    if (!D3D11Device || !ImmediateContext || !SupportsCompute() ||
+        (!renderPassStack_.empty() && !desc.CanRunBetweenPasses(activeColorTarget_, activeDepthTarget_)) ||
         !desc.shader || desc.groupCountX == 0 || desc.groupCountY == 0 || desc.groupCountZ == 0 ||
         desc.groupCountX > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION ||
         desc.groupCountY > D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION ||
@@ -714,7 +715,8 @@ bool RendererDx11::DispatchCompute(const ComputeDispatchDesc& desc)
     ID3D11Buffer* nullVbs[2] = {nullptr, nullptr};
     UINT zeroStrides[2] = {0, 0};
     UINT zeroOffsets[2] = {0, 0};
-    ImmediateContext->IASetVertexBuffers(0, 2, nullVbs, zeroStrides, zeroOffsets);
+    if (renderPassStack_.empty())
+        ImmediateContext->IASetVertexBuffers(0, 2, nullVbs, zeroStrides, zeroOffsets);
 
     ImmediateContext->CSSetShader(dxShader->ComputeShader, nullptr, 0);
     if (maxSrvSlot > 0)

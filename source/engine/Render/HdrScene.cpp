@@ -164,7 +164,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
     const BloomSettings& bloom, RenderVisualizationMode visualization,
     const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth, PhysicalSky* sky,
-    const ImageSettings& settings, const Matrix4f& projection)
+    const ImageSettings& settings, const Matrix4f& projection, const HdrOpaqueExtension* extension)
 {
     GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
@@ -190,9 +190,16 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     data.imageDepth = nullptr;
     const auto activeViewport = ResolveActiveViewport(outputState, width, height);
     const auto image = visualization == RenderVisualizationMode::Lit ? settings.Sanitized() : ImageSettings{};
-    if (image.NeedsDepth() && (activeViewport.width != width || activeViewport.height != height || !drawOpaque))
+    const bool needDepth = image.NeedsDepth() || extension;
+    if (needDepth && (activeViewport.width != width || activeViewport.height != height || !drawOpaque))
     {
         error = "Image depth and supersampling require a full HDR view with a scene draw.";
+        return false;
+    }
+    if (extension && (!extension->prepare || !extension->draw ||
+            (externalDepth && externalDepth->GetDesc().nFormat != Surface::FMT_D32F)))
+    {
+        error = "The HDR opaque extension requires both callbacks and a D32F depth target.";
         return false;
     }
     if (image.Resolve() && !data.resolveError.empty())
@@ -216,7 +223,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         target = std::move(next);
         return true;
     };
-    const bool ownDepth = image.NeedsDepth() && !externalDepth;
+    const bool ownDepth = needDepth && !externalDepth;
     if (!ensure(data.target, sceneWidth, sceneHeight, false) ||
         (ownDepth && !ensure(data.depth, sceneWidth, sceneHeight, true)) ||
         (image.Resolve() && !ensure(data.resolved, width, height, false)))
@@ -305,6 +312,25 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         drawOpaque();
     }
 
+    if (extension)
+    {
+        // The opaque pass is closed here. Only the outer logical output
+        // (e.g. FXAA) may remain on the stack while taking the snapshot.
+        if (!extension->prepare(data.target.get(), externalDepth, error)) return false;
+        RenderPassDesc resume{};
+        resume.colorTarget = data.target.get();
+        resume.depthTarget = externalDepth;
+        sceneViewport(resume);
+        resume.debugName = "HdrAfterOpaque";
+        const ScopedRenderPass pass(*GRenderDevice, resume);
+        if (!pass)
+        {
+            error = "Could not resume HDR rendering after the opaque snapshot.";
+            return false;
+        }
+        if (!extension->draw(error)) return false;
+    }
+
     if (!targetCleared)
     {
         RenderPassDesc clearPass{};
@@ -321,7 +347,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     }
 
     RenderTarget* linearScene = data.target.get();
-    if (image.NeedsDepth()) data.imageDepth = externalDepth;
+    if (needDepth) data.imageDepth = externalDepth;
     if (image.Resolve())
     {
         GA_PROFILE_SCOPE_CAT("HdrScene::ImageResolve", ProfileCategory::PostProcess);

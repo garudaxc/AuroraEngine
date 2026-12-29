@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string_view>
 #include <utility>
 
 namespace CharacterSample
@@ -37,6 +38,7 @@ struct Layout
     ImVec2 Pixel(float x, float y) const { return {x * scale, y * scale}; }
     Rect menu{24, 16, 192, 42}, camera{224, 16, 154, 42}, reset{386, 16, 80, 42};
     Rect actor{24, 66, 120, 42}, door{152, 66, 86, 42};
+    Rect planar{24, 66, 192, 42};
     Rect Choice(int i) const { return {24 + (i%3)*196.f, 68 + (i/3)*52.f, 188, 46}; }
     ImVec2 Stick() const { return {108, height-100}; }
     ImVec2 Jump() const { return {width-88, height-88}; }
@@ -52,6 +54,7 @@ template<class F> void EachDemo(F&& visit)
 }
 
 float Distance(float x, float y, ImVec2 p) { return std::hypot(x-p.x, y-p.y); }
+bool IsStudio(const DemoSession& demo) { return std::string_view(demo.Mode().id) == "studio-reflections"; }
 }
 
 void MobileControls::Reset()
@@ -102,6 +105,7 @@ void MobileControls::Touch(const TouchEvent& event, const DemoSession& demo, boo
         else if (ui.reset.Contains(x,y)) pending_.reset = true;
         else if (inspection && ui.actor.Contains(x,y)) pending_.switchActor = true;
         else if (inspection && ui.door.Contains(x,y)) pending_.door = true;
+        else if (IsStudio(demo) && ui.planar.Contains(x,y)) pending_.togglePlanar = !pending_.togglePlanar;
         else if (!walker && !demo.IsOcean() && Distance(x, y, ui.Jump()) <= 49) pending_.jump = true;
         else if (!walker && Distance(x, y, ui.Run()) <= 39) sprint_ = id;
         else if (stick_.id < 0 && Distance(x, y, ui.Stick()) <= 90) stick_.id = id;
@@ -163,7 +167,7 @@ nlohmann::json MobileControls::Status() const
         {"looking", look_.id >= 0}, {"pinch", pinch_.id >= 0}, {"menu", menu_}};
 }
 
-void MobileControls::Draw(const DemoSession& demo, bool walker, const std::string& error) const
+void MobileControls::Draw(const DemoSession& demo, bool walker, bool planar, const std::string& error) const
 {
     Layout ui;
     // The ocean is a clean full-screen view until touched. Keep the existing
@@ -195,7 +199,7 @@ void MobileControls::Draw(const DemoSession& demo, bool walker, const std::strin
     };
 
     char label[64];
-    std::snprintf(label, sizeof(label), "Menu   %s", demo.Mode().id);
+    std::snprintf(label, sizeof(label), "Menu   %s", IsStudio(demo) ? "Studio" : demo.Mode().id);
     button(ui.menu, label, true);
     std::snprintf(label, sizeof(label), "Camera   %zu / %zu", demo.view, demo.views.size());
     button(ui.camera, demo.view ? label : "Camera   Follow");
@@ -212,6 +216,8 @@ void MobileControls::Draw(const DemoSession& demo, bool walker, const std::strin
         button(ui.actor, walker ? "To human" : "To walker");
         button(ui.door, "Door");
     }
+    else if (IsStudio(demo))
+        button(ui.planar, planar ? "Planar reflection  ON" : "Planar reflection  OFF", planar);
     const auto stick = ui.Stick();
     circle(stick, 69, nullptr, stick_.id >= 0);
     draw->AddCircleFilled(ui.Pixel(stick.x+45*stick_.x, stick.y+45*stick_.y), 24*ui.scale,

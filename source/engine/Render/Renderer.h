@@ -266,6 +266,22 @@ namespace Aurora
         // Record before the render pass. The caller keeps the resources alive through submission.
         bool recordInFrame = false;
         const char* debugName = nullptr;
+        // Opt in only between physical passes, with unrelated outer attachments
+        // (e.g. a logical FXAA output). Existing dispatches keep their restrictions.
+        bool allowBetweenPasses = false;
+
+        bool CanRunBetweenPasses(const Texture* color, const Texture* depth) const
+        {
+            if (!allowBetweenPasses || !recordInFrame || srvBufferCount || uavBufferCount || tlasCount ||
+                !uavTextureCount || !uavTextures || !srvTextureCount || !srvTextures)
+                return false;
+            const auto conflicts = [&](const Texture* t) { return !t || t == color || t == depth; };
+            for (uint32 i = 0; i < srvTextureCount; ++i)
+                if (conflicts(srvTextures[i].view.texture)) return false;
+            for (uint32 i = 0; i < uavTextureCount; ++i)
+                if (conflicts(uavTextures[i].texture)) return false;
+            return true;
+        }
     };
 
     // Each image pass reads up to three SRVs and writes one distinct UAV.

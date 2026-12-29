@@ -210,6 +210,9 @@ public:
     Vector4f baseColor_{0.8f, 0.8f, 0.8f, 1.0f};
     float metallic_ = 0.0f;
     float roughness_ = 0.5f;
+    bool planarReceiver_ = false;
+    bool ssrReceiver_ = false;
+    bool reflectionVisible_ = true;
     Vector3f emissive_ = Vector3f::ZERO;
     int forcedLod_ = -1; // -1 = automatic screen-size LOD selection
 
@@ -270,6 +273,18 @@ struct CsmSettings
 struct ForwardPlusSettings
 {
     bool enabled = false;
+};
+
+struct ReflectionSettings
+{
+    bool planar = false;
+    bool ssr = false;
+    float planeHeight = 0.f;
+    float scale = .5f;
+    float mobileScale = .25f;
+    float filterStrength = 1.f;
+    float ssrDistance = 30.f;
+    float ssrThickness = .08f;
 };
 
 class EnvironmentComponent final : public SceneComponent
@@ -362,6 +377,7 @@ public:
     SceneShadowMode shadowMode_ = SceneShadowMode::ShadowMap;
     CsmSettings csm_;
     ForwardPlusSettings forwardPlus_;
+    ReflectionSettings reflections_;
     unsigned localShadowSize_ = 0; // Forward+ local shadow tile edge, 0 disables the atlas.
     RtaoSettings rtao_{};
     RtShadowSettings rtShadow_{};
