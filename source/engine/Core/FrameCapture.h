@@ -12,6 +12,7 @@ struct FrameSnapshot;
 class FrameCapture
 {
 public:
+    static constexpr unsigned MaxViewIntervals = 16;
     static void Register(AgentServer& server);
     static void Begin(std::uint64_t startNs);
     static void End(const FrameSnapshot& frame);

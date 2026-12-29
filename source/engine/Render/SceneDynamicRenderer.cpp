@@ -1,4 +1,5 @@
 #include "Render/SceneDynamicRenderer.h"
+#include "Render/ReflectionView.h"
 #include "Core/DeterministicRandom.h"
 #include "Core/FrameCapture.h"
 #include "Core/Log.h"
@@ -297,6 +298,17 @@ std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticV
     return GRenderDevice->CreateGeometryBuffer(&geometry, &factory, GeometryBufferDesc{});
 }
 
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+std::shared_ptr<const ShaderAsset> LoadMobileVariant(IShaderAssetLibrary& assets, const std::string& id)
+{
+    if (!assets.Contains(id)) return {};
+    std::string detail;
+    auto variant = assets.Load(id, detail);
+    if (!variant && GLog) GLog->Warning("Optional shader %s unavailable: %s", id.c_str(), detail.c_str());
+    return variant;
+}
+#endif
+
 } // namespace
 
 bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error,
@@ -396,6 +408,7 @@ void SceneDynamicRenderer::PbrProgramState::Reset()
 
 bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
 {
+    reflective_.Reset();
     if (!standard_.Bind(shaderAsset_, error, &standardVariants_))
         return false;
 
@@ -489,19 +502,10 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
     auto loadVariants = [&](const std::string& name, PbrVariants& variants, bool vertexMasks)
     {
-        auto load = [&](const std::string& suffix) -> std::shared_ptr<const ShaderAsset>
-        {
-            const auto id = name + suffix;
-            if (!assets.Contains(id)) return {};
-            std::string detail;
-            auto variant = assets.Load(id, detail);
-            if (!variant && GLog) GLog->Warning("Optional shader %s unavailable: %s", id.c_str(), detail.c_str());
-            return variant;
-        };
-        variants.compact = load("-compact");
+        variants.compact = LoadMobileVariant(assets, name + "-compact");
         if (vertexMasks) return;
-        variants.solid = load("-solid");
-        variants.compactSolid = load("-compact-solid");
+        variants.solid = LoadMobileVariant(assets, name + "-solid");
+        variants.compactSolid = LoadMobileVariant(assets, name + "-compact-solid");
     };
     loadVariants("forward-pbr", standardVariants_, false);
     loadVariants("forward-pbr-instanced", instancedVariants_, false);
@@ -542,6 +546,7 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
 
 void SceneDynamicRenderer::Reset()
 {
+    reflective_.Reset();
     gpuDriven_.Reset();
     meshCache_.clear();
     failedGltfCache_.clear();
@@ -1918,7 +1923,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateCatalogAsse
 }
 
 bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string& error,
-    std::vector<ExtractedModelDraw>* shadowOnly)
+    std::vector<ExtractedModelDraw>* shadowOnly, std::vector<ExtractedModelDraw>* reflected)
 {
     if (!initialized_ || !GRenderDevice)
         return true;
@@ -2016,6 +2021,9 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         prepareOne(draw, true);
     for (auto& draw : extracted.offFrustumInstancedModels)
         prepareOne(draw, false);
+    if (reflected)
+        for (auto& draw : *reflected)
+            prepareOne(draw, false);
     // Offscreen meshes may never have appeared in the camera cache, or may have been evicted.
     // Instanced containers were already prepared above for GPU culling and CPU fallback.
     if (shadowOnly)
@@ -2105,6 +2113,8 @@ bool SceneDynamicRenderer::SyncGpuDriven(const ExtractedRenderScene& extracted, 
     auto appendInput = [&](const ExtractedModelDraw& draw) {
         if (!draw.model || !draw.meshReady)
             return;
+        // Per-surface receiver programs cannot be folded into an ordinary PBR batch.
+        if (!draw.instances && (draw.model->planarReceiver_ || draw.model->ssrReceiver_)) return;
         // Local shadow tiles and per-layer casters need independent caster
         // lists. Keep them on the regular instanced path with their own masks.
         if (draw.model->castShadow_ && (draw.model->shadowMask_ != 0xffff ||
@@ -2680,17 +2690,42 @@ void SceneDynamicRenderer::DrawModelEntry(PbrProgramState& state,
         GRenderDevice->SetRasterizerState(kBackCull);
 }
 
+bool SceneDynamicRenderer::PrepareReflections(IShaderAssetLibrary& assets, std::string& error)
+{
+    if (reflective_.program) return true;
+    auto asset = assets.Load("forward-pbr-reflections", error);
+    if (!asset) return false;
+    // BindSubMaterial selects the solid program only after resolving every
+    // material slot. Textured and clipped receivers keep the full shader.
+    PbrVariants variants;
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    variants.solid = LoadMobileVariant(assets, "forward-pbr-reflections-solid");
+    variants.compact = LoadMobileVariant(assets, "forward-pbr-reflections-compact");
+    variants.compactSolid = LoadMobileVariant(assets, "forward-pbr-reflections-compact-solid");
+#endif
+    if (!reflective_.Bind(asset, error, &variants)) return false;
+    reflective_.bucket = "reflection";
+    if (reflective_.solid) reflective_.solid->bucket = "reflection-solid";
+    if (reflective_.compact)
+    {
+        reflective_.compact->bucket = "reflection-compact";
+        if (reflective_.compact->solid) reflective_.compact->solid->bucket = "reflection-compact-solid";
+    }
+    return true;
+}
+
 bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
     const StudioEnvironment& environment,
     const DirectionalShadowFrame* shadowFrame,
     const FogSettings* fog,
     RenderVisualizationMode vizMode,
-    std::string& error)
+    std::string& error, const ReflectionView* reflection, bool capture)
 {
     if (!initialized_ || !GRenderDevice || !extracted.hasCamera)
         return true;
 
-    const bool gpuActive = gpuDriven_.IsAvailable() && gpuDriven_.HasBatches() && instanced_.program;
+    const bool screen = reflection && reflection->IsScreen();
+    const bool gpuActive = !capture && !screen && gpuDriven_.IsAvailable() && gpuDriven_.HasBatches() && instanced_.program;
     if (extracted.dynamicModels.empty() && !gpuActive)
         return true;
 
@@ -2721,11 +2756,40 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
 
     const bool compact = extracted.lighting.UseCompactPass();
     auto& standard = standard_.SelectLighting(compact);
+    auto& reflective = reflective_.SelectLighting(compact);
     auto& instanced = instanced_.SelectLighting(compact);
     auto& masked = masked_.SelectLighting(compact);
     auto& maskedInstanced = maskedInstanced_.SelectLighting(compact);
     if (hasStandard && standard.program)
     {
+        if (reflection)
+        {
+            if (!BindCommonViewState(reflective, extracted, environment, shadowFrame, fog, vizMode, error))
+                return false;
+            static constexpr SamplerDesc clamp{TextureFilter::Linear, TextureAddress::Clamp,
+                TextureAddress::Clamp, TextureAddress::Clamp, 1};
+            const auto bind = [&](PbrProgramState& p) {
+                const auto set = [&](const char* name, const auto& value) {
+                    auto handle = p.program->Find(ShaderScope::View, name);
+                    return !handle || p.view.Set(handle, value);
+                };
+                const auto texture = [&](const char* name, Texture* value) {
+                    auto handle = p.program->FindShaderResource(ShaderValueType::Texture2D, name);
+                    return handle && value && p.material.SetTexture(handle, value);
+                };
+                return set("ReflectionViewProjection", reflection->viewProjection) &&
+                    set("ReflectionInverse", reflection->inverse) &&
+                    set("ReflectionParams", reflection->params) && set("ReflectionTrace", reflection->trace) &&
+                    texture("ReflectionColor", reflection->color) && texture("ReflectionDepth", reflection->depth) &&
+                    (!reflection->coarse || texture("ReflectionCoarse", reflection->coarse)) &&
+                    p.material.SetSampler(p.program->FindShaderResource(ShaderValueType::Sampler, "ReflectionSampler"), &clamp);
+            };
+            if (!bind(reflective) || (reflective.solid && !bind(*reflective.solid)))
+            {
+                error = "PBR reflection parameter binding failed.";
+                return false;
+            }
+        }
         if (!BindCommonViewState(standard, extracted, environment, shadowFrame, fog, vizMode, error) ||
             !BindCommonViewState(masked, extracted, environment, shadowFrame, fog, vizMode, error))
             return false;
@@ -2738,6 +2802,10 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
             const auto* entry = lookupEntry(*draw.model);
             if (!entry)
                 continue;
+            const bool receiver = reflection && !entry->vertexMasks && (screen ?
+                draw.model->ssrReceiver_ && !(reflection->planarActive && draw.model->planarReceiver_) :
+                draw.model->planarReceiver_);
+            if (screen && !receiver) continue;
             const std::uint32_t lodIdx = SelectModelLod(extracted.camera, draw, *entry);
             draw.lodCount = (std::max)(1u, static_cast<std::uint32_t>(entry->lods.size()));
             draw.activeLod = lodIdx;
@@ -2757,14 +2825,14 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                     const float fov=std::clamp(extracted.camera.fovRadians*.5f,.05f,1.5f);
                     scale=draw.model->forcedLod_>=0?-1.f:size*GetGpuDrivenSettings().lodBias/std::tan(fov);
                 }
-                standard.SetMarkingLodScale(scale);
+                (receiver ? reflective : standard).SetMarkingLodScale(scale);
             }
-            DrawModelEntry(entry->vertexMasks ? masked : standard,draw,*entry,lodIdx,nullptr,0u,
+            DrawModelEntry(receiver ? reflective : entry->vertexMasks ? masked : standard,draw,*entry,lodIdx,nullptr,0u,
                            entry->vertexMasks ? maskedFactory_ : vertexFactory_);
         }
     }
 
-    if ((hasInstancedFallback || gpuActive) && instanced.program)
+    if (!screen && !capture && (hasInstancedFallback || gpuActive) && instanced.program)
     {
         if (!BindCommonViewState(instanced, extracted, environment, shadowFrame, fog, vizMode, error) ||
             !BindCommonViewState(maskedInstanced, extracted, environment, shadowFrame, fog, vizMode, error))

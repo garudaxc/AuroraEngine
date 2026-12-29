@@ -36,6 +36,8 @@ ctest --test-dir intermediate\windows\Vulkan\Debug -L gpu --output-on-failure
 
 ### 综合 Demo
 
+影棚反射专项使用 `--scenario studio-reflections`。四个机位、动态开关及移动端差异见[实时反射](../../architecture/reflections.md)。
+
 普通窗口默认 `station`。无界面、Agent、截图和自定义模型默认 `baseline`。单独发布 CharacterSample 即可运行主套件。日常验收覆盖 `baseline`、`station`、`particles`。用 `--scenario` 单跑巡检交互（`inspection`）、实例压力（`ridge`）、材质（`depot`）、光追（`rt-flat`）、[室外光照或夜间灯阵](../../architecture/m3-validation.md)（`outdoor-lighting`、`night-lighting`）。夜景专项逐盏关闭 128 个局部光并读取实帧，给每个后端单独指定输出目录。CLI 的 `--suite all` 还需要 FBXViewer。
 
 ```powershell

@@ -39,7 +39,15 @@ if (-not (Test-Path -LiteralPath $profileStamp) -or ([string](Get-Content -Liter
     Set-Content -LiteralPath $profileStamp -Value "incomplete" -Encoding Ascii
 }
 
-$manifests = Get-ChildItem -Path $shaderRoot -Filter "*.shader" -File
+# Android and HarmonyOS share this pack. Keep desktop SSR out of both
+# profiles, including previously generated stages in incremental rawfiles.
+foreach ($file in Get-ChildItem -LiteralPath $shaderOutDir -Filter "ssr-*" -File) {
+    if ($file.Name -match '^ssr-[\w-]+\.(shader|(vs|ps|cs)\.spv(\.tmp)?)$') {
+        Remove-Item -LiteralPath $file.FullName -Force
+    }
+}
+$manifests = Get-ChildItem -Path $shaderRoot -Filter "*.shader" -File |
+    Where-Object { $_.BaseName -notlike "ssr-*" }
 if (-not $manifests) {
     throw "No .shader manifests found under $shaderRoot"
 }
@@ -78,7 +86,8 @@ function Invoke-CompileStage {
     if (Test-Path $tmpSpv) { Remove-Item -Force $tmpSpv }
 
     Write-Host "Compiling $Id ($Profile, $Entry) -> $([IO.Path]::GetFileName($OutSpvPath))"
-    $dxcArgs = @("-spirv", "-fspv-target-env=vulkan1.1", "-T", "${Profile}_6_0", "-E", $Entry)
+    $dxcArgs = @("-spirv", "-fspv-target-env=vulkan1.1", "-T", "${Profile}_6_0", "-E", $Entry,
+                 "-D", "GA_MOBILE_REFLECTIONS=1")
     if ($MobileRender) { $dxcArgs += @("-D", "GA_MOBILE_RENDER=1") }
     $dxcArgs += $ShiftArgs + @("-Fo", $tmpSpv, $SourcePath)
     & $dxc @dxcArgs
@@ -137,8 +146,14 @@ foreach ($manifestFile in $manifests) {
     # Keep the original binding numbers and vertex layouts. No new manifest
     # or bytecode dependencies for desktop/FBXViewer.
     $variants = @()
-    if ($shaderId -in @("forward-pbr", "forward-pbr-instanced")) {
+    if ($shaderId -in @("forward-pbr", "forward-pbr-instanced", "forward-pbr-reflections")) {
         $variants = @("solid", "compact", "compact-solid")
+    } elseif ($shaderId -in @("terrain-cdlod", "forward-pbr-masked", "forward-pbr-masked-instanced")) {
+        $variants = @("compact")
+    } elseif ($shaderId -eq "cluster-build") {
+        $variants = @("pretransform")
+    }
+    if ($shaderId -in @("forward-pbr", "forward-pbr-instanced")) {
         # Old generated assets survive incremental Gradle builds. Retire only
         # the four superseded no-clip shaders, in either sample profile.
         foreach ($old in "opaque", "compact-opaque") {
@@ -156,10 +171,6 @@ foreach ($manifestFile in $manifests) {
                 if (Test-Path -LiteralPath $stale -PathType Leaf) { Remove-Item -LiteralPath $stale -Force }
             }
         }
-    } elseif ($shaderId -in @("terrain-cdlod", "forward-pbr-masked", "forward-pbr-masked-instanced")) {
-        $variants = @("compact")
-    } elseif ($shaderId -eq "cluster-build") {
-        $variants = @("pretransform")
     }
     foreach ($variant in $variants) {
         $id = "$shaderId-$variant"

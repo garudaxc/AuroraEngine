@@ -26,6 +26,7 @@ namespace Aurora
 {
 
 class TextureGenerator;
+struct ReflectionView;
 
 class SceneDynamicRenderer
 {
@@ -57,7 +58,9 @@ public:
     // Ensures GPU meshes/textures exist for all dynamic models in the extracted scene,
     // updates read-only bounds/triangle stats, and synchronizes GPU-driven auto-batches.
     bool Prepare(ExtractedRenderScene& extracted, std::string& error,
-        std::vector<ExtractedModelDraw>* shadowOnly = nullptr);
+        std::vector<ExtractedModelDraw>* shadowOnly = nullptr,
+        std::vector<ExtractedModelDraw>* reflected = nullptr);
+    bool PrepareReflections(IShaderAssetLibrary& assets, std::string& error);
 
     std::vector<ShadowCasterDraw> CollectShadowCasters(const ExtractedRenderScene& extracted,
         const std::vector<ExtractedModelDraw>* extraShadowOnly = nullptr);
@@ -94,7 +97,7 @@ public:
         const DirectionalShadowFrame* shadowFrame,
         const FogSettings* fog,
         RenderVisualizationMode vizMode,
-        std::string& error);
+        std::string& error, const ReflectionView* reflection = nullptr, bool capture = false);
 
 private:
     struct GpuSubMesh
@@ -282,6 +285,7 @@ private:
     CVertexFactory vertexFactory_;
     CVertexFactory instancedVertexFactory_;
     PbrProgramState standard_;
+    PbrProgramState reflective_;
     PbrProgramState instanced_;
     ShadowDepthProgram depthStandard_, depthInstanced_, cutout_, cutoutInstanced_;
     GpuDrivenScene gpuDriven_;

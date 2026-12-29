@@ -19,14 +19,14 @@ public:
     {
         float forward = 0, right = 0, yaw = 0, pitch = 0, zoom = 0;
         bool jump = false, sprint = false, reset = false, camera = false;
-        bool switchActor = false, door = false;
+        bool switchActor = false, door = false, togglePlanar = false;
         std::string demo;
     };
 
     void Reset();
     void Touch(const Aurora::TouchEvent& event, const DemoSession& demo, bool walker);
     Frame Consume();
-    void Draw(const DemoSession& demo, bool walker, const std::string& error) const;
+    void Draw(const DemoSession& demo, bool walker, bool planar, const std::string& error) const;
     nlohmann::json Status() const;
 
 private:

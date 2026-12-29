@@ -162,6 +162,7 @@ class AndroidCharacterApkTests(unittest.TestCase):
                          manifest["version"])
         for rel, source in bake.content().items():
             self.assertEqual(hashes[rel.as_posix()], bake.digest(source), str(rel))
+        self.assertIn("demos/studio-reflections.json", files)
 
         surfaces = {n for n in files if n.startswith("surfaces-v1/") and n.endswith("/manifest.json")}
         self.assertTrue(surfaces)
@@ -203,10 +204,11 @@ class AndroidCharacterApkTests(unittest.TestCase):
 
     def test_manifest_stages_and_spirv_bindings(self):
         source = bake.ROOT / "dev/data/shader/dx11"
-        manifests = {path.name: bake.load(path) for path in source.glob("*.shader")}
+        manifests = {path.name: bake.load(path) for path in source.glob("*.shader")
+                     if not path.name.startswith("ssr-")}
         variants = {}
         compact_only = ("terrain-cdlod", "forward-pbr-masked", "forward-pbr-masked-instanced")
-        for parent in ("forward-pbr", "forward-pbr-instanced", "cluster-build", *compact_only):
+        for parent in ("forward-pbr", "forward-pbr-instanced", "forward-pbr-reflections", "cluster-build", *compact_only):
             if parent == "cluster-build":
                 suffixes = ("pretransform",)
             elif parent in compact_only:
@@ -222,6 +224,9 @@ class AndroidCharacterApkTests(unittest.TestCase):
         stages = {m["id"] + "." + suffix + ".spv" for m in manifests.values()
                   for key, suffix in (("compute", "cs"), ("vertex", "vs"), ("pixel", "ps")) if key in m}
         actual = {n[len(SHADER_ROOT):] for n in self.names if n.startswith(SHADER_ROOT)}
+        self.assertFalse({n for n in actual if n.startswith("ssr-")})
+        self.assertIn("forward-pbr-reflections.ps.spv", actual)
+        self.assertIn("planar-prefilter.cs.spv", actual)
         self.assertEqual(actual, set(manifests) | stages)
         for name, source_manifest in manifests.items():
             self.assertEqual(json.loads(self.apk.read(SHADER_ROOT + name)), source_manifest, name)
@@ -255,12 +260,24 @@ class AndroidCharacterApkTests(unittest.TestCase):
                                 self.assertEqual(blob, self.apk.read(SHADER_ROOT + plain))
                     self.assertEqual(slots, expected)
                 elif DESKTOP is not None:
-                    self.assertEqual(slots, reflect_spirv((DESKTOP / name).read_bytes()))
+                    expected = reflect_spirv((DESKTOP / name).read_bytes())
+                    if name == "forward-pbr-reflections.ps.spv":
+                        del expected[262]  # PC-only b6 RTAO, t9 becomes the reduced mirror
+                    self.assertEqual(slots, expected)
                 start = {"cs": 192, "vs": 160, "ps": 416}[stage]
                 for slot, typ in slots.items():
                     if typ == ("sampler",):
                         self.assertIn(slot, range(start, start + 16))
-                if name.startswith(("atmosphere-", "cloud-", "bloom-prefilter-compute.")) and stage == "cs":
+                if shader.startswith("forward-pbr-reflections") and stage == "ps":
+                    self.assertNotIn(262, slots)
+                    self.assertNotIn(b"ScreenAoMap\0", blob)
+                    self.assertIn(b"ReflectionCoarse\0", blob)
+                    self.assertEqual(slots[268], ("buffer",))  # b12 reflection view
+                    self.assertEqual(slots[291][0], "image")  # t3 mirror color
+                    self.assertEqual(slots[296][0], "image")  # t8 mirror depth
+                    self.assertEqual(slots[297], slots[291])  # t9 reduced mirror color
+                    self.assertEqual(slots[419], ("sampler",))  # s3 clamp
+                if name.startswith(("atmosphere-", "cloud-", "bloom-prefilter-compute.", "planar-prefilter.")) and stage == "cs":
                     self.assertEqual(slots[160], ("image", 1, 0, 0, 2, 2))  # 2D storage Rgba16f
                 if name in ("cluster-build.cs.spv", "hiz-copy.cs.spv", "hiz-downsample.cs.spv"):
                     self.assertEqual(slots[160], ("image", 1, 0, 0, 2, 3))  # 2D storage R32f

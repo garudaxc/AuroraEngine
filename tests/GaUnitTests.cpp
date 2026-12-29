@@ -345,6 +345,29 @@ void TestTangentSpace()
 
 void TestRhiDescriptorsAndShadowMath()
 {
+    // Texture-only compute between nested HDR passes must be explicitly
+    // requested, in-frame, and independent of the outer output attachments.
+    {
+        Texture src(Texture::Desc{}), dst(Texture::Desc{}), outer(Texture::Desc{});
+        ComputeTextureBinding input{0, {&src}};
+        ComputeRWTextureBinding output{0, &dst};
+        ComputeDispatchDesc dispatch{};
+        dispatch.srvTextures = &input;
+        dispatch.uavTextures = &output;
+        dispatch.srvTextureCount = dispatch.uavTextureCount = 1;
+        dispatch.recordInFrame = true;
+        GA_CHECK(!dispatch.CanRunBetweenPasses(&outer, nullptr));
+        dispatch.allowBetweenPasses = true;
+        GA_CHECK(dispatch.CanRunBetweenPasses(&outer, nullptr));
+        GA_CHECK(!dispatch.CanRunBetweenPasses(&src, nullptr));
+        GA_CHECK(!dispatch.CanRunBetweenPasses(&outer, &dst));
+        dispatch.uavBufferCount = 1;
+        GA_CHECK(!dispatch.CanRunBetweenPasses(&outer, nullptr));
+        dispatch.uavBufferCount = 0;
+        dispatch.recordInFrame = false;
+        GA_CHECK(!dispatch.CanRunBetweenPasses(&outer, nullptr));
+    }
+
     const DepthStencilDesc dsDefault{};
     DepthStencilDesc dsNoWrite{};
     dsNoWrite.depthWrite = false;

@@ -16,7 +16,8 @@ namespace Aurora
 class ViewTimings
 {
 public:
-    enum Stage { Other, SkyLighting, Cloud, Shadows, Clusters, OceanSimulation, Count };
+    enum Stage { Other, SkyLighting, Cloud, Shadows, Clusters, OceanSimulation, Planar, Ssr, Count };
+    static_assert(2 * Count - 1 <= FrameCapture::MaxViewIntervals);
     nlohmann::json result;
 
     void Begin(uint64 request)
@@ -47,7 +48,8 @@ public:
             {
                 result = {{"request_id", sample.request}, {"gpu_ms", total}};
                 const char* keys[] = {"", "sky_convolution_gpu_ms", "cloud_bake_gpu_ms",
-                                      "shadows_gpu_ms", "clusters_gpu_ms", "ocean_simulation_gpu_ms"};
+                                      "shadows_gpu_ms", "clusters_gpu_ms", "ocean_simulation_gpu_ms",
+                                      "planar_gpu_ms", "ssr_gpu_ms"};
                 for (int i = SkyLighting; i < Count; ++i)
                     if (times[i] > 0) result[keys[i]] = times[i];
             }

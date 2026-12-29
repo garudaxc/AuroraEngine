@@ -4,6 +4,7 @@
 #include "PlatformWin.h"
 #include "Render/BloomPass.h"
 #include "Render/FrameReadback.h"
+#include "Render/ReflectionPyramid.h"
 #include "Render/RhiDebug.h"
 #include "Render/SceneRenderer.h"
 #include "AtmosphereGpuCases.h"
@@ -520,7 +521,7 @@ public:
         if (!last || last.requestId <= first.requestId || !last.hdr || !last.shadowMap)
             return Fail("Failed to reinitialize for a full view without any observer: " + last.error);
         if (!CheckHdrPaths(w, h) || !CheckImage(w, h)) return false;
-        if (!CheckLighting(w, h)) return false;
+        if (!CheckReflectionPyramid() || !CheckLighting(w, h)) return false;
         if (!AtmosphereGpuCases::Check(*assets_)) return false;
         if (!OceanGpuCases::Check(*assets_)) return false;
         std::cout << "HDR, shadow, subviewport, error propagation and reinitialization passed. "
@@ -529,6 +530,99 @@ public:
     }
 
 private:
+    bool CheckReflectionPyramid()
+    {
+        // Odd axes and a final 2x1 level exercise both overlapping footprints
+        // and singleton axes. Keep an unrelated logical output bound as in FXAA.
+        constexpr unsigned width = 71, height = 39;
+        auto& device = *GRenderDevice;
+        auto outer = device.CreateColorTarget(width, height, Surface::FMT_R8G8B8A8);
+        auto color = device.CreateColorTarget(width, height, Surface::FMT_A16B16G16R16F);
+        auto depth = device.CreateDepthTarget(width, height, Surface::FMT_D32F);
+        if (!outer || !color || !depth) return Fail("Missing reflection test targets.");
+        ReflectionPyramid pyramid;
+        std::string error;
+        {
+            RenderPassDesc pass{};
+            pass.colorTarget = outer.get();
+            pass.viewportWidth = width;
+            pass.viewportHeight = height;
+            const ScopedRenderPass enclosing(device, pass);
+            if (!enclosing) return Fail("Missing reflection test outer pass.");
+            {
+                pass.colorTarget = color.get();
+                pass.depthTarget = depth.get();
+                pass.clearColor = pass.clearDepth = true;
+                const ScopedRenderPass opaque(device, pass);
+                if (!opaque) return Fail("Missing reflection test opaque pass.");
+                PostProcessComponent post;
+                post.fxaaEnabled_ = false;
+                post.shadowMode_ = SceneShadowMode::Off;
+                SceneViewRequest view(width, height);
+                view.hdr = HdrPolicy::Disabled; // Draw the test sphere straight into the float target.
+                view.clearOutput = false;
+                view.postOverride = &post;
+                const auto frame = renderer_.Render(scene_, view);
+                if (!frame) return Fail("Reflection input draw failed: " + frame.error);
+            }
+            if (!pyramid.Prepare(*assets_, color.get(), depth.get(), error)) return Fail(error);
+        }
+        if (!pyramid.Color() || !pyramid.Depth() || pyramid.Color()->GetDesc().nMipLevels != 7 ||
+            pyramid.Depth()->GetDesc().nMipLevels != 7)
+            return Fail("Incorrect reflection mip chain length.");
+        unsigned sw = width, sh = height;
+        std::vector<float> z(sw * sh);
+        std::vector<std::uint16_t> rgba(sw * sh * 4);
+        if (!device.ReadTexture2D(*depth, z.data(), z.size() * sizeof(float)) ||
+            !device.ReadTexture2D(*color, rgba.data(), rgba.size() * sizeof(std::uint16_t)) ||
+            *std::min_element(z.begin(), z.end()) >= *std::max_element(z.begin(), z.end()))
+            return Fail("Missing or uniform reflection test input.");
+
+        for (unsigned mip = 0; mip < 7; ++mip)
+        {
+            const unsigned w = (std::max)(1u, width >> mip), h = (std::max)(1u, height >> mip);
+            std::vector<float> reducedZ(w * h);
+            std::vector<std::uint16_t> reducedColor(w * h * 4);
+            if (!device.ReadTextureMip(*pyramid.Depth(), mip, reducedZ.data(), reducedZ.size() * sizeof(float)) ||
+                !device.ReadTextureMip(*pyramid.Color(), mip, reducedColor.data(), reducedColor.size() * sizeof(std::uint16_t)))
+                return Fail("Reflection mip readback failed.");
+            if (!mip && (rgba != reducedColor || z != reducedZ)) return Fail("Inexact reflection mip zero copy.");
+            // Enumerate intersections directly from the two pixel grids
+            // without assuming how many taps the shader takes per axis.
+            for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x)
+            {
+                float nearest = 1;
+                double sum[4]{};
+                for (unsigned j = y * sh / h; j * h < (y + 1) * sh; ++j)
+                for (unsigned i = x * sw / w; i * w < (x + 1) * sw; ++i)
+                {
+                    const unsigned dx = (std::min)((i+1)*w, (x+1)*sw) - (std::max)(i*w, x*sw);
+                    const unsigned dy = (std::min)((j+1)*h, (y+1)*sh) - (std::max)(j*h, y*sh);
+                    nearest = (std::min)(nearest, z[j*sw+i]);
+                    for (unsigned k = 0; k < 4; ++k)
+                        sum[k] += double(HalfToFloat(rgba[(j*sw+i)*4+k])) * dx * dy;
+                }
+                if (reducedZ[y*w+x] != nearest) return Fail("Incorrect nearest reflection depth.");
+                for (unsigned k = 0; k < 4; ++k)
+                {
+                    const double expected = sum[k] / (sw*sh);
+                    const double actual = HalfToFloat(reducedColor[(y*w+x)*4+k]);
+                    if (!std::isfinite(actual) || std::abs(expected-actual) > .0011 * (1 + std::abs(expected)))
+                        return Fail("Incorrect reflection color at mip " + std::to_string(mip));
+                }
+            }
+            z.swap(reducedZ);
+            rgba.swap(reducedColor);
+            sw = w;
+            sh = h;
+        }
+        pyramid.Reset();
+        if (pyramid.Color() || pyramid.Depth()) return Fail("Reflection pyramid retained stale textures.");
+        std::cout << "Reflection pyramid checked seven RGBA16F and min-depth levels at 71x39.\n";
+        return true;
+    }
+
     bool CheckHdrPaths(unsigned width, unsigned height)
     {
         // Exercise the actual legacy shader pack fallback as the pixel reference.

@@ -21,6 +21,7 @@ DEMO_MODES = {
     "depot": ("stress", "depot"),
     "rt-flat": ("character", "rt"),
     "projectors": ("character", "projectors"),
+    "studio-reflections": ("character", "reflections"),
     "inspection": ("yard", "inspection"),
     "outdoor-lighting": ("yard", "daylight"),
     "night-lighting": ("night-lighting", "standard"),
@@ -620,6 +621,132 @@ def check_projectors(c, out, report):
     require(recovered == full, "Restored Forward+ differs from the initial five-light shot")
 
 
+def check_studio_reflections(c, out, report, *, mobile=False):
+    """Isolate each reflection source without advancing the actor or the camera."""
+    frames = report["reflection_frames"] = {}
+    measures = report["reflection_pixels"] = {}
+    paused = c.status()["result"]["simulation"]
+    require(paused["mode"] == "paused", paused)
+    receiver = c.scene_get_node("/Floor")["result"]["components"]["Model"]
+    require(receiver["planar_receiver"] and receiver["ssr_receiver"] and
+            math.isclose(receiver["roughness"], .28, abs_tol=.001), receiver)
+
+    def edit(node, **changes):
+        revision = c.scene_get_node(node)["revision"]
+        c.scene_set(node, components=changes, expected_revision=revision)
+
+    def mode(planar, ssr):
+        edit("/PostProcess", PostProcess={"reflections": {"planar": planar, "ssr": ssr}})
+
+    def shot(label, planar=True, ssr=True):
+        image = decode_png_rgb(snapshot(c, out / f"{label}.png"))
+        stats = c.render_stats(detail="full")["result"]
+        p = stats["pipeline"]
+        require(not stats["stale"] and p["hdr"], label)
+        state = frames[label] = p["reflections"]
+        require(state["planar"] == planar and state["ssr"] == (ssr and not mobile)
+                and not state["fallback"], (label, state))
+        if planar:
+            scale = .25 if mobile else .5
+            require(state["draws"] > 0 and abs(state["width"] - image[0] * scale) <= 1
+                    and abs(state["height"] - image[1] * scale) <= 1, (label, image[:2], state))
+        else:
+            require(state["draws"] == 0, (label, state))
+        return image
+
+    def measure(label, a, b, point, half_width, half_height):
+        # Project virtual points below z=0 to locate the reflected objects.
+        # Scale both offsets by framebuffer height to support wide phones.
+        projection = c.camera_project([point])["result"]
+        item = projection["items"][0]
+        require(not projection["stale"] and item["in_frustum"], (label, item))
+        x, y = item["pixel"]
+        w, h, rgb = a
+        x0, x1 = round(x - half_width*h), round(x + half_width*h)
+        y0, y1 = round(y - half_height*h), round(y + half_height*h)
+        require(b[:2] == (w, h) and 0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h, (label, item))
+        error = changed = 0
+        for row in range(y0, y1):
+            for i in range((row*w + x0)*3, (row*w + x1)*3, 3):
+                delta = [abs(rgb[k] - b[2][k]) for k in (i, i+1, i+2)]
+                error += sum(delta)
+                changed += max(delta) >= 3
+        n = (x1-x0)*(y1-y0)
+        m = measures[label] = dict(rect=[x0, y0, x1, y1], mae=error / (3*n), changed_ratio=changed / n)
+        return m
+
+    def contributes(label, *args):
+        m = measure(label, *args)
+        require(m["mae"] > .25 and m["changed_ratio"] > .01, (label, m))
+
+    # Exclude only the skinned actor from the mirror. Its primary image must
+    # remain visible, and pixels below its feet must respond to the change.
+    front = shot("front")
+    edit("/Character", Model={"reflection_visible": False})
+    without_actor = shot("no-actor-reflection")
+    contributes("actor", front, without_actor, [0, 0, -.54], .09, .105)
+    control = measure("actor_control", front, without_actor, [0, 0, 1.14], .05, .075)
+    require(control["mae"] < 1, control)
+    edit("/Character", Model={"reflection_visible": True})
+
+    # Turning off the planar path must leave SSR available on desktop only.
+    mode(False, False)
+    off = shot("off", False, False)
+    mode(False, True)
+    screen = shot("screen-only", False)
+    floor = ([-2.62, 1.21, -.71], .056, .105)
+    if mobile:
+        require(screen == off, "Requesting desktop SSR changed the mobile image")
+    else:
+        contributes("screen_floor", screen, off, *floor)
+    mode(True, False)
+    planar = shot("planar-only", True, False)
+    contributes("planar_floor", planar, off, *floor)
+    edit("/PostProcess", PostProcess={"reflections": {"filter_strength": 0}})
+    sharp = shot("unfiltered", True, False)
+    contributes("rough_filter", planar, sharp, *floor)
+    edit("/PostProcess", PostProcess={"reflections": {"filter_strength": 1}})
+
+    c.request("demo.view", {"index": 3})
+    outside = shot("offscreen", True, False)
+    # The lowest front edge is already above this view's top boundary.
+    edge = c.camera_project([[-2.62, 1.19, .105]])["result"]["items"][0]
+    require(not edge["in_frustum"] and edge["pixel"][1] < 0, edge)
+    edit("/AmberPanel", Model={"reflection_visible": False})
+    hidden = shot("offscreen-excluded", True, False)
+    contributes("offscreen_panel", outside, hidden, [-2.62, 1.21, -1.13], .075, .15)
+    edit("/AmberPanel", Model={"reflection_visible": True})
+
+    if not mobile:
+        c.request("demo.view", {"index": 4})
+        without_ssr = shot("plinth-planar", True, False)
+    mode(True, True)
+    if not mobile:
+        with_ssr = shot("plinth-both")
+        contributes("screen_prop", with_ssr, without_ssr, [1.38, .48, .55], .21, .25)
+    c.request("demo.view", {"index": 2})
+    shot("grazing")
+    c.request("demo.view", {"index": 1})
+    require(shot("restored") == front, "Restoring settings changed the paused studio")
+    require(c.status()["result"]["simulation"]["frame_index"] == paused["frame_index"],
+            "Reflection diagnostics advanced the animation")
+    if not mobile:
+        # An independent moving-pose test catches stale mirror geometry.
+        c.key_hold("D", frames=16)
+        c.step(17, DT)
+        walk = c.physics_status()["result"]["character"]["position"]
+        require(abs(walk[0]) > .15, walk)
+        moving = shot("moving")
+        edit("/Character", Model={"reflection_visible": False})
+        excluded = shot("moving-excluded")
+        contributes("moving_actor", moving, excluded, [walk[0], walk[1], -.46], .09, .10)
+        edit("/Character", Model={"reflection_visible": True})
+    c.request("demo.select", {"id": "baseline"})
+    c.render_refresh()
+    baseline = c.render_stats(detail="full")["result"]["pipeline"].get("reflections", {})
+    require(not baseline.get("planar") and not baseline.get("ssr"), baseline)
+
+
 def run_case(executable, renderer, name, out, report):
     if name == "baseline":
         report.update(run_character_playthrough(executable, renderer, out))
@@ -644,6 +771,8 @@ def run_case(executable, renderer, name, out, report):
                 check_ocean(c, out, report)
             elif name == "projectors":
                 check_projectors(c, out, report)
+            elif name == "studio-reflections":
+                check_studio_reflections(c, out, report)
             elif name == "outdoor-lighting":
                 check_outdoor_lighting(c, out, report)
             elif name == "night-lighting":

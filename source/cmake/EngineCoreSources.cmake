@@ -111,6 +111,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HiZPass.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/ReflectionPyramid.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/CloudBake.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/OceanRenderer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/OceanSpectrum.cpp

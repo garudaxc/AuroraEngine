@@ -42,7 +42,8 @@ class DemoSuiteTests(unittest.TestCase):
             self.assertNotIn(mode, groups.setdefault(group, {}))
             groups[group][mode] = name
         self.assertEqual(groups, {
-            "character": {"standard": "baseline", "rt": "rt-flat", "projectors": "projectors"},
+            "character": {"standard": "baseline", "rt": "rt-flat", "projectors": "projectors",
+                          "reflections": "studio-reflections"},
             "yard": {"standard": "station", "daylight": "outdoor-lighting", "inspection": "inspection"},
             "stress": {"ridge": "ridge", "depot": "depot"},
             "particles": {"standard": "particles"},
@@ -56,17 +57,35 @@ class DemoSuiteTests(unittest.TestCase):
                                           "--out-dir", "frames"), 0)
             verify.assert_called_once_with(Path("CharacterSample.exe"), "vulkan", Path("frames"), "night-lighting")
 
-    def test_ocean_is_opt_in_on_both_hosts(self):
-        self.assertNotIn("ocean", verify_demo.DAILY)
-        with patch.object(cli, "run_demo_suite") as desktop:
-            self.assertEqual(self.run_cli("--suite", "demo", "--scenario", "ocean",
-                                          "--character-sample", "CharacterSample.exe", "--out-dir", "frames"), 0)
-            desktop.assert_called_once_with(Path("CharacterSample.exe"), "vulkan", Path("frames"), "ocean")
-        self.assertNotIn("ocean", verify_android_character.MOBILE)
-        with patch.object(verify_android_character, "run_android_character_suite") as android:
-            self.assertEqual(self.run_cli("--suite", "android-character", "--scenario", "ocean",
-                                          "--serial", "phone", "--out-dir", "frames"), 0)
-            android.assert_called_once_with("phone", Path("frames"), "ocean")
+    def test_render_scenarios_are_opt_in_on_both_hosts(self):
+        for name in ("ocean", "studio-reflections"):
+            with self.subTest(name=name):
+                self.assertNotIn(name, verify_demo.DAILY)
+                with patch.object(cli, "run_demo_suite") as desktop:
+                    self.assertEqual(self.run_cli("--suite", "demo", "--scenario", name,
+                                                  "--character-sample", "CharacterSample.exe", "--out-dir", "frames"), 0)
+                    desktop.assert_called_once_with(Path("CharacterSample.exe"), "vulkan", Path("frames"), name)
+                self.assertNotIn(name, verify_android_character.MOBILE)
+                with patch.object(verify_android_character, "run_android_character_suite") as android:
+                    self.assertEqual(self.run_cli("--suite", "android-character", "--scenario", name,
+                                                  "--serial", "phone", "--out-dir", "frames"), 0)
+                    android.assert_called_once_with("phone", Path("frames"), name)
+
+    def test_studio_places_the_actor_and_receiver_on_the_reflection_plane(self):
+        path = AGENT.parents[1] / "dev/data/sample/character/demos/studio-reflections.json"
+        recipe = json.loads(path.read_text(encoding="utf-8"))
+        nodes = {node["name"]: node for node in recipe["nodes"]}
+        self.assertEqual(len(nodes), len(recipe["nodes"]))
+        self.assertEqual(recipe["initial_view"], 1)
+        self.assertGreaterEqual(len(recipe["views"]), 4)
+        self.assertFalse(recipe["Environment"]["infinite_ground_enabled"])
+        self.assertEqual(recipe["spawn"][2], 0)
+        self.assertEqual(recipe["PostProcess"]["reflections"]["plane_height"], 0)
+        self.assertEqual(nodes["Floor"]["transform"]["position"][2], 0)
+        floor = nodes["Floor"]["components"]["Model"]
+        self.assertEqual(floor["primitive_kind"], "plane")
+        self.assertTrue(floor["planar_receiver"] and floor["ssr_receiver"])
+        self.assertTrue(nodes["Plinth"]["components"]["Model"]["ssr_receiver"])
 
     def test_daily_collects_all_results_even_on_failure(self):
         with tempfile.TemporaryDirectory() as folder:

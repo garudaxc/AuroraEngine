@@ -251,7 +251,8 @@ const std::vector<DemoGroup>& DemoSession::Groups()
         {"character", "Character", {
             {"baseline", "standard", "Standard", DemoLayout::Character},
             {"rt-flat", "rt", "Ray tracing", DemoLayout::Character},
-            {"projectors", "projectors", "Box and cone lights", DemoLayout::Character}}},
+            {"projectors", "projectors", "Box and cone lights", DemoLayout::Character},
+            {"studio-reflections", "reflections", "Studio reflections", DemoLayout::Character}}},
         {"stress", "Stress tests", {
             {"ridge", "ridge", "Ridge", DemoLayout::Ridge},
             {"depot", "depot", "Depot", DemoLayout::Depot}}},
@@ -286,7 +287,7 @@ bool DemoSession::Load(const std::filesystem::path& directory, const std::string
     }
     try
     {
-        // Both character modes use the unmodified host scene as their base.
+        // Build each demo from the unmodified host scene.
         json doc = baseline;
         if (name != "baseline")
         {

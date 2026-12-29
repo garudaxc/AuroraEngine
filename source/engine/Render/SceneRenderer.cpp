@@ -16,6 +16,12 @@
 #include "Render/SceneSkinnedPass.h"
 #include "Render/TerrainRenderer.h"
 #include "Render/ViewTimings.h"
+#include "Render/ReflectionView.h"
+#if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
+#include "Render/ReflectionPyramid.h"
+#else
+#include "Shader/ShaderAsset.h"
+#endif
 
 #include <algorithm>
 #include <limits>
@@ -56,6 +62,11 @@ struct RenderFrame
     RtaoFrame ao;
     RtShadowFrame rt;
     bool visible = false, showGround = false, showSky = false, localShadows = false;
+    std::unique_ptr<ExtractedRenderScene> mirror;
+    ReflectionView planar;
+    bool ssr = false, ssrApplied = false;
+    unsigned mirrorDraws = 0;
+    std::string reflectionFallback;
 
     RenderFrame(const SceneViewRequest& request, ExtractedRenderScene&& extracted,
         const PostProcessComponent& pp, const SceneSkin* pose, const SceneDrawSource* extra, FrameResult& output)
@@ -113,6 +124,15 @@ struct SceneRenderer::State
     OceanRenderer ocean;
     ViewTimings timings;
     ClusteredLighting clusters;
+    ClusteredLighting mirrorClusters;
+    std::unique_ptr<RenderTarget> mirrorColor, mirrorDepth;
+#if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
+    ReflectionPyramid mirrorPyramid, screenPyramid;
+#else
+    std::unique_ptr<GPUShaderObject> mirrorFilter;
+    std::unique_ptr<Texture> coarseMirror;
+    bool FilterMobileMirror(unsigned width, unsigned height);
+#endif
     PostProcess post;
     std::string fxaaError, hiZError;
 
@@ -133,6 +153,9 @@ struct SceneRenderer::State
     bool Shadows(Scene& scene, RenderFrame& frame);
     bool Cull(RenderFrame& frame);
     bool DrawObjects(RenderFrame& frame);
+    void SelectReflections(Scene& scene, RenderFrame& frame);
+    bool DrawMirror(RenderFrame& frame);
+    bool DrawTranslucent(RenderFrame& frame);
     bool Submit(RenderFrame& frame, const SceneDrawSource::Draw& draw);
     bool Compose(RenderFrame& frame);
     void Publish(RenderFrame& frame);
@@ -300,7 +323,9 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
     }
     if ((f.localShadows || f.cascadeFit.count) && SceneSpatialIndex::IsValidBounds(volume))
         f.cascadeOnly = ExtractShadowOnlyModels(scene, volume, frame);
-    if (dynamic.IsInitialized() && !dynamic.Prepare(frame, error, &f.cascadeOnly))
+    SelectReflections(scene, f);
+    if (dynamic.IsInitialized() && !dynamic.Prepare(frame, error, &f.cascadeOnly,
+            f.mirror ? &f.mirror->dynamicModels : nullptr))
         return f.Fail("dynamic", error);
     if (!dynamic.IsInitialized() && !frame.dynamicModels.empty())
         return f.Fail("dynamic", "Dynamic scene shaders are missing.");
@@ -549,6 +574,172 @@ bool SceneRenderer::State::Submit(RenderFrame& f, const SceneDrawSource::Draw& d
     return true;
 }
 
+void SceneRenderer::State::SelectReflections(Scene& scene, RenderFrame& f)
+{
+    const auto& r = f.post.reflections_;
+    if ((!r.planar && !r.ssr) || !f.view.FullViewport() || !lighting->hdr ||
+        f.viz != RenderVisualizationMode::Lit || f.view.hdr == HdrPolicy::Disabled) return;
+    bool planar = false;
+    for (const auto& d : f.scene.dynamicModels)
+        if (!d.instances && d.model->planarReceiver_ && r.planar) planar = true;
+    ExtractedCamera camera;
+    if (planar && !MakeReflectionCamera(f.scene.camera, r.planeHeight, camera))
+    {
+        f.reflectionFallback = "plane_out_of_view";
+        planar = false;
+    }
+#if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
+    if (r.ssr)
+        for (const auto& d : f.scene.dynamicModels)
+            if (!d.instances && d.model->ssrReceiver_ && !(planar && d.model->planarReceiver_))
+                f.ssr = true;
+#endif
+    if (!planar && !f.ssr) return;
+    std::string error;
+    if (!dynamic.PrepareReflections(*assets, error))
+    {
+        f.reflectionFallback = error;
+        f.ssr = false;
+        return;
+    }
+    if (!planar) return;
+    f.mirror = std::make_unique<ExtractedRenderScene>(ExtractRenderScene(
+        static_cast<const Scene&>(scene), float(f.view.width) / f.view.height, {true, nullptr, &camera}));
+    auto& models = f.mirror->dynamicModels;
+    models.erase(std::remove_if(models.begin(), models.end(), [](const ExtractedModelDraw& d) {
+        return d.instances || d.model->planarReceiver_ || !d.model->reflectionVisible_;
+    }), models.end());
+    ResolveViewLights(scene, *f.mirror, f.post, UsesSceneLighting());
+}
+
+#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
+bool SceneRenderer::State::FilterMobileMirror(unsigned width, unsigned height)
+{
+    auto& device = *GRenderDevice;
+    if (!device.GetCapabilities().compute) return false;
+    if (!mirrorFilter)
+    {
+        std::string error;
+        const auto asset = assets->Load("planar-prefilter", error);
+        if (!asset || asset->compute.bytecode.empty()) return false;
+        const auto& code = asset->compute.bytecode;
+        mirrorFilter = device.CreateShaderStage(ShaderStage::Compute, asset->id, code.data(), code.size());
+        if (!mirrorFilter) return false;
+    }
+    if (!coarseMirror || coarseMirror->GetDesc().nWidth != width || coarseMirror->GetDesc().nHeight != height)
+    {
+        Texture::Desc desc{};
+        desc.nWidth = width;
+        desc.nHeight = height;
+        desc.nDepth = desc.nMipLevels = 1;
+        desc.nFormat = Surface::FMT_A16B16G16R16F;
+        coarseMirror = device.CreateComputeTexture(desc);
+        if (!coarseMirror) return false;
+    }
+    const ComputeTextureBinding source{0, {mirrorColor.get()}};
+    const ComputeRWTextureBinding dest{0, coarseMirror.get()};
+    const ComputeSamplerBinding sampler{0, {TextureFilter::Linear, TextureAddress::Clamp,
+        TextureAddress::Clamp, TextureAddress::Clamp, 1}};
+    ComputeDispatchDesc desc{};
+    desc.shader = mirrorFilter.get();
+    desc.srvTextures = &source;
+    desc.uavTextures = &dest;
+    desc.samplers = &sampler;
+    desc.srvTextureCount = desc.uavTextureCount = desc.samplerCount = 1;
+    desc.groupCountX = (width + 7) / 8;
+    desc.groupCountY = (height + 7) / 8;
+    desc.groupCountZ = 1;
+    desc.recordInFrame = desc.allowBetweenPasses = true;
+    desc.debugName = "PlanarPrefilter";
+    return device.DispatchCompute(desc);
+}
+#endif
+
+bool SceneRenderer::State::DrawMirror(RenderFrame& f)
+{
+    if (!f.mirror || !f.result.hdr) return true;
+    GA_PROFILE_SCOPE_CAT("SceneRenderer::PlanarReflection", ProfileCategory::Render);
+    auto& device = *GRenderDevice;
+    auto& mirror = *f.mirror;
+    const auto& r = f.post.reflections_;
+#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
+    const float scale = std::clamp(r.mobileScale, .125f, .5f);
+#else
+    const float scale = std::clamp(r.scale, .125f, 1.f);
+#endif
+    const unsigned w = (std::max)(1u, unsigned(f.sceneWidth * scale + .5f));
+    const unsigned h = (std::max)(1u, unsigned(f.sceneHeight * scale + .5f));
+    if (!mirrorColor || !mirrorDepth || mirrorColor->GetDesc().nWidth != w || mirrorColor->GetDesc().nHeight != h)
+    {
+        mirrorColor = device.CreateColorTarget(w, h, Surface::FMT_A16B16G16R16F);
+        mirrorDepth = device.CreateDepthTarget(w, h, Surface::FMT_D32F);
+        if (!mirrorColor || !mirrorDepth)
+        {
+            f.reflectionFallback = "mirror_targets_unavailable";
+            return true;
+        }
+    }
+    mirrorClusters.Build(*assets, mirror, w, h, true, false);
+    std::string error;
+    const auto before = f.counters.draws;
+    {
+        RenderPassDesc pass{};
+        pass.colorTarget = mirrorColor.get();
+        pass.depthTarget = mirrorDepth.get();
+        pass.viewportWidth = w;
+        pass.viewportHeight = h;
+        pass.clearColor = pass.clearDepth = pass.resetBlendState = true;
+        pass.clearColorValue = Color(0,0,0,0);
+        pass.debugName = "PlanarReflection";
+        ScopedRenderPass capture(device,pass);
+        if (!capture) return f.Fail("mirror", "Could not begin reflection capture.");
+        device.SetRasterizerState({true, CullMode::Back, FillMode::Solid});
+        device.SetDepthStencilState({true,true,CompareFunc::Less});
+        if (f.visible && f.skinModel->reflectionVisible_ &&
+            !lighting->skinned->Draw(*f.skin, *f.skinModel, mirror,
+                f.actor.receivesShadow ? f.shadow : DirectionalShadowFrame{}, {}, {}, f.viz, error))
+            return f.Fail("mirror_skin", error);
+        device.SetRasterizerState({true, CullMode::Back, FillMode::Solid});
+        const auto fog = mirror.environment ? mirror.environment->fog_ : FogSettings{};
+        if (!dynamic.DrawOpaque(mirror, lighting->environment, &f.shadow, &fog, f.viz, error, nullptr, true))
+            return f.Fail("mirror_objects", error);
+    }
+    f.mirrorDraws = f.counters.draws - before;
+    auto& p = f.planar;
+    p.color = mirrorColor.get();
+    p.depth = mirrorDepth.get();
+    p.trace = Vector4f(float(w),float(h),0,0);
+#if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
+    if (mirrorPyramid.Prepare(*assets, mirrorColor.get(), mirrorDepth.get(), error))
+    {
+        p.color = mirrorPyramid.Color();
+        p.depth = mirrorPyramid.Depth();
+    }
+    else f.reflectionFallback = error;
+#else
+    // Only the small mirror is reduced. No main-view copy or SSR mips.
+    p.coarse = p.color;
+    const auto cw = (w + 7) / 8, ch = (h + 7) / 8;
+    if (r.filterStrength > 0 && FilterMobileMirror(cw, ch))
+    {
+        p.coarse = coarseMirror.get();
+        p.trace.z = float(cw);
+        p.trace.w = float(ch);
+    }
+    else
+    {
+        if (r.filterStrength > 0) f.reflectionFallback = "mobile_prefilter_unavailable";
+        p.trace.z = float(w);
+        p.trace.w = float(h);
+    }
+#endif
+    p.planarActive = true;
+    p.viewProjection = mirror.camera.viewProj;
+    MatrixInverse(p.inverse, p.viewProjection);
+    p.params = Vector4f(1, r.planeHeight, r.filterStrength, .5f*h*mirror.camera.proj._22);
+    return true;
+}
+
 bool SceneRenderer::State::DrawObjects(RenderFrame& f)
 {
     auto& device = *GRenderDevice;
@@ -586,10 +777,19 @@ bool SceneRenderer::State::DrawObjects(RenderFrame& f)
         device.SetBlendState({});
         device.SetDepthStencilState({true, true, externalDepth ? CompareFunc::LessEqual : CompareFunc::Less});
         device.SetRasterizerState({true, CullMode::Back, FillMode::Solid});
-        if (!dynamic.DrawOpaque(frame, lighting->environment, &f.shadow, &fog, f.viz, error))
+        if (!dynamic.DrawOpaque(frame, lighting->environment, &f.shadow, &fog, f.viz, error,
+                f.planar.planarActive ? &f.planar : nullptr))
             return f.Fail("dynamic_draw", error);
     }
     if (f.source && !Submit(f, f.source->afterDynamic)) return false;
+    return f.ssr || DrawTranslucent(f);
+}
+
+bool SceneRenderer::State::DrawTranslucent(RenderFrame& f)
+{
+    const auto& frame = f.scene;
+    const auto& camera = frame.camera;
+    std::string error;
     if (frame.ocean && !ocean.Draw(frame, lighting->environment, clouds.Map(), error))
         return f.Fail("ocean_draw", error);
     if (f.source && !Submit(f, f.source->transparent)) return false;
@@ -638,8 +838,48 @@ bool SceneRenderer::State::Compose(RenderFrame& f)
             auto* depth = result.hiZ && !result.replayed ? hiZ.DepthTarget() : nullptr;
             auto bloom = f.post.bloom_;
             if (f.scene.ocean && ocean.SkipBloom()) bloom.enabled = false;
+            HdrOpaqueExtension extension;
+#if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
+            bool ready = false;
+            if (f.ssr)
+            {
+                extension.prepare = [&](RenderTarget* color, RenderTarget* z, std::string&) {
+                    timings.Switch(ViewTimings::Ssr);
+                    std::string reason;
+                    ready = ok && screenPyramid.Prepare(*assets, color, z, reason);
+                    if (!ready) f.reflectionFallback = reason;
+                    return true; // Keep the original IBL and draw transparency on failure.
+                };
+                extension.draw = [&](std::string& detail) {
+                    if (ready)
+                    {
+                        const auto& camera = f.scene.camera;
+                        const auto& r = f.post.reflections_;
+                        ReflectionView p;
+                        p.planarActive = f.planar.planarActive;
+                        p.color = screenPyramid.Color();
+                        p.depth = screenPyramid.Depth();
+                        p.viewProjection = camera.viewProj;
+                        MatrixInverse(p.inverse,p.viewProjection);
+                        p.params = Vector4f(2,0,r.filterStrength,.5f*f.sceneHeight*camera.proj._22);
+                        p.trace = Vector4f(float(f.sceneWidth),float(f.sceneHeight),r.ssrDistance,r.ssrThickness);
+                        const auto fog = f.scene.environment ? f.scene.environment->fog_ : FogSettings{};
+                        device.SetDepthStencilState({true,false,CompareFunc::Equal});
+                        device.SetRasterizerState({true,CullMode::Back,FillMode::Solid});
+                        if (!dynamic.DrawOpaque(f.scene, lighting->environment, &f.shadow, &fog, f.viz, detail, &p))
+                            return false;
+                        f.ssrApplied = true;
+                        device.SetDepthStencilState({true,true,CompareFunc::Less});
+                    }
+                    timings.Switch(ViewTimings::Other);
+                    if (ok) ok = DrawTranslucent(f);
+                    defaults();
+                    return ok;
+                };
+            }
+#endif
             if (!lighting->hdr.Draw(v.width, v.height, sky, f.post.exposureEv_, bloom,
-                    f.viz, objects, error, depth, &this->sky, f.image, f.scene.camera.proj))
+                    f.viz, objects, error, depth, &this->sky, f.image, f.scene.camera.proj, f.ssr ? &extension : nullptr))
                 return ok ? f.Fail("hdr_draw", error) : false;
         }
         else
@@ -703,6 +943,9 @@ void SceneRenderer::State::Publish(RenderFrame& f)
         {"fallback", {{"depth", result.depthFallback}, {"shadow", result.shadowFallback}, {"rtao", result.aoFallback},
             {"fxaa", result.fxaaFallback}, {"environment", result.environmentFallback}}}};
     if (f.scene.ocean) info.pipeline["ocean"] = ocean.Stats();
+    info.pipeline["reflections"] = {{"planar", f.planar.planarActive}, {"ssr", f.ssrApplied},
+        {"width", unsigned(f.planar.trace.x)}, {"height", unsigned(f.planar.trace.y)},
+        {"draws", f.mirrorDraws}, {"fallback", f.reflectionFallback}};
     auto* imageDepth = f.image.NeedsDepth() ? lighting->hdr.ImageDepth() : nullptr;
     info.pipeline["image"] = {{"render_scale", f.image.renderScale},
         {"resolution", {f.sceneWidth, f.sceneHeight}}, {"depth", imageDepth != nullptr},
@@ -986,6 +1229,7 @@ FrameResult SceneRenderer::Render(Scene& scene, const SceneViewRequest& view,
     else state.ocean.Reset();
     state.Depth(frame);
     if (!ViewTimings::Measure(&state.timings, ViewTimings::Shadows, [&] { return state.Shadows(scene, frame); }) ||
+        (frame.mirror && !ViewTimings::Measure(&state.timings, ViewTimings::Planar, [&] { return state.DrawMirror(frame); })) ||
         !state.Cull(frame))
         return output;
     state.timings.Switch(ViewTimings::Clusters);

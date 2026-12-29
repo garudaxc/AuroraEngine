@@ -61,7 +61,12 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect, const 
     const_cast<SceneSpatialIndex&>(scenePtr->SpatialIndex()).FlushDirty(*scenePtr);
 
     const float safeAspect = (std::max)(0.05f, viewportAspect);
-    if (const CameraComponent* cam = scenePtr->FindPrimaryCamera())
+    if (options.overrideCamera)
+    {
+        out.camera = *options.overrideCamera;
+        out.hasCamera = true;
+    }
+    else if (const CameraComponent* cam = scenePtr->FindPrimaryCamera())
     {
         out.hasCamera = true;
         out.camera.nodeId = cam->Owner() ? cam->Owner()->Id() : InvalidNodeId;

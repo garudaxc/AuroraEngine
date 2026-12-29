@@ -3,6 +3,7 @@
 #include "Render/SurfaceFocus.h"
 #include "Render/SceneParticlePass.h"
 #include "Render/SceneRenderExtractor.h"
+#include "Render/ReflectionView.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -19,6 +20,39 @@ int RunSceneFrameUnitTests()
         }
     };
 
+    {
+        ExtractedCamera camera, mirror;
+        camera.eye = Vector3f(.2f, -4, 2);
+        camera.forward = Vector3f(0,4,-1);
+        camera.forward.Normalize();
+        camera.view = Matrix4f::LookAtRH(camera.eye, camera.eye+camera.forward, Vector3f::UNIT_Z);
+        camera.proj = Matrix4f::PerspectiveFovRH(camera.fovRadians,1.75f,.05f,1000.f);
+        check(MakeReflectionCamera(camera,.5f,mirror), "visible horizontal mirror");
+        check(std::abs(mirror.eye.z+1.f)<1e-6f && mirror.forward.z>0, "reflected eye and direction");
+        check(mirror.right.Dot(mirror.forward.Cross(mirror.up))>.9999f, "mirror preserves front faces");
+        Vector4f q;
+        Vector4Transform(q, Vector4f(0,0,.5f,1), mirror.viewProj);
+        check(std::abs(q.z)<1e-5f && q.w>0, "mirror plane maps to oblique near clip");
+        Vector4Transform(q, Vector4f(0,0,0,1), mirror.viewProj);
+        check(q.z<0, "mirror clips below-floor geometry");
+        Vector4Transform(q, Vector4f(.4f,1,1.9f,1), mirror.viewProj);
+        check(q.z>0 && q.z<q.w, "mirror retains subject above the floor");
+        Matrix4f inverse;
+        MatrixInverse(inverse,mirror.viewProj);
+        Vector4f p;
+        Vector4Transform(p,q,inverse);
+        check(std::abs(p.z/p.w-1.9f)<.0001f, "mirror depth reconstructs world hit");
+        const float contact = (camera.eye.z-.5f) / (1.9f-mirror.eye.z);
+        const auto onPlane = mirror.eye + (Vector3f(.4f,1,1.9f) - mirror.eye) * contact;
+        Vector4Transform(p, Vector4f(onPlane.x,onPlane.y,onPlane.z,1), mirror.viewProj);
+        const float ratio = (q.z/q.w)*p.w / ((camera.eye.z-.5f)*mirror.viewProj._33);
+        check(std::abs(ratio-(1.f-contact))<1e-5f, "mobile planar depth matches world-space filter radius");
+        check(!MakeReflectionCamera(camera,2,mirror), "eye in plane is rejected");
+        camera.proj = Matrix4f::OrthoRH(3,2,.05f,100.f);
+        check(!MakeReflectionCamera(camera,0,mirror), "orthographic camera falls back");
+        const ReflectionSettings defaults;
+        check(!defaults.planar && !defaults.ssr, "legacy views keep IBL only");
+    }
     ParticleSimulationSteps steps;
     constexpr float dt = ParticleSimulationSteps::FixedStep;
     steps.Update(dt * .5f);

@@ -16,6 +16,15 @@ class PhysicalSky;
 class RenderTarget;
 class Texture;
 
+// Runs once per HDR draw, including a replay after an unsuccessful FXAA resolve.
+// prepare may sample both targets. draw resumes them with their contents intact
+// and must use separate snapshots if it needs to sample the opaque scene.
+struct HdrOpaqueExtension
+{
+    std::function<bool(RenderTarget* color, RenderTarget* depth, std::string&)> prepare;
+    std::function<bool(std::string&)> draw;
+};
+
 class HdrScene
 {
 public:
@@ -43,7 +52,8 @@ public:
         const BloomSettings& bloom, RenderVisualizationMode visualization,
         const std::function<void()>& drawOpaque, std::string& error,
         RenderTarget* externalDepth = nullptr, PhysicalSky* sky = nullptr,
-        const ImageSettings& image = {}, const Matrix4f& projection = Matrix4f::IDENTITY);
+        const ImageSettings& image = {}, const Matrix4f& projection = Matrix4f::IDENTITY,
+        const HdrOpaqueExtension* extension = nullptr);
 
     // Borrowed until the next Draw/Reset. Excludes alpha-blended surfaces with depth writes off.
     RenderTarget* ImageDepth() const;
