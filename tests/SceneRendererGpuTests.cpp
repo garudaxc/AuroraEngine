@@ -520,7 +520,7 @@ public:
         const auto last = renderer_.Render(scene_, SceneViewRequest(w, h));
         if (!last || last.requestId <= first.requestId || !last.hdr || !last.shadowMap)
             return Fail("Failed to reinitialize for a full view without any observer: " + last.error);
-        if (!CheckHdrPaths(w, h) || !CheckImage(w, h)) return false;
+        if (!CheckHdrPaths(w, h) || !CheckImage(w, h) || !CheckReflectionComposite(w, h)) return false;
         if (!CheckReflectionPyramid() || !CheckLighting(w, h)) return false;
         if (!AtmosphereGpuCases::Check(*assets_)) return false;
         if (!OceanGpuCases::Check(*assets_)) return false;
@@ -530,6 +530,55 @@ public:
     }
 
 private:
+    // Exercise the two HDR hooks in one view. The linear pass must see the
+    // completed transparent draw and contribute to the resolved image.
+    bool CheckReflectionComposite(unsigned width, unsigned height)
+    {
+        auto& post = *scene_.FindFirstComponent<PostProcessComponent>();
+        auto& ball = *scene_.FindFirstComponent<ModelComponent>();
+        const bool fxaa = post.fxaaEnabled_, ssr = post.reflections_.ssr, receiver = ball.ssrReceiver_;
+        post.fxaaEnabled_ = false;
+        post.reflections_.ssr = ball.ssrReceiver_ = true;
+        SceneViewRequest view(width, height);
+        view.image.renderScale = 1.5f;
+        Report report;
+        view.observer = &report;
+        SceneDrawSource draws;
+        std::string order;
+        draws.transparent = [&](const SceneDrawContext&) { order += 'T'; return true; };
+        view.linearPass = [&](RenderTarget& color, RenderTarget& depth, const ExtractedCamera&,
+                              ViewTimings&, std::string& error) {
+            order += 'C';
+            if (color.GetDesc().nWidth != width * 3 / 2 || depth.GetDesc().nHeight != height * 3 / 2 ||
+                depth.GetDesc().nFormat != Surface::FMT_D32F)
+            {
+                error = "Linear composite received the wrong HDR attachments.";
+                return false;
+            }
+            RenderPassDesc desc{};
+            desc.colorTarget = &color;
+            desc.clearColor = true;
+            desc.clearColorValue = Color(0, 1, 0, 1);
+            desc.debugName = "TestLinearComposite";
+            const ScopedRenderPass pass(*GRenderDevice, desc);
+            return static_cast<bool>(pass);
+        };
+        const auto result = renderer_.Render(scene_, view, nullptr, &draws);
+        post.fxaaEnabled_ = fxaa;
+        post.reflections_.ssr = ssr;
+        ball.ssrReceiver_ = receiver;
+        if (!result || order != "TC" || !report.info.pipeline.at("reflections").at("ssr").get<bool>())
+            return Fail("SSR, transparency and the linear composite did not run together: " + order + " " + result.error);
+        FramePixels pixels;
+        if (!ReadRenderFrame(pixels) || pixels.rgba.size() != size_t(width) * height * 4)
+            return Fail("Missing linear composite readback.");
+        const auto* center = &pixels.rgba[4 * ((height / 2) * width + width / 2)];
+        if (center[1] < 80 || center[1] < center[0] * 2 || center[1] < center[2] * 2)
+            return Fail("Linear composite did not reach the resolved image.");
+        std::cout << "SSR, transparency and linear HDR composite passed in one supersampled view.\n";
+        return true;
+    }
+
     bool CheckReflectionPyramid()
     {
         // Odd axes and a final 2x1 level exercise both overlapping footprints

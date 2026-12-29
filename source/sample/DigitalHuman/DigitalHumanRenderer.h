@@ -24,7 +24,9 @@ public:
     ~DigitalHumanRenderer();
 
     bool Initialize(std::shared_ptr<Aurora::IShaderAssetLibrary> assets,
-        Aurora::Scene& scene, std::string& error);
+        Aurora::Scene& scene, std::string& error, bool enableHeadRig = false);
+    // Pose in portrait space, including the pivot. The studio node stays fixed.
+    void SetHeadTransform(const Aurora::Matrix4f& world) { headTransform_ = world; }
     void Reset();
     Aurora::SceneRenderer& Renderer() { return renderer_; }
 
@@ -75,6 +77,11 @@ private:
     std::shared_ptr<Aurora::IShaderAssetLibrary> assets_;
     Aurora::SceneRenderer renderer_;
     Aurora::SkinSssLut skinSssLut_;
+
+    Aurora::Matrix4f headTransform_ = Aurora::Matrix4f::IDENTITY;
+    Aurora::NodeId costumeNode_ = Aurora::InvalidNodeId;
+    std::unique_ptr<PortraitCostume> costume_;
+    PassShader costumeShader_;
 
     PassShader skinShader_;
     PassShader teethShader_;

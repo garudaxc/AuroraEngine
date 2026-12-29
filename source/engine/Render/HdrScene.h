@@ -40,6 +40,9 @@ public:
     void Reset();
     explicit operator bool() const { return resources_ != nullptr; }
 
+    // Runs after the opaque extension and transparent draws, before image resolve and bloom.
+    using Composite = std::function<bool(RenderTarget&, RenderTarget&, std::string&)>;
+
     // Uses the active viewport and a single-sample UNORM output without hardware sRGB encoding.
     // Width and height cover the full output and depth buffer. The caller clears depth before drawing.
     // The opaque callback writes linear RGB and alpha 1. Uncovered pixels retain the output color
@@ -53,7 +56,7 @@ public:
         const std::function<void()>& drawOpaque, std::string& error,
         RenderTarget* externalDepth = nullptr, PhysicalSky* sky = nullptr,
         const ImageSettings& image = {}, const Matrix4f& projection = Matrix4f::IDENTITY,
-        const HdrOpaqueExtension* extension = nullptr);
+        const HdrOpaqueExtension* extension = nullptr, const Composite& composite = {});
 
     // Borrowed until the next Draw/Reset. Excludes alpha-blended surfaces with depth writes off.
     RenderTarget* ImageDepth() const;

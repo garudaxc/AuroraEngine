@@ -164,7 +164,8 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
     const BloomSettings& bloom, RenderVisualizationMode visualization,
     const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth, PhysicalSky* sky,
-    const ImageSettings& settings, const Matrix4f& projection, const HdrOpaqueExtension* extension)
+    const ImageSettings& settings, const Matrix4f& projection, const HdrOpaqueExtension* extension,
+    const Composite& composite)
 {
     GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
@@ -190,7 +191,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     data.imageDepth = nullptr;
     const auto activeViewport = ResolveActiveViewport(outputState, width, height);
     const auto image = visualization == RenderVisualizationMode::Lit ? settings.Sanitized() : ImageSettings{};
-    const bool needDepth = image.NeedsDepth() || extension;
+    const bool needDepth = image.NeedsDepth() || extension || composite;
     if (needDepth && (activeViewport.width != width || activeViewport.height != height || !drawOpaque))
     {
         error = "Image depth and supersampling require a full HDR view with a scene draw.";
@@ -348,6 +349,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
     RenderTarget* linearScene = data.target.get();
     if (needDepth) data.imageDepth = externalDepth;
+    if (composite && !composite(*linearScene, *externalDepth, error)) return false;
     if (image.Resolve())
     {
         GA_PROFILE_SCOPE_CAT("HdrScene::ImageResolve", ProfileCategory::PostProcess);

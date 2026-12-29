@@ -16,6 +16,7 @@ namespace Aurora
 {
 class SkinnedModel;
 class StudioEnvironment;
+class ViewTimings;
 enum class FrameStatus { Rendered, Skipped, Failed };
 enum class HdrPolicy { Required, Automatic, Disabled };
 
@@ -101,6 +102,10 @@ struct SceneViewRequest
     std::optional<bool> showSky;
     SceneFrameObserver* observer = nullptr;
     ImageSettings image{};
+    // Between opaque/transparent geometry and image resolve. Both targets are unbound here.
+    using LinearPass = std::function<bool(RenderTarget&, RenderTarget&, const ExtractedCamera&,
+        ViewTimings&, std::string&)>;
+    LinearPass linearPass;
 
     SceneViewRequest() = default;
     SceneViewRequest(unsigned w, unsigned h) : width(w), height(h), viewport{0, 0, w, h} {}
