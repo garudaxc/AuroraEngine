@@ -9,6 +9,7 @@
 #include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/FrameCapture.h"
 #include "Core/Reflection.h"
 #include "Core/Serialization.h"
 #include "Core/SimulationControl.h"
@@ -2275,6 +2276,52 @@ void TestAgentServerCore()
             return true;
         };
         server.SetHostHooks(timedHooks);
+        const auto startCapture = [&](int frames) {
+            return server.DispatchEnvelope({{"command", "profiler.capture.start"},
+                {"params", {{"mode", "passes"}, {"frames", frames}, {"warmup", 1}}}});
+        };
+        GA_CHECK(!startCapture(257)["ok"].get<bool>());
+        const auto capture = startCapture(2);
+        GA_CHECK(capture["ok"] == true);
+        GA_CHECK(!startCapture(1)["ok"].get<bool>());
+        if (capture["ok"] == true)
+        {
+            const auto id = capture["result"]["capture_id"];
+            for (unsigned i = 0; i != 3; ++i)
+            {
+                profiler.BeginFrame();
+                GA_CHECK(FrameCapture::Passes());
+                FrameCapture::Gpu("Downsample", 0.5, 5);
+                FrameCapture::Gpu("Downsample", 0.25, 5);
+                FrameCapture::Material("solid");
+                FrameCapture::Material("solid");
+                FrameCapture::Present("queued");
+                if (i == 2)
+                    for (int j = 0; j < 130; ++j) FrameCapture::Gpu("Extra", 0.0, 6);
+                profiler.EndFrame();
+            }
+            const auto page = [&](int offset) {
+                return server.DispatchEnvelope({{"command", "profiler.capture.read"}, {"detail","full"},
+                    {"params", {{"capture_id",id},{"offset",offset},{"limit",1}}}});
+            };
+            const auto first = page(0);
+            GA_CHECK(first["ok"] == true);
+            if (first["ok"] == true)
+            {
+                const auto& result = first.at("result");
+                GA_CHECK(result["count"] == 2 && result["running"] == false && result["next_offset"] == 1);
+                GA_CHECK(result["gpu_dropped"] == 4 && result["gpu_valid"] == 0);
+                const auto& row = result.at("frames").at(0);
+                GA_CHECK(row["scene_gpu_ms"].is_null() && row["passes"].size() == 2);
+                GA_CHECK(row["passes"].at(1)["name"] == "Downsample" && row["passes"].at(1)["ms"] == 0.25);
+                GA_CHECK(row["material_bindings"]["solid"] == 2 && row["present"] == "queued");
+                const auto next = page(1);
+                GA_CHECK(next["result"]["next_offset"].is_null());
+                GA_CHECK(next["result"]["frames"].at(0)["passes"].size() == 128);
+            }
+            GA_CHECK(!FrameCapture::Active());
+            GA_CHECK(!page(-1)["ok"].get<bool>());
+        }
         const auto timed = server.DispatchEnvelope(request);
         GA_CHECK(timed["ok"] == true && steppedCalls == 254);
         if (timed["ok"] == true)

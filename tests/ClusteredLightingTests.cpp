@@ -39,6 +39,50 @@ int main()
     check(!grid.Configure(ExtractedCamera{}, 1280, 720, false), "non-perspective fallback");
     check(!grid.Configure(camera, 0, 720, false), "zero width");
 
+    // The compute-only pretransform uses positive forward depth. Rotating
+    // and translating the camera must affect centres but never translate axes.
+    {
+        auto rotated = camera;
+        rotated.eye = {100, 20, -30};
+        rotated.forward = Vector3f::UNIT_X;
+        rotated.view = Matrix4f::LookAtRH(rotated.eye, rotated.eye + rotated.forward, Vector3f::UNIT_Z);
+        AnalyticLight lamp;
+        lamp.type = LightType::Spot;
+        lamp.position = {106, 18, -27};
+        lamp.directionToLight = {-3, 4, 0};
+        lamp.range = 23;
+        lamp.color = {0.25f, 2, 1};
+        lamp.intensity = 3;
+        Vector4f bounds, cone;
+        ClusterGrid::TransformLight(rotated, lamp, bounds, cone);
+        check(bounds.x == 2 && bounds.y == 3 && bounds.z == 6 && bounds.w == 23,
+            "cluster pretransform preserves sphere radius and positive depth");
+        check(std::abs(cone.x - 0.8f) < 1e-6f && cone.y == 0 && std::abs(cone.z - 0.6f) < 1e-6f &&
+            cone.w == 6, "normalized spot emission axis and HDR peak");
+        lamp.type = LightType::Point;
+        ClusterGrid::TransformLight(rotated, lamp, bounds, cone);
+        check(cone.x == 0 && cone.y == 0 && cone.z == 0 && cone.w == 6, "no cone for point lights");
+
+        ViewLights view;
+        view.active = true;
+        view.grid.words = 2;
+        view.localCapacity = 128;
+        check(!view.CanUseCompactIterator(), "empty light view");
+        view.localCount = 128;
+        check(view.CanUseCompactIterator(), "compact point or spot view");
+        view.shadowTiles = 1;
+        check(!view.PointSpotOnly() && !view.CanUseCompactIterator(), "shadow projection must retain table columns");
+        view.shadowTiles = 0;
+        view.hasLocalBox = true;
+        check(!view.PointSpotOnly() && !view.CanUseCompactIterator(), "Box requires general iterator");
+        view.hasLocalBox = false;
+        view.grid.words = 9;
+        check(view.PointSpotOnly() && !view.CanUseCompactIterator(), "bitmask can pretransform independently");
+        view.grid.words = 2;
+        view.localCapacity = view.localCount = 16;
+        check(!view.CanUseCompactIterator(), "two-word ordinary bitmask stays distinct from compact encoding");
+    }
+
     Scene scene;
     auto& env = scene.CreateNode("Environment").AddComponent<EnvironmentComponent>();
     auto& post = scene.CreateNode("Post").AddComponent<PostProcessComponent>();

@@ -7,6 +7,7 @@
 #include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/FrameCapture.h"
 #include "Core/SimulationControl.h"
 #include "Core/StartupProfiler.h"
 #include "Core/Timer.h"
@@ -396,6 +397,7 @@ static bool CaptureCurrentFrame(Engine& engine, Application& app, FramePixels& o
 
     Profiler& profiler = Profiler::Get();
     profiler.BeginFrame();
+    FrameCapture::Kind("capture");
     bool captured = false;
     {
         GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);
@@ -547,6 +549,7 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
             }
             Profiler& profiler = Profiler::Get();
             profiler.BeginFrame();
+            FrameCapture::Kind("refresh");
             bool ok = true;
             {
                 GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);

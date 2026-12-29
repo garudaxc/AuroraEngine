@@ -573,6 +573,20 @@ bool TerrainRenderer::Initialize(IShaderAssetLibrary& assets, std::string& error
         return false;
     }
 
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    if (assets.Contains("terrain-cdlod-compact"))
+    {
+        std::string detail;
+        const auto asset = assets.Load("terrain-cdlod-compact", detail);
+        compact_ = std::make_unique<ForwardProgramState>();
+        if (!asset || !compact_->Bind(asset, detail) || !compact_->program->Prepare(vertexFactory_))
+        {
+            compact_.reset();
+            if (GLog) GLog->Warning("Terrain compact lighting unavailable: %s", detail.c_str());
+        }
+    }
+#endif
+
     if (shadowAsset_)
     {
         if (!shadow_.Bind(shadowAsset_, shadowErr) || !shadow_.program->Prepare(vertexFactory_))
@@ -604,6 +618,7 @@ void TerrainRenderer::Reset()
     entries_.clear();
     patchMeshes_.clear();
     forward_.Reset();
+    compact_.reset();
     shadow_.Reset();
     gbuffer_.Reset();
     forwardAsset_.reset();
@@ -1257,34 +1272,35 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
     if (!initialized_ || !forward_.program || extracted.terrains.empty() || !extracted.hasCamera)
         return true;
 
-    if (!environment.BindLighting(*forward_.program, forward_.view, forward_.material, error))
+    auto& pass = compact_ && extracted.lighting.UseCompactPass() ? *compact_ : forward_;
+    if (!environment.BindLighting(*pass.program, pass.view, pass.material, error))
         return false;
 
     const AnalyticLight sun = extracted.primaryLight;
-    if (forward_.viewProj) forward_.view.Set(forward_.viewProj, extracted.camera.viewProj);
-    if (forward_.lightDir) forward_.view.Set(forward_.lightDir, sun.directionToLight);
-    if (forward_.lightIntensity) forward_.view.Set(forward_.lightIntensity, sun.intensity);
-    if (forward_.lightColor) forward_.view.Set(forward_.lightColor, sun.color);
-    if (forward_.camPos) forward_.view.Set(forward_.camPos, extracted.camera.eye);
-    if (!extracted.lighting.Bind(*forward_.program, forward_.view, forward_.material, extracted.lightRig))
+    if (pass.viewProj) pass.view.Set(pass.viewProj, extracted.camera.viewProj);
+    if (pass.lightDir) pass.view.Set(pass.lightDir, sun.directionToLight);
+    if (pass.lightIntensity) pass.view.Set(pass.lightIntensity, sun.intensity);
+    if (pass.lightColor) pass.view.Set(pass.lightColor, sun.color);
+    if (pass.camPos) pass.view.Set(pass.camPos, extracted.camera.eye);
+    if (!extracted.lighting.Bind(*pass.program, pass.view, pass.material, extracted.lightRig))
     {
         error = "Failed to bind analytic and clustered lighting.";
         return false;
     }
-    if (shadowFrame) forward_.shadow.Apply(forward_.view, forward_.material, *shadowFrame);
-    else forward_.shadow.Apply(forward_.view, forward_.material, DirectionalShadowFrame{});
-    if (fog) forward_.fog.Apply(forward_.view, *fog);
-    else forward_.fog.Apply(forward_.view, FogSettings{});
-    if (rtaoFrame) forward_.rtao.Apply(forward_.view, forward_.material, *rtaoFrame);
-    else forward_.rtao.Apply(forward_.view, forward_.material, RtaoFrame{});
-    if (rtShadowFrame) forward_.rtShadow.Apply(forward_.view, forward_.material, *rtShadowFrame);
-    else forward_.rtShadow.Apply(forward_.view, forward_.material, RtShadowFrame{});
-    forward_.viz.Apply(forward_.view, vizMode);
+    if (shadowFrame) pass.shadow.Apply(pass.view, pass.material, *shadowFrame);
+    else pass.shadow.Apply(pass.view, pass.material, DirectionalShadowFrame{});
+    if (fog) pass.fog.Apply(pass.view, *fog);
+    else pass.fog.Apply(pass.view, FogSettings{});
+    if (rtaoFrame) pass.rtao.Apply(pass.view, pass.material, *rtaoFrame);
+    else pass.rtao.Apply(pass.view, pass.material, RtaoFrame{});
+    if (rtShadowFrame) pass.rtShadow.Apply(pass.view, pass.material, *rtShadowFrame);
+    else pass.rtShadow.Apply(pass.view, pass.material, RtShadowFrame{});
+    pass.viz.Apply(pass.view, vizMode);
 
     static constexpr SamplerDesc kClampSampler{TextureFilter::Linear, TextureAddress::Clamp};
     static constexpr SamplerDesc kWrapSampler{TextureFilter::Linear, TextureAddress::Wrap};
-    if (forward_.clampSampler) forward_.material.SetSampler(forward_.clampSampler, &kClampSampler);
-    if (forward_.wrapSampler) forward_.material.SetSampler(forward_.wrapSampler, &kWrapSampler);
+    if (pass.clampSampler) pass.material.SetSampler(pass.clampSampler, &kClampSampler);
+    if (pass.wrapSampler) pass.material.SetSampler(pass.wrapSampler, &kWrapSampler);
 
     lastStats_.visiblePatches = 0;
     lastStats_.renderedTriangles = 0;
@@ -1311,46 +1327,46 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
         const TerrainCpuField& field = *entry.cpuField;
         const Vector2f worldMin = field.WorldMinXY();
         const float heightSpan = field.maxHeight - field.minHeight;
-        forward_.object.Set(forward_.minXYSizeXY, Vector4f(worldMin.x, worldMin.y, field.worldSizeXY.x, field.worldSizeXY.y));
-        forward_.object.Set(forward_.heightParams, Vector4f(field.worldOriginZ + field.minHeight, heightSpan,
+        pass.object.Set(pass.minXYSizeXY, Vector4f(worldMin.x, worldMin.y, field.worldSizeXY.x, field.worldSizeXY.y));
+        pass.object.Set(pass.heightParams, Vector4f(field.worldOriginZ + field.minHeight, heightSpan,
             static_cast<float>(patch->gridSize), static_cast<float>(entry.quadtree.MaxLodLevel())));
-        forward_.object.Set(forward_.texelParams, Vector4f(static_cast<float>(field.resolution),
+        pass.object.Set(pass.texelParams, Vector4f(static_cast<float>(field.resolution),
             1.0f / static_cast<float>(field.resolution), field.CellSizeX(), field.CellSizeY()));
-        forward_.object.Set(forward_.morphCamera, Vector4f(extracted.camera.eye.x, extracted.camera.eye.y, extracted.camera.eye.z, 1.0f));
+        pass.object.Set(pass.morphCamera, Vector4f(extracted.camera.eye.x, extracted.camera.eye.y, extracted.camera.eye.z, 1.0f));
 
         const auto& L = entry.recipe.layers;
-        if (forward_.layerTileScales)
-            forward_.material.Set(forward_.layerTileScales, Vector4f(
+        if (pass.layerTileScales)
+            pass.material.Set(pass.layerTileScales, Vector4f(
                 1.0f / L[0].tileSizeM, 1.0f / L[1].tileSizeM, 1.0f / L[2].tileSizeM, 1.0f / L[3].tileSizeM));
-        if (forward_.layerHeightContrasts)
-            forward_.material.Set(forward_.layerHeightContrasts, Vector4f(
+        if (pass.layerHeightContrasts)
+            pass.material.Set(pass.layerHeightContrasts, Vector4f(
                 L[0].heightContrast, L[1].heightContrast, L[2].heightContrast, L[3].heightContrast));
-        if (forward_.layerTriplanarMask)
-            forward_.material.Set(forward_.layerTriplanarMask, Vector4f(
+        if (pass.layerTriplanarMask)
+            pass.material.Set(pass.layerTriplanarMask, Vector4f(
                 L[0].triplanar ? 1.0f : 0.0f, L[1].triplanar ? 1.0f : 0.0f,
                 L[2].triplanar ? 1.0f : 0.0f, L[3].triplanar ? 1.0f : 0.0f));
         const float minSlopeDeg = draw.terrain ? draw.terrain->triplanarSlopeMinDeg_ : 30.0f;
         const float maxSlopeDeg = draw.terrain ? (std::max)(minSlopeDeg + 1.0f, draw.terrain->triplanarSlopeMaxDeg_) : 50.0f;
-        if (forward_.triplanarSlopeParams)
-            forward_.material.Set(forward_.triplanarSlopeParams, Vector4f(
+        if (pass.triplanarSlopeParams)
+            pass.material.Set(pass.triplanarSlopeParams, Vector4f(
                 std::cos(minSlopeDeg * kDegToRad),
                 std::cos(maxSlopeDeg * kDegToRad),
                 (draw.terrain && !draw.terrain->receiveShadow_) ? 1.0f : 0.0f,
                 entry.recipe.macro.tintStrength));
-        if (forward_.macroParams)
-            forward_.material.Set(forward_.macroParams, Vector4f(
+        if (pass.macroParams)
+            pass.material.Set(pass.macroParams, Vector4f(
                 1.0f / entry.recipe.macro.nearScaleM,
                 1.0f / entry.recipe.macro.farScaleM,
                 entry.recipe.macro.roughnessStrength,
                 0.35f));
 
-        forward_.material.SetTexture(forward_.heightmapTex, entry.heightTex.ActiveTexture());
-        forward_.material.SetTexture(forward_.splatmapTex, entry.splatTex.ActiveTexture());
-        forward_.material.SetTexture(forward_.albedoArrayTex, entry.albedoArray.ActiveTexture());
-        forward_.material.SetTexture(forward_.normalArrayTex, entry.normalArray.ActiveTexture());
-        forward_.material.SetTexture(forward_.ormArrayTex, entry.ormArray.ActiveTexture());
-        forward_.material.SetTexture(forward_.heightArrayTex, entry.heightArray.ActiveTexture());
-        forward_.material.SetTexture(forward_.macroTex, entry.macroTex.ActiveTexture());
+        pass.material.SetTexture(pass.heightmapTex, entry.heightTex.ActiveTexture());
+        pass.material.SetTexture(pass.splatmapTex, entry.splatTex.ActiveTexture());
+        pass.material.SetTexture(pass.albedoArrayTex, entry.albedoArray.ActiveTexture());
+        pass.material.SetTexture(pass.normalArrayTex, entry.normalArray.ActiveTexture());
+        pass.material.SetTexture(pass.ormArrayTex, entry.ormArray.ActiveTexture());
+        pass.material.SetTexture(pass.heightArrayTex, entry.heightArray.ActiveTexture());
+        pass.material.SetTexture(pass.macroTex, entry.macroTex.ActiveTexture());
 
         const bool wire = draw.terrain && draw.terrain->wireframe_;
         GRenderDevice->SetRasterizerState(RasterizerDesc{true, CullMode::Back, wire ? FillMode::WireFrame : FillMode::Solid});
@@ -1365,7 +1381,7 @@ bool TerrainRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
         op.FirstInstance = 0;
         op.debugName = "TerrainCDLOD";
 
-        if (!forward_.program->Draw(op, forward_.view, forward_.material, forward_.object))
+        if (!pass.program->Draw(op, pass.view, pass.material, pass.object))
         {
             if (reuseEarlyZ)
                 GRenderDevice->SetDepthStencilState(DepthStencilDesc{true, true, CompareFunc::Less});

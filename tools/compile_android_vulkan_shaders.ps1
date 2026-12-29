@@ -134,25 +134,57 @@ foreach ($manifestFile in $manifests) {
         }
     }
 
-    # Only the mobile sample uses dedicated opaque material shaders. Keep
-    # both the original stages and defaults for all other draws.
+    # Keep the original binding numbers and vertex layouts. No new manifest
+    # or bytecode dependencies for desktop/FBXViewer.
+    $variants = @()
     if ($shaderId -in @("forward-pbr", "forward-pbr-instanced")) {
-        $solidId = "$shaderId-solid"
-        if ($MobileRender) {
-            $json.id = $solidId
-            $json.PSObject.Properties.Remove("defaults")
-            $json | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $shaderOutDir "$solidId.shader") -Encoding Ascii
-            Copy-Item -LiteralPath (Join-Path $shaderOutDir "$shaderId.vs.spv") -Destination (Join-Path $shaderOutDir "$solidId.vs.spv") -Force
-            Invoke-CompileStage -Id $solidId -Profile "ps" -Entry "Main" `
-                -SourcePath (Join-Path $shaderRoot $json.pixel.file) `
-                -ShiftArgs @("-D", "GA_MOBILE_SOLID=1", "-fvk-b-shift", "256", "0", "-fvk-t-shift", "288", "0", "-fvk-s-shift", "416", "0") `
-                -OutSpvPath (Join-Path $shaderOutDir "$solidId.ps.spv") -ManifestTime $manifestTime
-        } else {
-            foreach ($suffix in "shader", "vs.spv", "ps.spv") {
-                $stale = Join-Path $shaderOutDir "$solidId.$suffix"
-                if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Force }
+        $variants = @("solid", "compact", "compact-solid")
+        # Old generated assets survive incremental Gradle builds. Retire only
+        # the four superseded no-clip shaders, in either sample profile.
+        foreach ($old in "opaque", "compact-opaque") {
+            $oldId = "$shaderId-$old"
+            $oldManifest = Join-Path $shaderOutDir "$oldId.shader"
+            if (-not (Test-Path -LiteralPath $oldManifest -PathType Leaf)) { continue }
+            try {
+                $previous = Get-Content -LiteralPath $oldManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+            } catch { continue }
+            if ($previous.id -cne $oldId -or $previous.pass -cne $shaderPass -or
+                $previous.vertex.file -cne $json.vertex.file -or $previous.pixel.file -cne $json.pixel.file -or
+                $previous.PSObject.Properties["defaults"]) { continue }
+            foreach ($suffix in "vs.spv", "ps.spv", "shader") {
+                $stale = Join-Path $shaderOutDir "$oldId.$suffix"
+                if (Test-Path -LiteralPath $stale -PathType Leaf) { Remove-Item -LiteralPath $stale -Force }
             }
         }
+    } elseif ($shaderId -in @("terrain-cdlod", "forward-pbr-masked", "forward-pbr-masked-instanced")) {
+        $variants = @("compact")
+    } elseif ($shaderId -eq "cluster-build") {
+        $variants = @("pretransform")
+    }
+    foreach ($variant in $variants) {
+        $id = "$shaderId-$variant"
+        if (-not $MobileRender) {
+            foreach ($suffix in "shader", "vs.spv", "ps.spv", "cs.spv") {
+                $stale = Join-Path $shaderOutDir "$id.$suffix"
+                if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Force }
+            }
+            continue
+        }
+        $json.id = $id
+        $json.PSObject.Properties.Remove("defaults")
+        $json | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $shaderOutDir "$id.shader") -Encoding Ascii
+        if ($shaderPass -eq "Compute") {
+            Invoke-CompileStage -Id $id -Profile "cs" -Entry $entry -SourcePath $src `
+                -ShiftArgs @("-D", "GA_MOBILE_PRETRANSFORM=1", "-fvk-b-shift", "0", "0", "-fvk-t-shift", "32", "0", "-fvk-u-shift", "160", "0", "-fvk-s-shift", "192", "0") `
+                -OutSpvPath (Join-Path $shaderOutDir "$id.cs.spv") -ManifestTime $manifestTime
+            continue
+        }
+        Copy-Item -LiteralPath (Join-Path $shaderOutDir "$shaderId.vs.spv") -Destination (Join-Path $shaderOutDir "$id.vs.spv") -Force
+        $flags = @("-fvk-b-shift", "256", "0", "-fvk-t-shift", "288", "0", "-fvk-s-shift", "416", "0")
+        foreach ($flag in $variant.Split("-")) { $flags += @("-D", "GA_MOBILE_$($flag.ToUpperInvariant())=1") }
+        Invoke-CompileStage -Id $id -Profile "ps" -Entry "Main" -ShiftArgs $flags `
+            -SourcePath (Join-Path $shaderRoot $json.pixel.file) `
+            -OutSpvPath (Join-Path $shaderOutDir "$id.ps.spv") -ManifestTime $manifestTime
     }
 }
 

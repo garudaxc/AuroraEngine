@@ -14,20 +14,28 @@ float3 EvaluateViewDirect(float3 base, float metallic, float roughness, float3 n
     inout float shadowVisibility, out float affecting)
 {
     float3 direct = 0.0;
+#ifndef GA_MOBILE_COMPACT
     bool modern = ClusterControl.x > 0.5;
+#endif
     uint globalCount = min((uint)(PortraitLightCount + 0.5), 4u);
     affecting = 0.0;
+#ifndef GA_MOBILE_COMPACT
     if (!modern && globalCount == 0u)
         return EvaluatePbrDirect(base, metallic, roughness, normal, view,
             defaultLight, defaultRadiance) * shadowVisibility;
+#endif
     if (!ViewHasSun()) shadowVisibility = 1.0;
     ViewLightIterator it = BeginViewLights(world - eye, pixel);
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
     // Compact point/spot lists without a local shadow atlas. Directionals are
     // the only lights in the global rig for an active Forward+ view.
+#ifndef GA_MOBILE_COMPACT
     [branch] if (ClusterControl.x > 1.5)
+#endif
     {
         uint receiver = 65535u ^ (uint)LightReceiver.x;
+        float nv = saturate(dot(normal, view));
+        float3 f0 = lerp(0.04, base, metallic);
         [loop] for (uint i = 0u; i < globalCount; ++i)
         {
             uint mask;
@@ -35,7 +43,7 @@ float3 EvaluateViewDirect(float3 base, float metallic, float roughness, float3 n
             if (!(receiver & mask) || !any(sun.radiance > 0)) continue;
             affecting += 1.0;
             float r = i == 0u ? roughness : AreaLightRoughness(roughness, sun.angularRadius);
-            float3 color = EvaluatePbrDirect(base, metallic, r, normal, view, sun.L, sun.radiance);
+            float3 color = EvaluatePbrDirectPrepared(base, metallic, r, normal, view, sun.L, sun.radiance, nv, f0);
             if (i == 0u && ViewHasSun()) color *= shadowVisibility * AtmosphereSunTransmittance();
             direct += color;
         }
@@ -51,13 +59,16 @@ float3 EvaluateViewDirect(float3 base, float metallic, float roughness, float3 n
             pos.w = clamp(pos.w, 1.0, 2.0);
             PortraitLightSample local = EvaluateAnalyticLight(pos, ClusterLights.Load(int3(1,index,0)),
                 ClusterLights.Load(int3(2,index,0)), shape, relative, float3(0,0,0));
-            affecting += any(local.radiance > 0) ? 1.0 : 0.0;
-            direct += EvaluatePbrDirect(base, metallic, AreaLightRoughness(roughness, local.angularRadius),
-                normal, view, local.L, local.radiance);
+            // Count nonzero radiance before the BRDF rejects backfaces, as in the heatmap.
+            if (!any(local.radiance > 0)) continue;
+            affecting += 1.0;
+            direct += EvaluatePbrDirectPrepared(base, metallic, AreaLightRoughness(roughness, local.angularRadius),
+                normal, view, local.L, local.radiance, nv, f0);
         }
         return direct;
     }
 #endif
+#ifndef GA_MOBILE_COMPACT
     PortraitLightSample light;
     float visibility;
     bool firstGlobal;
@@ -70,5 +81,6 @@ float3 EvaluateViewDirect(float3 base, float metallic, float roughness, float3 n
         direct += contribution * visibility;
     }
     return direct;
+#endif
 }
 #endif

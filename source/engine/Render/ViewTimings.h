@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/Profiler.h"
+#include "Core/FrameCapture.h"
 #include "Render/Renderer.h"
 #include "tinygltf/json.hpp"
 
@@ -68,9 +69,24 @@ public:
 
     void End(bool publish)
     {
-        if (!current_.size) return;
+        if (!current_.size)
+        {
+            if (publish && FrameCapture::Active() && GRenderDevice)
+                FrameCapture::View(current_.request, GRenderDevice->GetDeviceGeneration(), nullptr, 0);
+            current_ = {};
+            return;
+        }
         FinishPart();
-        if (publish) pending_.push_back(current_);
+        if (publish)
+        {
+            if (FrameCapture::Active())
+            {
+                std::array<std::uint64_t, 2 * Count - 1> ids{};
+                for (unsigned i = 0; i < current_.size; ++i) ids[i] = current_.parts[i].query;
+                FrameCapture::View(current_.request, GRenderDevice->GetDeviceGeneration(), ids.data(), current_.size);
+            }
+            pending_.push_back(current_);
+        }
         current_ = {};
     }
 
@@ -101,7 +117,7 @@ private:
     {
         const uint64 query = current_.size < current_.parts.size() ? GRenderDevice->BeginGpuInterval() : 0;
         if (query) current_.parts[current_.size++] = {query, stage};
-        else current_ = {};
+        else current_.size = 0; // Keep the request ID when timestamps are unavailable.
     }
 };
 } // namespace Aurora

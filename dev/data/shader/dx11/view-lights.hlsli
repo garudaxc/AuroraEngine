@@ -4,7 +4,7 @@
 
 cbuffer ViewParams_Clusters : register(b10)
 {
-    float4 ClusterControl;  // mode (0 legacy, 1 modern, 2 compact point/spot without atlas), valid sun, clustered count, tile size
+    float4 ClusterControl;  // mode (0 legacy, 1 modern, 2 compact point/spot, 3 skip zero), valid sun, clustered count, tile size
     float4 ClusterDepth;    // near, log2 scale, slices, mask words (-2 for compact)
     float4 ClusterView;     // camera forward, tile rows
     float4 LightReceiver;   // excluded layer bits, receive shadows, reserved
@@ -66,7 +66,9 @@ bool ViewHasSun()
 ViewLightIterator BeginViewLights(float3 relative, float2 pixel)
 {
     ViewLightIterator it = (ViewLightIterator)0;
+#ifndef GA_MOBILE_COMPACT
     [branch] if (ClusterControl.z > 0.5)
+#endif
     {
         float z = max(dot(relative, ClusterView.xyz), ClusterDepth.x);
         uint layer = (uint)clamp(floor(log2(z / ClusterDepth.x) * ClusterDepth.y), 0.0, ClusterDepth.z - 1.0);
@@ -74,7 +76,9 @@ ViewLightIterator BeginViewLights(float3 relative, float2 pixel)
         it.key = int2(tile.x * (uint)abs(ClusterDepth.w), tile.y + layer * (uint)ClusterView.w);
         it.groups = (uint)ClusterMasks.Load(int3(it.key, 0));
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+#ifndef GA_MOBILE_COMPACT
         [branch] if (ClusterDepth.w < 0.0)
+#endif
         {
             // Reuse group for packed slots and groups for their count. Slot 0 is valid.
             uint upper = (uint)ClusterMasks.Load(int3(it.key.x + 1, it.key.y, 0));

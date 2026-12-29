@@ -4,6 +4,7 @@
 #include "Core/InspectHub.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/FrameCapture.h"
 #include "Core/SimulationControl.h"
 #include "Core/StartupProfiler.h"
 #include "Render/FrameReadback.h"
@@ -1121,6 +1122,8 @@ void AgentServer::RegisterBuiltinCommands()
                 truncated,
                 std::move(omitted));
         });
+
+    FrameCapture::Register(*this);
 
     RegisterCommand(
         AgentCommandSpec{

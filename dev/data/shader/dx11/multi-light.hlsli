@@ -113,6 +113,10 @@ PortraitLightSample EvaluatePortraitLight(uint index, float3 worldPos, out uint 
     }
 
     lightMask = (uint)spotRange.w;
+#ifdef GA_MOBILE_COMPACT
+    // Only directionals occupy global slots on this Forward+ path.
+    posType.w = 0.0;
+#endif
     float3 right = index == 0 ? PortraitLightRight0.xyz : index == 1 ? PortraitLightRight1.xyz :
                    index == 2 ? PortraitLightRight2.xyz : PortraitLightRight3.xyz;
     return EvaluateAnalyticLight(posType, dirRad, colInt, spotRange, worldPos, right);

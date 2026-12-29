@@ -13,16 +13,14 @@ struct PbrLightingResult
     float shadowVisibility;
 };
 
-float3 EvaluatePbrDirect(float3 baseColor, float metallic, float roughness, float3 normal,
-    float3 view, float3 light, float3 radiance)
+float3 EvaluatePbrDirectPrepared(float3 baseColor, float metallic, float roughness, float3 normal,
+    float3 view, float3 light, float3 radiance, float nv, float3 f0)
 {
     const float pi = 3.14159265;
     float nl = saturate(dot(normal, light));
-    float nv = saturate(dot(normal, view));
     if (nl <= 0.0 || nv <= 0.0)
         return 0.0;
 
-    float3 f0 = lerp(0.04, baseColor, metallic);
     float3 halfVector = NormalizeOrZero(light + view);
     float nh = saturate(dot(normal, halfVector));
     float vh = saturate(dot(view, halfVector));
@@ -37,6 +35,13 @@ float3 EvaluatePbrDirect(float3 baseColor, float metallic, float roughness, floa
     float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
     float3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * baseColor / pi;
     return (diffuse + distribution * visibility * fresnel) * radiance * nl;
+}
+
+float3 EvaluatePbrDirect(float3 baseColor, float metallic, float roughness, float3 normal,
+    float3 view, float3 light, float3 radiance)
+{
+    return EvaluatePbrDirectPrepared(baseColor, metallic, roughness, normal, view, light, radiance,
+        saturate(dot(normal, view)), lerp(0.04, baseColor, metallic));
 }
 
 PbrLightingResult EvaluatePbrDetailed(float3 baseColor, float metallic, float roughness, float3 normal,

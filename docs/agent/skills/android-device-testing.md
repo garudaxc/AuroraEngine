@@ -88,6 +88,8 @@ python -B .\tools\agent\verify_android_lifecycle.py --serial <serial> --out-dir 
 
 ### 真机性能测量
 
+需要同帧 GPU 与 CPU 关联、Vulkan 物理通道、变体对照或离线交互报告时，使用[移动性能采集指南](../../architecture/android-performance-capture.md)。下方基础脚本继续支持旧的帧统计和实际呈现测试。
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\build_android.ps1 -Sample CharacterSample -Mode Apk -Abi arm64-v8a -Config Profile
 adb -s <serial> install -r .\android\app\build\outputs\apk\profile\app-profile.apk
@@ -101,7 +103,7 @@ adb -s <serial> install -r .\android\app\build\outputs\apk\profile\app-profile.a
 python -B .\tools\agent\benchmark_android_character.py --serial <serial> --out-dir .\tools\out\android_ab
 ```
 
-在装有 CharacterSample Profile 包的手机上，用以下命令单独对照紧凑索引、分簇复用和纯色专用 PS。六轮都维持 1080 短边、每簇 4 盏和视图容量 128。每轮保存当前配置、实帧、GPU 时间、进程内存及电池温度。回到默认值后再测一次，检查速率漂移。上面的默认值对照只改 CVar，使用同一套移动着色器。
+使用 `--breakdown` 依次测试默认预算、每簇 8 盏、9 次 PCF、64 像素分块和恢复后的默认预算。三个对照都只改一个画质参数，视图始终能容纳 128 盏局部灯。每次测量保留帧耗、截图、内存和电池温度。只有画质预算相同时才要求像素相同。比较两个 APK 时请分别保存两份采样结果，用[性能报告工具](../../architecture/android-performance-capture.md)按默认预算对照。
 
 ```powershell
 python -B .\tools\agent\benchmark_android_character.py --serial <serial> --breakdown --frames 20 --out-dir .\tools\out\android_breakdown

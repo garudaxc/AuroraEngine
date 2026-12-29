@@ -6,6 +6,7 @@
 #include "Core/CVarConfig.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/FrameCapture.h"
 #include "Render/FrameReadback.h"
 #include "Render/Gui.h"
 #include "Render/Renderer.h"
@@ -154,6 +155,7 @@ public:
 
     void Destroy()
     {
+        FrameCapture::Cancel();
         if (started_)
         {
             GEventDisPatcher->RemoveTouchEventListener(this);
@@ -193,6 +195,7 @@ public:
         }
         Profiler& profiler = Profiler::Get();
         profiler.BeginFrame();
+        if (!dt) FrameCapture::Kind(pixels ? "capture" : "refresh");
         bool ok = false;
         {
             GA_PROFILE_SCOPE_CAT("Frame", ProfileCategory::Frame);

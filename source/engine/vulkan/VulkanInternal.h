@@ -4,6 +4,7 @@
 #include "vulkan/VulkanShaderReflection.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
+#include "Core/FrameCapture.h"
 #include "Render/Renderer.h"
 #include "imgui.h"
 
@@ -208,11 +209,24 @@ struct Framebuffer
     std::shared_ptr<ImageStorage> color, depth;
 };
 
+// Names often point at temporary caller storage. Copy only during a detailed capture.
+struct CaptureLabel
+{
+    char text[56]{};
+    void Set(const char* name) noexcept
+    {
+        const size_t size = (std::min)(sizeof(text) - 1, std::strlen(name));
+        std::memcpy(text, name, size);
+        text[size] = 0;
+    }
+};
+
 struct OutputState
 {
     RenderTargetVulkan* color = nullptr;
     RenderTargetVulkan* depth = nullptr;
     VkRect2D viewport{};
+    CaptureLabel passLabel;
     RasterizerDesc raster;
     DepthStencilDesc depthState;
     BlendDesc blendState;
@@ -701,10 +715,11 @@ private:
     std::unique_ptr<RenderTargetVulkan> AllocateTarget(const RenderTarget::Desc&);
     std::unique_ptr<Framebuffer> CreateFramebuffer(RenderTargetVulkan* color, RenderTargetVulkan* depth);
     bool SetOutputTargets(RenderTarget* color, RenderTarget* depth);
-    void BeginOutputPass();
+    void BeginOutputPass(const char* label = nullptr);
     void EndOutputPass();
     void ClearOutput(int mask, const Color&, float);
-    void Submit(VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE);
+    VkResult Submit(VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE,
+        const VkPresentInfoKHR* present = nullptr);
     Pipeline& PreparePipeline(const CVertexFactory&, const ShaderVulkan&, RenderOperator::EPrimitiveType, bool perInstance);
     Pipeline& PrepareComputePipeline(const ShaderVulkan&);
     void CreatePipelineLayout(Pipeline&, const std::vector<VkDescriptorSetLayoutBinding>&);
@@ -713,7 +728,10 @@ private:
     VkSampler GetSampler(const SamplerDesc&);
     void BindDrawDescriptors(const Pipeline&);
     void RebuildGuiRenderer();
-    template<class Record> void Upload(Record&& record);
+    bool BeginCaptureQueries(VkCommandBuffer command, bool upload) noexcept;
+    void CaptureBoundary(const char* name) noexcept;
+    void ReadCaptureQueries(uint32 first, uint32 count, const char* uploadName = nullptr) noexcept;
+    template<class Record> void Upload(Record&& record, const char* name = nullptr);
 
     std::shared_ptr<VulkanDeviceLifetime> lifetime_;
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -766,6 +784,12 @@ private:
     uint32 timestampBits_ = 0;
     PresentationStats presentation_;
     double timestampPeriod_ = 0;
+    // A standalone upload can run while frame_ is still recording. Its two
+    // query slots must not alias either the frame or the profiler's view tokens.
+    static constexpr uint32 CaptureSlots = 129;
+    VkQueryPool capturePool_ = VK_NULL_HANDLE;
+    uint32 captureCount_ = 0, captureSubmit_ = 0;
+    std::array<CaptureLabel, CaptureSlots> captureLabels_;
     VkQueryPool frameStamps_ = VK_NULL_HANDLE;
     static constexpr uint32 IntervalCount=32;
     VkQueryPool intervalPool_=VK_NULL_HANDLE;
@@ -801,7 +825,7 @@ private:
 };
 
 template<class Record>
-void RenderDeviceVulkan::Upload(Record&& record)
+void RenderDeviceVulkan::Upload(Record&& record, const char* name)
 {
     VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocation.commandPool = commands_;
@@ -814,13 +838,24 @@ void RenderDeviceVulkan::Upload(Record&& record)
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         Check(vkBeginCommandBuffer(command, &begin), "begin Vulkan upload");
+        const bool capture = FrameCapture::Active();
+        const bool queries = capture && BeginCaptureQueries(command, true);
         record(command);
+        if (queries)
+            vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, capturePool_, CaptureSlots + 1);
         Check(vkEndCommandBuffer(command), "end Vulkan upload");
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &command;
-        Check(vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE), "submit Vulkan upload");
-        Check(vkQueueWaitIdle(queue_), "wait for Vulkan upload");
+        auto start = capture ? FrameCapture::NowNs() : 0;
+        const auto submitted = vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE);
+        if (capture) FrameCapture::Cpu("Vk.UploadSubmit", start);
+        Check(submitted, "submit Vulkan upload");
+        start = capture ? FrameCapture::NowNs() : 0;
+        const auto waited = vkQueueWaitIdle(queue_);
+        if (capture) FrameCapture::Cpu("Vk.UploadWaitIdle", start);
+        Check(waited, "wait for Vulkan upload");
+        if (queries) ReadCaptureQueries(CaptureSlots, 2, name && *name ? name : "Upload");
     }
     catch (...)
     {

@@ -119,7 +119,7 @@ void RenderDeviceVulkan::GuiDraw()
     {
         try
         {
-            BeginOutputPass();
+            BeginOutputPass("UI");
             ImGui_ImplVulkan_RenderDrawData(drawData, frame_);
         }
         catch (const std::exception& e)

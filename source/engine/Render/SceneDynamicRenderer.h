@@ -171,6 +171,11 @@ private:
         std::uint64_t lastUseFrame = 0;
     };
 
+    struct PbrVariants
+    {
+        std::shared_ptr<const ShaderAsset> solid, compact, compactSolid;
+    };
+
     struct PbrProgramState
     {
         std::unique_ptr<ShaderProgram> program;
@@ -207,10 +212,15 @@ private:
         ShaderProgram::Parameter drawLodLevel, paintTint, geometryEffects;
         ShaderProgram::Parameter baseSampler;
 
-        std::unique_ptr<PbrProgramState> solid;
-        bool useSolid = false;
+        std::unique_ptr<PbrProgramState> solid, compact;
+        const char* bucket = "regular";
         bool Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error,
-            const std::shared_ptr<const ShaderAsset>& solidAsset = {});
+            const PbrVariants* variants = nullptr);
+        PbrProgramState& SelectLighting(bool dedicated)
+        {
+            return dedicated && compact ? *compact : *this;
+        }
+        void SetMarkingLodScale(float scale);
         void SetTransform(const Matrix4f& transform, const Matrix4f& normal);
         void Reset();
     };
@@ -261,7 +271,8 @@ private:
     std::uint64_t deviceGeneration_ = 0;
     std::shared_ptr<const ShaderAsset> shaderAsset_;
     std::shared_ptr<const ShaderAsset> instancedShaderAsset_;
-    std::shared_ptr<const ShaderAsset> solidShaderAsset_, solidInstancedShaderAsset_;
+    PbrVariants standardVariants_, instancedVariants_;
+    PbrVariants maskedVariants_, maskedInstancedVariants_;
     std::shared_ptr<const ShaderAsset> depthShaderAsset_;
     std::shared_ptr<const ShaderAsset> depthInstancedShaderAsset_;
     std::shared_ptr<const ShaderAsset> cutoutShaderAsset_, cutoutInstancedShaderAsset_;

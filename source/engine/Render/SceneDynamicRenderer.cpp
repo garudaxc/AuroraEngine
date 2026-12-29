@@ -1,6 +1,6 @@
 #include "Render/SceneDynamicRenderer.h"
-#include "Core/CmdSystem.h"
 #include "Core/DeterministicRandom.h"
+#include "Core/FrameCapture.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Render/MeshGen/MeshGraph.h"
@@ -35,11 +35,6 @@ namespace Aurora
 {
 namespace
 {
-
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-CVar<bool> mobileSolidPass{"r.Mobile.SolidPass", true, CVarFlags::Engine,
-    "Use the dedicated opaque shader for untextured mobile PBR draws."};
-#endif
 
 constexpr bool kHasGpuTextureGen =
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
@@ -305,7 +300,7 @@ std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticV
 } // namespace
 
 bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const ShaderAsset>& asset, std::string& error,
-    const std::shared_ptr<const ShaderAsset>& solidAsset)
+    const PbrVariants* variants)
 {
     Reset();
     if (!asset)
@@ -355,14 +350,26 @@ bool SceneDynamicRenderer::PbrProgramState::Bind(const std::shared_ptr<const Sha
     geometryEffects = program->Find(ShaderScope::Material, "GeometryEffects");
     drawLodLevel = program->Find(ShaderScope::Material, "DrawLodLevel");
     baseSampler = program->FindShaderResource(ShaderValueType::Sampler, "BaseSampler");
-    if (solidAsset)
+    if (variants)
     {
-        auto variant = std::make_unique<PbrProgramState>();
-        std::string variantError;
-        if (variant->Bind(solidAsset, variantError))
-            solid = std::move(variant);
-        else if (GLog)
-            GLog->Warning("SceneDynamicRenderer: solid shader unavailable, using forward PBR: %s", variantError.c_str());
+        auto bindVariant = [](const std::shared_ptr<const ShaderAsset>& source, const char* name)
+            -> std::unique_ptr<PbrProgramState>
+        {
+            if (!source) return {};
+            auto variant = std::make_unique<PbrProgramState>();
+            std::string detail;
+            if (!variant->Bind(source, detail))
+            {
+                if (GLog) GLog->Warning("SceneDynamicRenderer: %s shader unavailable: %s", name, detail.c_str());
+                return {};
+            }
+            variant->bucket = name;
+            return variant;
+        };
+        solid = bindVariant(variants->solid, "solid");
+        compact = bindVariant(variants->compact, "compact");
+        if (compact)
+            compact->solid = bindVariant(variants->compactSolid, "compact-solid");
     }
     return true;
 }
@@ -371,19 +378,25 @@ void SceneDynamicRenderer::PbrProgramState::SetTransform(const Matrix4f& transfo
 {
     if (world) object.Set(world, transform);
     if (normalTransform) object.Set(normalTransform, normal);
-    if (useSolid) solid->SetTransform(transform, normal);
+    if (solid) solid->SetTransform(transform, normal);
+}
+
+void SceneDynamicRenderer::PbrProgramState::SetMarkingLodScale(float scale)
+{
+    if (markingLodScale) object.Set(markingLodScale, scale);
+    if (solid) solid->SetMarkingLodScale(scale);
 }
 
 void SceneDynamicRenderer::PbrProgramState::Reset()
 {
-    useSolid = false;
     solid.reset();
+    compact.reset();
     program.reset();
 }
 
 bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
 {
-    if (!standard_.Bind(shaderAsset_, error, solidShaderAsset_))
+    if (!standard_.Bind(shaderAsset_, error, &standardVariants_))
         return false;
 
     static_assert(sizeof(GltfStaticVertex)==48 && sizeof(GpuInstanceData)==64);
@@ -410,13 +423,19 @@ bool SceneDynamicRenderer::BindProgramHandles(std::string& error)
     setup(instancedVertexFactory_,true,false);
     setup(maskedFactory_,false,true);
     setup(maskedInstancedFactory_,true,true);
-    if (!masked_.Bind(maskedShaderAsset_,error) || !maskedInstanced_.Bind(maskedInstancedShaderAsset_,error))
+    if (!masked_.Bind(maskedShaderAsset_, error, &maskedVariants_) ||
+        !maskedInstanced_.Bind(maskedInstancedShaderAsset_, error, &maskedInstancedVariants_))
         return false;
+    for (auto* state : {&masked_, &maskedInstanced_})
+    {
+        state->bucket = "masked";
+        if (state->compact) state->compact->bucket = "compact-masked";
+    }
 
     if (instancedShaderAsset_)
     {
         std::string instErr;
-        if (!instanced_.Bind(instancedShaderAsset_, instErr, solidInstancedShaderAsset_) && GLog)
+        if (!instanced_.Bind(instancedShaderAsset_, instErr, &instancedVariants_) && GLog)
             GLog->Warning("SceneDynamicRenderer: instanced shader bind failed: %s", instErr.c_str());
     }
     else
@@ -468,13 +487,26 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
     }
     shaderAsset_ = std::move(shader);
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    if (assets.Contains("forward-pbr-solid") && assets.Contains("forward-pbr-instanced-solid"))
+    auto loadVariants = [&](const std::string& name, PbrVariants& variants, bool vertexMasks)
     {
-        solidShaderAsset_ = assets.Load("forward-pbr-solid", error);
-        if (!solidShaderAsset_) return false;
-        solidInstancedShaderAsset_ = assets.Load("forward-pbr-instanced-solid", error);
-        if (!solidInstancedShaderAsset_) return false;
-    }
+        auto load = [&](const std::string& suffix) -> std::shared_ptr<const ShaderAsset>
+        {
+            const auto id = name + suffix;
+            if (!assets.Contains(id)) return {};
+            std::string detail;
+            auto variant = assets.Load(id, detail);
+            if (!variant && GLog) GLog->Warning("Optional shader %s unavailable: %s", id.c_str(), detail.c_str());
+            return variant;
+        };
+        variants.compact = load("-compact");
+        if (vertexMasks) return;
+        variants.solid = load("-solid");
+        variants.compactSolid = load("-compact-solid");
+    };
+    loadVariants("forward-pbr", standardVariants_, false);
+    loadVariants("forward-pbr-instanced", instancedVariants_, false);
+    loadVariants("forward-pbr-masked", maskedVariants_, true);
+    loadVariants("forward-pbr-masked-instanced", maskedInstancedVariants_, true);
 #endif
     maskedShaderAsset_ = assets.Load("forward-pbr-masked",error);
     if (!maskedShaderAsset_) return false;
@@ -538,8 +570,10 @@ void SceneDynamicRenderer::Reset()
     cutoutInstancedShaderAsset_.reset();
     shaderAsset_.reset();
     instancedShaderAsset_.reset();
-    solidShaderAsset_.reset();
-    solidInstancedShaderAsset_.reset();
+    standardVariants_ = {};
+    instancedVariants_ = {};
+    maskedVariants_ = {};
+    maskedInstancedVariants_ = {};
     depthShaderAsset_.reset();
     depthInstancedShaderAsset_.reset();
     initialized_ = false;
@@ -2450,11 +2484,8 @@ bool SceneDynamicRenderer::BindCommonViewState(PbrProgramState& state,
 {
     if (!state.program)
         return false;
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    state.useSolid = state.solid && mobileSolidPass.Get();
-    if (state.useSolid && !BindCommonViewState(*state.solid, extracted, environment, shadowFrame, fog, vizMode, error))
+    if (state.solid && !BindCommonViewState(*state.solid, extracted, environment, shadowFrame, fog, vizMode, error))
         return false;
-#endif
     if (state.viewProj) state.view.Set(state.viewProj, extracted.camera.viewProj);
     if (state.camPos) state.view.Set(state.camPos, extracted.camera.eye);
     if (extracted.hasPrimaryLight)
@@ -2573,7 +2604,8 @@ SceneDynamicRenderer::PbrProgramState& SceneDynamicRenderer::BindSubMaterial(Pbr
         if (solid && emiTex == blackTex_.get())
             emiFactor = Vector4f(0, 0, 0, 1);
     }
-    auto& state = solid && regular.useSolid ? *regular.solid : regular;
+    auto& state = solid && regular.solid ? *regular.solid : regular;
+    FrameCapture::Material(state.bucket);
     if (state.mobileSolidMaterial) state.material.Set(state.mobileSolidMaterial, solid ? 1.0f : 0.0f);
     if (state.paintTint) state.material.Set(state.paintTint,tint);
     if (state.geometryEffects) state.material.Set(state.geometryEffects,effects);
@@ -2687,10 +2719,15 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
         return (it != meshCache_.end() && it->second.buffer) ? &it->second : nullptr;
     };
 
-    if (hasStandard && standard_.program)
+    const bool compact = extracted.lighting.UseCompactPass();
+    auto& standard = standard_.SelectLighting(compact);
+    auto& instanced = instanced_.SelectLighting(compact);
+    auto& masked = masked_.SelectLighting(compact);
+    auto& maskedInstanced = maskedInstanced_.SelectLighting(compact);
+    if (hasStandard && standard.program)
     {
-        if (!BindCommonViewState(standard_, extracted, environment, shadowFrame, fog, vizMode, error) ||
-            !BindCommonViewState(masked_, extracted, environment, shadowFrame, fog, vizMode, error))
+        if (!BindCommonViewState(standard, extracted, environment, shadowFrame, fog, vizMode, error) ||
+            !BindCommonViewState(masked, extracted, environment, shadowFrame, fog, vizMode, error))
             return false;
         for (const auto& draw : extracted.dynamicModels)
         {
@@ -2709,7 +2746,7 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                 draw.mutableModel->lodCount_ = draw.lodCount;
                 draw.mutableModel->activeLod_ = lodIdx;
             }
-            if (!entry->vertexMasks && standard_.markingLodScale)
+            if (!entry->vertexMasks && standard.markingLodScale)
             {
                 float scale=0;
                 if (draw.model->prefabGeometry_ && draw.model->prefabGeometry_->markingPage)
@@ -2720,19 +2757,17 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                     const float fov=std::clamp(extracted.camera.fovRadians*.5f,.05f,1.5f);
                     scale=draw.model->forcedLod_>=0?-1.f:size*GetGpuDrivenSettings().lodBias/std::tan(fov);
                 }
-                standard_.object.Set(standard_.markingLodScale,scale);
-                if (standard_.useSolid && standard_.solid->markingLodScale)
-                    standard_.solid->object.Set(standard_.solid->markingLodScale,scale);
+                standard.SetMarkingLodScale(scale);
             }
-            DrawModelEntry(entry->vertexMasks ? masked_ : standard_,draw,*entry,lodIdx,nullptr,0u,
+            DrawModelEntry(entry->vertexMasks ? masked : standard,draw,*entry,lodIdx,nullptr,0u,
                            entry->vertexMasks ? maskedFactory_ : vertexFactory_);
         }
     }
 
-    if ((hasInstancedFallback || gpuActive) && instanced_.program)
+    if ((hasInstancedFallback || gpuActive) && instanced.program)
     {
-        if (!BindCommonViewState(instanced_, extracted, environment, shadowFrame, fog, vizMode, error) ||
-            !BindCommonViewState(maskedInstanced_, extracted, environment, shadowFrame, fog, vizMode, error))
+        if (!BindCommonViewState(instanced, extracted, environment, shadowFrame, fog, vizMode, error) ||
+            !BindCommonViewState(maskedInstanced, extracted, environment, shadowFrame, fog, vizMode, error))
             return false;
 
         // 1. CPU fallback path for non-GPU-driven instanced nodes (e.g. r.GpuDriven.Enabled=false)
@@ -2758,7 +2793,7 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                     draw.mutableModel->lodCount_ = draw.lodCount;
                     draw.mutableModel->activeLod_ = lodIdx;
                 }
-                DrawModelEntry(entry->vertexMasks ? maskedInstanced_ : instanced_,draw,*entry,lodIdx,instIt->second.buffer.get(),
+                DrawModelEntry(entry->vertexMasks ? maskedInstanced : instanced,draw,*entry,lodIdx,instIt->second.buffer.get(),
                     instIt->second.instanceCount, entry->vertexMasks ? maskedInstancedFactory_ : instancedVertexFactory_);
             }
         }
@@ -2770,8 +2805,8 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
             const GPUBuffer* visBuf = gpuDriven_.VisibleInstancesBuffer();
             if (argsBuf && visBuf)
             {
-                maskedInstanced_.SetTransform(Matrix4f::IDENTITY, Matrix4f::IDENTITY);
-                instanced_.SetTransform(Matrix4f::IDENTITY, Matrix4f::IDENTITY);
+                maskedInstanced.SetTransform(Matrix4f::IDENTITY, Matrix4f::IDENTITY);
+                instanced.SetTransform(Matrix4f::IDENTITY, Matrix4f::IDENTITY);
 
                 static constexpr RasterizerDesc kBackCull{true, CullMode::Back, FillMode::Solid};
                 bool isNoCull = false;
@@ -2792,7 +2827,7 @@ bool SceneDynamicRenderer::DrawOpaque(const ExtractedRenderScene& extracted,
                         continue;
                     const GpuMeshEntry& entry = meshIt->second;
 
-                    auto& state = entry.vertexMasks ? maskedInstanced_ : instanced_;
+                    auto& state = entry.vertexMasks ? maskedInstanced : instanced;
                     std::uint32_t batchSubmitted = 0u;
                     std::uint32_t batchSolid = 0u;
 

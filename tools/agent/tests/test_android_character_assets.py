@@ -1,5 +1,6 @@
 """Offline CharacterSample staging tests, optionally inspecting an APK and desktop SPIR-V."""
 import argparse
+import configparser
 import hashlib
 import json
 from pathlib import Path
@@ -16,6 +17,26 @@ with patch.object(sys, "path", [str(TOOLS), *sys.path]):
 
 APK = DESKTOP = None
 SHADER_ROOT = "assets/fbxviewer.vulkan/"
+
+
+class MobileQualityConfigTests(unittest.TestCase):
+    def test_mobile_profile_contains_only_quality_and_resource_budgets(self):
+        config = configparser.ConfigParser()
+        config.optionxform = str
+        config.read(bake.ROOT / "dev/data/sample/character/mobile.cfg", encoding="utf8")
+        values = config["ConsoleVariables"]
+        budgets = {
+            "ForwardPlus": ("MaxLocalLights", "TileSize", "DepthSlices", "MaxLightsPerTile"),
+            "GpuDriven": ("OccluderMinRadius",),
+            "Shadow.CSM": ("Quality",),
+            "Shadow.Directional": ("MaxSize", "PcfSamples"),
+            "Atmosphere": ("Quality", "SkyWidth", "AerialSlices", "ViewSteps", "AerialSteps", "SpecularSamples"),
+            "Clouds": ("Quality", "Width", "ViewSteps", "ShadowSteps"),
+        }
+        self.assertEqual(set(values), {f"r.{name}.{key}" for name, keys in budgets.items() for key in keys})
+        self.assertEqual(values.getint("r.ForwardPlus.MaxLocalLights"), 128)
+        self.assertEqual(values.getint("r.ForwardPlus.MaxLightsPerTile"), 4)
+        self.assertEqual(values.getint("r.Shadow.Directional.PcfSamples"), 4)
 
 
 class BakeCacheTests(unittest.TestCase):
@@ -75,7 +96,7 @@ class BakeCacheTests(unittest.TestCase):
             bake.publish(self.previous, self.index, self.manifest)
 
 
-def reflect_spirv(blob):
+def reflect_spirv(blob, opcodes=None):
     """Read the descriptor decorations and image types of DXC's single-set shaders."""
     words = struct.unpack("<%dI" % (len(blob) // 4), blob)
     if len(words) < 5 or words[0] != 0x07230203:
@@ -86,6 +107,8 @@ def reflect_spirv(blob):
         count, opcode = divmod(words[pos], 65536)
         if not count or pos + count > len(words):
             raise ValueError("Invalid SPIR-V instruction")
+        if opcodes is not None:
+            opcodes.add(opcode)
         op = words[pos+1:pos+count]
         pos += count
         if opcode == 71 and op[1] in (33, 34):  # OpDecorate Binding / DescriptorSet
@@ -172,10 +195,21 @@ class AndroidCharacterApkTests(unittest.TestCase):
     def test_manifest_stages_and_spirv_bindings(self):
         source = bake.ROOT / "dev/data/shader/dx11"
         manifests = {path.name: bake.load(path) for path in source.glob("*.shader")}
-        for parent in ("forward-pbr", "forward-pbr-instanced"):
-            solid = dict(manifests[parent + ".shader"], id=parent + "-solid")
-            solid.pop("defaults", None)
-            manifests[parent + "-solid.shader"] = solid
+        variants = {}
+        compact_only = ("terrain-cdlod", "forward-pbr-masked", "forward-pbr-masked-instanced")
+        for parent in ("forward-pbr", "forward-pbr-instanced", "cluster-build", *compact_only):
+            if parent == "cluster-build":
+                suffixes = ("pretransform",)
+            elif parent in compact_only:
+                suffixes = ("compact",)
+            else:
+                suffixes = ("solid", "compact", "compact-solid")
+            for suffix in suffixes:
+                shader = parent + "-" + suffix
+                variant = dict(manifests[parent + ".shader"], id=shader)
+                variant.pop("defaults", None)
+                manifests[shader + ".shader"] = variant
+                variants[shader] = (parent, suffix)
         stages = {m["id"] + "." + suffix + ".spv" for m in manifests.values()
                   for key, suffix in (("compute", "cs"), ("vertex", "vs"), ("pixel", "ps")) if key in m}
         actual = {n[len(SHADER_ROOT):] for n in self.names if n.startswith(SHADER_ROOT)}
@@ -184,25 +218,40 @@ class AndroidCharacterApkTests(unittest.TestCase):
             self.assertEqual(json.loads(self.apk.read(SHADER_ROOT + name)), source_manifest, name)
         for name in sorted(stages):
             with self.subTest(shader=name):
-                slots = reflect_spirv(self.apk.read(SHADER_ROOT + name))
-                if name.startswith(("forward-pbr-solid.", "forward-pbr-instanced-solid.")):
-                    original = self.apk.read(SHADER_ROOT + name.replace("-solid.", "."))
-                    if name.endswith(".vs.spv"):
-                        self.assertEqual(self.apk.read(SHADER_ROOT + name), original)
+                shader, stage, _ = name.rsplit(".", 2)
+                blob = self.apk.read(SHADER_ROOT + name)
+                ops = set()
+                slots = reflect_spirv(blob, ops)
+                if shader in variants:
+                    parent, suffix = variants[shader]
+                    original = self.apk.read(SHADER_ROOT + f"{parent}.{stage}.spv")
+                    expected = reflect_spirv(original)
+                    if stage == "vs":
+                        self.assertEqual(blob, original)
                     else:
-                        full = reflect_spirv(original)
-                        # Material maps are absent. Cluster table and cluster indices stay bound.
-                        self.assertLess(slots.items(), full.items())
+                        self.assertNotEqual(blob, original)
+                    if stage == "ps":
                         self.assertTrue({300, 301}.issubset(slots))
-                        self.assertFalse({288, 289, 290, 295}.intersection(slots))
+                        if parent.startswith("forward-pbr"):
+                            if suffix.startswith("compact"):
+                                del expected[293]  # local atlas, terrain uses t5 for its ORM array
+                            if suffix.endswith("solid"):
+                                for slot in (288, 289, 290, 295, 416):
+                                    del expected[slot]  # material maps and wrap sampler
+                            # Textured and vertex-masked shaders must keep the
+                            # alpha test. Only known solid defaults bypass it.
+                            self.assertEqual(252 in ops, not suffix.endswith("solid"))  # OpKill
+                            if parent.startswith("forward-pbr-masked"):
+                                plain = parent.replace("-masked", "") + "-compact.ps.spv"
+                                self.assertEqual(blob, self.apk.read(SHADER_ROOT + plain))
+                    self.assertEqual(slots, expected)
                 elif DESKTOP is not None:
                     self.assertEqual(slots, reflect_spirv((DESKTOP / name).read_bytes()))
-                stage = name.split(".")[-2]
                 start = {"cs": 192, "vs": 160, "ps": 416}[stage]
                 for slot, typ in slots.items():
                     if typ == ("sampler",):
                         self.assertIn(slot, range(start, start + 16))
-                if name.startswith(("atmosphere-", "cloud-")) and stage == "cs":
+                if name.startswith(("atmosphere-", "cloud-", "bloom-prefilter-compute.")) and stage == "cs":
                     self.assertEqual(slots[160], ("image", 1, 0, 0, 2, 2))  # 2D storage Rgba16f
                 if name in ("cluster-build.cs.spv", "hiz-copy.cs.spv", "hiz-downsample.cs.spv"):
                     self.assertEqual(slots[160], ("image", 1, 0, 0, 2, 3))  # 2D storage R32f

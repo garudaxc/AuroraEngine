@@ -1,4 +1,4 @@
-"""Compare Android CharacterSample presets or individual optimizations in one APK."""
+"""Compare Android CharacterSample presets or individual quality budgets in one APK."""
 from __future__ import annotations
 
 import argparse
@@ -7,20 +7,15 @@ from pathlib import Path
 
 from aurora_client import AndroidAdbSession
 from verify_android_character import (DeviceClient, PACKAGE, SOCKET, mobile_settings,
-                                      sample_frames, DT, require, snapshot)
+                                      sample_frames, DT, require, snapshot, QUALITY_VARIANTS, validate_light_budget)
 
 
 def variants(settings, breakdown):
     current = {key: pair["value"] for key, pair in settings.items()}
     yield "mobile", current
     if breakdown:
-        toggles = {"general-material": "r.Mobile.SolidPass",
-                   "bitmasks": "r.ForwardPlus.CompactIndices",
-                   "rebuild": "r.ForwardPlus.ReuseMasks"}
-        for name, key in toggles.items():
-            require(current[key] is True, f"{key} must be enabled in mobile.cfg")
-            yield name, {**current, key: False}
-        yield "all-three-off", {**current, **dict.fromkeys(toggles.values(), False)}
+        for name, overrides in QUALITY_VARIANTS.items():
+            yield name, {**current, **overrides}
     else:
         yield "desktop", {key: pair["default"] for key, pair in settings.items()}
     yield "repeat", current
@@ -55,10 +50,7 @@ def compare(serial, directory, name, frames, breakdown=False):
                 pipeline = run["pipeline"] = c.render_stats(detail="full")["result"]["pipeline"]
                 require(pipeline["forward_plus"]["active"], pipeline)
                 if breakdown:
-                    fp = pipeline["forward_plus"]
-                    words = 2 if values["r.ForwardPlus.CompactIndices"] else 9
-                    require(fp["mask_words"] == words and fp["max_lights_per_tile"] == 4
-                            and fp["local_capacity"] == 128 and not fp["truncated_local"], fp)
+                    validate_light_budget(pipeline["forward_plus"], values)
                 if name == "outdoor-lighting":
                     require(pipeline["clouds"]["active"] and pipeline["atmosphere"]["active"]
                             and pipeline["csm"]["active"], pipeline)
@@ -97,7 +89,7 @@ if __name__ == "__main__":
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--frames", type=int, default=60)
     parser.add_argument("--breakdown", action="store_true",
-                        help="Measure each mobile optimization with unchanged resolution and 4 lights/cluster")
+                        help="Compare the lights8, pcf9 and tile64 budgets separately at the mobile resolution")
     parser.add_argument("--scenario", choices=("outdoor-lighting", "night-lighting"))
     args = parser.parse_args()
     if not 1 <= args.frames <= 240:
