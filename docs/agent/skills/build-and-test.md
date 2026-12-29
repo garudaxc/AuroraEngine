@@ -5,8 +5,9 @@
 使用仓库根目录的 `build.bat`（支持单后端解耦构建）：
 
 ```powershell
-# 可选模块包括 Engine, FBXViewer, CharacterSample, DigitalHuman (Vulkan), TextureGen, ShaderTools, AudioProbe, AssetIngest, Tests
+# 可选模块包括 Engine, FBXViewer, CharacterSample, DigitalHuman (Vulkan), HairSample (Vulkan), TextureGen, ShaderTools, AudioProbe, AssetIngest, Tests
 .\build.bat -Modules "Engine,FBXViewer,CharacterSample,Tests" -Config Debug -Backend Vulkan
+.\build.bat -Modules HairSample -Config Release -Backend Vulkan
 .\build.bat -Modules "FBXViewer,CharacterSample" -Config Release -Backend Vulkan
 .\build.bat -Modules "FBXViewer,CharacterSample" -Config Release -Backend DX11
 ```
@@ -25,6 +26,8 @@
 静态 glTF 的 CPU 测试在临时目录导出多材质几何，覆盖法线、切线和 LOD 摄入，不依赖本地角色包。
 
 DigitalHuman 构建和发布只提供可执行文件与 Vulkan 着色器包。[棚拍示例](../../architecture/digital-human-studio.md)默认读取当前工作树中的 `dev/data/sample/digitalhuman/girl/girl.json`。该目录由 Git 忽略。缺少默认配置时，`DigitalHumanSample_vulkan` 以退出码 77 跳过，Agent 人像用例也会跳过。已提供配置但资源不完整时仍视为失败。
+
+HairSample 复用同一份本地棚拍资源，发布到 `Binaries/Hair-vk-release`。Vulkan 的 `Tests` 模块也会构建该程序，`HairSample_groom` 运行 `--check-groom` 检查静态发丝数据，无需模型和 GPU。`HairSample_vulkan` 运行 `--smoke`，缺少默认棚拍配置时以退出码 77 跳过。
 
 ```powershell
 # CPU 单元测试（不依赖 GPU 窗口）

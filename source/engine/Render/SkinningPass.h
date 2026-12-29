@@ -18,8 +18,11 @@ public:
     SkinningPass();
     ~SkinningPass();
 
+    // In-frame recording requires that the geometry's bone palette is not
+    // rewritten before submission. Synchronous callers retain the default.
     bool Execute(const std::shared_ptr<const ShaderAsset>& shader, SkinnedGeometry& geometry,
-        const std::vector<Matrix4f>& boneMatrices, float invRadius, std::string& error);
+        const std::vector<Matrix4f>& boneMatrices, float invRadius, std::string& error,
+        bool recordInFrame = false);
     void Reset();
 
 private:

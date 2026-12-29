@@ -85,7 +85,7 @@ void DigitalHumanRenderer::PassShader::BindCommonView(const Matrix4f& vp, const 
 }
 
 bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> assets,
-    Scene& scene, std::string& error)
+    Scene& scene, std::string& error, bool enableHeadRig)
 {
     error.clear();
     Reset();
@@ -126,11 +126,42 @@ bool DigitalHumanRenderer::Initialize(std::shared_ptr<IShaderAssetLibrary> asset
         !hairFringeShader_.Load(*assets_, "digital-human-hair-fringe", error))
         return false;
 
+    if (enableHeadRig)
+    {
+        auto* mat = scene.FindFirstComponent<DigitalHumanMaterialComponent>();
+        if (!mat || !mat->Owner())
+        {
+            error = "Missing portrait subject for head rig.";
+            return false;
+        }
+        for (auto* child : mat->Owner()->Children())
+        {
+            auto* suit = child->GetComponent<ModelComponent>();
+            if (!suit || child->Name() != "Costume") continue;
+            auto rig = std::make_unique<PortraitCostume>();
+            rig->shader = assets_->Load(SkinningPass::ShaderId, error);
+            if (!rig->shader || !costumeShader_.Load(*assets_, "forward-pbr", error) ||
+                !rig->Load(std::filesystem::u8path(suit->assetPath_), error)) return false;
+            // Submit through the portrait pass to share the deformed vertex
+            // buffer between the colour pass and all studio shadow maps.
+            suit->source_ = ModelSource::External;
+            const auto* mesh = rig->geometry->GeometryBuffer();
+            suit->SetStats(rig->bounds, mesh->GetVertexCount(), mesh->GetIndexCount() / 3,
+                rig->subMeshes.size(), rig->materials.size(), true);
+            costumeNode_ = child->Id();
+            costume_ = std::move(rig);
+            break;
+        }
+    }
     return true;
 }
 
 void DigitalHumanRenderer::Reset()
 {
+    costume_.reset();
+    costumeNode_ = InvalidNodeId;
+    costumeShader_.Reset();
+    headTransform_ = Matrix4f::IDENTITY;
     skinShader_.Reset();
     teethShader_.Reset();
     eyeInnerShader_.Reset();
@@ -156,7 +187,10 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
     const auto* node = matParams.Owner();
     const auto* component = node->GetComponent<ModelComponent>();
     const bool visible = component && node->IsActiveInHierarchy() && component->IsEnabled() && component->visible_;
-    const Matrix4f subjectWorld = matParams.Owner() ? matParams.Owner()->WorldMatrix() : Matrix4f::IDENTITY;
+    const Matrix4f subjectWorld = headTransform_ * node->WorldMatrix();
+    const auto* costumeNode = costume_ ? scene.FindById(costumeNode_) : nullptr;
+    const auto* suit = costumeNode ? costumeNode->GetComponent<ModelComponent>() : nullptr;
+    const bool drawSuit = suit && suit->visible_ && suit->IsEnabled() && costumeNode->IsActiveInHierarchy();
     Matrix4f subjectNormal = Matrix4f::IDENTITY;
     {
         Matrix4f invWorld = Matrix4f::ZERO;
@@ -197,13 +231,33 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
         }
     }
 
+    if (drawSuit)
+    {
+        if (!costume_->Pose(headTransform_, error)) return false;
+        const auto& world = costumeNode->WorldMatrix();
+        corners.clear();
+        costume_->bounds.GetVertexPos(corners);
+        for (const auto& p : corners) source.node.worldBounds.Merge(p * world);
+        if (suit->castShadow_)
+        {
+            for (const auto& sub : costume_->subMeshes)
+            {
+                ShadowCasterDraw caster{costume_->DrawOp(sub), world};
+                caster.shadowMask = suit->shadowMask_;
+                source.casters.push_back(caster);
+            }
+        }
+    }
+
     const float debugModeVal = static_cast<float>(matParams.debugView_);
-    const auto bind = [&](const SceneDrawContext& context, PassShader& shader) {
+    const auto bind = [&](const SceneDrawContext& context, PassShader& shader, bool costume = false) {
         const auto& frame = context.scene;
+        const auto* receiver = costume ? suit : component;
         shader.BindCommonView(frame.camera.viewProj, frame.camera.eye, frame.primaryLight,
-            subjectWorld, subjectNormal);
+            costume ? costumeNode->WorldMatrix() : subjectWorld,
+            costume ? costumeNode->WorldNormalMatrix() : subjectNormal);
         if (!frame.lighting.Bind(shader.program, shader.view, shader.material, frame.lightRig,
-                component->lightMask_, component->receiveShadow_))
+                receiver->lightMask_, receiver->receiveShadow_))
         {
             context.error = "Could not bind Forward+ resources for portrait shading.";
             return false;
@@ -212,7 +266,7 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
             return false;
         if (shader.shadow)
             shader.shadow.Apply(shader.view, shader.material,
-                source.node.receivesShadow ? context.shadow : DirectionalShadowFrame{});
+                receiver->receiveShadow_ ? context.shadow : DirectionalShadowFrame{});
         return true;
     };
     const auto draw = [&](const SceneDrawContext& context, PassShader& shader, const auto& item) {
@@ -223,6 +277,45 @@ bool DigitalHumanRenderer::RenderFrame(Scene& scene, const SceneViewRequest& vie
     };
 
     source.beforeDynamic = [&](const SceneDrawContext& context) {
+        if (drawSuit)
+        {
+            auto& shader = costumeShader_;
+            if (!bind(context, shader, true)) return false;
+            auto& params = shader.material;
+            auto& program = shader.program;
+            static constexpr SamplerDesc wrap{TextureFilter::Linear, TextureAddress::Wrap,
+                TextureAddress::Wrap, TextureAddress::Wrap, 4};
+            BindSamp(params, program, "BaseSampler", &wrap);
+            SetFloat(params, program, "UseMaterialFactors", 1.0f);
+            const auto base = program.Find(ShaderScope::Material, "BaseColorFactor");
+            const auto emission = program.Find(ShaderScope::Material, "EmissiveFactor");
+            const auto& textures = costume_->textures;
+            for (const auto& sub : costume_->subMeshes)
+            {
+                const auto& m = costume_->materials[sub.materialIndex];
+                const auto& b = m.baseColorFactor;
+                const auto& e = m.emissiveFactor;
+                if (base) params.Set(base, Vector4f(b[0], b[1], b[2], b[3]));
+                if (emission) params.Set(emission, Vector4f(e[0], e[1], e[2], 1.0f));
+                SetFloat(params, program, "NormalScale", m.normalScale);
+                SetFloat(params, program, "OcclusionStrength", m.occlusionStrength);
+                SetFloat(params, program, "MetallicFactor", m.metallicFactor);
+                SetFloat(params, program, "RoughnessFactor", m.roughnessFactor);
+                BindTex(params, program, "BaseTexture", textures[m.baseColorImage].get());
+                BindTex(params, program, "NormalMap", textures[m.normalImage].get());
+                BindTex(params, program, "OrmMap", textures[m.metallicRoughnessImage].get());
+                // Non-emissive materials have a zero multiplier and still require a bound texture.
+                BindTex(params, program, "EmissiveMap", textures[m.emissiveImage >= 0 ?
+                    m.emissiveImage : m.baseColorImage].get());
+                GRenderDevice->SetRasterizerState({true, m.doubleSided ? CullMode::None : CullMode::Back, FillMode::Solid});
+                if (!program.Draw(costume_->DrawOp(sub), shader.view, params, shader.object))
+                {
+                    context.error = "Could not draw portrait costume: " + m.name;
+                    return false;
+                }
+            }
+            GRenderDevice->SetRasterizerState({true, CullMode::Back, FillMode::Solid});
+        }
         if (!visible) return true;
         // Skin
         if (!model.SkinDraws().empty())

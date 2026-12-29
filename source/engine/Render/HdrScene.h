@@ -35,6 +35,7 @@ public:
     // Width and height cover the full output and depth buffer. The caller clears depth before drawing.
     // The opaque callback writes linear RGB and alpha 1. Uncovered pixels retain the output color
     // unless bloom halo spills outside the silhouette. Exposure is specified in EV from -8 to +8.
+    using Composite = std::function<bool(RenderTarget&, RenderTarget&, std::string&)>;
     bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
         const std::function<void()>& drawOpaque, std::string& error);
     bool Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
@@ -43,7 +44,8 @@ public:
         const BloomSettings& bloom, RenderVisualizationMode visualization,
         const std::function<void()>& drawOpaque, std::string& error,
         RenderTarget* externalDepth = nullptr, PhysicalSky* sky = nullptr,
-        const ImageSettings& image = {}, const Matrix4f& projection = Matrix4f::IDENTITY);
+        const ImageSettings& image = {}, const Matrix4f& projection = Matrix4f::IDENTITY,
+        const Composite& composite = {});
 
     // Borrowed until the next Draw/Reset. Excludes alpha-blended surfaces with depth writes off.
     RenderTarget* ImageDepth() const;

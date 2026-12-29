@@ -80,7 +80,7 @@ void SkinningPass::Reset()
 }
 
 bool SkinningPass::Execute(const std::shared_ptr<const ShaderAsset>& shader, SkinnedGeometry& geometry,
-    const std::vector<Matrix4f>& boneMatrices, float invRadius, std::string& error)
+    const std::vector<Matrix4f>& boneMatrices, float invRadius, std::string& error, bool recordInFrame)
 {
     GA_PROFILE_SCOPE_CAT("SkinningPass::Execute", ProfileCategory::Skinning);
     error.clear();
@@ -190,6 +190,7 @@ bool SkinningPass::Execute(const std::shared_ptr<const ShaderAsset>& shader, Ski
         dispatch.groupCountY = 1;
         dispatch.groupCountZ = 1;
         dispatch.debugName = "SkinningCompute";
+        dispatch.recordInFrame = recordInFrame;
         if (!GRenderDevice->DispatchCompute(dispatch))
         {
             error = "Skinned geometry GPU buffers are unavailable or belong to a previous device.";

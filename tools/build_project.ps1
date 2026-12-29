@@ -20,6 +20,7 @@ $moduleTargets = [ordered]@{
     AudioProbe = @('AudioProbe')
     AssetIngest = @('AssetIngest')
     Tests = @('GaUnitTests', 'CsmTests', 'ClusteredLightingTests', 'AtmosphereTests', 'OceanTests', 'P4Tests', 'FBXViewerCoreTests', 'AssetIngestTests', 'AssetIngest', 'FBXViewerSwitchTest', 'TextureGenTest', 'ParticleGpuTests', 'SceneRendererGpuTests', 'CharacterSample')
+    HairSample = @('HairSamplePublish')
 }
 $moduleNames = @($moduleTargets.Keys)
 $moduleTags = @{
@@ -27,6 +28,7 @@ $moduleTags = @{
     FBXViewer = 'FBX'
     CharacterSample = 'Character'
     DigitalHuman = 'DigitalHuman'
+    HairSample = 'Hair'
     TextureGen = 'TexGen'
     ShaderTools = 'Shader'
     AudioProbe = 'Audio'
@@ -38,6 +40,7 @@ $moduleKeys = [ordered]@{
     F = 'FBXViewer'
     C = 'CharacterSample'
     D = 'DigitalHuman'
+    H = 'HairSample'
     T = 'TextureGen'
     S = 'ShaderTools'
     O = 'AudioProbe'
@@ -163,6 +166,11 @@ function Publish-BuildModules {
                 'DigitalHumanSample.exe'
                 $packs
             }
+            'HairSample' {
+                $artifactDirectory = Join-Path $BuildDirectory 'hairsample-publish'
+                'HairSample.exe'
+                $packs
+            }
             'TextureGen' {
                 $artifactDirectory = Join-Path $BuildDirectory "texturegen-assets\$Configuration"
                 $texturePacks
@@ -224,19 +232,26 @@ if ($interactiveBuild) {
 # Normalize casing so menu and CLI requests use the same Ninja cache.
 $Config = @('Debug', 'Release') -eq $Config
 $Backend = @('DX11', 'Vulkan') -eq $Backend
-if ($Backend -eq 'DX11' -and $selectedModules -contains 'DigitalHuman') {
-    if ($selectedModules.Count -eq 1) {
-        [Console]::Error.WriteLine('DigitalHuman requires -Backend Vulkan.')
+if ($Backend -eq 'DX11') {
+    $vulkanOnly = @($selectedModules | Where-Object { $_ -in @('DigitalHuman', 'HairSample') })
+    if ($vulkanOnly.Count -eq $selectedModules.Count) {
+        [Console]::Error.WriteLine("$($vulkanOnly -join ', ') requires -Backend Vulkan.")
         exit 2
     }
-    Write-Host 'Skipping Vulkan-only DigitalHuman for DX11.'
-    $selectedModules = @($selectedModules | Where-Object { $_ -ne 'DigitalHuman' })
+    if ($vulkanOnly.Count) {
+        Write-Host "Skipping Vulkan-only $($vulkanOnly -join ', ') for DX11."
+        $selectedModules = @($selectedModules | Where-Object { $_ -notin $vulkanOnly })
+    }
 }
 $targets = foreach ($name in $selectedModules) {
     if ($name -eq 'ShaderTools') {
         if ($Backend -eq 'Vulkan') { 'ShaderPackVulkan' } else { 'ShaderPackDX11' }
     } else {
         $moduleTargets[$name]
+        if ($name -eq 'Tests' -and $Backend -eq 'Vulkan') {
+            # HairSample --check-groom is part of the CPU suite.
+            'HairSample'
+        }
     }
 }
 $targetList = ($targets | Select-Object -Unique) -join ' '

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 
 namespace DigitalHuman
@@ -65,7 +66,124 @@ void AddFocusSurface(SurfaceFocus& focus, const GltfStaticScene& mesh, const Glt
         focus.AddTriangle(point(i), point(i + 1), point(i + 2));
 }
 
+void FillGeometry(const GltfStaticScene& scene, CVertexFactory& factory, CGeometry& geometry)
+{
+    // Build GPU vertex/index buffer matching pbr.vs.hlsl.
+    factory = {};
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0});
+    factory.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
+    factory.mStride = sizeof(GltfStaticVertex);
+
+    const size_t vertCount = scene.vertices.size();
+    auto* pos = geometry.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3);
+    auto* nrm = geometry.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3);
+    auto* tan = geometry.AddStream(Vertex::USAGE_TANGENT, Vertex::TYPE_FLOAT4);
+    auto* uv0 = geometry.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2);
+    auto* idx = geometry.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT);
+    for (size_t i = 0; i < vertCount; ++i)
+    {
+        const auto& v = scene.vertices[i];
+        std::memcpy(pos + i * sizeof(v.position), v.position.data(), sizeof(v.position));
+        std::memcpy(nrm + i * sizeof(v.normal), v.normal.data(), sizeof(v.normal));
+        std::memcpy(tan + i * sizeof(v.tangent), v.tangent.data(), sizeof(v.tangent));
+        std::memcpy(uv0 + i * sizeof(v.uv0), v.uv0.data(), sizeof(v.uv0));
+    }
+    std::memcpy(idx, scene.indices.data(), scene.indices.size() * sizeof(uint32_t));
+}
+
+float HeadWeight(const std::array<float, 3>& p)
+{
+    // Studio portrait in metres, +Z up. The opening follows the jaw (1.175 m
+    // at the chin, higher behind the ears). Taper to zero at both shoulders.
+    const float shoulder = (std::max)(0.0f, std::abs(p[0]) - 0.045f);
+    const float rear = (std::max)(0.0f, 0.04f - p[1]);
+    return std::clamp((p[2] - 1.118f - 0.85f * shoulder) / (0.055f + 0.33f * rear), 0.0f, 1.0f);
+}
+
 } // namespace
+
+bool PortraitCostume::Load(const std::filesystem::path& path, std::string& error)
+{
+    GltfStaticScene scene;
+    if (!LoadGltfStaticScene(path, scene, error)) return false;
+
+    // Keep the static loader's HDR emissive factors. This costume packs AO,
+    // roughness and metallic in one image and uses opaque PBR materials.
+    textures.resize(scene.images.size());
+    auto upload = [&](int image, bool srgb) {
+        if (image < 0 || static_cast<size_t>(image) >= scene.images.size()) return false;
+        const auto& src = scene.images[image];
+        if (src.rgba.empty()) return false;
+        if (!textures[image])
+            textures[image] = UploadRgba8Mipped(src.width, src.height, src.rgba.data(), srgb);
+        return textures[image] != nullptr;
+    };
+    for (const auto& sub : scene.subMeshes)
+    {
+        if (sub.materialIndex < 0 || static_cast<size_t>(sub.materialIndex) >= scene.materials.size())
+        {
+            error = "Portrait costume is missing a material.";
+            return false;
+        }
+        const auto& m = scene.materials[sub.materialIndex];
+        if (m.alphaMode != GltfAlphaMode::Opaque || m.metallicRoughnessImage != m.occlusionImage ||
+            !upload(m.baseColorImage, true) || !upload(m.normalImage, false) ||
+            !upload(m.metallicRoughnessImage, false) || (m.emissiveImage >= 0 && !upload(m.emissiveImage, true)))
+        {
+            error = "Expected opaque portrait costume with packed ORM textures: " + m.name;
+            return false;
+        }
+    }
+
+    std::vector<SkinVertexInput> vertices;
+    std::vector<SkinWeightInput> weights;
+    for (size_t i = 0; i < scene.vertices.size(); ++i)
+    {
+        auto& v = scene.vertices[i];
+        v.uv0[1] = 1.0f - v.uv0[1]; // PBR shader uses TextureUv.
+        const float w = HeadWeight(v.position);
+        if (w == 0.0f) continue; // Keep the uploaded bind vertex on the fixed torso.
+        SkinVertexInput in;
+        in.outputVertexIndex = static_cast<uint32_t>(i);
+        in.bindPosition = v.position;
+        in.bindNormal = v.normal;
+        in.bindTangent = {v.tangent[0], v.tangent[1], v.tangent[2]};
+        const Vector3f normal(v.normal[0], v.normal[1], v.normal[2]);
+        const Vector3f tangent(v.tangent[0], v.tangent[1], v.tangent[2]);
+        const auto bitangent = normal.Cross(tangent) * v.tangent[3];
+        in.bindBitangent = {bitangent.x, bitangent.y, bitangent.z};
+        in.flags = v.tangent[3] != 0.0f ? 1u : 0u;
+        in.weightOffset = static_cast<uint32_t>(weights.size());
+        weights.push_back({1, w});
+        if (w < 1.0f) weights.push_back({0, 1.0f - w});
+        in.weightCount = static_cast<uint32_t>(weights.size()) - in.weightOffset;
+        vertices.push_back(in);
+    }
+    CGeometry mesh(static_cast<uint>(scene.vertices.size()), static_cast<uint>(scene.indices.size() / 3));
+    FillGeometry(scene, factory, mesh);
+    geometry = SkinnedGeometry::Create(&mesh, &factory, vertices, weights, bones.size(), error);
+    if (!geometry) return false;
+    bounds = scene.bounds;
+    materials = std::move(scene.materials);
+    subMeshes = std::move(scene.subMeshes);
+    return true;
+}
+
+bool PortraitCostume::Pose(const Matrix4f& head, std::string& error)
+{
+    if (std::memcmp(bones[1].m, head.m, sizeof(head.m)) == 0) return true;
+    bones[1] = head;
+    // HairSample submits one costume pose per frame for both shadow and colour.
+    return skinning.Execute(shader, *geometry, bones, 1.0f, error, true);
+}
+
+RenderOperator PortraitCostume::DrawOp(const GltfStaticSubMesh& sub)
+{
+    return RenderOperator(geometry->GeometryBuffer(), RenderOperator::PT_TRIANGLELIST, 0,
+        sub.firstIndex, static_cast<int32>(sub.indexCount), &factory);
+}
 
 Texture* DigitalHumanModel::LoadTextureCached(const std::filesystem::path& path, bool srgb, std::string& error)
 {
@@ -107,7 +225,7 @@ Texture* DigitalHumanModel::LoadTextureCached(const std::filesystem::path& path,
     return raw;
 }
 
-bool DigitalHumanModel::Load(const std::filesystem::path& profilePath, std::string& error)
+bool DigitalHumanModel::Load(const std::filesystem::path& profilePath, std::string& error, bool includeHairCards)
 {
     error.clear();
     Reset();
@@ -162,31 +280,8 @@ bool DigitalHumanModel::Load(const std::filesystem::path& profilePath, std::stri
     fallbackMaterial_.hairData0 = defaultHairData0_.get();
     fallbackMaterial_.hairFlow = defaultHairFlow_.get();
 
-    // Build GPU vertex/index buffer matching pbr.vs.hlsl.
-    vertexFactory_ = {};
-    vertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_POSITION, 0});
-    vertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT3, Vertex::USAGE_NORMAL, 0});
-    vertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT4, Vertex::USAGE_TANGENT, 0});
-    vertexFactory_.AddVertexLayout({Vertex::TYPE_FLOAT2, Vertex::USAGE_TEXCOORD, 0});
-    vertexFactory_.mStride = sizeof(GltfStaticVertex);
-
-    const size_t vertCount = scene.vertices.size();
-    const size_t triCount = scene.indices.size() / 3;
-    CGeometry geometry(static_cast<uint>(vertCount), static_cast<uint>(triCount));
-    auto* pos = geometry.AddStream(Vertex::USAGE_POSITION, Vertex::TYPE_FLOAT3);
-    auto* nrm = geometry.AddStream(Vertex::USAGE_NORMAL, Vertex::TYPE_FLOAT3);
-    auto* tan = geometry.AddStream(Vertex::USAGE_TANGENT, Vertex::TYPE_FLOAT4);
-    auto* uv0 = geometry.AddStream(Vertex::USAGE_TEXCOORD, Vertex::TYPE_FLOAT2);
-    auto* idx = geometry.AddStream(Vertex::USAGE_INDEX, Vertex::TYPE_UINT);
-    for (size_t i = 0; i < vertCount; ++i)
-    {
-        const auto& v = scene.vertices[i];
-        std::memcpy(pos + i * sizeof(v.position), v.position.data(), sizeof(v.position));
-        std::memcpy(nrm + i * sizeof(v.normal), v.normal.data(), sizeof(v.normal));
-        std::memcpy(tan + i * sizeof(v.tangent), v.tangent.data(), sizeof(v.tangent));
-        std::memcpy(uv0 + i * sizeof(v.uv0), v.uv0.data(), sizeof(v.uv0));
-    }
-    std::memcpy(idx, scene.indices.data(), scene.indices.size() * sizeof(uint32_t));
+    CGeometry geometry(static_cast<uint>(scene.vertices.size()), static_cast<uint>(scene.indices.size() / 3));
+    FillGeometry(scene, vertexFactory_, geometry);
 
     GeometryBufferDesc gbDesc{};
     geometryBuffer_ = GRenderDevice->CreateGeometryBuffer(&geometry, &vertexFactory_, gbDesc);
@@ -247,6 +342,7 @@ bool DigitalHumanModel::Load(const std::filesystem::path& profilePath, std::stri
         }
         dst.role = entry->role;
         dst.params = *entry;
+        if (dst.role == MaterialRole::Hair && !includeHairCards) continue;
 
         const auto& p = dst.params;
         dst.base = loadSlot(p.baseColorFile, true, getEmbedded(src.baseColorImage, true), defaultWhite_.get());
@@ -293,6 +389,8 @@ bool DigitalHumanModel::Load(const std::filesystem::path& profilePath, std::stri
         case MaterialRole::EyeCornea: eyeCorneaDraws_.push_back(item); break;
         case MaterialRole::EyeWetness: eyeWetnessDraws_.push_back(item); break;
         case MaterialRole::Hair:
+            // Both color passes and shadow casters use these lists. Brows and lashes have a separate role.
+            if (!includeHairCards) break;
             hairCoreDraws_.push_back(item);
             hairFringeDraws_.push_back(item);
             break;

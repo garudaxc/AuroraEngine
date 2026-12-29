@@ -341,7 +341,7 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
         frame.ocean = nullptr;
     f.showGround = lighting->ground && frame.terrains.empty() && !frame.ocean &&
         (!frame.environment || frame.environment->infiniteGroundEnabled_);
-    const bool linear = f.showSky || f.showGround || f.visible || frame.particles || frame.ocean ||
+    const bool linear = f.view.linearPass || f.showSky || f.showGround || f.visible || frame.particles || frame.ocean ||
         !frame.terrains.empty() || !frame.dynamicModels.empty() || dynamic.HasGpuDrivenBatches() ||
         (f.source && (f.source->beforeDynamic || f.source->afterDynamic || f.source->transparent));
     result.hdr = lighting->hdr && (f.view.hdr == HdrPolicy::Required ||
@@ -351,6 +351,12 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
 
     if (result.hdr && f.viz == RenderVisualizationMode::Lit)
         f.image = f.view.image.Sanitized();
+    if (f.view.linearPass)
+    {
+        if (!result.hdr || f.viz != RenderVisualizationMode::Lit)
+            return f.Fail("image", "A linear composite requires lit HDR rendering.");
+        f.image.sampleDepth = true;
+    }
     if (f.image.NeedsDepth() && !f.view.FullViewport())
         return f.Fail("image", "Image depth and supersampling require a full viewport.");
     f.sceneWidth = f.image.Scaled(f.view.width);
@@ -638,8 +644,13 @@ bool SceneRenderer::State::Compose(RenderFrame& f)
             auto* depth = result.hiZ && !result.replayed ? hiZ.DepthTarget() : nullptr;
             auto bloom = f.post.bloom_;
             if (f.scene.ocean && ocean.SkipBloom()) bloom.enabled = false;
+            HdrScene::Composite composite;
+            if (v.linearPass)
+                composite = [&](RenderTarget& color, RenderTarget& z, std::string& message) {
+                    return ok && v.linearPass(color, z, f.scene.camera, timings, message);
+                };
             if (!lighting->hdr.Draw(v.width, v.height, sky, f.post.exposureEv_, bloom,
-                    f.viz, objects, error, depth, &this->sky, f.image, f.scene.camera.proj))
+                    f.viz, objects, error, depth, &this->sky, f.image, f.scene.camera.proj, composite))
                 return ok ? f.Fail("hdr_draw", error) : false;
         }
         else

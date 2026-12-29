@@ -164,7 +164,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, float exposureEv,
     const BloomSettings& bloom, RenderVisualizationMode visualization,
     const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth, PhysicalSky* sky,
-    const ImageSettings& settings, const Matrix4f& projection)
+    const ImageSettings& settings, const Matrix4f& projection, const Composite& composite)
 {
     GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
@@ -322,6 +322,15 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
 
     RenderTarget* linearScene = data.target.get();
     if (image.NeedsDepth()) data.imageDepth = externalDepth;
+    if (composite)
+    {
+        if (!externalDepth)
+        {
+            error = "A linear HDR composite requires sampleable depth.";
+            return false;
+        }
+        if (!composite(*linearScene, *externalDepth, error)) return false;
+    }
     if (image.Resolve())
     {
         GA_PROFILE_SCOPE_CAT("HdrScene::ImageResolve", ProfileCategory::PostProcess);

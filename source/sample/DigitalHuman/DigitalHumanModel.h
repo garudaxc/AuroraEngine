@@ -4,6 +4,7 @@
 #include "Render/Renderer.h"
 #include "Render/SurfaceFocus.h"
 #include "Render/ShadowRender.h"
+#include "Render/SkinningPass.h"
 #include "Resource/GltfStaticScene.h"
 #include "Resource/Texture.h"
 #include "Scene/AABB.h"
@@ -16,6 +17,25 @@
 
 namespace DigitalHuman
 {
+
+// The portrait's single costume mesh joins the shoulders to the chin and scalp.
+// Only the interactive head rig replaces the studio's static glTF draw.
+struct PortraitCostume
+{
+    bool Load(const std::filesystem::path& path, std::string& error);
+    bool Pose(const Aurora::Matrix4f& head, std::string& error);
+    Aurora::RenderOperator DrawOp(const Aurora::GltfStaticSubMesh& sub);
+
+    Aurora::CVertexFactory factory;
+    std::unique_ptr<Aurora::SkinnedGeometry> geometry;
+    std::shared_ptr<const Aurora::ShaderAsset> shader;
+    Aurora::SkinningPass skinning;
+    std::vector<Aurora::GltfStaticSubMesh> subMeshes;
+    std::vector<Aurora::GltfStaticMaterial> materials;
+    std::vector<std::unique_ptr<Aurora::Texture>> textures;
+    Aurora::AABB bounds;
+    std::vector<Aurora::Matrix4f> bones{Aurora::Matrix4f::IDENTITY, Aurora::Matrix4f::IDENTITY};
+};
 
 struct DigitalHumanMaterialGpu
 {
@@ -48,7 +68,7 @@ struct DigitalHumanDrawItem
 class DigitalHumanModel
 {
 public:
-    bool Load(const std::filesystem::path& profilePath, std::string& error);
+    bool Load(const std::filesystem::path& profilePath, std::string& error, bool includeHairCards = true);
     bool BuildFocus(const std::filesystem::path& path, std::string& error);
     const Aurora::SurfaceFocus& Focus() const { return focus_; }
     void Reset();
