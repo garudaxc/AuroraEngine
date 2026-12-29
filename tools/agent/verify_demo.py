@@ -17,6 +17,7 @@ DEMO_MODES = {
     "baseline": ("character", "standard"),
     "station": ("yard", "standard"),
     "particles": ("particles", "standard"),
+    "vfx": ("vfx", "standard"),
     "ridge": ("stress", "ridge"),
     "depot": ("stress", "depot"),
     "rt-flat": ("character", "rt"),
@@ -110,6 +111,142 @@ def check_particles(c, out, report):
     c.render_refresh()
     p = c.render_stats()["result"]["particles"]
     require(p["draws"] == 0 and p["buffer_bytes"] == 0, p)
+
+
+def check_vfx(c, out, report):
+    """Exercise authoring, timing and final pixels independently in the packaged two-instance scene."""
+    impact, fire = "/Impact", "/Fire"
+
+    def state(node):
+        return c.scene_get_node(node)["result"]["components"]["ParticleEffect"]
+
+    def action(node, name, **args):
+        c.scene_invoke(node, "ParticleEffect", name, args)
+
+    def refresh():
+        refreshed = c.render_refresh()["result"]
+        stats = c.render_stats(detail="full")["result"]
+        require(not stats["stale"] and stats["render_serial"] == refreshed["render_serial"], refreshed)
+        require(not stats["vfx"]["warnings"], stats["vfx"])
+        return stats["vfx"]
+
+    def matches(label, path):
+        delta = compare_png(path, snapshot(c, out / (label + ".png")))
+        report[label] = delta
+        require(delta["mae"] < .03 and delta["changed_ratio"] < .0001, (label, delta))
+
+    example = c.vfx_schema()["result"]["example"]
+    validated = c.vfx_validate(example)["result"]
+    require(validated["valid"] and validated["peak_candidates"] > 0, validated)
+    require(not c.vfx_validate({"version": 1, "layers": []}, raise_on_error=False)["ok"], "Accepted empty effect")
+
+    # Keep the other emitter fixed so a layer's difference contains only its own contribution.
+    action(fire, "seek", tick=78)
+    action(impact, "seek", tick=12)
+    stats = report["at_12"] = refresh()
+    require(stats["systems"] == 2 and stats["draws"] >= 2 and stats["buffer_bytes"] > 0, stats)
+    require(len({row["node_id"] for row in stats["layers"] if row["draws"]}) == 2, stats)
+    frame = c.status()["result"]["simulation"]["frame_index"]
+    probes = report["contributions"] = {}
+    for layer, ticks in (("flash", [1]), ("ring", [6, 12, 66]), ("sparks", [9]), ("smoke", [25])):
+        preview = c.vfx_preview(impact, ticks, out / layer, layer=layer)["result"]
+        probes[layer] = [sample["contribution"] for sample in preview["frames"]]
+        for sample in preview["frames"]:
+            require(any(row["id"] == layer and row["draws"] for row in sample["solo"]["layers"])
+                    == (sample["tick"] < 60), sample)
+            require(not any(row["id"] == layer and row["draws"] for row in sample["muted"]["layers"]), sample)
+            changed = sample["contribution"]["changed_pixels"]
+            require(changed > 8 if sample["tick"] < 60 else changed == 0, (layer, sample))
+    small, large, _ = probes["ring"]
+    require(large["bounds_xywh"][2] > small["bounds_xywh"][2], probes["ring"])
+    require(frame == c.status()["result"]["simulation"]["frame_index"], "Preview advanced the host clock")
+    require(state(impact)["tick"] == 12 and state(fire)["tick"] == 78, "Preview leaked its seek")
+    direct = snapshot(c, out / "seek.png")
+    matches("redraw", direct)
+    action(impact, "restart")
+    require(state(impact)["tick"] == 0, "Restart missed tick zero")
+    c.step(12, DT)
+    require(state(impact)["tick"] == 12 and state(fire)["tick"] == 78, "Independent playback drift")
+    matches("replay", direct)
+
+    # Save while isolating a layer. Reload must restore the full effect and both clocks.
+    saved = out / "scene.json"
+    action(impact, "isolate", solo="ring")
+    c.scene_save(saved)
+    doc = json.loads(saved.read_text(encoding="utf-8"))
+    definitions = doc["procedural_assets"]["effects"]
+    require({"impact", "fire"} <= definitions.keys(), definitions.keys())
+    report["definitions"] = {name: c.vfx_validate(definition)["result"] for name, definition in definitions.items()}
+    c.scene_delete_node(impact)
+    require(refresh()["systems"] == 1 and state(fire)["tick"] == 78, "Deleting one effect altered the other")
+    matches("expired", out / "ring" / "000066-composite.png")
+    c.scene_load(path=saved)
+    restored = state(impact)
+    require(restored["tick"] == 12 and not (restored["solo"] or restored["mute"]), restored)
+    matches("reloaded", direct)
+
+    # Edit a shared definition, without retriggering either instance, then exercise scene undo.
+    ring = next(layer for layer in definitions["impact"]["layers"] if layer["id"] == "ring")
+    ring.setdefault("curves", {})["opacity"] = [[0, 0], [1, 0]]
+    c.scene_batch({"effects": {"impact": definitions["impact"]}}, expected_revision=c.status()["revision"])
+    matches("edited", out / "ring" / "000012-muted.png")
+    c.scene_undo()
+    matches("undo", direct)
+
+    # From above, the ring must have a transparent centre. A filled soft disc also expands.
+    c.request("demo.view", {"index": 3})
+    action(impact, "isolate", solo="ring")
+    overhead = snapshot(c, out / "overhead.png")
+    point = c.scene_get_node(impact)["result"]["world_position"]
+    screen = c.camera_project([point])["result"]["items"][0]
+    require(screen["in_frustum"], screen)
+    x, y = (int(v) for v in screen["pixel"])
+    w, h, rgb = decode_png_rgb(overhead)
+    require(0 <= x < w and 0 <= y < h, screen)
+    i = (y*w + x)*3
+    action(impact, "isolate", mute="ring")
+    action(impact, "seek", tick=66)
+    c.screenshot(out / "overhead-base.png")
+    base = decode_png_rgb(out / "overhead-base.png")[2]
+    delta = bytes(abs(a-b) for a, b in zip(rgb, base))
+    report["ring_centre"] = max(delta[i:i+3])
+    report["ring_peak"] = max(delta)
+    require(3 * report["ring_centre"] < report["ring_peak"], "Ring centre was filled")
+
+    # A premultiplied layer must also attenuate a bright background.
+    action(impact, "isolate")
+    c.scene_create_node("BrightPlate", primitive="box", size=[12, 12, .1], transform={"position": [0, 0, -.5]},
+                        base_color=[.85, .85, .85, 1], emissive=[1, 1, 1])
+    plate = c.vfx_preview(impact, [25], out / "plate", layer="smoke")["result"]["frames"][0]
+    report["smoke_darkening"] = plate["contribution"]["darker_pixels"]
+    require(report["smoke_darkening"] > 8, plate["contribution"])
+    c.scene_delete_node("/BrightPlate")
+    action(impact, "seek", tick=66)
+    # A soft additive disc on the clear background must fade smoothly.
+    # The opaque tonemap path used to clip all fragments below alpha 0.5.
+    c.request("demo.view", {"index": 4})
+    action(fire, "seek", tick=118)
+    action(fire, "isolate", solo="aura")
+    w, h, rgb = decode_png_rgb(snapshot(c, out / "aura.png"))
+    red = rgb[::3]
+    peak = max(red)
+    y = red.index(peak) // w
+    line = red[y*w:(y+1)*w]
+    edge = max(abs(a-b) for a, b in zip(line, line[1:]))
+    report["aura"] = {"peak_red": peak, "max_adjacent_delta": edge}
+    require(peak > 20 and 5*edge < peak, report["aura"])
+    action(fire, "isolate")
+    c.request("demo.view", {"index": 1})
+    for tick in (89, 90, 91):
+        action(fire, "seek", tick=tick)
+        loop = refresh()
+        require(any(row["id"] == "embers" and row["candidates"] > 1 for row in loop["layers"]), loop)
+    action(fire, "stop")
+    action(fire, "seek", tick=600)
+    require(refresh()["draws"] == 0, "Stopped emitter failed to drain")
+    c.screenshot(out / "drained.png")
+    report["fire"] = compare_png(out / "expired.png", out / "drained.png")
+    require(report["fire"]["changed_ratio"] > .0001, "Fire did not contribute pixels")
 
 
 def check_ocean(c, out, report, *, mobile=False):
@@ -765,6 +902,8 @@ def run_case(executable, renderer, name, out, report):
                 require(report["validation_layer"], "Vulkan validation layer is disabled")
             if name == "particles":
                 check_particles(c, out, report)
+            elif name == "vfx":
+                check_vfx(c, out, report)
             elif name == "station":
                 check_station(c, out, report)
             elif name == "ocean":

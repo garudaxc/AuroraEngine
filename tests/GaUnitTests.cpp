@@ -89,6 +89,7 @@
 
 int RunMeshGenUnitTests();
 int RunSceneFrameUnitTests();
+int RunParticleEffectUnitTests();
 int RunPhysicsUnitTests();
 
 namespace
@@ -5621,6 +5622,7 @@ int main()
     TestSkinSssAndBrdfLut();
     gFailures += RunMeshGenUnitTests();
     gFailures += RunSceneFrameUnitTests();
+    gFailures += RunParticleEffectUnitTests();
     gFailures += RunPhysicsUnitTests();
 
     if (gFailures != 0)

@@ -189,6 +189,7 @@ void RegisterBuiltinSceneComponents(SceneComponentRegistry* registry)
         RegisterSceneComponent<OceanComponent>(&target);
         RegisterSceneComponent<PostProcessComponent>(&target);
         RegisterSceneComponent<ParticleSystemComponent>(&target);
+        RegisterSceneComponent<ParticleEffectComponent>(&target);
         RegisterSceneComponent<InstanceComponent>(&target);
         RegisterSceneComponent<LODGroupComponent>(&target);
         RegisterSceneComponent<TerrainComponent>(&target);

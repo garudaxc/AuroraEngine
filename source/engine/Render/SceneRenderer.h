@@ -22,6 +22,7 @@ struct RendererConfig
     bool useVisualizationCVar = true;
     unsigned shadowSize = 0; // Use r.Shadow.Directional.MapSize unless overridden.
     std::filesystem::path texturePack, particleDensity, oceanDetail;
+    std::filesystem::path effectDirectory;
     // A non-empty library selects prebaked surfaces only, without a compute shader pack.
     std::filesystem::path surfaceLibrary;
     std::function<bool(StudioEnvironment&, const ExtractedRenderScene&, std::string&)> buildEnvironment;
@@ -51,6 +52,7 @@ public:
     SceneParticlePass& Particles();
     void SetTextureGenerator(TextureGenerator* textures);
     void Update(float dt);
+    void Update(Scene& scene, float dt);
     FrameResult Render(Scene& scene, const SceneViewRequest& request,
         const SceneSkin* skin = nullptr, const SceneDrawSource* source = nullptr);
 

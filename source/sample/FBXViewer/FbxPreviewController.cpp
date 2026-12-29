@@ -342,7 +342,7 @@ void PreviewController::Update(float seconds)
         OpenModelNow(std::exchange(pendingPath_, {}));
     if (agentMutatedScene_ || engineScene_.Revision() != lastPulledRevision_)
         PullSceneToController();
-    renderer_.Renderer().Update(seconds);
+    renderer_.Renderer().Update(engineScene_, seconds);
     session_.UpdateAnimation(uiState_.scrubbingAnimation ? 0.0 : seconds);
     session_.UpdateTextureRoutes();
 }

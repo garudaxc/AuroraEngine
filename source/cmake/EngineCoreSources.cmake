@@ -40,6 +40,8 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Transform.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponents.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ParticleEffectComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ParticleEffect.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InstanceComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/LODGroupComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainComponent.cpp
@@ -108,6 +110,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Render/GpuTextureCache.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GPUParticleSystem.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/SceneParticlePass.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Render/ParticleEffectPass.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Render/HiZPass.cpp

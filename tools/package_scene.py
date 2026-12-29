@@ -33,9 +33,9 @@ def within(root, relative):
 
 
 def dependencies(source):
-    """Walk prefab and material references, including recipe and catalog inputs."""
+    """Walk prefab, effect and material references, including recipe and catalog inputs."""
     scene = deepcopy(source)
-    library = scene["procedural_assets"]
+    library = scene.get("procedural_assets", {})
     selected = {k: {} for k in ("materials", "meshes", "prefabs")}
     recipes, inputs = set(), set()
 
@@ -82,6 +82,12 @@ def dependencies(source):
 
     def visit(node):
         components = node.get("components", {})
+        if "ParticleEffect" in components:
+            name = components["ParticleEffect"].get("effect")
+            definition = library.get("effects", {}).get(name)
+            if not definition:
+                raise ValueError(f"Unknown ParticleEffect.effect {name!r} on {node.get('name', '/')}")
+            selected.setdefault("effects", {})[name] = definition
         instance = components.get("PrefabInstance")
         if instance:
             prefab(instance["asset"])
@@ -102,7 +108,7 @@ def dependencies(source):
 
     # A CharacterSample capture may contain its own built-in player rig. Do
     # not silently discard user content attached to that rig.
-    children = scene["root"]["children"]
+    children = scene["root"].get("children", [])
     for node in list(children):
         if node["name"] == "Character" and node.get("locked") and not node.get("children"):
             components = node["components"]
@@ -111,6 +117,45 @@ def dependencies(source):
     visit(scene["root"])
     scene["procedural_assets"] = selected
     return scene, recipes, inputs
+
+
+def effect_files(scene, vfx_root):
+    """Collect only masks referenced by the already pruned effect library."""
+    files = {}
+    for name, effect in scene["procedural_assets"].get("effects", {}).items():
+        for layer in effect["layers"]:
+            mask = layer.get("render", {}).get("mask", {})
+            if not mask:
+                continue
+            location = f"{name}.{layer['id']}.render.mask"
+            if len(mask.keys() & {"file", "graph", "recipe"}) != 1:
+                raise ValueError(f"{location} requires exactly one of file, recipe or graph")
+            if "file" in mask:
+                if not vfx_root:
+                    raise ValueError(f"{location}.file requires --vfx-root")
+                relative = mask["file"]
+                if (not isinstance(relative, str) or not relative.endswith(".png") or
+                        re.search(r'[:\\*?"<>|\x00-\x1f]', relative) or ".." in relative or
+                        any(part in ("", ".") for part in relative.split("/"))):
+                    raise ValueError(f"{location}.file must be a relative PNG path")
+                path = within(vfx_root, relative)
+                if not path.is_file():
+                    raise FileNotFoundError(f"Missing {location}.file: {relative}")
+                files["effects/" + relative] = (path, "inputs")
+                continue
+            if "recipe" in mask:
+                recipe = mask["recipe"]
+                if recipe not in ("energy", "clouds", "fire", "lightning"):
+                    raise ValueError(f"Unknown {location}.recipe: {recipe}")
+                graph = load(ROOT / "dev/data/texturegen" / (recipe + ".json"))
+                files[f"effects/{recipe}.json"] = (encode(graph), "recipes")
+            else:
+                graph = mask["graph"]  # Inline graphs remain in scene.json.
+            output = mask.get("node", graph.get("output"))
+            if output not in graph["nodes"]:
+                raise ValueError(f"Missing {location}.node: {output}")
+    for name, (source, category) in sorted(files.items()):
+        yield name, source, category
 
 
 def catalog_files(inputs, library):
@@ -199,7 +244,7 @@ def verify(stage, out, expected, width, height):
 
 
 def package(scene, output, backend, *, prebaked=(), library=None, width=1440, height=900,
-            audio_library=None, audio_cues=()):
+            audio_library=None, audio_cues=(), vfx_root=None):
     backend = backend.lower()
     if backend not in ("dx11", "vulkan"):
         raise ValueError("Expected dx11 or vulkan")
@@ -230,6 +275,8 @@ def package(scene, output, backend, *, prebaked=(), library=None, width=1440, he
         add("fbxviewer" + suffix, build / ("fbxviewer" + suffix), "shaders")
         add("texturegen" + suffix, build / "texturegen-assets/Release" / ("texturegen" + suffix), "shaders")
         add("scene.json", encode(doc), "recipes")
+        for name, src, category in effect_files(doc, vfx_root):
+            add(name, src, category)
         for recipe in sorted(recipes):
             if not re.fullmatch(r"[a-zA-Z0-9_-]+", recipe):
                 raise ValueError(f"Invalid recipe name: {recipe}")
@@ -284,6 +331,7 @@ def main():
     parser.add_argument("--backend", choices=("dx11", "vulkan"), required=True)
     parser.add_argument("--prebaked", type=Path, action="append", default=[], help="texture.bake manifest, repeatable")
     parser.add_argument("--library", type=Path, help="Mounted asset catalog used as texture input")
+    parser.add_argument("--vfx-root", type=Path, help="Source directory for package-relative ParticleEffect PNG masks")
     parser.add_argument("--audio-library", type=Path, help="Root containing audio/catalog.json")
     parser.add_argument("--audio-cue", action="append", default=[], help="Additional runtime cue to include")
     parser.add_argument("--width", type=int, default=1440)
@@ -291,7 +339,7 @@ def main():
     args = parser.parse_args()
     print(json.dumps(package(args.scene, args.out, args.backend, prebaked=args.prebaked, library=args.library,
                              width=args.width, height=args.height, audio_library=args.audio_library,
-                             audio_cues=args.audio_cue), indent=2))
+                             audio_cues=args.audio_cue, vfx_root=args.vfx_root), indent=2))
 
 
 if __name__ == "__main__":

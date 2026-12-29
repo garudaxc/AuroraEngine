@@ -198,6 +198,7 @@ std::vector<NodeId>* Scene::FindComponentRegistryList(std::string_view typeName)
     if (typeName == "PostProcess") return &postProcessNodes_;
     if (typeName == "Terrain") return &terrainNodes_;
     if (typeName == "ParticleSystem") return &particleNodes_;
+    if (typeName == "ParticleEffect") return &particleEffectNodes_;
     if (typeName == "Motion") return &motionNodes_;
     if (typeName == "AudioSource") return &audioNodes_;
     return nullptr;
@@ -217,6 +218,7 @@ void Scene::ClearComponentRegistries()
     postProcessNodes_.clear();
     terrainNodes_.clear();
     particleNodes_.clear();
+    particleEffectNodes_.clear();
     motionNodes_.clear();
     audioNodes_.clear();
 }
@@ -1007,6 +1009,12 @@ bool Scene::LoadDocument(const json& doc, std::string& error)
         if (!prefab->Rebuild(error))
             return false;
     if (!Motion::ValidateScene(*this, error)) return false;
+    for (const auto* effect : FindComponents<ParticleEffectComponent>(false))
+        if (!proceduralAssets_.CheckEffect(effect->effect_, effect->solo_, effect->mute_, error))
+        {
+            error = effect->Owner()->Path() + ": " + error;
+            return false;
+        }
     for (auto* model : FindComponents<ModelComponent>(false))
         if (!model->prefabGeometry_ && !CheckModelInputs(*model, proceduralAssets_, error))
             return false;
@@ -1027,6 +1035,7 @@ void Scene::AdoptContents(Scene&& loaded)
     postProcessNodes_ = std::move(loaded.postProcessNodes_);
     terrainNodes_ = std::move(loaded.terrainNodes_);
     particleNodes_ = std::move(loaded.particleNodes_);
+    particleEffectNodes_ = std::move(loaded.particleEffectNodes_);
     motionNodes_ = std::move(loaded.motionNodes_);
     audioNodes_ = std::move(loaded.audioNodes_);
     proceduralAssets_ = std::move(loaded.proceduralAssets_);

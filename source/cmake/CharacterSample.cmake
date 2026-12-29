@@ -16,6 +16,9 @@ if(WIN32 AND TARGET ViewerShaderPacks)
 
     set(character_demo_resources
         "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/texturegen/clouds.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/texturegen/energy.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/texturegen/fire.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/texturegen/lightning.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/p2_cargo.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/agent/examples/p4_motion.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/audio/catalog.json"

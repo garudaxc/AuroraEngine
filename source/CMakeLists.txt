@@ -348,6 +348,7 @@ include(cmake/AssetIngest.cmake)
 add_executable(GaUnitTests
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/CameraProjectionTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/SceneFrameTests.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/ParticleEffectTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/PhysicsTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/MeshGenTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/GaUnitTests.cpp)

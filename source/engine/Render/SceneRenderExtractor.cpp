@@ -200,6 +200,23 @@ ExtractedRenderScene ExtractImpl(ScenePtr scenePtr, float viewportAspect, const 
         }
     }
     out.proceduralAssets = &scenePtr->ProceduralAssets();
+    if (const auto* ids = scenePtr->ComponentNodes("ParticleEffect"))
+    {
+        for (const auto id : *ids)
+        {
+            auto* node = scenePtr->FindById(id);
+            if (!node || !node->IsActiveInHierarchy())
+                continue;
+            auto* effect = node->template GetComponent<ParticleEffectComponent>();
+            if (!effect || !effect->IsEnabled())
+                continue;
+            const auto* asset = out.proceduralAssets->FindEffect(effect->effect_);
+            if (!asset)
+                continue;
+            const auto& world = node->WorldMatrix();
+            out.effects.push_back({id, world, effect->triggered_ ? effect->triggerWorld_ : world, asset, effect});
+        }
+    }
 
     // Collect terrains from O(K) registry.
     if (const auto* terrainIds = scenePtr->ComponentNodes("Terrain"))

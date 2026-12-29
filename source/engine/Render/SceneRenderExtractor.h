@@ -81,6 +81,14 @@ struct ExtractedTerrainDraw
     mutable std::uint64_t renderedTriangles = 0;
 };
 
+struct ExtractedEffect
+{
+    NodeId nodeId;
+    Matrix4f world, triggerWorld;
+    const ParticleEffectAsset* asset;
+    const ParticleEffectComponent* component;
+};
+
 struct ExtractedRenderScene
 {
     ExtractedCamera camera;
@@ -107,6 +115,7 @@ struct ExtractedRenderScene
     NodeId particleNode = InvalidNodeId;
     Matrix4f particleWorld = Matrix4f::IDENTITY;
     unsigned particleSystems = 0;
+    std::vector<ExtractedEffect> effects;
     const ProceduralAssetLibrary* proceduralAssets = nullptr;
 
     std::vector<ExtractedModelDraw> dynamicModels;  // Primitive, GltfStatic, Procedural & CatalogAsset

@@ -237,6 +237,7 @@ public:
             demoDir_ = options_.assetsDir / "demos";
             RendererConfig config;
             config.particleDensity = demoDir_ / "clouds.json";
+            config.effectDirectory = demoDir_;
             config.oceanDetail = demoDir_ / "ocean-detail.ktx2";
 #if defined(GA_PLATFORM_ANDROID)
             config.surfaceLibrary = options_.assetsDir;
@@ -338,7 +339,7 @@ public:
         if (options_.Offscreen())
             return;
 
-        renderer_.Update(dt);
+        renderer_.Update(scene_, dt);
         const float clampedDt = std::clamp(dt, 0.0f, 0.05f);
 #if defined(_WIN32)
         if (clampedDt > 0.0f)
@@ -1081,6 +1082,8 @@ private:
             {
                 ResetCharacterState();
                 demo_.ApplyView(CameraComp(), demo_.view);
+                for (auto* effect : scene_.FindComponents<ParticleEffectComponent>())
+                    effect->Restart();
             }
         }
 

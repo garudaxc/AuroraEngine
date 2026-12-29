@@ -269,7 +269,7 @@ struct SceneDiagnostics::Snapshot
             {"instanced_instances", instances}, {"texture_count", info.textureCount},
             {"compressed_texture_count", info.compressedTextureCount},
             {"texture_vram_bytes", info.textureVramBytes},{"procedural_surfaces",info.surfaceStats},
-            {"particles", info.particleStats}, {"pipeline", info.pipeline},
+            {"particles", info.particleStats}, {"vfx", info.effectStats}, {"pipeline", info.pipeline},
             {"lighting_path", info.pipeline.value("lighting_path", "legacy_four")},
             {"forward_plus", info.pipeline.value("forward_plus", json::object())},
             {"terrain", {{"count", info.terrainCount}, {"visible_patches", info.terrainVisiblePatches},

@@ -37,6 +37,7 @@ public:
 
     // Links a shared TextureGenerator or shaderpack path for procedural PBR material generation.
     void SetTextureGenerator(TextureGenerator* external);
+    TextureGenerator* ResolveTextureGenerator();
     void SetTexturePackPath(const std::filesystem::path& packPath);
     void SetSurfaceLibrary(const std::filesystem::path& root);
     bool HasTextureGenerator() const;
@@ -252,7 +253,6 @@ private:
         const GpuMeshEntry& entry) const;
     std::string BuildPrimitiveKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
     std::string BuildProceduralKey(const ModelComponent& model, const ProceduralAssetLibrary* assets) const;
-    TextureGenerator* ResolveTextureGenerator();
     void ResetOwnedTextureGenerator();
     bool ReuseGeometry(const std::string& key, GpuMeshEntry& entry);
     void UpdateSurfaceBindings(GpuMeshEntry& entry);

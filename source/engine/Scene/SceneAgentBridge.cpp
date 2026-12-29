@@ -969,6 +969,16 @@ bool SceneAgentBridge::ApplyComponentsPatch(SceneNode& node, const json& compsJs
             if (!const_cast<SceneComponent*>(existing)->ApplyPatch(it.value(), true, error))
                 return false;
         }
+        if (it.key() == "ParticleEffect")
+        {
+            const auto* current = node.GetComponent<ParticleEffectComponent>();
+            const auto name = it->value("effect", current ? current->effect_ : std::string{});
+            const bool same = current && name == current->effect_;
+            if (!scene_.ProceduralAssets().CheckEffect(name,
+                it->value("solo", same ? current->solo_ : std::string{}),
+                it->value("mute", same ? current->mute_ : std::string{}), error))
+                return false;
+        }
     }
 
     if (dryRun)
@@ -1327,6 +1337,39 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         outOpResult = json{{"op", kind}, {"id", node.Id()}, {"path", node.Path()}};
         return true;
     }
+    if (kind == "define_effect")
+    {
+        if (!op.contains("name") || !op.contains("definition"))
+        {
+            error = "define_effect requires name and definition.";
+            return false;
+        }
+        const auto& name = op.at("name").get_ref<const std::string&>();
+        auto& library = scene_.ProceduralAssets();
+        if (!library.DefineEffect(name, op.at("definition"), error))
+            return false;
+        auto instances = json::array();
+        if (const auto* ids = scene_.ComponentNodes("ParticleEffect"))
+        {
+            for (const auto id : *ids)
+            {
+                const auto* node = scene_.FindById(id);
+                const auto* effect = node ? node->GetComponent<ParticleEffectComponent>() : nullptr;
+                if (!effect || effect->effect_ != name)
+                    continue;
+                if (!library.CheckEffect(name, effect->solo_, effect->mute_, error))
+                {
+                    error = node->Path() + ": " + error + " Clear isolation before replacing layers.";
+                    return false;
+                }
+                instances.push_back(id);
+            }
+        }
+        const auto* asset = library.FindEffect(name);
+        outOpResult = {{"op", kind}, {"name", name}, {"revision", asset->revision},
+            {"peak_candidates", asset->peakCandidates}, {"instances", std::move(instances)}};
+        return true;
+    }
     if (kind == "define_material")
     {
         std::string name;
@@ -1623,6 +1666,12 @@ bool SceneAgentBridge::ExecuteBatchOp(const json& op, std::unordered_map<std::st
         if (comp->TypeName() == std::string_view("Model") &&
             !CheckModelInputs(*node->GetComponent<ModelComponent>(), scene_.ProceduralAssets(), error))
             return false;
+        if (comp->TypeName() == std::string_view("ParticleEffect"))
+        {
+            const auto& effect = *node->GetComponent<ParticleEffectComponent>();
+            if (!scene_.ProceduralAssets().CheckEffect(effect.effect_, effect.solo_, effect.mute_, error))
+                return false;
+        }
         outOpResult = json{{"op", kind}, {"id", node->Id()}, {"type", std::string(comp->TypeName())}};
         return true;
     }
@@ -1958,6 +2007,63 @@ void SceneAgentBridge::Attach(AgentServer& server)
     };
 
     registerCmd(
+        AgentCommandSpec{"vfx.schema", "vfx", "Describe effect layers, units, limits and a runnable definition.",
+            R"({"type":"object","properties":{"module":{"type":"string"}}})"_schema,
+            AgentPermission::ReadOnly, true},
+        [](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            auto result = ParticleEffectSchema();
+            if (params.contains("module"))
+            {
+                if (!params["module"].is_string())
+                    return AgentResponse::Fail("invalid_params", "module must be a string.");
+                const auto module = params["module"].get<std::string>();
+                if (!result.at("modules").contains(module))
+                    return AgentResponse::Fail("not_found", "Unknown vfx module: " + module);
+                return AgentResponse::Ok({{"module", module}, {"fields", result.at("modules").at(module)},
+                    {"example", result.at("example")}}, ctx.detail);
+            }
+            if (ctx.detail == AgentDetailLevel::Summary)
+            {
+                result.erase("modules");
+                return AgentResponse::Ok(std::move(result), ctx.detail, true, {"modules"});
+            }
+            return AgentResponse::Ok(std::move(result), ctx.detail);
+        });
+    registerCmd(
+        AgentCommandSpec{"vfx.validate", "vfx", "Compile a particle effect on CPU without modifying the scene.",
+            R"({"type":"object","properties":{"definition":{"type":"object"}},"required":["definition"]})"_schema,
+            AgentPermission::ReadOnly, true},
+        [](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
+            if (!params.contains("definition"))
+                return AgentResponse::Fail("invalid_params", "Expected an effect definition.");
+            ParticleEffectAsset compiled;
+            std::string err;
+            if (!CompileParticleEffect(params.at("definition"), compiled, err))
+                return AgentResponse::Fail("validation_failed", err, "Check vfx.schema for field limits.",
+                    {{"valid", false}, {"path", err.substr(0, err.find(':'))}});
+            json dependencies = json::array(), layers = json::array();
+            for (const auto& layer : compiled.layers)
+            {
+                layers.push_back(layer.id);
+                if (!layer.mask.empty())
+                {
+                    const char* kind = layer.mask.contains("file") ? "file" :
+                        layer.mask.contains("recipe") ? "recipe" : "graph";
+                    json dep = {{"layer", layer.id}, {"kind", kind},
+                        {"requires_runtime_resolution", !layer.mask.contains("graph")}};
+                    if (!layer.mask.contains("graph"))
+                        dep["name"] = layer.mask.at(kind);
+                    if (layer.mask.contains("node"))
+                        dep["node"] = layer.mask.at("node");
+                    dependencies.push_back(std::move(dep));
+                }
+            }
+            return AgentResponse::Ok({{"valid", true}, {"layers", std::move(layers)},
+                {"peak_candidates", compiled.peakCandidates}, {"peak_is_upper_bound", true},
+                {"dependencies", std::move(dependencies)}}, ctx.detail);
+        });
+
+    registerCmd(
         AgentCommandSpec{"scene.schema", "scene", "Return JSON schemas for registered scene components.",
             R"({"properties":{"component":{"type":"string"}},"type":"object"})"_schema,
             AgentPermission::ReadOnly, true},
@@ -2264,6 +2370,9 @@ void SceneAgentBridge::Attach(AgentServer& server)
             if (params.contains("props") && !params["props"].is_object())
                 return AgentResponse::Fail("invalid_params", "props must be a JSON object.");
             const std::string& typeName = params["type"].get_ref<const std::string&>();
+            if (typeName == "ParticleEffect" &&
+                !ApplyComponentsPatch(*node, {{typeName, params.value("props", json::object())}}, true, true, err))
+                return AgentResponse::Fail("invalid_patch", err);
             if (params.contains("props"))
             {
                 auto temp = SceneComponentRegistry::Get().Create(typeName);
@@ -2440,7 +2549,9 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 return AgentResponse::Fail("component_not_found", "Component '" + compName + "' not found on " + node->Path());
             const ActionDesc* action = comp->GetTypeDesc().FindAction(actionName);
             const bool readOnly = action && action->permission == AgentPermission::ReadOnly;
-            json before = readOnly ? json{} : scene_.Serialize(AgentDetailLevel::Full);
+            // Preview actions validate before mutation. Do not snapshot an entire scene for each sampled tick.
+            const bool preview = compName == "ParticleEffect" && (actionName == "seek" || actionName == "isolate");
+            json before = readOnly || preview ? json{} : scene_.Serialize(AgentDetailLevel::Full);
             bool ok = false;
             json res;
             const json args = params.contains("args") ? params["args"] : json::object();
@@ -2453,7 +2564,7 @@ void SceneAgentBridge::Attach(AgentServer& server)
                 err = e.what();
                 ok = false;
             }
-            if (!ok && readOnly)
+            if (!ok && (readOnly || preview))
                 return AgentResponse::Fail("action_failed", err);
             if (!ok)
             {
@@ -2468,7 +2579,8 @@ void SceneAgentBridge::Attach(AgentServer& server)
             }
             if (!readOnly)
             {
-                PushUndoSnapshot(std::move(before));
+                if (!preview)
+                    PushUndoSnapshot(std::move(before));
                 NotifyMutated("scene.invoke:" + compName + "." + actionName);
             }
             return AgentResponse::Ok(json{

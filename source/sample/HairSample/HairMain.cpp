@@ -185,7 +185,7 @@ public:
     void OnUpdate(float dt) override
     {
         if (!options_.batch) elapsed_ += dt;
-        renderer_.Renderer().Update(dt);
+        renderer_.Renderer().Update(scene_, dt);
         if (auto* cam = scene_.FindPrimaryCamera()) cam->StepRig(dt);
     }
 

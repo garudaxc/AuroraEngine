@@ -75,6 +75,7 @@ def _help_tree() -> Dict[str, Any]:
             "physics": "Inspect Jolt physics status, raycast, shape sweep, or multi-point drop-to-ground placement.",
             "mesh": "Schema, validate, diagnose, define, list, inspect, delete, export GLB, sample-field, sample-surface, preview PNG, scatter-instances.",
             "texture": "Schema, list-recipes, validate graph/materials, preview PNG or UV samples.",
+            "vfx": "Discover and validate ParticleEffect assets, preview ticks and compare reference frames offline.",
             "instance": "Query a node's instances with --node, --offset and --limit.",
             "scene": "Query, duplicate, export-template, expand offline, or batch --file FILE [--capture PNG --check-errors].",
             "render": "Query capabilities, lights, node-status, material-status, visibility or stats for the last rendered scene.",
@@ -1002,6 +1003,33 @@ def build_parser() -> argparse.ArgumentParser:
     _add_procedural_parser(sub, "texture", "TextureGen schema, recipes, validation and preview")
     _add_procedural_parser(sub, "instance", "Page through the instances of a scene Model")
 
+    vfx = sub.add_parser("vfx", help="Author and review GPU particle effects").add_subparsers(dest="action", required=True)
+    for action in ("schema", "validate", "preview", "compare"):
+        fx = vfx.add_parser(action)
+        if action != "compare":
+            _add_target_args(fx)
+        if action in ("schema", "validate"):
+            fx.add_argument("--detail", choices=["summary", "full"], default="summary")
+        else:
+            fx.add_argument("--ticks", nargs="+", type=int, required=action == "preview",
+                            help="Increasing effect ticks, 60 per second. Defaults to frame indices for comparison.")
+            fx.add_argument("--out-dir", type=Path, required=True)
+        if action == "schema":
+            fx.add_argument("--module", help="Request only this module's fields")
+        elif action == "validate":
+            source = fx.add_mutually_exclusive_group(required=True)
+            source.add_argument("--json", dest="payload", help="ParticleEffect definition")
+            source.add_argument("--file", help="Local definition in UTF-8 JSON, or - for stdin")
+        elif action == "preview":
+            fx.add_argument("--node", required=True)
+            fx.add_argument("--layer", help="Also capture isolated, muted and absolute difference images")
+        elif action == "compare":
+            for side in ("reference", "actual"):
+                fx.add_argument("--" + side, nargs="+", required=True, type=Path, help="Aligned RGB or RGBA PNG frames")
+                fx.add_argument("--" + side + "-background", type=Path, help="Static clean plate for visibility metrics")
+                fx.add_argument("--" + side + "-crop", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
+            fx.add_argument("--threshold", type=int, default=8, help="Minimum channel difference for visibility, 1..255")
+
     p_terr = sub.add_parser("terrain", help="CDLOD terrain summary, sampling, recipe updates, sculpting and async flush")
     _add_target_args(p_terr)
     p_terr.add_argument("action", choices=["summary", "sample", "set-recipe", "sculpt", "flush"])
@@ -1129,6 +1157,12 @@ def main() -> int:
         if args.subcommand == "diff-png":
             _print_json(compare_png(args.a, args.b))
             return 0
+        if args.subcommand == "vfx" and args.action == "compare":
+            _print_json(AuroraAgentClient.vfx_compare(
+                args.reference, args.actual, args.out_dir, ticks=args.ticks, threshold=args.threshold,
+                reference_crop=args.reference_crop, actual_crop=args.actual_crop,
+                reference_background=args.reference_background, actual_background=args.actual_background))
+            return 0
         if args.subcommand == "smoke-fbx":
             return run_smoke_fbx(args.viewer, args.model, args.renderer, args.out_dir)
         if args.subcommand == "startup-bench":
@@ -1144,6 +1178,7 @@ def main() -> int:
             return 0
         if args.subcommand == "verify":
             _assert(args.scenario is None or args.suite in ("demo", "android-character"), "--scenario requires demo or android-character")
+            _assert(args.scenario != "vfx" or args.suite == "demo", "vfx requires the Windows demo suite")
             if args.suite in ("demo", "all"):
                 _assert(args.character_sample is not None, f"--character-sample is required for {args.suite}")
             if args.suite == "demo":
@@ -1212,6 +1247,19 @@ def main() -> int:
             payload = _procedural_payload(command, args)
         ctx, client = _open_target(args)
         with ctx:
+            if args.subcommand == "vfx":
+                if args.action == "schema":
+                    reply = client.vfx_schema(detail=args.detail, module=args.module)
+                elif args.action == "validate":
+                    definition = _read_json(args)
+                    if not isinstance(definition, dict):
+                        raise ValueError("Expected an effect definition object")
+                    reply = client.vfx_validate(definition, detail=args.detail, raise_on_error=False)
+                else:
+                    reply = client.vfx_preview(_parse_node_token(args.node), args.ticks, args.out_dir,
+                                               layer=args.layer, screenshot_to_host=getattr(ctx, "screenshot_to_host", None))
+                _print_json(reply)
+                return 0 if reply["ok"] else 1
             if args.subcommand in ("motion", "audio"):
                 payload = _load_optional_json_object(args.payload, args.file)
                 if args.subcommand == "motion":

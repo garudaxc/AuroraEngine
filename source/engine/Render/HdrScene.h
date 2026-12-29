@@ -56,7 +56,8 @@ public:
         const std::function<void()>& drawOpaque, std::string& error,
         RenderTarget* externalDepth = nullptr, PhysicalSky* sky = nullptr,
         const ImageSettings& image = {}, const Matrix4f& projection = Matrix4f::IDENTITY,
-        const HdrOpaqueExtension* extension = nullptr, const Composite& composite = {});
+        const HdrOpaqueExtension* extension = nullptr, const Composite& composite = {},
+        bool fractionalCoverage = false);
 
     // Borrowed until the next Draw/Reset. Excludes alpha-blended surfaces with depth writes off.
     RenderTarget* ImageDepth() const;
