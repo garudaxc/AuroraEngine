@@ -1,0 +1,107 @@
+{
+  "spawn": [0, 0, 0],
+  "initial_view": 1,
+  "views": [
+    {"name": "Impact and flame", "eye": [0, -6.4, 3.15], "target": [0, 0, 0.78], "fov": 33},
+    {"name": "Impact close", "eye": [-1.4, -4.8, 1.85], "target": [-1.4, 0, 0.55], "fov": 33},
+    {"name": "Impact above", "eye": [-1.4, -0.2, 6], "target": [-1.4, 0, 0.4], "fov": 43},
+    {"name": "Embers", "eye": [1.58, -3.8, 1.4], "target": [1.58, 0, 0.9], "fov": 34}
+  ],
+  "Environment": {"show_sky": false, "infinite_ground_enabled": false},
+  "PostProcess": {
+    "exposure_ev": -0.3, "fxaa_enabled": true, "shadow_mode": "off",
+    "bloom": {"enabled": true, "intensity": 0.22, "threshold": 1.05}
+  },
+  "nodes": [
+    {"name": "Impact", "transform": {"position": [-1.4, 0, 0.28]},
+      "components": {"ParticleEffect": {"effect": "impact", "seed": 73}}},
+    {"name": "Fire", "transform": {"position": [1.58, 0, 0.16]},
+      "components": {"ParticleEffect": {"effect": "fire", "seed": 329, "tick": 70}}}
+  ],
+  "effects": {
+    "impact": {
+      "version": 1,
+      "layers": [
+        {
+          "id": "flash", "space": "at_trigger",
+          "emit": {"burst": 1, "lifetime": 0.10},
+          "render": {"color": "#C3F7FF", "end_color": "#4FC4FF", "intensity": 15, "order": 5},
+          "curves": {"diameter": [[0,0.32],[0.18,1.6],[1,0.42]], "opacity": [[0,1],[0.25,0.92],[1,0]]}
+        },
+        {
+          "id": "ring", "start": 0.025, "space": "at_trigger",
+          "emit": {"burst": 1, "lifetime": 0.385},
+          "render": {"mode": "plane", "color": "#A9FAFF", "end_color": "#286BFF", "intensity": 4.2,
+            "order": 1, "spin": 78, "mask": {"recipe": "energy", "node": "glow", "seed": 541, "resolution": 256}},
+          "curves": {"diameter": [[0,0.35],[0.24,2.75],[0.52,4.65],[1,5.7]],
+            "opacity": [[0,0.3],[0.08,1],[0.48,0.8],[1,0]], "dissolve": [[0,0],[0.43,0.18],[1,0.89]]}
+        },
+        {
+          "id": "core", "space": "at_trigger",
+          "emit": {"burst": 8, "lifetime": [0.16,0.34], "shape": "sphere", "radius": 0.14},
+          "motion": {"speed": [0.6,3.2], "cone": 72, "drag": 3.1, "wobble": 0.09},
+          "render": {"color": "#E8FCFF", "end_color": "#1A53FC", "intensity": 1.9, "order": 3, "aspect": 0.72},
+          "curves": {"diameter": [[0,0.24],[0.2,0.94],[1,0.32]], "opacity": [[0,1],[0.3,0.81],[1,0]]}
+        },
+        {
+          "id": "sparks", "space": "at_trigger",
+          "emit": {"burst": 88, "lifetime": [0.19,0.59], "shape": "sphere", "radius": 0.18},
+          "motion": {"speed": [1.6,9.4], "cone": 98, "acceleration": [0,0,-7.8], "drag": 2.5},
+          "render": {"mode": "velocity", "color": "#DBFBFF", "end_color": "#2897FC", "intensity": 7.2,
+            "stretch": 0.067, "aspect": 1.7, "order": 4},
+          "curves": {"diameter": [[0,0.063],[0.24,0.044],[1,0.008]], "opacity": [[0,1],[0.45,0.95],[1,0]]}
+        },
+        {
+          "id": "smoke", "start": 0.055, "space": "at_trigger",
+          "emit": {"burst": 17, "lifetime": [0.49,0.88], "shape": "sphere", "radius": 0.22},
+          "motion": {"speed": [0.6,2.2], "cone": 83, "drag": 1.6, "acceleration": [0,0,0.7], "wobble": 0.08},
+          "render": {"color": "#659DCA", "end_color": "#202535", "blend": "premultiplied", "angle": [0,360],
+            "spin": -52, "order": -2,
+            "mask": {"seed": 461, "graph": {"nodes": {
+              "f": {"op": "FBM", "frequency": 6, "octaves": 6},
+              "puffs": {"op": "Levels", "source": "f", "low": 0.22, "high": 0.64},
+              "edge": {"op": "Shape", "shape": "ring", "radius": 0.09, "width": 0.395},
+              "out": {"op": "Multiply", "base": "puffs", "layer": "edge"}
+            }, "output": "out"}}},
+          "curves": {"diameter": [[0,0.32],[0.4,0.96],[1,1.52]],
+            "opacity": [[0,0],[0.2,0.74],[0.55,0.48],[1,0]], "dissolve": [[0,0],[0.6,0.1],[1,0.64]]}
+        }
+      ]
+    },
+    "fire": {
+      "version": 1, "period": 1.5,
+      "layers": [
+        {
+          "id": "aura",
+          "emit": {"rate": 5, "lifetime": 0.62, "origin": [0,0,0.28]},
+          "render": {"color": "#FD6419", "intensity": 0.29, "aspect": 0.9, "order": -1},
+          "curves": {"diameter": 2.0, "opacity": [[0,0],[0.5,0.45],[1,0]]}
+        },
+        {
+          "id": "flames",
+          "emit": {"rate": 32, "lifetime": [0.43,0.85], "shape": "sphere", "radius": 0.19},
+          "motion": {"speed": [0.93,1.75], "cone": 11, "acceleration": [0.18,0,0.91], "wobble": 0.13, "frequency": 1.4},
+          "render": {"color": "#FFD652", "end_color": "#D81907", "intensity": 2.85, "aspect": 0.51,
+            "angle": [-18,18], "spin": 5, "order": 1,
+            "mask": {"seed": 672, "resolution": 128, "graph": {"nodes": {
+              "f": {"op": "FBM", "frequency": 8, "octaves": 5},
+              "stretch": {"op": "Transform", "source": "f", "sx": 1, "sy": 0.45},
+              "disk": {"op": "Shape", "shape": "ring", "radius": 0.06, "width": 0.344},
+              "flame": {"op": "Warp", "source": "disk", "field": "stretch", "x": 0.34, "y": 0.25},
+              "out": {"op": "Levels", "source": "flame", "low": 0.09, "high": 0.79}
+            }, "output": "out"}}},
+          "curves": {"diameter": [[0,0.23],[0.24,0.58],[0.64,0.48],[1,0.15]],
+            "opacity": [[0,0],[0.14,0.84],[0.64,0.62],[1,0]], "dissolve": [[0,0],[0.48,0.11],[1,0.88]]}
+        },
+        {
+          "id": "embers",
+          "emit": {"rate": 38, "lifetime": [0.65,1.65], "shape": "ring", "radius": 0.2},
+          "motion": {"speed": [1.2,2.6], "cone": 23, "acceleration": [0.32,0,0.11], "drag": 0.69,
+            "wobble": 0.117, "frequency": 1.18},
+          "render": {"mode": "velocity", "stretch": 0.029, "color": "#FFE598", "end_color": "#F4350F", "intensity": 4.8, "order": 2},
+          "curves": {"diameter": [[0,0.04],[1,0.009]], "opacity": [[0,0],[0.13,0.95],[0.54,0.9],[1,0]]}
+        }
+      ]
+    }
+  }
+}

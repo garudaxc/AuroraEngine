@@ -37,7 +37,7 @@ void Require(bool ok,const std::string& message)
     if (!ok) throw std::runtime_error(message.empty()?"Scene playback failed":message);
 }
 
-class ScenePlayer final : public Application
+class ScenePlayer final : public Application, private SceneFrameObserver
 {
 public:
     explicit ScenePlayer(const Options& opts):Application("ScenePlayer"),options_(opts) {}
@@ -71,6 +71,7 @@ public:
         RendererConfig config;
         config.hiZ = config.terrain = false;
         config.texturePack = root/(std::string("texturegen")+suffix);
+        config.effectDirectory = root/"effects";
         Require(renderer_.Initialize(*assets_,scene_,error,config),error);
         auto* baker=renderer_.Dynamic().ResolveSurfaceBaker();
         Require(baker!=nullptr,"Unavailable texture generator");
@@ -97,7 +98,7 @@ public:
     void OnUpdate(float dt) override
     {
         if (options_.Capture()) return;
-        renderer_.Update(dt);
+        renderer_.Update(scene_, dt);
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_ESCAPE)) PostQuitMessage(0);
         if (input_.WasKeyPressed(KeyEvent::KEYCODE_R)) camera_->SetWorldTransform(initial_);
         auto forward=camera_->WorldForward();
@@ -159,6 +160,7 @@ public:
         const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         Draw();
         Require(GRenderDevice->FinishFrame(),"Final frame submission failed");
+        Require(effectStats_.at("warnings") == 0, "Unresolved particle layer: " + effectStats_.dump());
         if (!options_.png.empty())
         {
             FramePixels pixels;
@@ -169,7 +171,7 @@ public:
         {
             std::ofstream out(options_.report);
             out<<json{{"agent_enabled",bool(GA_ENABLE_AGENT_RUNTIME)},{"ready",true},{"frames",frames},
-                      {"sets",sets},{"resources",renderer_.Dynamic().SurfaceStats()},{"prepare_ms",elapsed}}.dump(2);
+                      {"sets",sets},{"vfx",effectStats_},{"resources",renderer_.Dynamic().SurfaceStats()},{"prepare_ms",elapsed}}.dump(2);
             out.close();
             Require(bool(out),"Cannot write the preparation report");
         }
@@ -193,18 +195,25 @@ private:
         return float(width)/float((std::max)(1u,height));
     }
 
+    void Publish(const ExtractedRenderScene&, const SceneFrameInfo& info, const ScopedSceneCounters&) override
+    {
+        effectStats_ = info.effectStats;
+    }
+
     void Draw()
     {
         uint32 width=0,height=0;
         GRenderDevice->GetFrameBufferSize(width,height);
         SceneViewRequest request(width,height);
         request.exactGpuStats = options_.Capture();
+        if (options_.Capture()) request.observer = this;
         const auto result = renderer_.Render(scene_,request);
         if (result.status == FrameStatus::Skipped && !options_.Capture()) return;
         Require(bool(result),result.stage + ": " + result.error);
     }
 
     Options options_;
+    json effectStats_;
     Scene scene_;
     SceneNode* camera_=nullptr;
     Transform initial_;

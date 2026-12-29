@@ -32,6 +32,7 @@ struct Request
     std::string path;
     json document;
     json context = json::object(), hostFiles = json::array();
+    std::filesystem::path effectDirectory;
     uint64_t id = 0, sceneRevision = 0, assetRevision = 0, agentRevision = 0;
     ProceduralBuild build;
     // Worker writes below become visible to the host at done.store(release).
@@ -58,7 +59,8 @@ bool ReadDocument(Request& job, std::string& error)
     }
     if (job.document.contains("scene_recipe"))
     {
-        if (!VerifySceneRecipe(job.document,job.document.at("scene_recipe"),job.hostFiles,error)) return false;
+        if (!VerifySceneRecipe(job.document, job.document.at("scene_recipe"), job.hostFiles, error,
+                               job.effectDirectory)) return false;
         job.context = job.document.at("scene_context");
     }
     return true;
@@ -73,6 +75,7 @@ struct SceneGeneration::State
     json result = {{"state","idle"},{"id",0},{"finished",true},{"committed",false}};
     uint64_t serial = 0;
     json hostFiles = json::array();
+    std::filesystem::path effectDirectory;
     std::mutex mutex;
     std::condition_variable wake;
     std::shared_ptr<Request> queued;
@@ -117,7 +120,11 @@ struct SceneGeneration::State
 SceneGeneration::SceneGeneration() : state_(std::make_unique<State>()) {}
 SceneGeneration::~SceneGeneration() { Shutdown(); }
 
-void SceneGeneration::SetHostFiles(json files) { state_->hostFiles = std::move(files); }
+void SceneGeneration::SetHostFiles(json files, std::filesystem::path effectDirectory)
+{
+    state_->hostFiles = std::move(files);
+    state_->effectDirectory = std::move(effectDirectory);
+}
 
 const json& SceneGeneration::Context() const
 {
@@ -131,7 +138,7 @@ bool SceneGeneration::Finalize(const Scene& scene, const std::string& path, cons
     auto doc = scene.Serialize(AgentDetailLevel::Full);
     doc["scene_context"] = context;
     json recipe;
-    if (!BuildSceneRecipe(doc,state_->hostFiles,recipe,error)) return false;
+    if (!BuildSceneRecipe(doc, state_->hostFiles, recipe, error, state_->effectDirectory)) return false;
     doc["scene_recipe"] = std::move(recipe);
     return SaveSceneDocument(path,doc,error);
 }
@@ -179,6 +186,7 @@ bool SceneGeneration::Start(const Scene& scene, const json& p, std::string& erro
     if (p.contains("document")) job->document = p.at("document");
     job->id = ++s.serial;
     job->hostFiles = s.hostFiles;
+    job->effectDirectory = s.effectDirectory;
     job->sceneRevision = scene.Revision();
     job->agentRevision = s.server ? s.server->Revision() : 0;
     job->assetRevision = scene.ProceduralAssets().Revision();

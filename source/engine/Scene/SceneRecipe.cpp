@@ -3,6 +3,7 @@
 #include "Core/DeterministicRandom.h"
 #include "Render/MeshGen/ProceduralMaterial.h"
 #include "Resource/AssetCatalog.h"
+#include "Scene/ParticleEffect.h"
 #include "Scene/TerrainComponent.h"
 
 #define TINYGLTF_NO_STB_IMAGE
@@ -13,12 +14,34 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 
 namespace Aurora
 {
+std::filesystem::path ResolveEffectMaskFile(const std::filesystem::path& directory, const std::string& name)
+{
+    namespace fs = std::filesystem;
+    const auto path = fs::u8path(name);
+    if (directory.empty() || name.empty() || path.has_root_path() ||
+        name.find_first_of(":\\") != std::string::npos || name.find('\0') != std::string::npos)
+        throw std::runtime_error("Expected a mask path relative to the effect asset directory");
+    for (const auto& part : path)
+        if (part == ".." || part == ".")
+            throw std::runtime_error("Invalid effect mask path segment");
+    std::error_code ec;
+    const auto root = fs::canonical(directory, ec);
+    if (ec) throw std::runtime_error("Effect asset directory unavailable");
+    const auto target = fs::canonical(root / path, ec);
+    if (ec) throw std::runtime_error("Missing effect mask " + name);
+    const auto relative = target.lexically_relative(root);
+    if (relative.empty() || *relative.begin() == ".." || !fs::is_regular_file(target, ec))
+        throw std::runtime_error("Mask is not a file inside the effect asset directory");
+    return target;
+}
+
 namespace
 {
 using nlohmann::json;
@@ -62,9 +85,13 @@ struct Inputs
     json catalog = json::object();
     std::set<fs::path> seen;
     std::set<std::string> materials;
+    std::set<std::string> effects;
+    std::map<fs::path, json> recipeNodes;
     const json& assets;
+    const fs::path& effectDirectory;
 
-    explicit Inputs(const json& scene) : assets(Field(scene, "procedural_assets")) {}
+    Inputs(const json& scene, const fs::path& directory)
+        : assets(Field(scene, "procedural_assets")), effectDirectory(directory) {}
 
     // Same FNV-1a + SplitMix64 checksum as HashString64, streamed for large models.
     // Only the source document and trusted host bindings can supply paths here.
@@ -271,12 +298,54 @@ struct Inputs
         }
     }
 
+    // Discover dependencies from referenced source definitions, never from paths
+    // in scene_recipe. Embedded graphs already participate in the section hash.
+    void Effect(const json& component, const std::string& owner)
+    {
+        const auto name = component.at("effect").get<std::string>();
+        if (!effects.insert(name).second) return;
+        const auto& definitions = Field(assets, "effects");
+        if (!definitions.contains(name))
+            throw std::runtime_error(owner + ": unknown effect " + name);
+        ParticleEffectAsset effect;
+        std::string error;
+        if (!CompileParticleEffect(definitions.at(name), effect, error))
+            throw std::runtime_error(owner + "." + name + ": " + error);
+        for (const auto& layer : effect.layers)
+        {
+            const auto& mask = layer.mask;
+            const bool recipe = mask.contains("recipe");
+            if (!recipe && !mask.contains("file")) continue;
+            const auto where = owner + "." + name + "." + layer.id + ".render.mask";
+            const auto file = recipe ? mask.at("recipe").get<std::string>() + ".json" :
+                                       mask.at("file").get<std::string>();
+            try
+            {
+                const auto path = ResolveEffectMaskFile(effectDirectory, file);
+                File(path, where, "effects/" + file);
+                if (recipe)
+                {
+                    auto [it, inserted] = recipeNodes.try_emplace(path);
+                    if (inserted)
+                        it->second = json::parse(TextureGraph::Load(path).ToJson()).at("nodes");
+                    if (mask.contains("node") && !it->second.contains(mask.at("node").get<std::string>()))
+                        throw std::runtime_error("Unknown recipe node " + mask.at("node").dump());
+                }
+            }
+            catch (const std::exception& e)
+            {
+                throw std::runtime_error(where + " (" + file + "): " + e.what());
+            }
+        }
+    }
+
     void Node(const json& node)
     {
         const auto path = node.value("path", node.value("name", "root"));
         const auto& components = Field(node, "components");
         if (components.contains("Model")) Model(components.at("Model"), path + ".Model");
         if (components.contains("Terrain")) Terrain(components.at("Terrain"), path + ".Terrain");
+        if (components.contains("ParticleEffect")) Effect(components.at("ParticleEffect"), path + ".ParticleEffect");
         if (components.contains("Environment"))
         {
             const auto& env = components.at("Environment");
@@ -292,13 +361,14 @@ struct Inputs
 };
 } // namespace
 
-bool BuildSceneRecipe(const json& scene, const json& hostFiles, json& result, std::string& error)
+bool BuildSceneRecipe(const json& scene, const json& hostFiles, json& result, std::string& error,
+                      const fs::path& effectDirectory)
 try
 {
     error.clear();
     if (!Field(scene, "root").is_object() || !hostFiles.is_array())
         throw std::invalid_argument("Expected a scene root and an array of host files.");
-    Inputs inputs(scene);
+    Inputs inputs(scene, effectDirectory);
     inputs.Slots(Field(inputs.assets, "materials"), "procedural_assets.materials");
     for (const auto& mesh : Field(inputs.assets, "meshes").items())
         inputs.Slots(Field(mesh.value(), "materials"), "procedural_assets.meshes." + mesh.key() + ".materials");
@@ -321,7 +391,8 @@ catch (const std::exception& e)
     return false;
 }
 
-bool VerifySceneRecipe(const json& scene, const json& recipe, const json& hostFiles, std::string& error)
+bool VerifySceneRecipe(const json& scene, const json& recipe, const json& hostFiles, std::string& error,
+                       const fs::path& effectDirectory)
 {
     if (!Field(recipe, "schema_version").is_number_integer() || recipe.at("schema_version") != 1)
         error = "Unsupported scene_recipe.schema_version.";
@@ -333,7 +404,7 @@ bool VerifySceneRecipe(const json& scene, const json& recipe, const json& hostFi
     else
     {
         json current;
-        if (!BuildSceneRecipe(scene, hostFiles, current, error)) return false;
+        if (!BuildSceneRecipe(scene, hostFiles, current, error, effectDirectory)) return false;
         const auto& expected = recipe.at("files");
         const auto& files = current.at("files");
         for (size_t i = 0; i < files.size(); ++i)

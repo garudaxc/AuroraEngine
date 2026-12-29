@@ -185,6 +185,54 @@ std::vector<const ProceduralMaterialAsset*> ProceduralAssetLibrary::ListMaterial
     return out;
 }
 
+bool ProceduralAssetLibrary::DefineEffect(const std::string& name, const json& definition, std::string& error)
+{
+    if (!IsValidAssetName(name) || (definition.contains("id") && definition.at("id") != name))
+    {
+        error = "Invalid effect name or mismatched definition.id: " + name;
+        return false;
+    }
+    if (const auto* old = FindEffect(name); old && old->definition == definition)
+        return true;
+    ParticleEffectAsset compiled;
+    if (!CompileParticleEffect(definition, compiled, error))
+    {
+        error = name + ": " + error;
+        return false;
+    }
+    compiled.revision = ++revision_;
+    effects_.insert_or_assign(name, std::move(compiled));
+    return true;
+}
+
+const ParticleEffectAsset* ProceduralAssetLibrary::FindEffect(const std::string& name) const
+{
+    const auto it = effects_.find(name);
+    return it != effects_.end() ? &it->second : nullptr;
+}
+
+bool ProceduralAssetLibrary::CheckEffect(const std::string& name, const std::string& solo,
+                                        const std::string& mute, std::string& error) const
+{
+    const auto* asset = FindEffect(name);
+    if (!asset)
+    {
+        error = "ParticleEffect.effect: unknown effect '" + name + "'. Define it first with define_effect.";
+        return false;
+    }
+    for (const auto* id : {&solo, &mute})
+    {
+        if (!id->empty() && std::none_of(asset->layers.begin(), asset->layers.end(),
+            [id](const EffectLayer& layer) { return layer.id == *id; }))
+        {
+            error = std::string("ParticleEffect.") + (id == &solo ? "solo" : "mute") +
+                ": unknown layer '" + *id + "' in '" + name + "'.";
+            return false;
+        }
+    }
+    return true;
+}
+
 AssetDependencies ProceduralAssetLibrary::DirectDependencies(const json& definition) const
 {
     AssetDependencies result;
@@ -398,6 +446,7 @@ void ProceduralAssetLibrary::Clear()
     dependents_.clear();
     prefabRevisions_.clear();
     prefabs_.clear();
+    effects_.clear();
     meshes_.clear();
     materials_.clear();
     ++revision_;
@@ -416,11 +465,14 @@ json ProceduralAssetLibrary::Serialize() const
     json matsJson = json::object();
     for (const auto& [k, v] : materials_)
         matsJson[k] = v.definition;
-    return json{
+    json out{
         {"prefabs", prefabs_},
         {"meshes", std::move(meshesJson)},
         {"materials", std::move(matsJson)},
     };
+    for (const auto& [name, asset] : effects_)
+        out["effects"][name] = asset.definition;
+    return out;
 }
 
 bool ProceduralAssetLibrary::Deserialize(const json& doc, std::string& error)
@@ -491,6 +543,17 @@ bool ProceduralAssetLibrary::Deserialize(const json& doc, std::string& error)
         if (!CheckMeshSlots(item.second.materials, parsed, error)) return false;
     if (const auto it = doc.find("prefabs"); it != doc.end() && !parsed.DefinePrefabs(*it, error))
         return false;
+    if (const auto it = doc.find("effects"); it != doc.end())
+    {
+        if (!it->is_object())
+        {
+            error = "'procedural_assets.effects' must be an object.";
+            return false;
+        }
+        for (auto effect = it->begin(); effect != it->end(); ++effect)
+            if (!parsed.DefineEffect(effect.key(), effect.value(), error))
+                return false;
+    }
     *this = std::move(parsed);
     return true;
 }

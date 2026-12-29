@@ -69,6 +69,7 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - **地形采样与实例**：`mesh sample-field` 查数学高度场或 SDF，`mesh sample-surface --space world` 查网格在世界 XY 的最高交点。大量同一原型用 `mesh scatter-instances --node /Hill --target-node /Rocks --count 32 --expected-revision <revision>` 一次替换目标实例，`instance query` 只读分页。核对 `placed`、`rejected`、`render node-status` 和 `render stats --detail full`。单次查询上限 4096 点。
 - **纹理排障**：`texture validate` 查看 `missing_inputs`，`texture preview` 可读回中间节点 PNG 和 UV 样本。用 `render material-status --detail full` 检查材质槽、通道、回退和覆盖警告。CPU 校验无法保证 GPU 生成或绑定成功。
 - **交还交互**：需要用户操作时启动有窗口的 CharacterSample。保留原相机控制方式，检查 `status` 的模拟模式，恢复本次自动化改变的暂停与输入状态，详见[运行时指南](docs/agent/skills/runtime-inspect-and-play.md)。
+- **按参考制作粒子效果**　从 `CharacterSample --demo vfx` 和[制作指南](docs/agent/skills/gpu-particles.md)开始。用 `vfx schema`、`vfx validate` 检查分层配方，`scene batch` 定义和实例化 `ParticleEffect`。锁定机位与种子，用 `vfx preview`、`vfx compare` 检查多帧、独显和开关差分。旧版银河继续使用 `ParticleSystem`。
 - **实帧诊断**：CharacterSample 和 FBXViewer 使用 `render lights`、`render material-status --warnings-only`、`render visibility` 与 `camera screen-bounds` 分析最近一次绘制。暂停态修改后可用 `render refresh` 轻量刷新快照（无需步进或读回 PNG）。动态材质覆盖已走 ConstantBuffer 真 HDR（`cbuffer_hdr`）。对照 `render_serial` 和 `stale`。已提交绘制不保证像素可见。
 - **复用场景与空间检查**：先用 `scene expand --file tools/agent/examples/moon_court.json --output tools/out/court.batch.json` 离线检查模板与阵列（支持 `pivot` 底/顶对齐与 `group_name` 自动分组）。可直接将源文档传给 `scene batch`，支持原生 `set_where`/`delete_where` 条件批量操作及 `scene overlaps` 3D 重叠检测。重复物件仍为普通节点。
 - **批量编辑**：`scene batch --file <JSON> --settle-frames 6 --capture <PNG> --check-errors`。完整请求上限 4 MiB。若 `result.committed=true` 且 `ok=false`，只检查失败阶段，避免重复创建。详见[运行时指南](docs/agent/skills/runtime-inspect-and-play.md)。
@@ -97,5 +98,6 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - 扫描资产离线摄入、`preview_sheet.png` 与 `asset.*` 目录发现：[scanned-assets-and-catalog.md](docs/agent/skills/scanned-assets-and-catalog.md)
 - CDLOD 地形控制、非破坏性雕刻与 Jolt 物理查询/贴地：[terrain-and-physics.md](docs/agent/skills/terrain-and-physics.md)
 - 增量动态 BVH、LODGroup 与双后端 GPU Driven Hi-Z 剔除：[gpu-driven-and-lod.md](docs/agent/skills/gpu-driven-and-lod.md)
+- 轻量 GPU 粒子[设计与实施计划](docs/architecture/gpu-particles.md)及[按参考制作指南](docs/agent/skills/gpu-particles.md)
 - Android 真机构建、Socket 转发与自动验收：[android-device-testing.md](docs/agent/skills/android-device-testing.md)
 - HarmonyOS 真机构建、HDC 转发与自动验收：[harmonyos-device-testing.md](docs/agent/skills/harmonyos-device-testing.md)

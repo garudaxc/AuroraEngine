@@ -165,7 +165,7 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
     const BloomSettings& bloom, RenderVisualizationMode visualization,
     const std::function<void()>& drawOpaque, std::string& error, RenderTarget* externalDepth, PhysicalSky* sky,
     const ImageSettings& settings, const Matrix4f& projection, const HdrOpaqueExtension* extension,
-    const Composite& composite)
+    const Composite& composite, bool fractionalCoverage)
 {
     GA_PROFILE_SCOPE_CAT("HdrScene::Draw", ProfileCategory::Render);
     error.clear();
@@ -209,7 +209,8 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
         return false;
     }
     if ((image.ColorBalance() && (!data.lift || !data.gain)) ||
-        (image.Grade() && (!data.grade || !data.bypassAces)) || (image.Resolve() && !data.resolveCoverage))
+        (image.Grade() && (!data.grade || !data.bypassAces)) ||
+        ((image.Resolve() || fractionalCoverage) && !data.resolveCoverage))
     {
         error = "The tonemap shader must be updated to support image settings.";
         return false;
@@ -393,7 +394,9 @@ bool HdrScene::Draw(unsigned width, unsigned height, const Matrix4f* clipToSky, 
             return false;
     }
 
-    const bool coverage = image.Resolve() && effectiveClipToSky == nullptr;
+    // A soft sprite over the clear target has fractional alpha even at native resolution.
+    // Use the existing premultiplied resolve to avoid clipping it at the opaque alpha threshold.
+    const bool coverage = (image.Resolve() || fractionalCoverage) && effectiveClipToSky == nullptr;
     const bool blendHalo = coverage || (bloomTarget != nullptr && effectiveClipToSky == nullptr);
     GA_PROFILE_SCOPE_CAT("HdrScene::Tonemap", ProfileCategory::PostProcess);
     RenderPassDesc tonemapPass{};

@@ -47,10 +47,12 @@ class DemoSuiteTests(unittest.TestCase):
             "yard": {"standard": "station", "daylight": "outdoor-lighting", "inspection": "inspection"},
             "stress": {"ridge": "ridge", "depot": "depot"},
             "particles": {"standard": "particles"},
+            "vfx": {"standard": "vfx"},
             "night-lighting": {"standard": "night-lighting"},
             "ocean": {"standard": "ocean"},
         })
         self.assertNotIn("night-lighting", verify_demo.DAILY)
+        self.assertNotIn("vfx", verify_demo.DAILY)
         with patch.object(cli, "run_demo_suite") as verify:
             self.assertEqual(self.run_cli("--suite", "demo", "--renderer", "vulkan", "--scenario",
                                           "night-lighting", "--character-sample", "CharacterSample.exe",

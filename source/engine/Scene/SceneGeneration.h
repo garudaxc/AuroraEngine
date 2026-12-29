@@ -2,6 +2,7 @@
 
 #include "tinygltf/json.hpp"
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -22,7 +23,7 @@ public:
     SceneGeneration& operator=(const SceneGeneration&) = delete;
 
     void Attach(AgentServer& server, Scene& scene);
-    void SetHostFiles(nlohmann::json files);
+    void SetHostFiles(nlohmann::json files, std::filesystem::path effectDirectory = {});
     bool Finalize(const Scene& scene, const std::string& path, const nlohmann::json& context, std::string& error) const;
     const nlohmann::json& Context() const;
     void Shutdown();

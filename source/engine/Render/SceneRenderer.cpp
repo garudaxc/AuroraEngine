@@ -13,6 +13,7 @@
 #include "Render/AtmosphereLayout.h"
 #include "Render/SceneDynamicRenderer.h"
 #include "Render/SceneParticlePass.h"
+#include "Render/ParticleEffectPass.h"
 #include "Render/SceneSkinnedPass.h"
 #include "Render/TerrainRenderer.h"
 #include "Render/ViewTimings.h"
@@ -119,6 +120,7 @@ struct SceneRenderer::State
     SceneDynamicRenderer dynamic;
     TerrainRenderer terrain;
     SceneParticlePass particles;
+    ParticleEffectPass effects;
     HiZPass hiZ;
     CloudBake clouds;
     OceanRenderer ocean;
@@ -140,6 +142,7 @@ struct SceneRenderer::State
     {
         current.reset();
         particles.Reset();
+        effects.Reset();
         terrain.Reset();
         hiZ.Reset();
         dynamic.Reset();
@@ -147,6 +150,11 @@ struct SceneRenderer::State
 
     // Hosts with a custom environment or private PBR shaders retain their own bindings.
     bool UsesSceneLighting() const { return config.followEnvironment && !config.buildEnvironment; }
+
+    TextureGenerator* EffectTextures(const ExtractedRenderScene& frame)
+    {
+        return textures || frame.effects.empty() ? textures : dynamic.ResolveTextureGenerator();
+    }
     bool Rebuild(const ExtractedRenderScene& scene, SkinnedModel* model, std::string& error);
     bool Prepare(Scene& scene, RenderFrame& frame);
     void Depth(RenderFrame& frame);
@@ -171,7 +179,7 @@ struct SceneRenderer::Candidate
     SceneRenderer renderer;
     SceneDynamicRenderer::Warmup warmup;
     ExtractedRenderScene frame;
-    enum class Step { Skin, Sky, Ocean, Particles, Resources };
+    enum class Step { Skin, Sky, Ocean, Particles, Effects, Resources };
     Step step = Step::Skin;
     bool ready = false;
 };
@@ -193,6 +201,19 @@ SceneDynamicRenderer& SceneRenderer::Dynamic() { return state_->dynamic; }
 TerrainRenderer& SceneRenderer::Terrain() const { return state_->terrain; }
 SceneParticlePass& SceneRenderer::Particles() { return state_->particles; }
 void SceneRenderer::Update(float dt) { state_->particles.Update(dt); }
+void SceneRenderer::Update(Scene& scene, float dt)
+{
+    Update(dt);
+    const auto* ids = scene.ComponentNodes("ParticleEffect");
+    if (!ids) return;
+    for (const auto id : *ids)
+    {
+        auto* node = scene.FindById(id);
+        if (!node || !node->IsActiveInHierarchy()) continue;
+        auto* effect = node->GetComponent<ParticleEffectComponent>();
+        if (effect && effect->IsEnabled()) effect->Advance(dt);
+    }
+}
 void SceneRenderer::SetTextureGenerator(TextureGenerator* textures)
 {
     state_->textures = textures;
@@ -397,6 +418,18 @@ try
         progress["stage"] = "particles";
         if (!next.particles.Prepare(frame, *next.assets, next.textures, next.config.particleDensity, error))
             return false;
+        pending.step = Step::Effects;
+        if (frame.particles && !frame.effects.empty()) return true;
+    }
+    if (pending.step == Step::Effects)
+    {
+        // Live editing tolerates a bad mask and skips the affected layer.
+        // Require every layer to be ready before replacing the live scene.
+        progress["stage"] = "vfx";
+        progress["effects"] = frame.effects.size();
+        if (!next.effects.Prepare(frame, *next.assets, next.EffectTextures(frame), next.config.effectDirectory, error) ||
+            !next.effects.CheckReady(staged, error))
+            return false;
         pending.step = Step::Resources;
     }
     ready = pending.ready = warmup.ready && terrainsReady == frame.terrains.size();
@@ -452,7 +485,7 @@ bool SceneRenderer::CheckSceneReady(const Scene& scene, std::string& error) cons
             !state_->dynamic.CheckMaterials(*model, scene.ProceduralAssets(), error))
             error = node.Path() + ": " + error;
     });
-    return error.empty();
+    return error.empty() && state_->effects.CheckReady(scene, error);
 }
 
 bool SceneRenderer::PrepareSkin(SkinnedModel& model, std::string& error)
@@ -579,7 +612,7 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
     f.showGround = lighting->ground && frame.terrains.empty() && !frame.ocean &&
         (!frame.environment || frame.environment->infiniteGroundEnabled_);
     const bool linear = f.view.linearPass || f.showSky || f.showGround || f.visible || frame.particles || frame.ocean ||
-        !frame.terrains.empty() || !frame.dynamicModels.empty() || dynamic.HasGpuDrivenBatches() ||
+        !frame.effects.empty() || !frame.terrains.empty() || !frame.dynamicModels.empty() || dynamic.HasGpuDrivenBatches() ||
         (f.source && (f.source->beforeDynamic || f.source->afterDynamic || f.source->transparent));
     result.hdr = lighting->hdr && (f.view.hdr == HdrPolicy::Required ||
         (linear && f.view.hdr == HdrPolicy::Automatic));
@@ -618,6 +651,11 @@ bool SceneRenderer::State::Prepare(Scene& scene, RenderFrame& f)
         if (f.post.shadowMode_ == SceneShadowMode::RayTraced) result.shadowFallback = reason;
     }
     timings.Begin(f.result.requestId);
+    auto* masks = EffectTextures(frame);
+    if (!ViewTimings::Measure(frame.effects.empty() ? nullptr : &timings, ViewTimings::VfxEvaluate, [&] {
+        return effects.Prepare(frame, *assets, masks, config.effectDirectory, error);
+    }))
+        return f.Fail("vfx", error);
     if (!sky.Prepare(*assets, frame, result.hdr && UsesSceneLighting() && f.view.FullViewport(), error, &timings))
         return f.Fail("lighting_update_failed", error);
     lighting->environment.SetPhysicalSky(sky.Active() ? &sky : nullptr);
@@ -1012,7 +1050,7 @@ bool SceneRenderer::State::DrawTranslucent(RenderFrame& f)
         return f.Fail("ocean_draw", error);
     if (f.source && !Submit(f, f.source->transparent)) return false;
     ParticleAtmosphere air;
-    if (sky.Active() && frame.particles)
+    if (sky.Active() && (frame.particles || !frame.effects.empty()))
     {
         const float tx = 1.0f / camera.proj._11;
         const float ty = 1.0f / camera.proj._22;
@@ -1023,6 +1061,9 @@ bool SceneRenderer::State::DrawTranslucent(RenderFrame& f)
     }
     if (f.viz == RenderVisualizationMode::Lit && !particles.Draw(error,air))
         return f.Fail("particles_draw", error);
+    if (f.viz == RenderVisualizationMode::Lit && !frame.effects.empty() &&
+        !ViewTimings::Measure(&timings, ViewTimings::VfxDraw, [&] { return effects.Draw(error, air); }))
+        return f.Fail("vfx_draw", error);
     return true;
 }
 
@@ -1103,7 +1144,8 @@ bool SceneRenderer::State::Compose(RenderFrame& f)
                 };
             if (!lighting->hdr.Draw(v.width, v.height, sky, f.post.exposureEv_, bloom,
                     f.viz, objects, error, depth, &this->sky, f.image, f.scene.camera.proj,
-                    f.ssr ? &extension : nullptr, composite))
+                    f.ssr ? &extension : nullptr, composite,
+                    f.viz == RenderVisualizationMode::Lit && !f.scene.effects.empty()))
                 return ok ? f.Fail("hdr_draw", error) : false;
         }
         else
@@ -1156,6 +1198,7 @@ void SceneRenderer::State::Publish(RenderFrame& f)
     info.spatialIndex = f.scene.spatialStats;
     info.surfaceStats = dynamic.SurfaceStats();
     info.particleStats = particles.Stats().ToJson();
+    info.effectStats = effects.Stats();
     info.pipeline = {{"request_id", result.requestId}, {"device_generation", generation},
         {"viewport", {rect.x, rect.y, rect.width, rect.height}}, {"fxaa", result.fxaa},
         {"replayed", result.replayed}, {"hi_z", result.hiZ}, {"gpu_culling", result.gpuCulling},

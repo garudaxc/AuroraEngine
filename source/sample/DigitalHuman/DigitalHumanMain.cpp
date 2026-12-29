@@ -161,7 +161,7 @@ public:
         if (options_.Offscreen())
             return;
 
-        renderer_.Renderer().Update(dt);
+        renderer_.Renderer().Update(scene_, dt);
         frameDelta_ = dt;
         if (dt > 0.0f)
         {

@@ -52,8 +52,10 @@ class AuroraAgentError(RuntimeError):
 
 
 if __package__:
+    from . import vfx_tools
     from .scene_templates import expand_scene, export_template, normalize_create_node
 else:
+    import vfx_tools
     from scene_templates import expand_scene, export_template, normalize_create_node
 
 
@@ -1094,6 +1096,19 @@ class AuroraAgentClient(ABC):
 
     def instance_query(self, node: int | str, *, detail: str = "summary", **params) -> Dict[str, Any]:
         return self.request("instance.query", {"node": node, **params}, detail=detail)
+
+    def vfx_schema(self, detail: str = "summary", *, module: str | None = None) -> Dict[str, Any]:
+        return self.request("vfx.schema", {"module": module} if module is not None else {}, detail=detail)
+
+    def vfx_validate(self, definition: dict, *, detail: str = "summary", raise_on_error: bool = True) -> Dict[str, Any]:
+        return self.request("vfx.validate", {"definition": definition}, detail=detail, raise_on_error=raise_on_error)
+
+    def vfx_preview(self, node: int | str, ticks: Sequence[int], out_dir: str | Path, *,
+                    layer: str | None = None, screenshot_to_host=None) -> Dict[str, Any]:
+        """Capture fixed ticks in a dedicated preview session. Restore playback and layer visibility."""
+        return vfx_tools.preview(self, node, ticks, out_dir, layer, screenshot_to_host or self.screenshot)
+
+    vfx_compare = staticmethod(vfx_tools.compare)
 
     def texture_schema(self, detail: str = "summary", **filters) -> Dict[str, Any]:
         return self.request("texture.schema", filters, detail=detail)

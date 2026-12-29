@@ -90,6 +90,7 @@
 
 int RunMeshGenUnitTests();
 int RunSceneFrameUnitTests();
+int RunParticleEffectUnitTests();
 int RunPhysicsUnitTests();
 
 namespace
@@ -1027,7 +1028,63 @@ void TestSceneRecipe()
         GA_CHECK(error.find("Slope") != std::string::npos && error.find("height.raw") != std::string::npos);
         std::ofstream(height, std::ios::binary) << "1234";
         GA_CHECK(VerifySceneRecipe(loaded, recipe, files, error));
+        // Providing an effect directory alone must not change a legacy signature.
+        json rebuilt;
+        GA_CHECK(BuildSceneRecipe(loaded, files, rebuilt, error, dir) && rebuilt == recipe);
     }
+
+    // Only referenced effects add external inputs. Multiple nodes can use one
+    // definition. PNG bytes are opaque to the recipe, decoding belongs to the renderer.
+    const auto masks = dir / "effects";
+    std::filesystem::create_directories(masks / "sprites");
+    const auto png = masks / "sprites" / "dust.png";
+    const auto energy = masks / "energy.json";
+    std::ofstream(png, std::ios::binary) << "mask-a";
+    std::ofstream(energy) << R"({"nodes":{"ring":{"op":"Shape","shape":"ring","radius":0.3,"width":0.1}},"output":"ring"})";
+    auto fx = json::parse(R"({
+        "root":{"children":[
+            {"name":"First","components":{"ParticleEffect":{"effect":"hit"}}},
+            {"name":"Second","components":{"ParticleEffect":{"effect":"hit"}}}
+        ]},
+        "procedural_assets":{"effects":{
+            "hit":{"version":1,"layers":[
+                {"id":"shards","render":{"mask":{"file":"sprites/dust.png"}}},
+                {"id":"rim","render":{"mask":{"recipe":"energy","node":"ring"}}}
+            ]},
+            "unused":{"version":1,"layers":[{"id":"missing","render":{"mask":{"file":"missing.png"}}}]}
+        }}
+    })");
+    json fxRecipe;
+    GA_CHECK(!BuildSceneRecipe(fx, files, fxRecipe, error));
+    const bool builtEffects = BuildSceneRecipe(fx, files, fxRecipe, error, masks);
+    GA_CHECK(builtEffects);
+    if (builtEffects)
+    {
+        const auto& inputs = fxRecipe.at("files");
+        GA_CHECK(inputs.size() == 3);
+        GA_CHECK(inputs.at(0).at("path") == "effects/sprites/dust.png");
+        GA_CHECK(inputs.at(1).at("path") == "effects/energy.json");
+        GA_CHECK(VerifySceneRecipe(fx, fxRecipe, files, error, masks));
+        std::ofstream(png, std::ios::binary) << "mask-b";
+        GA_CHECK(!VerifySceneRecipe(fx, fxRecipe, files, error, masks));
+        GA_CHECK(error.find("content changed") != std::string::npos && error.find("dust.png") != std::string::npos);
+        std::ofstream(png, std::ios::binary) << "mask-a";
+        std::ofstream(energy) << R"({"nodes":{"ring":{"op":"Shape","shape":"ring","radius":0.4,"width":0.1}},"output":"ring"})";
+        GA_CHECK(!VerifySceneRecipe(fx, fxRecipe, files, error, masks));
+        GA_CHECK(error.find("content changed") != std::string::npos && error.find("energy.json") != std::string::npos);
+        auto& layers = fx["procedural_assets"]["effects"]["hit"]["layers"];
+        layers[1]["render"]["mask"]["node"] = "unknown";
+        GA_CHECK(!BuildSceneRecipe(fx, files, fxRecipe, error, masks));
+        GA_CHECK(error.find("unknown") != std::string::npos);
+        layers[1]["render"]["mask"]["node"] = "ring";
+        layers[0]["render"]["mask"]["file"] = "../outside.png";
+        GA_CHECK(!BuildSceneRecipe(fx, files, fxRecipe, error, masks));
+        GA_CHECK(error.find("mask.file") != std::string::npos);
+    }
+    std::filesystem::remove(png);
+    std::filesystem::remove(energy);
+    std::filesystem::remove(masks / "sprites");
+    std::filesystem::remove(masks);
     std::filesystem::remove(mesh);
     GA_CHECK(!BuildSceneRecipe(scene, files, recipe, error));
     GA_CHECK(error.find("Stone") != std::string::npos && error.find("stone.json") != std::string::npos);
@@ -5755,6 +5812,7 @@ int main()
     TestSkinSssAndBrdfLut();
     gFailures += RunMeshGenUnitTests();
     gFailures += RunSceneFrameUnitTests();
+    gFailures += RunParticleEffectUnitTests();
     gFailures += RunPhysicsUnitTests();
 
     if (gFailures != 0)

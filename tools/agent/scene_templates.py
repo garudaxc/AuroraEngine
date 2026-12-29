@@ -448,9 +448,10 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
         document, base_dir = _read(path), path.parent
     if isinstance(document, list):
         document = {"ops": document}
-    _object(document, "scene document", {"templates", "materials", "meshes", "prefabs", "motions", "ops"})
+    kinds = {"materials", "meshes", "prefabs", "motions", "effects"}
+    _object(document, "scene document", {"templates", "ops"} | kinds)
     ops = document.get("ops", [])
-    definitions = any(document.get(kind) for kind in ("materials", "meshes", "prefabs", "motions"))
+    definitions = any(document.get(kind) for kind in kinds)
     if not isinstance(ops, list) or (not ops and not definitions):
         raise ValueError("Expected a non-empty ops array")
     templates = {}
@@ -480,7 +481,14 @@ def expand_scene(document: dict | list | str | Path, *, base_dir: str | Path | N
             raise ValueError("Expanded batch exceeds 4 MiB. Reduce the number or size of operations")
         results.append(item)
 
-    # Prepend declarative procedural material & mesh asset definitions so all ops can reference them.
+    # Declare assets before their consumers. External definitions resolve next to this document.
+    for name, definition in _object(document.get("effects", {}), "effects").items():
+        _name(name, "effect name")
+        if isinstance(definition, str):
+            definition = _read(Path(base_dir or ".") / definition)
+        _object(definition, f"effect {name}")
+        emit({"op": "define_effect", "name": name, "definition": definition})
+
     for mat_name, mat_def in _object(document.get("materials", {}), "materials").items():
         _name(mat_name, "material name")
         if isinstance(mat_def, str):

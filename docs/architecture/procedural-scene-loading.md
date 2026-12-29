@@ -17,7 +17,8 @@ python -B tools/agent/aurora_cli.py scene load-status --session design
 - `--scene` 和 `scene.load_async` 校验定稿，也能读取旧草稿。同步 `scene.load` 保持原有编辑语义，只恢复场景源数据。连续请求以最新任务为准。`scene load-cancel --load-id 1` 只取消指定任务，`scene load-status --load-id 1` 可查询最近的结果。`finished` 表示结束，只有 `committed` 为真才已切换。加载接受 `--expected-revision`。超时停止客户端等待，任务仍可查询和取消。
 - CPU 默认按硬件选择并发，可设为 1 到 16。后台按阶段并行准备网格、装配零件、LOD、散布和实例。同一加载中的相同几何可共享。`--max-cpu-bytes` 默认限制保留的生成缓冲为 512 MiB。状态中 `cpu.peak_parallel` 可核对并行数。`resources` 报告网格上传量、材质、地形和新旧场景部分显存。单个大网格可超出单帧预算。临时内存、驱动、帧缓冲及实例显存未包含在统一硬上限内。
 - 地形和材质复用现有后台任务与 GPU 分帧调度。候选物理世界创建、宿主绑定和撤销快照仍在主线程收尾。暂未实现跨所有生成器的统一任务图与内存配额。首次启动仍需先初始化 CharacterSample 的基础资源。
-- 保存 Demo 模式、机位、出生点及海洋时间。粒子与动作音频从初始状态开始，固定步约定 1/60 秒，当前预滚为零。中途状态使用检查点。外部脚本模板保存展开结果，代码编排的 HairSample 和跨版本迁移需单独处理。工程渲染器、Shader 和全局画质配置仍需保持一致。
+- 保存 Demo 模式、机位、出生点及海洋时间。旧版银河 `ParticleSystem` 与动作音频从初始状态开始，固定步约定 1/60 秒，当前预滚为零。它们的中途状态使用检查点。外部脚本模板保存展开结果，代码编排的 HairSample 和跨版本迁移需单独处理。工程渲染器、Shader 和全局画质配置仍需保持一致。
+- [分层 GPU 粒子](gpu-particles.md)的 `ParticleEffect` 会恢复播放 tick、暂停状态、种子、停止发射时刻和已锁定的触发变换，独显与临时屏蔽不保存。定稿时检查所引用的外部遮罩和配方。变更定义后先执行 `render refresh`，替换外部文件后需重新加载并复核。异步加载在切换前检查启用特效的每一层，尚未出生的粒子也会检查。资源缺失或图集尺寸错误时原场景继续保留。
 
 使用 `python -B tools/agent/verify_generation.py --renderer dx11 --exe intermediate/windows/Release/CharacterSample.exe --out-dir tools/out/generation/dx11` 运行实景验收。Vulkan 改用 `--renderer vulkan` 和 `intermediate/windows/Vulkan/Release/CharacterSample.exe`，输出使用独立目录。该脚本保存定稿、实帧、日志和时间统计，分别检查失败回滚、暂停、代次替换、撤销、散布、地形碰撞、单线程与并行生成，以及新进程重载。
 

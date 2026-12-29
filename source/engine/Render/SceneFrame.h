@@ -60,6 +60,7 @@ struct SceneFrameInfo
     std::uint32_t infiniteGroundLightSlots = 0;
     nlohmann::json surfaceStats;
     nlohmann::json particleStats;
+    nlohmann::json effectStats;
     std::uint32_t textureCount = 0;
     std::uint32_t compressedTextureCount = 0;
     std::uint64_t textureVramBytes = 0;

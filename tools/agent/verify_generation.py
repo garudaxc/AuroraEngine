@@ -69,6 +69,43 @@ def finalize(c, path):
     return doc
 
 
+def check_effects(c, out, report):
+    """The generation and VFX paths must agree on dependencies, playback and history."""
+    c.request("demo.select", {"id": "vfx"})
+    for name, tick in (("/Impact", 12), ("/Fire", 78)):
+        c.scene_invoke(name, "ParticleEffect", "seek", {"tick": tick})
+    path = out / "vfx.json"
+    doc = finalize(c, path)
+    inputs = [entry for entry in doc["scene_recipe"]["files"] if entry["path"] == "effects/energy.json"]
+    require(len(inputs) == 1, doc["scene_recipe"]["files"])
+    before = out / "vfx-before.png"
+    capture(c, before)
+    c.request("demo.select", {"id": "baseline"})
+    invalid = copy.deepcopy(doc)
+    for item in invalid["scene_recipe"]["files"]:
+        if item["path"] == "effects/energy.json":
+            item["hash"] = "changed"
+    bad = out / "vfx-bad-hash.json"
+    bad.write_text(json.dumps(invalid), encoding="utf-8")
+    load(c, bad, fail="changed")
+    require(c.request("demo.status")["result"]["id"] == "baseline", "Bad effect changed the live scene")
+    for workers in (1, 4):
+        result = load(c, path, workers)
+        if workers == 1:
+            c.scene_undo()
+            require(c.request("demo.status")["result"]["id"] == "baseline", "VFX undo failed")
+            c.scene_redo()
+        require(c.request("demo.status")["result"]["id"] == "vfx", "VFX context was not restored")
+        after = out / f"vfx-{workers}.png"
+        capture(c, after)
+        stats = c.render_stats(detail="full")["result"]["vfx"]
+        ticks = {(row["effect"], row["tick"]) for row in stats["layers"]}
+        require(ticks == {("impact", 12), ("fire", 78)} and stats["draws"] and not stats["warnings"], stats)
+        result["pixel_diff"] = compare_png(before, after)
+        report[f"vfx_{workers}"] = result
+        require(result["pixel_diff"]["max_diff"] == 0, result["pixel_diff"])
+
+
 def run(c, out, report):
     c.pause()
     c.request("demo.select", {"id": "depot"})
@@ -169,6 +206,7 @@ def run(c, out, report):
         require(cpu["unique_meshes"] == 8 and cpu["mesh_reuses"] == 1, cpu)
         require(cpu["peak_parallel"] == workers, cpu)
 
+    check_effects(c, out, report)
     for name in ("ocean", "particles", "inspection"):
         c.request("demo.select", {"id": name})
         path = out / (name + ".json")

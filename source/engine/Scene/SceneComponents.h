@@ -383,6 +383,30 @@ public:
     RtShadowSettings rtShadow_{};
 };
 
+class ParticleEffectComponent final : public SceneComponent
+{
+public:
+    const TypeDesc& GetTypeDesc() const override { return StaticTypeDesc(); }
+    void* ReflectedPtr() override { return this; }
+    const void* ReflectedPtr() const override { return this; }
+    static const TypeDesc& StaticTypeDesc();
+    std::unique_ptr<SceneComponent> Clone() const override;
+    nlohmann::json SerializeSource() const override;
+    bool Deserialize(const nlohmann::json& data, std::string& error) override;
+
+    // Only the host's simulation step advances the clock, never a render request.
+    void Advance(float dt);
+    void CaptureTrigger();
+    void Restart();
+    std::string effect_, solo_, mute_;
+    unsigned seed_ = 1, tick_ = 0;
+    float timeScale_ = 1, scale_ = 1;
+    Vector4f tint_{1,1,1,1};
+    bool paused_ = false, triggered_ = false;
+    double remainder_ = 0, stop_ = -1;
+    Matrix4f triggerWorld_ = Matrix4f::IDENTITY;
+};
+
 class ParticleSystemComponent final : public SceneComponent
 {
 public:

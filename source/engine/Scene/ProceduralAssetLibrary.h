@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tinygltf/json.hpp"
+#include "Scene/ParticleEffect.h"
 #include "Scene/SurfaceBinding.h"
 
 #include <cstdint>
@@ -65,6 +66,11 @@ public:
     const ProceduralMaterialAsset* FindMaterial(const std::string& name) const;
     std::vector<const ProceduralMaterialAsset*> ListMaterials() const;
 
+    bool DefineEffect(const std::string& name, const nlohmann::json& definition, std::string& error);
+    const ParticleEffectAsset* FindEffect(const std::string& name) const;
+    bool CheckEffect(const std::string& name, const std::string& solo, const std::string& mute,
+                     std::string& error) const;
+
     bool DefinePrefab(const std::string& name, const nlohmann::json& definition, std::string& error);
     // Definitions are linked as a unit, so JSON object key order does not affect references.
     bool DefinePrefabs(const nlohmann::json& definitions, std::string& error);
@@ -77,7 +83,7 @@ public:
 
     PrefabMeshCache& MeshCache();
     void Clear();
-    bool Empty() const { return meshes_.empty() && materials_.empty() && prefabs_.empty(); }
+    bool Empty() const { return meshes_.empty() && materials_.empty() && prefabs_.empty() && effects_.empty(); }
     std::uint64_t Revision() const { return revision_; }
 
     nlohmann::json Serialize() const;
@@ -102,6 +108,7 @@ private:
     };
     std::map<std::string, FileMesh> files_;
     std::map<std::string, ProceduralMaterialAsset> materials_;
+    std::map<std::string, ParticleEffectAsset> effects_;
     std::map<std::string, nlohmann::json> prefabs_;
     std::map<std::string, std::uint64_t> prefabRevisions_;
     std::shared_ptr<PrefabMeshCache> meshCache_;

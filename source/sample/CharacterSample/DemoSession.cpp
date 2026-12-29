@@ -226,6 +226,8 @@ void Assemble(const std::filesystem::path& directory, DemoLayout layout, const j
         break;
     }
 
+    if (recipe.contains("effects"))
+        doc["procedural_assets"]["effects"] = recipe.at("effects");
     if (recipe.contains("prefabs"))
         AddPrefabs(children, recipe.at("prefabs"));
     if (recipe.contains("nodes"))
@@ -257,6 +259,9 @@ const std::vector<DemoGroup>& DemoSession::Groups()
             {"ridge", "ridge", "Ridge", DemoLayout::Ridge},
             {"depot", "depot", "Depot", DemoLayout::Depot}}},
         {"particles", "Particles", {{"particles", "standard", "Standard", DemoLayout::Particles}}},
+#if defined(_WIN32)
+        {"vfx", "GPU effects", {{"vfx", "standard", "Impact and fire", DemoLayout::Particles}}},
+#endif
         {"night-lighting", "Night lighting", {{"night-lighting", "standard", "Standard", DemoLayout::Night}}},
         {"ocean", "Open ocean", {{"ocean", "standard", "Standard", DemoLayout::Ocean}}},
     };
