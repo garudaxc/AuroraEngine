@@ -257,20 +257,7 @@ template <> struct FieldTraits<float>
     static constexpr FieldType Type = FieldType::Float;
     static nlohmann::json ToJson(const float& v) { return nlohmann::json(v); }
     static bool FromJson(const nlohmann::json& j, float& out,
-        std::optional<double> minV, std::optional<double> maxV, std::string& err)
-    {
-        double tmp = 0.0;
-        if (!ParseDouble(j, tmp, minV, maxV, err))
-            return false;
-        const float f = static_cast<float>(tmp);
-        if (!std::isfinite(f))
-        {
-            err = "Expected finite 32-bit float value.";
-            return false;
-        }
-        out = f;
-        return true;
-    }
+        std::optional<double> minV, std::optional<double> maxV, std::string& err);
 };
 
 template <> struct FieldTraits<double>

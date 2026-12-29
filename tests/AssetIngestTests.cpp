@@ -4,6 +4,7 @@
 #include "SourceLoader.h"
 #include "TextureCompressor.h"
 
+#include "Render/AsyncBlockCompressor.h"
 #include "Render/MeshGen/GlbExporter.h"
 #include "Resource/AssetCatalog.h"
 #include "Resource/AuroraMesh.h"
@@ -14,7 +15,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -402,6 +405,66 @@ void TestEndToEndIngestBatchAndIncrementalSkip(const fs::path& tempRoot)
         INGEST_CHECK(glb->lods[1].triangles < glb->lods[0].triangles);
 }
 
+void TestConcurrentCatalogReload(const fs::path& tempRoot)
+{
+    // A mixed entry (one generation's directory and the other's filename)
+    // cannot load. Both complete generations are valid for in-flight slices.
+    const fs::path root = tempRoot / "reload";
+    const SourceImage colors[] = {MakeSolidImage(4, 4, 255, 0, 0), MakeSolidImage(4, 4, 0, 255, 0)};
+    AssetCatalogEntry entries[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        auto& e = entries[i];
+        e.id = "terrain_layer_reload";
+        e.category = "surface_material";
+        e.sourceHash = i == 0 ? "red" : "green";
+        e.assetDir = root / e.sourceHash;
+        auto& slot = e.materials.emplace_back();
+        slot.albedoTex = e.sourceHash + "_layer_albedo.png";
+        INGEST_CHECK(WritePngFile(e.assetDir / slot.albedoTex, colors[i]));
+    }
+
+    auto& catalog = AssetCatalog::Global();
+    catalog.Clear();
+    std::string error;
+    INGEST_CHECK(AssetCatalog::SaveCatalog(root / "catalog.json", {entries[0]}, error));
+    INGEST_CHECK(catalog.MountLibrary(root, error));
+
+    AsyncBlockCompressor pool(2, 0); // Disable caching so every slice resolves the catalog.
+    TextureTargetSpec target;
+    target.width = target.height = 4;
+    target.generateMips = false;
+    std::vector<std::shared_ptr<ITextureSource>> layers;
+    for (int i = 0; i < 64; ++i)
+    {
+        const auto id = i % 2 == 0 ? entries[0].id : "asset://" + entries[0].id;
+        layers.push_back(std::make_shared<CatalogSurfaceSource>(id, TextureChannelRole::Albedo));
+    }
+    for (int generation = 1; generation <= 24; ++generation)
+    {
+        const int next = generation % 2;
+        INGEST_CHECK(AssetCatalog::SaveCatalog(root / "catalog.json", {entries[next]}, error));
+        auto task = pool.SubmitTextureArray(layers, target, generation, nullptr);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (task->status.load() == AsyncTaskStatus::Pending && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        INGEST_CHECK(task->status.load() != AsyncTaskStatus::Pending);
+        AssetCatalogReloadStats stats;
+        INGEST_CHECK(catalog.Reload(stats, error) && stats.updated == 1);
+        pool.Wait(task);
+        INGEST_CHECK(task->status.load() == AsyncTaskStatus::Ready && task->slices.size() == layers.size());
+        for (const auto& slice : task->slices)
+            INGEST_CHECK(slice.mips.size() == 1 && (slice.mips[0] == colors[0].rgba || slice.mips[0] == colors[1].rgba));
+
+        auto fresh = pool.SubmitTexture(layers[next], target, generation, nullptr);
+        pool.Wait(fresh);
+        INGEST_CHECK(fresh->status.load() == AsyncTaskStatus::Ready && fresh->payload.mips.size() == 1 &&
+            fresh->payload.mips[0] == colors[next].rgba);
+    }
+    pool.Shutdown();
+    catalog.Clear();
+}
+
 } // namespace
 
 int main()
@@ -414,6 +477,7 @@ int main()
     TestTextureCompressionAndAlphaCoverage(tempRoot);
     TestGeometryLodHullAndBottomOpen(tempRoot);
     TestEndToEndIngestBatchAndIncrementalSkip(tempRoot);
+    TestConcurrentCatalogReload(tempRoot);
 
     fs::remove_all(tempRoot, ec);
 

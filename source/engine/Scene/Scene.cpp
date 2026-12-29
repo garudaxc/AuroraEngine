@@ -119,17 +119,6 @@ Scene::Scene()
 Scene::~Scene()
 {
     DetachAndDestroyAllNodes();
-    if (root_)
-    {
-        while (!root_->components_.empty())
-        {
-            auto comp = std::move(root_->components_.back());
-            root_->components_.pop_back();
-            if (comp)
-                comp->OnDetach();
-        }
-        root_->children_.clear();
-    }
     root_.reset();
 }
 
@@ -185,7 +174,16 @@ void Scene::DetachAndDestroyAllNodes()
         ptr->children_.clear();
     }
     if (root_)
+    {
+        while (!root_->components_.empty())
+        {
+            auto comp = std::move(root_->components_.back());
+            root_->components_.pop_back();
+            if (comp)
+                comp->OnDetach();
+        }
         root_->children_.clear();
+    }
     nodes_.clear();
     spatialIndex_.Clear();
     ClearComponentRegistries();
@@ -504,13 +502,6 @@ void Scene::Clear(bool keepLocked)
         DetachAndDestroyAllNodes();
         if (root_)
         {
-            while (!root_->components_.empty())
-            {
-                auto comp = std::move(root_->components_.back());
-                root_->components_.pop_back();
-                if (comp)
-                    comp->OnDetach();
-            }
             root_->tags_.clear();
             root_->localTransform_ = Transform();
             root_->active_ = true;
@@ -954,100 +945,94 @@ bool Scene::Deserialize(const json& doc, std::string& error)
         return false;
     }
 
-    struct SuppressGuard
-    {
-        bool& flag;
-        bool prev;
-        explicit SuppressGuard(bool& f) : flag(f), prev(f) { flag = true; }
-        ~SuppressGuard() { flag = prev; }
-    } suppressGuard(suppressNotify_);
-
-    const json prevBackup = Serialize(AgentDetailLevel::Full);
-    const json& rootJson = doc["root"];
-
-    auto resetAndLoad = [&](const json& sourceDoc, const json& srcRoot, std::string& loadErr) -> bool {
-        DetachAndDestroyAllNodes();
-        nextNodeId_ = 2;
-        if (const auto it = srcRoot.find("name"); it != srcRoot.end())
-        {
-            if (!it->is_string())
-            {
-                loadErr = "Root field 'name' must be a string.";
-                return false;
-            }
-            root_->name_ = it->get<std::string>();
-        }
-        else
-        {
-            root_->name_ = "Root";
-        }
-        root_->flags_ = SceneNodeFlags::Locked;
-        root_->localTransform_ = Transform();
-        root_->MarkTransformDirty();
-        if (!DeserializeNodeBody(*root_, srcRoot, loadErr))
-            return false;
-        if (const auto it = srcRoot.find("children"); it != srcRoot.end())
-        {
-            if (!DeserializeChildren(*root_, *it, loadErr))
-                return false;
-        }
-        if (const auto it = sourceDoc.find("procedural_assets"); it != sourceDoc.end())
-        {
-            if (!proceduralAssets_.Deserialize(*it, loadErr))
-                return false;
-        }
-        else
-        {
-            proceduralAssets_.Clear();
-        }
-        motions_ = sourceDoc.value("motions", json::object());
-        if (const auto it = sourceDoc.find("next_node_id"); it != sourceDoc.end())
-        {
-            std::uint64_t savedNext = nextNodeId_;
-            if (!ReflectionDetail::ParseUInt64(*it, savedNext, 2.0, std::nullopt, loadErr))
-            {
-                loadErr = "Invalid 'next_node_id': " + loadErr;
-                return false;
-            }
-            nextNodeId_ = (std::max)(nextNodeId_, savedNext);
-        }
-        for (auto* prefab : this->FindComponents<PrefabInstance>(false))
-            if (!prefab->Rebuild(loadErr))
-                return false;
-        if (!Motion::ValidateScene(*this, loadErr)) return false;
-        for (auto* model : this->FindComponents<ModelComponent>(false))
-            if (!model->prefabGeometry_ && !CheckModelInputs(*model, proceduralAssets_, loadErr))
-                return false;
-        return true;
-    };
-
-    bool ok = false;
+    // Never tear down the live graph until components, assets and prefab links
+    // have all been validated. The old scene need not itself be reloadable.
+    Scene loaded;
+    loaded.proceduralAssets_.revision_ = proceduralAssets_.Revision() + 1;
     try
     {
-        ok = resetAndLoad(doc, rootJson, error);
+        if (!loaded.LoadDocument(doc, error))
+            return false;
     }
     catch (const std::exception& e)
     {
         error = e.what();
-        ok = false;
+        return false;
     }
 
-    if (ok)
-    {
-        suppressNotify_ = suppressGuard.prev;
-        NotifyRestored();
-        BumpRevision("scene.deserialize");
-        return true;
-    }
-
-    // Rollback on failure
-    const std::string originalError = error;
-    std::string rollbackErr;
-    resetAndLoad(prevBackup, prevBackup["root"], rollbackErr);
-    suppressNotify_ = suppressGuard.prev;
+    AdoptContents(std::move(loaded));
     NotifyRestored();
-    error = originalError;
-    return false;
+    BumpRevision("scene.deserialize");
+    return true;
+}
+
+bool Scene::LoadDocument(const json& doc, std::string& error)
+{
+    const auto& srcRoot = doc.at("root");
+    if (const auto it = srcRoot.find("name"); it != srcRoot.end())
+    {
+        if (!it->is_string())
+        {
+            error = "Root field 'name' must be a string.";
+            return false;
+        }
+        root_->name_ = it->get<std::string>();
+    }
+    if (!DeserializeNodeBody(*root_, srcRoot, error))
+        return false;
+    if (const auto it = srcRoot.find("children"); it != srcRoot.end())
+    {
+        if (!DeserializeChildren(*root_, *it, error))
+            return false;
+    }
+    if (const auto it = doc.find("procedural_assets"); it != doc.end())
+    {
+        if (!proceduralAssets_.Deserialize(*it, error))
+            return false;
+    }
+    motions_ = doc.value("motions", json::object());
+    if (const auto it = doc.find("next_node_id"); it != doc.end())
+    {
+        std::uint64_t savedNext = nextNodeId_;
+        if (!ReflectionDetail::ParseUInt64(*it, savedNext, 2.0, std::nullopt, error))
+        {
+            error = "Invalid 'next_node_id': " + error;
+            return false;
+        }
+        nextNodeId_ = (std::max)(nextNodeId_, savedNext);
+    }
+    for (auto* prefab : FindComponents<PrefabInstance>(false))
+        if (!prefab->Rebuild(error))
+            return false;
+    if (!Motion::ValidateScene(*this, error)) return false;
+    for (auto* model : FindComponents<ModelComponent>(false))
+        if (!model->prefabGeometry_ && !CheckModelInputs(*model, proceduralAssets_, error))
+            return false;
+    return true;
+}
+
+void Scene::AdoptContents(Scene&& loaded)
+{
+    // Host callbacks and the live revision belong to this Scene, not the document.
+    DetachAndDestroyAllNodes();
+    root_ = std::move(loaded.root_);
+    nodes_ = std::move(loaded.nodes_);
+    spatialIndex_ = std::move(loaded.spatialIndex_);
+    cameraNodes_ = std::move(loaded.cameraNodes_);
+    lightNodes_ = std::move(loaded.lightNodes_);
+    environmentNodes_ = std::move(loaded.environmentNodes_);
+    postProcessNodes_ = std::move(loaded.postProcessNodes_);
+    terrainNodes_ = std::move(loaded.terrainNodes_);
+    particleNodes_ = std::move(loaded.particleNodes_);
+    motionNodes_ = std::move(loaded.motionNodes_);
+    audioNodes_ = std::move(loaded.audioNodes_);
+    proceduralAssets_ = std::move(loaded.proceduralAssets_);
+    motions_ = std::move(loaded.motions_);
+    nextNodeId_ = loaded.nextNodeId_;
+
+    root_->scene_ = this;
+    for (auto& [_, node] : nodes_)
+        node->scene_ = this;
 }
 
 bool Scene::SaveToFile(const std::string& utf8Path, std::string& error) const

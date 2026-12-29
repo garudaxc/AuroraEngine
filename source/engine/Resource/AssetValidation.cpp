@@ -1,4 +1,5 @@
 #include "Resource/AssetValidation.h"
+#include "Resource/FileSystem.h"
 #include "Render/TextureGen/TextureGraph.h"
 
 #include <algorithm>
@@ -67,22 +68,25 @@ bool ReadTextFile(const std::filesystem::path& path, std::string& outText, std::
     return true;
 }
 
-bool WriteTextFile(const std::filesystem::path& path, const std::string& text, std::string& error)
+bool ReplaceTextFile(const std::filesystem::path& path, const std::string& text, std::string& error)
+try
 {
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (!file)
-    {
-        error = "Could not open file for writing: " + path.u8string();
-        return false;
-    }
+    FileReplacement replacement(path);
+    std::ofstream file(replacement.TemporaryPath(), std::ios::binary);
     file.write(text.data(), static_cast<std::streamsize>(text.size()));
     file.close();
     if (!file)
     {
-        error = "Failed writing file: " + path.u8string();
+        error = "Failed writing temporary file for: " + path.u8string();
         return false;
     }
+    replacement.Commit();
     return true;
+}
+catch (const std::exception& ex)
+{
+    error = "Failed replacing asset " + path.u8string() + ": " + ex.what();
+    return false;
 }
 
 bool ApplyPatchOp(json& root, const AssetPatchOp& op, json& outDiff, std::string& error)
@@ -379,7 +383,7 @@ bool AssetPatchJournal::PatchJsonFile(const std::filesystem::path& filePath, std
     if (!dryRun)
     {
         const std::string updatedText = document.dump(2) + '\n';
-        if (!WriteTextFile(filePath, updatedText, error))
+        if (!ReplaceTextFile(filePath, updatedText, error))
             return false;
         token = "patch-" + std::to_string(nextTokenId_++);
         entries_[token] = Entry{filePath, std::move(originalText)};
@@ -405,7 +409,7 @@ bool AssetPatchJournal::Rollback(std::string_view token, json& outResult, std::s
         return false;
     }
 
-    if (!WriteTextFile(it->second.path, it->second.previousContent, error))
+    if (!ReplaceTextFile(it->second.path, it->second.previousContent, error))
         return false;
 
     const std::string pathStr = it->second.path.u8string();

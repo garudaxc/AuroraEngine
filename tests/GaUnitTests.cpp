@@ -88,6 +88,7 @@
 
 int RunMeshGenUnitTests();
 int RunSceneFrameUnitTests();
+int RunPhysicsUnitTests();
 
 namespace
 {
@@ -2767,40 +2768,65 @@ void TestAssetValidationAndPatchRollback()
         ("aurora-asset-patch-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(tempDir);
     const auto presetFile = tempDir / "fixture.json";
-    const std::string originalText = validPreset.dump(2) + "\n";
+    const std::string originalText = validPreset.dump() + "\r\n";
     {
         std::ofstream f(presetFile, std::ios::binary);
         f << originalText;
     }
 
+    auto readPreset = [&]() {
+        std::ifstream f(presetFile, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    };
     AssetPatchJournal journal;
     json result;
     std::string error;
     // dry_run does not modify file
     GA_CHECK(journal.PatchJsonFile(presetFile, "scene_preset",
         {{"set", "environment.exposure_ev", 1.5}}, true, result, error));
-    GA_CHECK(result["dry_run"] == true);
-    {
-        std::ifstream f(presetFile, std::ios::binary);
-        std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        GA_CHECK(content == originalText);
-    }
+    GA_CHECK(result["dry_run"] == true && result["token"].is_null());
+    GA_CHECK(readPreset() == originalText);
 
     // invalid patch is rejected without writing
     GA_CHECK(!journal.PatchJsonFile(presetFile, "scene_preset",
         {{"set", "environment.exposure_ev", 99.0}}, false, result, error));
+    GA_CHECK(readPreset() == originalText);
 
-    // real patch + rollback restores exact original bytes
-    GA_CHECK(journal.PatchJsonFile(presetFile, "scene_preset",
-        {{"set", "environment.exposure_ev", -1.25}}, false, result, error));
+    const std::vector<AssetPatchOp> ops{{"set", "environment.exposure_ev", -1.25}};
+#if defined(_WIN32)
+    // MSVC streams share read/write but not delete. This blocks replacement
+    // after the temporary file has closed, while an in-place write would succeed.
+    {
+        std::ifstream blockReplace(presetFile, std::ios::binary);
+        GA_CHECK(blockReplace.is_open());
+        json failed;
+        error.clear();
+        GA_CHECK(!journal.PatchJsonFile(presetFile, "scene_preset", ops, false, failed, error));
+        GA_CHECK(!error.empty() && !failed.contains("token"));
+        GA_CHECK(readPreset() == originalText);
+    }
+#endif
+
+    GA_CHECK(journal.PatchJsonFile(presetFile, "scene_preset", ops, false, result, error));
     const std::string token = result["token"].get<std::string>();
     GA_CHECK(!token.empty());
-    GA_CHECK(journal.Rollback(token, result, error));
+    const auto patched = readPreset();
+    GA_CHECK(json::parse(patched)["environment"]["exposure_ev"] == -1.25);
+#if defined(_WIN32)
     {
-        std::ifstream f(presetFile, std::ios::binary);
-        std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        GA_CHECK(content == originalText);
+        std::ifstream blockReplace(presetFile, std::ios::binary);
+        GA_CHECK(blockReplace.is_open());
+        error.clear();
+        GA_CHECK(!journal.Rollback(token, result, error));
+        GA_CHECK(!error.empty() && readPreset() == patched);
     }
+#endif
+    // Retry with the same token, restoring the original formatting and line ending.
+    GA_CHECK(journal.Rollback(token, result, error));
+    GA_CHECK(readPreset() == originalText);
+    GA_CHECK(!journal.Rollback(token, result, error));
+    GA_CHECK(std::filesystem::remove(presetFile));
+    GA_CHECK(std::filesystem::is_empty(tempDir));
     std::filesystem::remove_all(tempDir);
 }
 
@@ -5525,6 +5551,7 @@ int main()
     TestSkinSssAndBrdfLut();
     gFailures += RunMeshGenUnitTests();
     gFailures += RunSceneFrameUnitTests();
+    gFailures += RunPhysicsUnitTests();
 
     if (gFailures != 0)
     {

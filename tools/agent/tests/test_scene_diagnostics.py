@@ -46,6 +46,101 @@ class SceneDiagnosticsTests(unittest.TestCase):
             self.assertEqual(session.exit_code, 0)
             self.assertNotIn("Validation Error", "".join(session.read_output()))
 
+    @unittest.skipUnless(os.name == "nt" and CHARACTER, "requires Windows and AURORA_AGENT_TEST_EXE")
+    def test_scene_preset_patch_retry(self):
+        with self.sample(CHARACTER) as (client, image):
+            preset = image.with_suffix(".json")
+            original = b'{"schema_version":1,"name":"before"}\r\n'
+            preset.write_bytes(original)
+            ops = [dict(op="set", path="name", value="after")]
+            revision = client.status()["revision"]
+            # An open Windows reader allows in-place writes but denies replacement.
+            with preset.open("rb"):
+                params = dict(path=str(preset), kind="scene_preset", ops=ops, dry_run=False)
+                failure = client.request("asset.patch", params, raise_on_error=False)
+                self.assertEqual(failure["error"]["code"], "patch_failed")
+                self.assertEqual(failure["revision"], revision)
+                self.assertEqual(preset.read_bytes(), original)
+
+            patched = client.asset_patch(preset, "scene_preset", ops, dry_run=False)
+            token = patched["result"]["token"]
+            content = preset.read_bytes()
+            self.assertIn(b'"after"', content)
+            with preset.open("rb"):
+                failure = client.request("asset.rollback", {"token": token}, raise_on_error=False)
+                self.assertEqual(failure["error"]["code"], "rollback_failed")
+                self.assertEqual(failure["revision"], patched["revision"])
+                self.assertEqual(preset.read_bytes(), content)
+            client.asset_rollback(token)
+            self.assertEqual(preset.read_bytes(), original)
+
+    @unittest.skipUnless(os.name == "nt" and CHARACTER, "requires Windows and AURORA_AGENT_TEST_EXE")
+    def test_camera_scene_restore(self):
+        with self.sample(CHARACTER) as (client, image):
+            def count():
+                return client.scene_query(count_only=True)["result"]["total"]
+
+            def check_camera():
+                camera = client.scene_get_node("/MainCamera")["result"]["components"]["Camera"]
+                self.assertEqual(camera["fov_deg"], 1)
+                self.assertGreater(camera["focal_length_mm"], 500)
+                self.assertAlmostEqual(camera["min_distance"], .01)
+
+            initial = count()
+            client.scene_set("/MainCamera", components={"Camera": {"fov_deg": 1, "min_distance": .01}})
+            saved = image.with_suffix(".scene.json")
+            client.scene_save(saved)
+            client.checkpoint_save("camera_limits")
+            client.scene_create_node("Sentinel")
+            self.assertEqual(count(), initial + 1)
+            client.scene_undo()
+            self.assertEqual(count(), initial)
+            check_camera()
+
+            # An invalid load between undo and redo must not lose either history stack.
+            before = client.scene_export()["result"]
+            invalid = dict(before, next_node_id=0)
+            response = client.request("scene.load", {"document": invalid}, raise_on_error=False)
+            self.assertFalse(response["ok"])
+            self.assertEqual(response["error"]["code"], "load_failed")
+            self.assertEqual(client.scene_export()["result"], before)
+            client.scene_redo()
+            self.assertEqual(count(), initial + 1)
+            client.scene_undo()
+            client.scene_undo()
+            self.assertNotEqual(client.scene_get_node("/MainCamera")["result"]["components"]["Camera"]["fov_deg"], 1)
+            client.scene_load(path=saved)
+            self.assertEqual(count(), initial)
+            check_camera()
+            client.scene_set("/MainCamera", components={"Camera": {"fov_deg": 45}})
+            client.scene_create_node("AfterSave")
+            domains = client.checkpoint_restore("camera_limits")["result"]["restored_domains"]
+            self.assertIn("scene", domains)
+            self.assertEqual(count(), initial)
+            check_camera()
+            client.render_refresh()
+
+    @unittest.skipUnless(os.name == "nt" and HUMAN and RENDERER == "vulkan", "requires the Vulkan portrait sample")
+    @unittest.skipUnless(HUMAN_PROFILE.is_file(), "local DigitalHuman girl profile is not installed")
+    def test_portrait_shot_history(self):
+        with self.sample(HUMAN) as (client, _):
+            def shot():
+                return client.scene_get_node("/PortraitSubject")["result"]["components"]["DigitalHumanMaterial"]["studio_shot"]
+
+            initial = client.scene_query(count_only=True)["result"]["total"]
+            original = shot()
+            target = 2 if original != 2 else 1
+            client.scene_set("/PortraitSubject", components={"DigitalHumanMaterial": {"studio_shot": target}})
+            self.assertEqual(shot(), target)
+            for action, expected in ((client.scene_undo, original), (client.scene_redo, target)):
+                action()
+                self.assertEqual(client.scene_query(count_only=True)["result"]["total"], initial)
+                self.assertEqual(shot(), expected)
+                client.render_refresh()
+                subject = client.render_node_status(node="/PortraitSubject")["result"]["nodes"][0]
+                self.assertEqual(subject["render_path"], "digital_human")
+                self.assertGreater(subject["draw_calls"], 1)
+
     @unittest.skipUnless(os.name == "nt" and HUMAN and RENDERER == "vulkan", "requires the Vulkan portrait sample")
     @unittest.skipUnless(HUMAN_PROFILE.is_file(), "local DigitalHuman girl profile is not installed")
     def test_portrait_instances(self):

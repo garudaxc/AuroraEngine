@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 
 namespace Aurora
@@ -537,6 +538,7 @@ bool AssetCatalog::MountLibrary(const fs::path& libraryRoot, std::string& error)
         return false;
     if (std::find(libraries_.begin(), libraries_.end(), norm) == libraries_.end())
         libraries_.push_back(norm);
+    std::unique_lock lock(entriesMutex_);
     for (auto& [id, entry] : loaded)
         entries_[id] = std::move(entry);
     return true;
@@ -607,14 +609,17 @@ bool AssetCatalog::Reload(AssetCatalogReloadStats& stats, std::string& error)
             ++stats.removed;
     }
 
-    entries_ = std::move(next);
-    stats.totalAssets = entries_.size();
+    stats.totalAssets = next.size();
+    // Keep library I/O and destruction of the old catalog outside the lock.
+    std::unique_lock lock(entriesMutex_);
+    entries_.swap(next);
     return true;
 }
 
 void AssetCatalog::Clear()
 {
     libraries_.clear();
+    std::unique_lock lock(entriesMutex_);
     entries_.clear();
 }
 
@@ -622,6 +627,16 @@ const AssetCatalogEntry* AssetCatalog::FindById(std::string_view id) const
 {
     const auto it = entries_.find(std::string(id));
     return it == entries_.end() ? nullptr : &it->second;
+}
+
+bool AssetCatalog::CopyById(std::string_view id, AssetCatalogEntry& outEntry) const
+{
+    std::shared_lock lock(entriesMutex_);
+    const auto* found = FindById(id);
+    if (!found)
+        return false;
+    outEntry = *found;
+    return true;
 }
 
 bool AssetCatalog::Resolve(std::string_view idOrUriOrPath, AssetCatalogEntry& outEntry, std::string& error) const
@@ -633,22 +648,13 @@ bool AssetCatalog::Resolve(std::string_view idOrUriOrPath, AssetCatalogEntry& ou
         return false;
     }
     constexpr std::string_view kScheme = "asset://";
-    if (idOrUriOrPath.rfind(kScheme, 0) == 0)
+    const bool isUri = idOrUriOrPath.rfind(kScheme, 0) == 0;
+    if (CopyById(isUri ? idOrUriOrPath.substr(kScheme.size()) : idOrUriOrPath, outEntry))
+        return true;
+    if (isUri)
     {
-        const std::string_view id = idOrUriOrPath.substr(kScheme.size());
-        if (const auto* found = FindById(id))
-        {
-            outEntry = *found;
-            return true;
-        }
         error = "Catalog asset not found: " + std::string(idOrUriOrPath);
         return false;
-    }
-
-    if (const auto* found = FindById(idOrUriOrPath))
-    {
-        outEntry = *found;
-        return true;
     }
 
     std::error_code ec;

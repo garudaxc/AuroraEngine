@@ -518,7 +518,8 @@ nlohmann::json SceneNode::SerializeNode(AgentDetailLevel detail, bool includeChi
         for (const auto& comp : components_)
         {
             if (comp)
-                comps[std::string(comp->TypeName())] = comp->Serialize(AgentDetailLevel::Full);
+                comps[std::string(comp->TypeName())] = sourceOnly
+                    ? comp->SerializeSource() : comp->Serialize(AgentDetailLevel::Full);
         }
         nodeJson["components"] = std::move(comps);
     }

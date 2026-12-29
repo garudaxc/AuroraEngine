@@ -32,6 +32,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <thread>
 #include <unordered_set>
 
@@ -671,7 +672,16 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
             if (model->source_ == ModelSource::Procedural && !model->proceduralAsset_.empty())
             {
                 if (const auto* pa = scene.ProceduralAssets().FindMesh(model->proceduralAsset_))
+                {
                     sig = HashCombine64(sig, pa->revision);
+                    if (collider && (collider->mode_ == ColliderMode::Mesh || collider->mode_ == ColliderMode::ConvexHull))
+                    {
+                        // Restored nodes can reuse IDs and revisions. Match the inputs to graph.Evaluate
+                        // using the precomputed graph hash and the parameters without serializing them.
+                        sig = HashCombine64(sig, pa->geometryHash);
+                        sig = HashCombine64(sig, std::hash<nlohmann::json>{}(model->proceduralParams_));
+                    }
+                }
             }
         }
         if (useInstances)

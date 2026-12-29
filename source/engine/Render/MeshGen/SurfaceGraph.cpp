@@ -113,16 +113,17 @@ struct Builder
         if(b.contains("asset"))
         {
             CheckFields(b,{"asset","channel","slot","color_space"},"inputs."+slot);
-            auto* found=AssetCatalog::Global().FindById(b.at("asset").get<std::string>());
+            AssetCatalogEntry entry;
             auto ix=UInt(b,"slot",0,0,4095);
-            if(!found || ix>=found->materials.size()) throw std::invalid_argument("missing asset texture slot: "+slot);
-            const auto& mat=found->materials[ix];
+            if(!AssetCatalog::Global().CopyById(b.at("asset").get<std::string>(),entry) || ix>=entry.materials.size())
+                throw std::invalid_argument("missing asset texture slot: "+slot);
+            const auto& mat=entry.materials[ix];
             const auto role=b.value("channel",std::string("base_color"));
             const auto path=role=="base_color"?mat.albedoTex:role=="normal"?mat.normalTex:role=="orm"?mat.ormTex:
                            role=="height"?mat.heightTex:role=="emissive"?mat.emissiveTex:std::string();
             if(path.empty() || ((role!="base_color" && role!="emissive") && space=="srgb"))
                 throw std::invalid_argument(slot+": missing channel or non-linear data");
-            auto file=found->ResolveAssetFile(path);
+            auto file=entry.ResolveAssetFile(path);
             if(file.extension()!=".ktx2" || !std::filesystem::is_regular_file(file))
                 throw std::invalid_argument(slot+": requires an available catalog KTX2");
             if(std::filesystem::file_size(file)>(256ull<<20))
@@ -141,7 +142,7 @@ struct Builder
             // a re-packed container must not invalidate the packaged result.
             const auto& base=texture.mips.front();
             const auto digest=ContentKey({reinterpret_cast<const char*>(base.data()),base.size()});
-            step.slot=json::array({found->id,ix,role,texture.width,texture.height,int(texture.format),digest}).dump();
+            step.slot=json::array({entry.id,ix,role,texture.width,texture.height,int(texture.format),digest}).dump();
             step.unresolved=false;
             step.scalar=role=="height";
             id=Intern(std::move(step),domain,file);

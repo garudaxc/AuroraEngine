@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -145,6 +146,8 @@ class AssetCatalog
 public:
     static AssetCatalog& Global();
 
+    // Mutations and borrowed views (including FindById and Search) belong to
+    // the owner thread. Borrowed entries are valid only until the next mutation.
     bool MountLibrary(const std::filesystem::path& libraryRoot, std::string& error);
     void MountFromEnvironment();
     bool Reload(AssetCatalogReloadStats& stats, std::string& error);
@@ -153,6 +156,9 @@ public:
     const std::vector<std::filesystem::path>& MountedLibraries() const { return libraries_; }
     std::size_t AssetCount() const { return entries_.size(); }
     const AssetCatalogEntry* FindById(std::string_view id) const;
+
+    // Worker-safe: the returned copy remains valid across catalog changes.
+    bool CopyById(std::string_view id, AssetCatalogEntry& outEntry) const;
     bool Resolve(std::string_view idOrUriOrPath, AssetCatalogEntry& outEntry, std::string& error) const;
 
     nlohmann::json Summary(std::string_view biomeFilter = {}) const;
@@ -176,6 +182,7 @@ private:
         std::map<std::string, AssetCatalogEntry>& outEntries, std::string& error) const;
 
     std::vector<std::filesystem::path> libraries_;
+    mutable std::shared_mutex entriesMutex_;
     std::map<std::string, AssetCatalogEntry> entries_;
 };
 

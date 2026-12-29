@@ -130,6 +130,65 @@ int RunSceneFrameUnitTests()
     }
 
     {
+        using nlohmann::json;
+        Scene live;
+        auto& cameraNode = live.CreateNode("Camera");
+        auto& camera = cameraNode.AddComponent<CameraComponent>();
+        std::string error;
+        check(camera.ApplyPatch({{"min_distance", 0.01}, {"max_pitch", 1.57}, {"fov_deg", 1.0}},
+            false, error), "accept decimal limits and the narrowest FOV");
+        const auto source = live.Serialize();
+        const auto lens = camera.Serialize(AgentDetailLevel::Full)["focal_length_mm"];
+        check(lens > 500.0 && !source["root"]["children"][0]["components"]["Camera"].contains("focal_length_mm"),
+            "derived lens is diagnostic only");
+        check(!camera.ApplyPatch({{"min_distance", 0.00999}}, true, error) &&
+            !camera.ApplyPatch({{"max_pitch", 1.57001}}, true, error) &&
+            !camera.ApplyPatch({{"focal_length_mm", 501}}, true, error), "reject values outside the input ranges");
+        Vector3f vector;
+        check(ReflectionDetail::ParseVec3(json::array({0.01f, 0.01, 1.57f}), vector, 0.01, 1.57, error) &&
+            !ReflectionDetail::ParseVec3(json::array({0.00999, 0.01, 1.57}), vector, 0.01, 1.57, error),
+            "float vectors use the same boundary rules");
+        double precise = 0;
+        check(!ReflectionDetail::ParseDouble(json(0.01f), precise, 0.01, 1.57, error),
+            "double limits must not lose precision");
+
+        // A host may have live state outside the document schema. Failed loads
+        // must retain it and all borrowed pointers, even when replay would fail.
+        camera.minDistance_ = 0.0f;
+        live.CreateNode("Sentinel");
+        const auto before = live.Serialize();
+        const auto revision = live.Revision();
+        const auto assetRevision = live.ProceduralAssets().Revision();
+        int restored = 0, changed = 0;
+        live.SetOnChangedCallback([&](std::string_view) { ++changed; });
+        live.SetOnRestoredCallback([&](Scene& scene) {
+            ++restored;
+            check(&scene == &live && scene.Root().OwnerScene() == &live &&
+                scene.FindPrimaryCamera() && scene.FindPrimaryCamera()->OwnerScene() == &live,
+                "restored callback sees rebound scene and component owners");
+        });
+        auto invalid = source;
+        invalid["next_node_id"] = 0;
+        check(!live.Deserialize(invalid, error) && error.find("next_node_id") != std::string::npos,
+            "late validation failure reports the original error");
+        check(live.Serialize() == before && live.FindByPath("/Camera") == &cameraNode &&
+            live.FindPrimaryCamera() == &camera && live.ProceduralAssets().Revision() == assetRevision &&
+            changed == 0 && restored == 0, "failed load preserves identities, data, revisions and callbacks");
+
+        auto legacy = source;
+        legacy["root"]["children"][0]["components"]["Camera"]["focal_length_mm"] = lens;
+        check(live.Deserialize(legacy, error) && restored == 1 && changed == 1 &&
+            live.Revision() == revision + 1 && live.ProceduralAssets().Revision() > assetRevision &&
+            !live.FindByPath("/Sentinel"), "commit a legacy document once");
+        const auto* saved = live.FindPrimaryCamera();
+        check(saved && saved->fovDeg_ == 1.0f && saved->minDistance_ == 0.01f && saved->maxPitch_ == 1.57f,
+            "legacy lens does not override FOV and rounded float limits survive");
+        CameraComponent lensOnly;
+        check(lensOnly.Deserialize({{"focal_length_mm", 50.0}}, error) &&
+            std::abs(lensOnly.GetFocalLengthMm() - 50.0f) < 0.001f, "support focal-only camera documents");
+    }
+
+    {
         Scene focusScene;
         auto& cam = focusScene.CreateNode("Lens").AddComponent<CameraComponent>();
         cam.rigMode_ = CameraRigMode::Orbit;

@@ -41,6 +41,9 @@ public:
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
 
+    nlohmann::json SerializeSource() const override;
+    bool Deserialize(const nlohmann::json& data, std::string& error) override;
+
     // Projection & view parameters
     bool isPrimary_ = true;
     CameraProjection projection_ = CameraProjection::Perspective;

@@ -196,6 +196,47 @@ class TerrainIntegrationTests(unittest.TestCase):
         dot = sum(a * b for a, b in zip(drops[0]["rotation"], drops[1]["rotation"], strict=True))
         self.assertAlmostEqual(abs(dot), 1, delta=1e-5)
 
+    def test_procedural_collider_parameters(self):
+        """Changing a mesh instance must immediately update its Jolt shape, including undo/redo."""
+        c = self.c
+        graph = dict(parameters={"size": [1, 1, 1]},
+                     nodes={"bar": dict(op="mesh_beveled_box", size={"$param": "size"},
+                                        bevel=.012, bevel_segments=2)}, output="bar")
+        c.mesh_define("probe", mesh_graph=graph)
+        probes = [("Hull", "convex_hull", 0), ("Mesh", "mesh", 3)]
+        c.scene_batch([dict(op="create_node", name=name, mesh="probe", position=[5, y, 3],
+                            mesh_params={"size": [1, 1, 1]}, components={"Collider": {"mode": mode}})
+                       for name, mode, y in probes])
+
+        def check_shape(path, y, phase, wide):
+            # Raycast first, before any mesh sampling or rendering could refresh cached state.
+            outer = self.ray(6.5, y, "static", distance=8)
+            inner = self.ray(5.1, y, "static", distance=8)
+            surface = c.mesh_sample_surface([[5.1, y], [6.5, y]], node=path, space="world")["result"]
+            self.metrics[f"{path}_{phase}"] = dict(outer=outer, inner=inner, surface=surface)
+            with self.subTest(node=path, phase=phase):
+                self.assertEqual(surface["hits"], 2 if wide else 1)
+                self.assertEqual(outer["hit"], wide)
+                self.assertEqual(inner.get("node_path"), path)
+                self.assertAlmostEqual(inner["point"][2], surface["samples"][0]["height"], delta=.001)
+                if wide:
+                    self.assertEqual(outer["node_path"], path)
+                    self.assertAlmostEqual(outer["point"][2], surface["samples"][1]["height"], delta=.001)
+
+        for name, _, y in probes:
+            path = "/" + name
+            check_shape(path, y, "initial", False)
+            c.scene_set(path, components={"Model": {"procedural_params": {"size": [4, 1, 1]}}})
+            check_shape(path, y, "expand", True)
+            c.step(2)
+            check_shape(path, y, "step", True)
+            c.scene_undo()
+            check_shape(path, y, "undo", False)
+            c.scene_redo()
+            check_shape(path, y, "redo", True)
+            c.scene_set(path, components={"Model": {"procedural_params": {"size": [1, 1, 1]}}})
+            check_shape(path, y, "shrink", False)
+
     def test_edit_and_requery(self):
         """Paused editing must be observable without a render or a side-effecting read."""
         c = self.c

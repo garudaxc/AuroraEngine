@@ -137,6 +137,26 @@ const EnumDesc& GetSceneShadowModeEnum()
 // CameraComponent
 // ============================================================================
 
+nlohmann::json CameraComponent::SerializeSource() const
+{
+    auto data = Serialize(AgentDetailLevel::Full);
+    data.erase("focal_length_mm");
+    return data;
+}
+
+bool CameraComponent::Deserialize(const nlohmann::json& data, std::string& error)
+{
+    // Older snapshots also saved the derived lens. Its input range cannot
+    // represent every valid FOV. Keep focal-only documents and live edits working.
+    if (data.contains("fov_deg") && data.contains("focal_length_mm"))
+    {
+        auto source = data;
+        source.erase("focal_length_mm");
+        return SceneComponent::Deserialize(source, error);
+    }
+    return SceneComponent::Deserialize(data, error);
+}
+
 float CameraComponent::GetFocalLengthMm() const
 {
     const float halfFov = std::clamp(GetFovRadians() * 0.5f, 0.005f, 1.45f);

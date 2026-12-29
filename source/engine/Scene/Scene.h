@@ -153,6 +153,8 @@ public:
 
     // Full scene serialization
     nlohmann::json Serialize(AgentDetailLevel detail = AgentDetailLevel::Full, int maxDepth = -1) const;
+    // On failure all node and component references stay valid. On success
+    // reacquire them by ID, including Root(), from the replacement graph.
     bool Deserialize(const nlohmann::json& doc, std::string& error);
 
     bool SaveToFile(const std::string& utf8Path, std::string& error) const;
@@ -161,6 +163,8 @@ public:
 private:
     SceneNode* CreateNodeWithId(NodeId id, std::string name, SceneNode* parent, SceneNodeFlags flags, std::string* error = nullptr);
     void DetachAndDestroyAllNodes();
+    bool LoadDocument(const nlohmann::json& doc, std::string& error);
+    void AdoptContents(Scene&& loaded);
     bool DeserializeNodeBody(SceneNode& node, const nlohmann::json& entry, std::string& error);
     void CollectSubtreeIds(const SceneNode& node, std::vector<NodeId>& out) const;
     SceneNode* DuplicateSubtree(const SceneNode& source, SceneNode& destParent, const std::string* nameOverride);

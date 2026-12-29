@@ -36,6 +36,8 @@ public:
     std::string_view TypeName() const { return GetTypeDesc().name; }
 
     virtual nlohmann::json Serialize(AgentDetailLevel detail) const;
+    // Scene documents can omit derived properties that are useful in diagnostics.
+    virtual nlohmann::json SerializeSource() const { return Serialize(AgentDetailLevel::Full); }
     virtual bool Deserialize(const nlohmann::json& data, std::string& error);
     virtual bool ApplyPatch(const nlohmann::json& patch, bool dryRun, std::string& error);
     virtual nlohmann::json InvokeAction(std::string_view actionName, const nlohmann::json& params,

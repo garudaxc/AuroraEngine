@@ -193,6 +193,26 @@ bool ParseDouble(const nlohmann::json& v, double& out,
     return true;
 }
 
+bool FieldTraits<float>::FromJson(const nlohmann::json& j, float& out,
+    std::optional<double> minV, std::optional<double> maxV, std::string& err)
+{
+    // JSON can contain either the declared decimal limit or its stored float
+    // representation (e.g. a saved 0.01f). Accept both without a fixed epsilon.
+    if (minV && float(*minV) < *minV) minV = float(*minV);
+    if (maxV && float(*maxV) > *maxV) maxV = float(*maxV);
+    double value = 0.0;
+    if (!ParseDouble(j, value, minV, maxV, err))
+        return false;
+    const float parsed = static_cast<float>(value);
+    if (!std::isfinite(parsed))
+    {
+        err = "Expected finite 32-bit float value.";
+        return false;
+    }
+    out = parsed;
+    return true;
+}
+
 bool ParseString(const nlohmann::json& v, std::string& out, std::string& error)
 {
     if (!v.is_string())
@@ -267,16 +287,8 @@ bool ParseFloatArray(const nlohmann::json& v, float* out, std::size_t count,
     }
     for (std::size_t i = 0; i < count; ++i)
     {
-        double elem = 0.0;
-        if (!ParseDouble(v[i], elem, minV, maxV, error))
+        if (!FieldTraits<float>::FromJson(v[i], out[i], minV, maxV, error))
             return false;
-        const float f = static_cast<float>(elem);
-        if (!std::isfinite(f))
-        {
-            error = "Expected finite 32-bit float element.";
-            return false;
-        }
-        out[i] = f;
     }
     return true;
 }

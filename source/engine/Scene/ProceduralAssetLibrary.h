@@ -77,6 +77,7 @@ public:
     bool Deserialize(const nlohmann::json& doc, std::string& error);
 
 private:
+    friend class Scene; // Preserve revision ordering across staged scene loads.
     void SetDependencies(const std::string& name, AssetDependencies dependencies);
     AssetDependencies DirectDependencies(const nlohmann::json& definition) const;
     std::map<std::string, AssetDependencies> dependencies_;
