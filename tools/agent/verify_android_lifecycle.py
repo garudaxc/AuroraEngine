@@ -31,6 +31,8 @@ def check_lifecycle(serial, directory):
                 if mode == "readonly":
                     require(c.request("demo.status")["result"]["id"] == "baseline", "Lost read access")
                     for command, args in (("demo.select", {"id": "station"}), ("sim.pause", {}),
+                                          ("profiler.capture.start", {"frames": 1}),
+                                          ("profiler.capture.stop", {"capture_id": 1}),
                                           ("cvar.set", {"name": "r.ForwardPlus.MaxLightsPerTile", "value": 1})):
                         response = c.request(command, args, raise_on_error=False)
                         require(response.get("error", {}).get("code") == "permission_denied", response)

@@ -44,17 +44,18 @@ old layer"""
         self.assertEqual(result["interval_ms"], {"n": 3, "median_ms": 20, "p95_ms": 20})
         self.assertEqual(result["above_34ms"], 0)
 
-    def test_mobile_variants_change_only_the_named_optimizations(self):
-        flags = ["r.Mobile.SolidPass", "r.ForwardPlus.CompactIndices", "r.ForwardPlus.ReuseMasks"]
-        settings = {name: dict(value=True, default=True) for name in flags}
-        settings["r.ForwardPlus.MaxLightsPerTile"] = dict(value=4, default=0)
-        settings["r.ForwardPlus.MaxLocalLights"] = dict(value=128, default=0)
+    def test_mobile_variants_change_only_one_quality_budget(self):
+        current = {"r.ForwardPlus.MaxLightsPerTile": 4, "r.ForwardPlus.MaxLocalLights": 128,
+                   "r.Shadow.Directional.PcfSamples": 4, "r.ForwardPlus.TileSize": 32}
+        settings = {key: dict(value=value, default=0) for key, value in current.items()}
         runs = dict(variants(settings, True))
-        self.assertEqual([sum(not values[f] for f in flags) for values in runs.values()], [0, 1, 1, 1, 3, 0])
-        self.assertEqual(runs["mobile"], runs["repeat"])
-        for values in runs.values():
-            self.assertEqual(values["r.ForwardPlus.MaxLightsPerTile"], 4)
-            self.assertEqual(values["r.ForwardPlus.MaxLocalLights"], 128)
+        self.assertEqual(list(runs), ["mobile", "lights8", "pcf9", "tile64", "repeat"])
+        self.assertEqual(runs["mobile"], current)
+        self.assertEqual(runs["repeat"], current)
+        for label, key, value in (("lights8", "r.ForwardPlus.MaxLightsPerTile", 8),
+                                  ("pcf9", "r.Shadow.Directional.PcfSamples", 9),
+                                  ("tile64", "r.ForwardPlus.TileSize", 64)):
+            self.assertEqual(runs[label], {**current, key: value})
         original = dict(variants(settings, False))
         self.assertEqual(original["desktop"]["r.ForwardPlus.MaxLocalLights"], 0)
         self.assertEqual(original["mobile"], runs["repeat"])

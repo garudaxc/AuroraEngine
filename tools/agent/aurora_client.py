@@ -173,6 +173,16 @@ class AuroraAgentClient(ABC):
     def profiler_snapshot(self, detail: str = "summary") -> Dict[str, Any]:
         return self.request("profiler.snapshot", {}, detail=detail)
 
+    def capture_start(self, frames=60, *, warmup=0, mode="passes"):
+        return self.request("profiler.capture.start", {"frames": frames, "warmup": warmup, "mode": mode})
+
+    def capture_stop(self, capture_id):
+        return self.request("profiler.capture.stop", {"capture_id": capture_id})
+
+    def capture_read(self, capture_id, *, offset=0, limit=8, detail="full"):
+        return self.request("profiler.capture.read", {"capture_id": capture_id,
+                            "offset": offset, "limit": limit}, detail=detail)
+
     def startup_profile(self, detail: str = "summary") -> Dict[str, Any]:
         return self.request("profiler.startup", {}, detail=detail)
 

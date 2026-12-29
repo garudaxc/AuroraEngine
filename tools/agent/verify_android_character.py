@@ -32,11 +32,26 @@ class DeviceClient:
 
     def _pull(self, response, dest):
         info = response["result"]
-        path = self.session.pull_file(info.get("output") or self.remote, dest)
-        with path.open("rb") as image:
-            require(image.read(8) == b"\x89PNG\r\n\x1a\n", f"Invalid device readback {dest}")
-        info["local_output"] = str(path)
-        return response
+        # adb exec-out may return success with a partial stdout. Re-read the
+        # cached file without drawing a different frame or repeating a scene edit.
+        expected = info.get("png_bytes")
+        remote = info.get("output") or self.remote
+        for attempt in range(3):
+            path = self.session.pull_file(remote, dest)
+            size = path.stat().st_size
+            if size < 20 or (expected is not None and size != expected):
+                continue
+            with path.open("rb") as image:
+                if image.read(8) != b"\x89PNG\r\n\x1a\n":
+                    continue
+                image.seek(-12, 2)
+                if image.read() != b"\x00\x00\x00\x00IEND\xaeB\x60\x82":
+                    continue
+            info["local_output"] = str(path)
+            if attempt:
+                info["pull_retries"] = attempt
+            return response
+        raise AssertionError(f"Incomplete device PNG {dest} after 3 transfers ({size} bytes, expected {expected})")
 
     def screenshot(self, path, *, include_ui=False):
         return self._pull(self.session.client.screenshot(self.remote, include_ui=include_ui,
@@ -98,26 +113,46 @@ def check_latch(c, report):
             and event["cue"] == "metal_latch", event)
 
 
+# Vary real quality budgets to exercise automatic path selection. Keep the
+# view capacity and the authored set of lights unchanged in every case.
+QUALITY_VARIANTS = {
+    "lights8": {"r.ForwardPlus.MaxLightsPerTile": 8},
+    "pcf9": {"r.Shadow.Directional.PcfSamples": 9},
+    "tile64": {"r.ForwardPlus.TileSize": 64},
+}
+
+
+def validate_light_budget(fp, settings):
+    budget = settings["r.ForwardPlus.MaxLightsPerTile"]
+    require(fp["active"] and fp["max_lights_per_tile"] == budget
+            and fp["local_capacity"] == 128 and not fp["truncated_local"], fp)
+    # Two words for compact K1..4. Otherwise one count and eight 16-bit masks.
+    require(fp["mask_words"] == (2 if 1 <= budget <= 4 else 9), fp)
+
+
 def check_cluster_encoding(c, out, report):
-    # The night sweep leaves the restored 128-light view paused. Keep the same
-    # simulation frame so moving geometry cannot contaminate the comparison.
-    key = "r.ForwardPlus.CompactIndices"
+    # A larger budget selects the general iterator and can change lighting.
+    # Compare pixels only after restoring the original four-light budget.
+    key = "r.ForwardPlus.MaxLightsPerTile"
+    original = c.cvar_describe(key)["result"]["value"]
+    require(original == 4, original)
     reference = decode_png_rgb(out / "restored.png")
     words = report["encoding_words"] = {}
     try:
-        for compact, expected, label in ((False, 9, "bitmask"), (True, 2, "compact")):
-            c.cvar_set(key, compact)
+        for budget, label in ((8, "bitmask"), (original, "compact")):
+            c.cvar_set(key, budget)
             c.render_refresh()
             path = out / f"{label}.png"
             c.screenshot(path, include_ui=False)
             stats = c.render_stats(detail="full")["result"]
             fp = stats["pipeline"]["forward_plus"]
+            validate_light_budget(fp, {key: budget})
             words[label] = fp["mask_words"]
-            require(not stats["stale"] and fp["active"] and fp["local_count"] == 128
-                    and fp["max_lights_per_tile"] == 4 and words[label] == expected, fp)
-            require(decode_png_rgb(path) == reference, f"Night lighting changed with {label} indices")
+            require(not stats["stale"] and fp["local_count"] == 128, fp)
+            if budget == original:
+                require(decode_png_rgb(path) == reference, "Night lighting changed after restoring the K4 budget")
     finally:
-        c.cvar_set(key, True)  # mobile_settings verified the installed default.
+        c.cvar_set(key, original)
 
 
 def _run_case(c, name, out, report):

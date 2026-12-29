@@ -293,6 +293,7 @@ private:
     std::shared_ptr<const ShaderAsset> gbufferAsset_;
     CVertexFactory vertexFactory_;
     ForwardProgramState forward_;
+    std::unique_ptr<ForwardProgramState> compact_;
     ShadowProgramState shadow_;
     GBufferProgramState gbuffer_;
 

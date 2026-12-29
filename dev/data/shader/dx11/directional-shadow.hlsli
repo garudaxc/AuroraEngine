@@ -77,9 +77,16 @@ float SampleDirectionalShadowLevel(float3 worldPosition, float3 worldNormal, flo
     float receiverDepth = projected.z - baseBias * (1.0 + 1.5 * sinTheta);
 
     float2 texelCoord = uv * float2(size);
-    [branch] if (ShadowPcfSamples == 1.0)
+#ifdef GA_MOBILE_COMPACT
+    // The compact permutation is selected only for the mobile four-tap
+    // kernel. Other settings, including automatic selection, use the full PS.
+    const float taps = 4.0;
+#else
+    const float taps = ShadowPcfSamples;
+#endif
+    [branch] if (taps == 1.0)
         return receiverDepth <= DirectionalShadowMap.Load(int3(origin + min(int2(texelCoord), size-1),0)) ? 1.0 : 0.0;
-    [branch] if (ShadowPcfSamples == 4.0)
+    [branch] if (taps == 4.0)
     {
         float2 p = texelCoord - 0.5;
         int2 first = int2(floor(p));
@@ -94,7 +101,7 @@ float SampleDirectionalShadowLevel(float3 worldPosition, float3 worldNormal, flo
         }
         return sum;
     }
-    [branch] if (ShadowPcfSamples == 9.0 || (ShadowPcfSamples == 0.0 && atlas && ShadowCascadeCount < 3.0))
+    [branch] if (taps == 9.0 || (taps == 0.0 && atlas && ShadowCascadeCount < 3.0))
     {
         int2 center = int2(texelCoord);
         float sum = 0;

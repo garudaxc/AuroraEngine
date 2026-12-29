@@ -1,4 +1,5 @@
 #include "Core/Profiler.h"
+#include "Core/FrameCapture.h"
 
 #include "Core/CmdSystem.h"
 
@@ -332,11 +333,13 @@ bool Profiler::IsPaused() const
 
 void Profiler::SetPaused(bool paused)
 {
+    if (paused) FrameCapture::Cancel();
     impl_->paused.store(paused, std::memory_order_relaxed);
 }
 
 void Profiler::ResetHistory()
 {
+    FrameCapture::Cancel();
     std::lock_guard<std::mutex> lock(impl_->eventMutex);
     impl_->historyHead = 0;
     impl_->historyCount = 0;
@@ -382,6 +385,7 @@ void Profiler::BeginFrame()
     if (!impl_->enabled.load(std::memory_order_relaxed))
     {
         impl_->capturing.store(false, std::memory_order_release);
+        FrameCapture::Cancel();
         return;
     }
 
@@ -402,6 +406,7 @@ void Profiler::BeginFrame()
         impl_->activeRenderStats.gpuStageMs = impl_->lastGpuStageMs;
         impl_->activeRenderStats.gpuStageNames = impl_->lastGpuStageNames;
     }
+    if (!IsPaused()) FrameCapture::Begin(nowNs);
     SampleMemoryIfDue(nowNs);
     impl_->capturing.store(true, std::memory_order_release);
 }
@@ -437,6 +442,7 @@ void Profiler::EndFrame()
     if (!impl_->paused.load(std::memory_order_relaxed))
     {
         AggregateAndPublish(frameTimeMs);
+        if (FrameCapture::Active()) FrameCapture::End(*LatestFrame());
     }
 }
 

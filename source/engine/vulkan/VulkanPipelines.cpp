@@ -202,7 +202,14 @@ bool RenderDeviceVulkan::DispatchTextures(const TextureDispatch* passes, size_t 
 bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
 {
     const auto* shader = dynamic_cast<const ShaderVulkan*>(desc.shader);
-    if (!supportsCompute_ || failed_ || !outputStack_.empty() || !shader || shader->device != device_ ||
+    bool blocked = !outputStack_.empty();
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    // An outer logical pass (e.g. FXAA) can remain on the stack between
+    // physical passes. A texture dispatch does not modify its saved output.
+    if (!activeFramebuffer_ && desc.recordInFrame && desc.uavTextureCount && !desc.uavBufferCount)
+        blocked = false;
+#endif
+    if (!supportsCompute_ || failed_ || blocked || !shader || shader->device != device_ ||
         shader->stage != ShaderStage::Compute || !desc.groupCountX || !desc.groupCountY || !desc.groupCountZ ||
         desc.groupCountX > maxComputeGroups_[0] || desc.groupCountY > maxComputeGroups_[1] ||
         desc.groupCountZ > maxComputeGroups_[2])
@@ -551,9 +558,12 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
             for (const auto& req : uavImagesToTransition)
                 TransitionTargetMip(command, *req.img, req.mipLevel, VK_IMAGE_LAYOUT_GENERAL);
 
+            if (desc.recordInFrame && captureCount_) CaptureBoundary("Barrier");
             vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.handle);
             vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, 0, 1, &set, 0, nullptr);
             vkCmdDispatch(command, desc.groupCountX, desc.groupCountY, desc.groupCountZ);
+            if (desc.recordInFrame && captureCount_)
+                CaptureBoundary(desc.debugName && *desc.debugName ? desc.debugName : "Compute");
 
             for (const auto& req : uavImagesToTransition)
             {
@@ -582,7 +592,7 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
 #endif
         }
         else
-            Upload(record);
+            Upload(record, desc.debugName && *desc.debugName ? desc.debugName : "Compute");
         Profiler::Get().RecordComputeDispatch();
         RhiDebugTracker::Get().OnDispatchCompute(desc);
         return true;

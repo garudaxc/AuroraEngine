@@ -16,6 +16,14 @@ namespace VulkanDetail
 namespace
 {
 
+void WaitForDeviceIdle(VkDevice device, const char* reason)
+{
+    const auto start = FrameCapture::Active() ? FrameCapture::NowNs() : 0;
+    const auto status = vkDeviceWaitIdle(device);
+    if (start) FrameCapture::Cpu("Vk.DeviceWaitIdle", start);
+    Check(status, reason);
+}
+
 VKAPI_ATTR VkBool32 VKAPI_CALL VulkanDebugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
     VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT* data, void*)
 {
@@ -365,6 +373,7 @@ RenderDeviceVulkan::~RenderDeviceVulkan()
         mainDepth_.reset();
         for (const auto& entry : renderPasses_) vkDestroyRenderPass(device_, entry.second, nullptr);
         renderPasses_.clear();
+        if (capturePool_) vkDestroyQueryPool(device_, capturePool_, nullptr);
         if (intervalPool_) vkDestroyQueryPool(device_,intervalPool_,nullptr);
         if (frameStamps_) vkDestroyQueryPool(device_, frameStamps_, nullptr);
         if (fence_) vkDestroyFence(device_, fence_, nullptr);
@@ -661,7 +670,7 @@ bool RenderDeviceVulkan::ResizeFrameBuffer(uint width, uint height)
             EndOutputPass();
             Submit();
         }
-        Check(vkDeviceWaitIdle(device_), "wait for Vulkan resize");
+        WaitForDeviceIdle(device_, "wait for Vulkan resize");
         Check(vkResetCommandBuffer(frame_, 0), "discard Vulkan frame before resize");
         frameTimingStage_ = 0;
         frameTimingReady_ = false;
@@ -692,6 +701,7 @@ bool RenderDeviceVulkan::SetOutputTargets(RenderTarget* color, RenderTarget* dep
     EndOutputPass();
     output_.color = nativeColor;
     output_.depth = nativeDepth;
+    output_.passLabel.text[0] = 0;
     return true;
 }
 
@@ -740,7 +750,7 @@ bool RenderDeviceVulkan::BeginRenderPass(const RenderPassDesc& desc)
         }
         if (desc.viewportWidth && desc.viewportHeight)
             SetViewport(0, 0, desc.viewportWidth, desc.viewportHeight);
-        BeginOutputPass();
+        BeginOutputPass(desc.debugName);
         const int mask = (desc.clearColor ? CLEAR_FRAME_BUFFER : 0) | (desc.clearDepth ? CLEAR_DEPTH_BUFFER : 0);
         ClearOutput(mask, desc.clearColorValue, desc.clearDepthValue);
         Profiler::Get().RecordRenderPass();
@@ -812,6 +822,64 @@ RenderOutputStateSnapshot RenderDeviceVulkan::CaptureOutputState() const
     return result;
 }
 
+bool RenderDeviceVulkan::BeginCaptureQueries(VkCommandBuffer command, bool upload) noexcept
+{
+    if (!FrameCapture::Passes()) return false;
+    if (!timestampBits_)
+    {
+        FrameCapture::GpuDropped(1);
+        return false;
+    }
+    if (!capturePool_)
+    {
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = CaptureSlots + 2;
+        if (vkCreateQueryPool(device_, &info, nullptr, &capturePool_) != VK_SUCCESS)
+        {
+            capturePool_ = VK_NULL_HANDLE;
+            FrameCapture::GpuDropped(1);
+            return false;
+        }
+    }
+    const uint32 first = upload ? CaptureSlots : 0u;
+    vkCmdResetQueryPool(command, capturePool_, first, upload ? 2u : CaptureSlots);
+    vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, capturePool_, first);
+    return true;
+}
+
+void RenderDeviceVulkan::CaptureBoundary(const char* name) noexcept
+{
+    if (!captureCount_) return;
+    if (captureCount_ >= CaptureSlots)
+    {
+        FrameCapture::GpuDropped(1);
+        return;
+    }
+    captureLabels_[captureCount_].Set(name);
+    vkCmdWriteTimestamp(frame_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, capturePool_, captureCount_++);
+}
+
+void RenderDeviceVulkan::ReadCaptureQueries(uint32 first, uint32 count, const char* uploadName) noexcept
+{
+    // The normal submission fence (or the upload wait) has already completed.
+    // No extra wait, pass break or submission is permitted for diagnostics.
+    const uint32 id = ++captureSubmit_;
+    std::array<uint64, CaptureSlots> ticks;
+    if (vkGetQueryPoolResults(device_, capturePool_, first, count, sizeof(ticks),
+            ticks.data(), sizeof(uint64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+    {
+        FrameCapture::GpuDropped(count - 1);
+        return;
+    }
+    const uint64 mask = timestampBits_ < 64 ? (uint64{1} << timestampBits_) - 1 : ~uint64{0};
+    for (uint32 i = 1; i < count; ++i)
+    {
+        const double ms = double((ticks[i] - ticks[i - 1]) & mask) * timestampPeriod_ / 1.e6;
+        FrameCapture::Gpu(uploadName ? uploadName : captureLabels_[i].text, ms, id);
+    }
+}
+
 void RenderDeviceVulkan::BeginFrame()
 {
     if (recording_)
@@ -826,11 +894,12 @@ void RenderDeviceVulkan::BeginFrame()
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Check(vkBeginCommandBuffer(frame_, &begin), "vkBeginCommandBuffer");
+    captureCount_ = BeginCaptureQueries(frame_, false) ? 1u : 0u;
     ++recordingSerial_;
     recording_ = true;
 }
 
-void RenderDeviceVulkan::BeginOutputPass()
+void RenderDeviceVulkan::BeginOutputPass(const char* label)
 {
     if (activeFramebuffer_)
         return;
@@ -865,6 +934,11 @@ void RenderDeviceVulkan::BeginOutputPass()
     pass.renderPass = GetRenderPass(colorFormat, depthFormat);
     pass.framebuffer = framebuffer->handle;
     pass.renderArea.extent = framebuffer->color ? framebuffer->color->extent : framebuffer->depth->extent;
+    if (captureCount_)
+    {
+        if (label && *label) output_.passLabel.Set(label);
+        CaptureBoundary("Barrier");
+    }
     vkCmdBeginRenderPass(frame_, &pass, VK_SUBPASS_CONTENTS_INLINE);
     activeFramebuffer_ = framebuffer;
 }
@@ -874,6 +948,13 @@ void RenderDeviceVulkan::EndOutputPass()
     if (!activeFramebuffer_)
         return;
     vkCmdEndRenderPass(frame_);
+    if (captureCount_)
+    {
+        const auto fallback = output_.color == mainColor_.get() ? "MainOutput" : "Graphics";
+        CaptureBoundary(output_.passLabel.text[0] ? output_.passLabel.text : fallback);
+        // A direct UI pass has no logical parent to restore on the next frame.
+        if (outputStack_.empty()) output_.passLabel.text[0] = 0;
+    }
     if (activeFramebuffer_->color)
         TransitionTarget(frame_, *activeFramebuffer_->color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (activeFramebuffer_->depth && (activeFramebuffer_->depth->usage & VK_IMAGE_USAGE_SAMPLED_BIT))
@@ -920,8 +1001,9 @@ void RenderDeviceVulkan::Clear(int mask, const Color& color, float depth, uint8)
     }
 }
 
-void RenderDeviceVulkan::Submit(VkSemaphore wait, VkSemaphore signal)
+VkResult RenderDeviceVulkan::Submit(VkSemaphore wait, VkSemaphore signal, const VkPresentInfoKHR* present)
 {
+    if (captureCount_) CaptureBoundary("Barrier");
     Check(vkEndCommandBuffer(frame_), "vkEndCommandBuffer");
     recording_ = false;
     frameTimingStage_ = 0;
@@ -934,13 +1016,42 @@ void RenderDeviceVulkan::Submit(VkSemaphore wait, VkSemaphore signal)
     submit.signalSemaphoreCount = signal ? 1u : 0u;
     submit.pSignalSemaphores = &signal;
     Check(vkResetFences(device_, 1, &fence_), "reset Vulkan frame fence");
-    Check(vkQueueSubmit(queue_, 1, &submit, fence_), "vkQueueSubmit");
-    // Viewer resources can be replaced on the next update. The first backend has one frame in flight.
-    Check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "wait for Vulkan frame");
+    const bool capture = FrameCapture::Active();
+    auto begin = capture ? FrameCapture::NowNs() : 0;
+    const auto submitted = vkQueueSubmit(queue_, 1, &submit, fence_);
+    if (capture) FrameCapture::Cpu("Vk.Submit", begin);
+    Check(submitted, "vkQueueSubmit");
+
+    // The presentation engine already waits on this image's renderFinished semaphore.
+    // Always wait for the submission before checking even a failed early present:
+    // buffers, descriptors and any replaced resources still have a single owner frame.
+    const auto queuePresent = [&] {
+        const auto start = capture ? FrameCapture::NowNs() : 0;
+        const auto result = vkQueuePresentKHR(queue_, present);
+        if (capture) FrameCapture::Cpu("Vk.Present", start);
+        return result;
+    };
+#if defined(__ANDROID__) && defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    constexpr bool presentEarly = true;
+#else
+    constexpr bool presentEarly = false;
+#endif
+    auto status = (present && presentEarly) ? queuePresent() : VK_SUCCESS;
+    begin = capture ? FrameCapture::NowNs() : 0;
+    const auto waited = vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
+    if (capture) FrameCapture::Cpu("Vk.WaitFence", begin);
+    Check(waited, "wait for Vulkan frame");
     submittedInterval_=intervalSerial_;
     framebuffers_.clear();
     sampledTargets_.clear();
     streamingUploads_.clear();
+    if (present && !presentEarly) status = queuePresent();
+    if (captureCount_)
+    {
+        ReadCaptureQueries(0, captureCount_);
+        captureCount_ = 0;
+    }
+    return status;
 }
 
 void RenderDeviceVulkan::MarkFrameStage(uint32 stage)
@@ -1033,7 +1144,10 @@ bool RenderDeviceVulkan::TryGpuInterval(uint64 id,double& ms)
     uint64 ticks[2]{};
     auto status=vkGetQueryPoolResults(device_,intervalPool_,uint32(id%IntervalCount)*2,2,
         sizeof(ticks),ticks,sizeof(uint64),VK_QUERY_RESULT_64_BIT);
-    if (status==VK_NOT_READY) return false;
+    // submittedInterval_ advances only after the fence completes. An
+    // interval split by an explicit readback can lack its closing stamp.
+    // No later submit can finish this token. Retire it as invalid (ms=-1).
+    if (status==VK_NOT_READY) return true;
     const uint64 mask=timestampBits_<64?(uint64{1}<<timestampBits_)-1:~uint64{0};
     if (status==VK_SUCCESS) ms=double((ticks[1]-ticks[0])&mask)*timestampPeriod_/1.e6;
     return true;
@@ -1171,38 +1285,38 @@ void RenderDeviceVulkan::CreateSwapchain()
 
 bool RenderDeviceVulkan::Present()
 {
+    const bool capture = FrameCapture::Active();
     if (failed_ || !outputStack_.empty())
+    {
+        if (capture) FrameCapture::Present("failed");
         return false;
+    }
     try
     {
         if (!recording_)
             BeginFrame();
         EndOutputPass();
         if (!swapchain_) CreateSwapchain();
-        if (!swapchain_)
-        {
+        const auto skip = [&](bool rebuild) {
             ++presentation_.skipped;
             Submit();
+            if (rebuild)
+            {
+                WaitForDeviceIdle(device_, "wait before Vulkan swapchain replacement");
+                DestroySwapchain();
+            }
+            if (capture) FrameCapture::Present("skipped");
             return true;
-        }
+        };
+        if (!swapchain_) return skip(false);
         uint32 index = 0;
         constexpr uint64 acquireTimeoutNs = 16000000;
+        const auto begin = capture ? FrameCapture::NowNs() : 0;
         const auto acquire = vkAcquireNextImageKHR(device_, swapchain_, acquireTimeoutNs,
             imageAvailable_, VK_NULL_HANDLE, &index);
-        if (acquire == VK_TIMEOUT || acquire == VK_NOT_READY)
-        {
-            ++presentation_.skipped;
-            Submit();
-            return true;
-        }
-        if (acquire == VK_ERROR_OUT_OF_DATE_KHR)
-        {
-            ++presentation_.skipped;
-            Submit();
-            Check(vkDeviceWaitIdle(device_), "wait before Vulkan swapchain replacement");
-            DestroySwapchain();
-            return true;
-        }
+        if (capture) FrameCapture::Cpu("Vk.Acquire", begin);
+        if (acquire == VK_TIMEOUT || acquire == VK_NOT_READY) return skip(false);
+        if (acquire == VK_ERROR_OUT_OF_DATE_KHR) return skip(true);
         if (acquire != VK_SUBOPTIMAL_KHR) Check(acquire, "vkAcquireNextImageKHR");
         const auto image = swapImages_[index];
         TransitionTarget(frame_, *mainColor_->storage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1213,35 +1327,38 @@ bool RenderDeviceVulkan::Present()
         blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.srcOffsets[1] = {static_cast<int32>(extent_.width), static_cast<int32>(extent_.height), 1};
         blit.dstOffsets[1] = {static_cast<int32>(swapExtent_.width), static_cast<int32>(swapExtent_.height), 1};
+        if (captureCount_) CaptureBoundary("Barrier");
         vkCmdBlitImage(frame_, mainColor_->storage->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+        if (captureCount_) CaptureBoundary("PresentBlit");
         ImageBarrier(frame_, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
-        Submit(imageAvailable_, renderFinished_[index]);
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         present.waitSemaphoreCount = 1;
         present.pWaitSemaphores = &renderFinished_[index];
         present.swapchainCount = 1;
         present.pSwapchains = &swapchain_;
         present.pImageIndices = &index;
-        const auto status = vkQueuePresentKHR(queue_, &present);
-        if (status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR)
+        const auto status = Submit(imageAvailable_, renderFinished_[index], &present);
+        const bool queued = status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR;
+        if (queued)
             ++presentation_.queued;
         else
             ++presentation_.skipped;
         const bool suboptimalRebuild = !swapchainSuboptimalOk_ &&
             (status == VK_SUBOPTIMAL_KHR || acquire == VK_SUBOPTIMAL_KHR);
+        if (!queued && status != VK_ERROR_OUT_OF_DATE_KHR) Check(status, "vkQueuePresentKHR");
         if (status == VK_ERROR_OUT_OF_DATE_KHR || suboptimalRebuild)
         {
-            Check(vkDeviceWaitIdle(device_), "wait before Vulkan swapchain replacement");
+            WaitForDeviceIdle(device_, "wait before Vulkan swapchain replacement");
             DestroySwapchain();
         }
-        else if (status != VK_SUBOPTIMAL_KHR)
-            Check(status, "vkQueuePresentKHR");
+        if (capture) FrameCapture::Present(queued ? "queued" : "skipped");
         return true;
     }
     catch (const std::exception& e)
     {
+        if (capture) FrameCapture::Present("failed");
         failed_ = true;
         GLog->Error("Vulkan present: %s", e.what());
         return false;

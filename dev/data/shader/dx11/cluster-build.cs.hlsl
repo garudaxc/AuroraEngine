@@ -17,10 +17,8 @@ groupshared uint Votes[64];
 groupshared uint Keys[4 * 256];
 groupshared uint Cutoff[4];
 
-bool OutsideSpot(float3 pos, float3 lo, float3 hi, float radius, float outerCos, uint index)
+bool OutsideSpot(float3 pos, float3 lo, float3 hi, float radius, float outerCos, float3 axis)
 {
-    float3 d = normalize(Lights.Load(int3(1, index, 0)).xyz);
-    float3 axis = -float3(dot(d, Right.xyz), dot(d, Up.xyz), dot(d, Forward.xyz));
     float epsilon = max(0.001, 0.00001 * hi.z);
     // For half-angles <= 45 degrees, the sphere through apex and rim
     // encloses the entire sector and is smaller than the range sphere.
@@ -41,16 +39,15 @@ bool OutsideSpot(float3 pos, float3 lo, float3 hi, float radius, float outerCos,
     return dot(plane, u) > dot(abs(plane), (hi - lo) * 0.5) + epsilon;
 }
 
-uint LightKey(uint index, float distanceSq, float4 spotRange, bool box)
+uint LightKey(uint index, float distanceSq, float4 spotRange, bool box, float peak)
 {
     // Peak incident radiance at the nearest point of the box, before BRDF
     // and angular falloff. Match the smooth range attenuation in multi-light.
-    float4 power = Lights.Load(int3(2, index, 0));
     float ratio = distanceSq / (spotRange.z * spotRange.z);
     float w = saturate(1.0 - ratio * ratio);
     // Box projectors emit parallel rays with constant intensity.
     float attenuation = box ? 1.0 : w * w / max(distanceSq, 1e-6);
-    float score = power.a * max(power.r, max(power.g, power.b)) * attenuation;
+    float score = peak * attenuation;
     // Descending priority (-100..100), positive float exponent + 8 mantissa
     // bits, then ascending CPU slot. Zero is reserved for an empty entry.
     uint priority = (uint)spotRange.w >> 16u;
@@ -139,17 +136,38 @@ void Main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
             uint index = lane.x * 16u + bit;
             if (index >= (uint)Depth.z) break;
             float4 sphere = Lights.Load(int3(5, index, 0));
+#ifdef GA_MOBILE_PRETRANSFORM
+            float3 c = sphere.xyz;
+#else
             float3 pos = sphere.xyz;
             float3 c = float3(dot(pos, Right.xyz), dot(pos, Up.xyz), dot(pos, Forward.xyz));
+#endif
             float radius = sphere.w + max(0.0001, 0.00001 * limits.y);
             float3 delta = c - clamp(c, lo, hi);
             if (dot(delta, delta) <= radius * radius)
             {
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-                float type = Lights.Load(int3(0, index, 0)).w;
                 float4 shape = Lights.Load(int3(3, index, 0));
-                if (type > 1.5 && type < 2.5 && OutsideSpot(c, lo, hi, radius, shape.y, index)) continue;
-                if (rank) Keys[lane.y * 256u + index] = LightKey(index, dot(delta, delta), shape, type > 2.5);
+#ifdef GA_MOBILE_PRETRANSFORM
+                // Point lights have zero axis. Box and atlas views never use this shader.
+                float4 cone = Lights.Load(int3(6, index, 0));
+                if (any(cone.xyz != 0.0) && OutsideSpot(c, lo, hi, radius, shape.y, cone.xyz)) continue;
+                if (rank) Keys[lane.y * 256u + index] = LightKey(index, dot(delta, delta), shape, false, cone.w);
+#else
+                float type = Lights.Load(int3(0, index, 0)).w;
+                if (type > 1.5 && type < 2.5)
+                {
+                    float3 d = normalize(Lights.Load(int3(1, index, 0)).xyz);
+                    float3 axis = -float3(dot(d, Right.xyz), dot(d, Up.xyz), dot(d, Forward.xyz));
+                    if (OutsideSpot(c, lo, hi, radius, shape.y, axis)) continue;
+                }
+                if (rank)
+                {
+                    float4 power = Lights.Load(int3(2, index, 0));
+                    float peak = power.a * max(power.r, max(power.g, power.b));
+                    Keys[lane.y * 256u + index] = LightKey(index, dot(delta, delta), shape, type > 2.5, peak);
+                }
+#endif
 #endif
                 member |= 1u << bit;
             }

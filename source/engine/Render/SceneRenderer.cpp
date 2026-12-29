@@ -661,6 +661,7 @@ bool SceneRenderer::State::Compose(RenderFrame& f)
 
 void SceneRenderer::State::Publish(RenderFrame& f)
 {
+    GA_PROFILE_SCOPE_CAT("SceneRenderer::Publish", ProfileCategory::Render);
     SceneFrameInfo info;
     const auto& result = f.result;
     const auto& rect = f.view.viewport;

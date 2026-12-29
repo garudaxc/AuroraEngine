@@ -42,6 +42,8 @@ public:
     };
 
     static constexpr char PrefilterShaderId[] = "bloom-prefilter";
+    static constexpr char ComputePrefilterShaderId[] = "bloom-prefilter-compute";
+    static constexpr char FinalUpsampleShaderId[] = "bloom-upsample-final";
     static constexpr char DownsampleShaderId[] = "bloom-downsample";
     static constexpr char UpsampleShaderId[] = "bloom-upsample";
     static constexpr unsigned MaxPyramidMips = 8;
@@ -55,6 +57,8 @@ public:
     void Reset();
     explicit operator bool() const { return resources_ != nullptr; }
 
+    // Full, even-sized views with at least two mips can share prefilter taps in
+    // compute. Unsupported devices, shader packs and pass contexts use pixels.
     RenderTarget* Execute(Texture& sceneColor, const Viewport& viewport, float exposureEv,
         const BloomSettings& settings, std::string& error);
 

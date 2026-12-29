@@ -2,7 +2,9 @@
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
 #include "PlatformWin.h"
+#include "Render/BloomPass.h"
 #include "Render/FrameReadback.h"
+#include "Render/RhiDebug.h"
 #include "Render/SceneRenderer.h"
 #include "AtmosphereGpuCases.h"
 #include "Shader/ShaderPackPaths.h"
@@ -514,7 +516,7 @@ public:
         const auto last = renderer_.Render(scene_, SceneViewRequest(w, h));
         if (!last || last.requestId <= first.requestId || !last.hdr || !last.shadowMap)
             return Fail("Failed to reinitialize for a full view without any observer: " + last.error);
-        if (!CheckImage(w, h)) return false;
+        if (!CheckHdrPaths(w, h) || !CheckImage(w, h)) return false;
         if (!CheckLighting(w, h)) return false;
         if (!AtmosphereGpuCases::Check(*assets_)) return false;
         std::cout << "HDR, shadow, subviewport, error propagation and reinitialization passed. "
@@ -523,6 +525,84 @@ public:
     }
 
 private:
+    bool CheckHdrPaths(unsigned width, unsigned height)
+    {
+        // Exercise the actual legacy shader pack fallback as the pixel reference.
+        struct LegacyPack final : IShaderAssetLibrary
+        {
+            explicit LegacyPack(IShaderAssetLibrary& shaders) : source(shaders) {}
+            bool Contains(const std::string& id) const override
+            {
+                return id != BloomPass::ComputePrefilterShaderId &&
+                    id != BloomPass::FinalUpsampleShaderId && source.Contains(id);
+            }
+            std::shared_ptr<const ShaderAsset> Load(const std::string& id, std::string& error) override
+            {
+                if (Contains(id)) return source.Load(id, error);
+                error = "Missing shader " + id;
+                return {};
+            }
+            IShaderAssetLibrary& source;
+        } pack(*assets_);
+        SceneRenderer legacy;
+        std::string error;
+        if (!legacy.Initialize(pack, scene_, error)) return Fail(error);
+
+        auto& post = *scene_.FindFirstComponent<PostProcessComponent>();
+        const auto saved = post.bloom_;
+        post.fxaaEnabled_ = false; // Desktop compute requires an empty logical pass stack.
+        post.bloom_.threshold = 0.15f;
+        post.bloom_.intensity = 0.75f;
+        SceneViewRequest view(width, height);
+        auto& tracker = RhiDebugTracker::Get();
+        const auto capture = [&](SceneRenderer& renderer, bool expectCompute, FramePixels& pixels) {
+            tracker.BeginFrameCapture(1, vk_ ? "vulkan" : "dx11");
+            const auto r = renderer.Render(scene_, view);
+            tracker.EndFrameCapture();
+            if (!r || !ReadRenderFrame(pixels) || pixels.rgba.size() != size_t(width) * height * 4)
+                return Fail("HDR path capture failed: " + r.error);
+            const auto& frame = tracker.LastFrame();
+            const auto pass = [&](const char* name) {
+                return std::any_of(frame.passes.begin(), frame.passes.end(),
+                    [&](const auto& p) { return p.name == name; });
+            };
+            const bool dispatched = std::any_of(frame.works.begin(), frame.works.end(),
+                [](const auto& w) { return w.debugName == "BloomPrefilterCompute"; });
+            if (!pass("HdrOpaque") || !pass("HdrSky") || pass("BloomPrefilter") == dispatched ||
+                dispatched != expectCompute)
+                return Fail("Unexpected HDR sky or bloom path.");
+            return true;
+        };
+        FramePixels reference, result;
+        for (bool karis : {false, true})
+        {
+            post.bloom_.karisAverage = karis;
+            if (!capture(legacy, false, reference) || !capture(renderer_, true, result)) return false;
+            size_t total = 0;
+            for (size_t i = 0; i < result.rgba.size(); ++i)
+            {
+                const int delta = std::abs(int(result.rgba[i]) - int(reference.rgba[i]));
+                if (delta > 3) return Fail("HDR sky or compute bloom pixel mismatch.");
+                total += delta;
+            }
+            if (total > result.rgba.size() / 10) return Fail("Excessive HDR image drift.");
+        }
+        post.bloom_.maxMipCount = 1;
+        if (!capture(renderer_, false, result)) return false;
+        post.bloom_ = saved;
+        view.viewport = {120, 40, 480, 240};
+        if (!capture(renderer_, false, result)) return false;
+        // Both desktop backends reject dispatch inside the FXAA logical pass.
+        // The next unconstrained view must be able to use compute again.
+        view = SceneViewRequest(width, height);
+        post.fxaaEnabled_ = true;
+        if (!capture(renderer_, false, result)) return false;
+        post.fxaaEnabled_ = false;
+        if (!capture(renderer_, true, result)) return false;
+        post.fxaaEnabled_ = true;
+        return true;
+    }
+
     bool CheckImage(unsigned width, unsigned height)
     {
         SceneViewRequest view(width, height);

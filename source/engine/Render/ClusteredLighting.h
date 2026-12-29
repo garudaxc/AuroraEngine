@@ -25,6 +25,9 @@ struct ClusterGrid
     float nearZ = 0, logScale = 0, invProjX = 0, invProjY = 0;
     bool Configure(const ExtractedCamera& camera, unsigned w, unsigned h, bool low);
     void FitLightDepth(const ExtractedCamera& camera, const ViewLights& lights);
+    // Point/spot cluster input. View Z is positive, unlike the camera view matrix.
+    static void TransformLight(const ExtractedCamera& camera, const AnalyticLight& light,
+        Vector4f& sphere, Vector4f& axisAndPeak);
     unsigned Slice(float depth) const;
     void Bounds(unsigned x, unsigned y, unsigned z, Vector3f& lo, Vector3f& hi) const;
 };
@@ -59,6 +62,12 @@ struct ViewLights
     unsigned shadowTiles = 0, shadowColumns = 0, tileSize = 0;
     Vector3f forward = Vector3f::UNIT_Y;
     unsigned Capacity() const { return localCapacity; }
+    bool PointSpotOnly() const { return localCount && !hasLocalBox && !localAtlas && !shadowTiles; }
+    bool CanUseCompactIterator() const
+    {
+        return active && PointSpotOnly() && grid.words == 2 && Capacity() > 16;
+    }
+    bool UseCompactPass() const;
     static Vector4f Receiver(unsigned mask, bool receiveShadow)
     {
         return {float((~mask) & 0xffffu), receiveShadow ? 1.0f : 0.0f, 0.0f, 0.0f};

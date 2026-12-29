@@ -3,7 +3,9 @@
 
 #include "Core/CmdSystem.h"
 #include "Core/Profiler.h"
+#include "Core/FrameCapture.h"
 #include "Render/Renderer.h"
+#include "Render/DirectionalShadow.h"
 #include "Render/SceneRenderExtractor.h"
 
 #include <algorithm>
@@ -31,12 +33,6 @@ struct Options
     CVar<int> perTile{"r.ForwardPlus.MaxLightsPerTile", 0, CVarFlags::Engine, {0, 256},
         "Local lights per XY tile and depth slice. 0 keeps all. Android budgets 1..8 rank by "
         "priority then peak radiance. Larger budgets and desktop use the view's ranked order."};
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    CVar<bool> compact{"r.ForwardPlus.CompactIndices", true, CVarFlags::Engine,
-        "Use two R32F texels per cluster for budgets 1..4 and view capacities above 16."};
-    CVar<bool> reuse{"r.ForwardPlus.ReuseMasks", true, CVarFlags::Engine,
-        "Reuse the previous cluster masks while all compute inputs are identical."};
-#endif
 
     unsigned Capacity(bool lowQuality) const
     {
@@ -203,6 +199,24 @@ bool ClusterGrid::Configure(const ExtractedCamera& c, unsigned w, unsigned h, bo
     return std::isfinite(logScale) && logScale > 0;
 }
 
+void ClusterGrid::TransformLight(const ExtractedCamera& camera, const AnalyticLight& light,
+    Vector4f& sphere, Vector4f& axisAndPeak)
+{
+    const auto right = ViewRight(camera), up = ViewUp(camera);
+    const auto p = light.position - camera.eye;
+    sphere = {p.Dot(right), p.Dot(up), p.Dot(camera.forward), light.range};
+    Vector3f axis = Vector3f::ZERO;
+    if (light.type == LightType::Spot)
+    {
+        axis = light.directionToLight;
+        axis.Normalize();
+        axis *= -1.0f;
+    }
+    const auto& c = light.color;
+    axisAndPeak = {axis.Dot(right), axis.Dot(up), axis.Dot(camera.forward),
+        light.intensity * (std::max)(c.x, (std::max)(c.y, c.z))};
+}
+
 void ClusterGrid::FitLightDepth(const ExtractedCamera& camera, const ViewLights& lights)
 {
     // Keep the camera projection intact. Both shader stages use this same log interval.
@@ -328,6 +342,17 @@ void ResolveViewLights(const Scene& scene, ExtractedRenderScene& frame,
     SelectLights(frame, v.requested && v.fallback.empty());
 }
 
+bool ViewLights::UseCompactPass() const
+{
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    // The automatic PCF presets select 9 or 25 taps. Only an explicit
+    // four-tap setting selects this shader, regardless of cascade count.
+    return CanUseCompactIterator() && ShadowPcfSamples(0) == 4u;
+#else
+    return false;
+#endif
+}
+
 bool ViewLights::Bind(const ShaderProgram& program, ShaderProgram::Parameters& view,
     ShaderProgram::Parameters& material, const LightRig& rig, unsigned mask, bool receiveShadow) const
 {
@@ -341,8 +366,7 @@ bool ViewLights::Bind(const ShaderProgram& program, ShaderProgram::Parameters& v
     if (receiver && !view.Set(receiver, Receiver(mask, receiveShadow))) return false;
     float mode = modern ? 1.0f : 0.0f;
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    if (active && !hasLocalBox && !localAtlas && MaskStride(*this) < 0)
-        mode = 2.0f;
+    if (CanUseCompactIterator()) mode = 2.0f;
 #endif
     return view.Set(control, Vector4f(mode, sunId != InvalidNodeId ? 1.0f : 0.0f,
                count, static_cast<float>(grid.tile))) &&
@@ -363,6 +387,8 @@ struct ClusteredLighting::State
     std::vector<Row> uploaded;
     bool empty = true;
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+    std::unique_ptr<GPUShaderObject> viewShader;
+    bool pretransform = false;
     Params builtParams{};
     bool canReuse = false;
 #endif
@@ -386,6 +412,23 @@ struct ClusteredLighting::State
                 asset->compute.bytecode.data(), asset->compute.bytecode.size());
             if (!shader) return false;
         }
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        // Keep the ordinary shader and its original table layout for projectors,
+        // local shadow maps and older asset sets. A change invalidates reuse
+        // even if the transformed data happens to be bit-identical.
+        bool useView = lights.PointSpotOnly();
+        if (useView && !viewShader && assets.Contains("cluster-build-pretransform"))
+        {
+            std::string detail;
+            const auto asset = assets.Load("cluster-build-pretransform", detail);
+            if (asset && !asset->compute.bytecode.empty())
+                viewShader = GRenderDevice->CreateShaderStage(ShaderStage::Compute, asset->id,
+                    asset->compute.bytecode.data(), asset->compute.bytecode.size());
+        }
+        useView = useView && viewShader;
+        if (pretransform != useView) canReuse = false;
+        pretransform = useView;
+#endif
         if (!params)
         {
             GPUBufferDesc cb{};
@@ -468,6 +511,11 @@ struct ClusteredLighting::State
             }
             else
                 for (unsigned k = 6; k < row.size(); ++k) row[k] = {0,0,0,0};
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+            // Column 5 is compute-only. Column 6 is unused without a shadow atlas.
+            // The world-space analytic rows sampled by the PS stay untouched.
+            if (pretransform) ClusterGrid::TransformLight(frame.camera, l, row[5], row[6]);
+#endif
         }
         unsigned first = 0, end = lights.localCount;
         const auto same = [&](unsigned i) {
@@ -503,7 +551,10 @@ struct ClusteredLighting::State
             {right.x, right.y, right.z, 0}, {up.x, up.y, up.z, 0},
             {c.forward.x, c.forward.y, c.forward.z, float(frame.lighting.maxLightsPerTile)}};
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-        if (canReuse && std::memcmp(&builtParams, &data, sizeof(data)) == 0) return true;
+        const bool reused = canReuse && std::memcmp(&builtParams, &data, sizeof(data)) == 0;
+        if (FrameCapture::Active())
+            FrameCapture::Clusters(frame.lighting.localCount, g.words, pretransform, reused);
+        if (reused) return true;
 #endif
         if (!GRenderDevice->UpdateBuffer(*params, &data, sizeof(data))) return false;
         const ComputeBufferBinding cb{0, params.get()};
@@ -511,6 +562,9 @@ struct ClusteredLighting::State
         const ComputeRWTextureBinding uav{0, masks.get(), 0, 0};
         ComputeDispatchDesc d{};
         d.shader = shader.get();
+#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
+        if (pretransform) d.shader = viewShader.get();
+#endif
         d.constantBuffers = &cb;
         d.constantCount = 1;
         d.srvTextures = &srv;
@@ -541,7 +595,7 @@ void ClusteredLighting::Build(IShaderAssetLibrary& assets, ExtractedRenderScene&
     // light table. Only a successful build below can publish or reuse masks.
     if (state_)
     {
-        state_->canReuse = !state_->empty && Settings().reuse.Get();
+        state_->canReuse = !state_->empty;
         state_->empty = true;
     }
 #endif
@@ -569,8 +623,7 @@ void ClusteredLighting::Build(IShaderAssetLibrary& assets, ExtractedRenderScene&
         }
 #if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
         v.grid.FitLightDepth(frame.camera, v);
-        if (Settings().compact.Get() && v.maxLightsPerTile > 0 && v.maxLightsPerTile <= 4 &&
-            v.Capacity() > 16)
+        if (v.maxLightsPerTile > 0 && v.maxLightsPerTile <= 4 && v.Capacity() > 16)
             v.grid.words = 2;
 #endif
         if (!s.Prepare(assets, v, detail)) v.fallback = detail.empty() ? "cluster_allocation_failed" : detail;
