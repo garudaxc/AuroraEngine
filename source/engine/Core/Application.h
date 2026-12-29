@@ -38,6 +38,10 @@ namespace Aurora
         {
         }
 
+        // A loading frame submits rendering work without advancing the game clock.
+        virtual bool NeedsResourceFrame() const { return false; }
+        virtual void OnResourceFrame() {}
+
         virtual RendererType GetPreferredRendererType() const;
 
         void StartTiming();

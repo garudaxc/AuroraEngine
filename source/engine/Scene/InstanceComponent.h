@@ -13,6 +13,7 @@
 
 namespace Aurora
 {
+class ProceduralBuild;
 
 enum class InstanceDistributionMode : std::uint8_t
 {
@@ -72,6 +73,8 @@ public:
     const void* ReflectedPtr() const override { return this; }
     static const TypeDesc& StaticTypeDesc();
     std::unique_ptr<SceneComponent> Clone() const override;
+    nlohmann::json SerializeSource() const override;
+    bool Deserialize(const nlohmann::json& data, std::string& error) override;
 
     // Distribution mode & deterministic PRNG parameters
     InstanceDistributionMode mode_ = InstanceDistributionMode::Grid;
@@ -140,12 +143,16 @@ public:
     std::uint64_t GenerationToken() const;
     AABB LocalBounds() const;
 
-    void SetExplicitInstances(std::vector<InstanceRecord> records);
+    void SetExplicitInstances(std::vector<InstanceRecord> records, nlohmann::json surfaceRule = nullptr);
     void AppendExplicitInstances(const std::vector<InstanceRecord>& records);
     void ClearExplicitInstances();
     void BakeToExplicit(const AABB& prototypeLocalBounds = AABB());
 
 private:
+    friend bool RestoreSurfaceDistributions(Scene&, std::string&, ProceduralBuild*);
+    // Rule-backed placements share the explicit draw path. Only their recipe
+    // is serialized. Any explicit edit detaches the recipe.
+    nlohmann::json surfaceRule_;
     static bool IsValidAabb(const AABB& b);
     static bool SameAabb(const AABB& a, const AABB& b);
     void RebuildInternal(const AABB& prototypeLocalBounds) const;
@@ -159,6 +166,9 @@ private:
     mutable std::vector<InstanceRecord> generatedInstances_;
     mutable std::vector<GpuInstanceData> gpuData_;
 };
+
+// Resolve after named mesh definitions and any prepared CPU geometry exist.
+bool RestoreSurfaceDistributions(Scene& scene, std::string& error, ProceduralBuild* build = nullptr);
 
 const EnumDesc& GetInstanceDistributionModeEnum();
 const EnumDesc& GetInstancePivotAlignEnum();

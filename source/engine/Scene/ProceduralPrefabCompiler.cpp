@@ -4,6 +4,7 @@
 #include "Render/MeshGen/MeshOptimize.h"
 #include "Scene/ColliderComponent.h"
 #include "Scene/ProceduralAssetLibrary.h"
+#include "Scene/ProceduralBuild.h"
 
 #include <atomic>
 #include <algorithm>
@@ -276,16 +277,13 @@ struct GroupPlan
     std::vector<Part> parts;
 };
 
-PrefabMeshCache::MeshPtr EvaluatePart(ProceduralAssetLibrary& library, const Part& part, float scale,
-                                      PrefabAssembly& stats)
+std::string PartKey(const Part& part, float scale)
 {
-    const auto key = json::array({part.asset->revision, part.params, scale}).dump();
-    auto& cache = library.MeshCache();
-    if (auto found = cache.Find(key))
-    {
-        ++stats.meshCacheHits;
-        return found;
-    }
+    return json::array({part.asset->revision, part.params, scale}).dump();
+}
+
+PrefabMeshCache::MeshPtr GeneratePart(const Part& part, float scale)
+{
     MeshGen::MeshGraph graph;
     std::string err;
     json body;
@@ -315,19 +313,77 @@ PrefabMeshCache::MeshPtr EvaluatePart(ProceduralAssetLibrary& library, const Par
     MeshGen::MeshNodeValue v;
     if (!MeshGen::MeshGraph::EvaluateNode(body, "", v, err) || v.type != "mesh")
         throw std::invalid_argument(part.id + ": expected mesh. " + err);
+    return std::make_shared<MeshGen::RawTriangleMesh>(std::move(v.mesh));
+}
+
+using PartMeshes = std::map<std::string, PrefabMeshCache::MeshPtr>;
+
+// Only the loading thread touches the scene's LRU. Hold strong references for
+// this group, even when all of its parts together exceed the cache capacity.
+PartMeshes PrepareParts(ProceduralAssetLibrary& library, const GroupPlan& group, const json& lods,
+                        PrefabAssembly& stats, ProceduralBuild& build)
+{
+    struct Task
+    {
+        const Part* part;
+        float scale;
+        PartMeshes::iterator output;
+    };
+    PartMeshes meshes;
+    std::vector<Task> tasks;
+    auto& cache = library.MeshCache();
+    for (const auto& part : group.parts)
+    {
+        for (size_t i = 0; i < lods.size() && int(i) <= part.lastLod; ++i)
+        {
+            const float scale = lods[i].value("segments_scale", 1.f);
+            auto [pos, inserted] = meshes.try_emplace(PartKey(part, scale));
+            if (!inserted) continue;
+            pos->second = cache.Find(pos->first);
+            if (!pos->second && scale == 1)
+            {
+                if (const auto* raw = part.asset->PreparedRaw(part.params))
+                    pos->second = PrefabMeshCache::MeshPtr(part.asset->prepared.at(part.params.dump()), raw);
+            }
+            if (!pos->second) tasks.push_back({&part, scale, pos});
+        }
+    }
+    build.Run(tasks.size(), [&](size_t i) {
+        auto& task = tasks[i];
+        auto mesh = GeneratePart(*task.part, task.scale);
+        build.AccountPart(*mesh);
+        task.output->second = std::move(mesh);
+    });
+    stats.meshEvaluations += tasks.size();
+    for (auto& task : tasks)
+        cache.Insert(task.output->first, task.output->second);
+    return meshes;
+}
+
+PrefabMeshCache::MeshPtr EvaluatePart(ProceduralAssetLibrary& library, const Part& part, float scale,
+                                      PrefabAssembly& stats, const PartMeshes* prepared)
+{
+    const auto key = PartKey(part, scale);
+    if (prepared) return prepared->at(key);
+    auto& cache = library.MeshCache();
+    if (auto found = cache.Find(key))
+    {
+        ++stats.meshCacheHits;
+        return found;
+    }
+    auto mesh = GeneratePart(part, scale);
     ++stats.meshEvaluations;
-    auto mesh = std::make_shared<MeshGen::RawTriangleMesh>(std::move(v.mesh));
     cache.Insert(key, mesh);
     return mesh;
 }
 
 PrefabMeshCache::MeshPtr EvaluateLod(ProceduralAssetLibrary& library, const Part& part, const json& lod,
-                                     PrefabAssembly& stats)
+                                     PrefabAssembly& stats, const PartMeshes* prepared, ProceduralBuild* build)
 {
     const float scale = lod.value("segments_scale", 1.f);
     const float ratio = lod.value("simplify_ratio", 1.f);
     if (ratio == 1)
-        return EvaluatePart(library, part, scale, stats);
+        return EvaluatePart(library, part, scale, stats, prepared);
     const float targetError = lod.value("simplify_error", 0.01f);
     const float minAngle = lod.value("simplify_min_angle_deg", 5.f);
     const float maxEdge = lod.value("simplify_max_edge", 0.f);
@@ -338,16 +394,17 @@ PrefabMeshCache::MeshPtr EvaluateLod(ProceduralAssetLibrary& library, const Part
         ++stats.meshCacheHits;
         return found;
     }
-    auto mesh = std::make_shared<MeshGen::RawTriangleMesh>(*EvaluatePart(library, part, scale, stats));
+    auto mesh = std::make_shared<MeshGen::RawTriangleMesh>(*EvaluatePart(library, part, scale, stats, prepared));
     std::string error;
     if (!MeshGen::SimplifyMesh(*mesh, {ratio, targetError, minAngle, maxEdge}, error))
         throw std::invalid_argument(part.id + ": " + error);
+    if (build) build->AccountPart(*mesh);
     cache.Insert(key, mesh);
     return mesh;
 }
 
 std::shared_ptr<const PrefabGeometry> CompileGroup(ProceduralAssetLibrary& library, const GroupPlan& group,
-                                                   const json& lods, PrefabAssembly& stats)
+                                                   const json& lods, PrefabAssembly& stats, ProceduralBuild* build)
 {
     // Mesh revisions are unique within the library. Material values are resolved by the renderer.
     json signature = json::array({lods});
@@ -390,21 +447,20 @@ std::shared_ptr<const PrefabGeometry> CompileGroup(ProceduralAssetLibrary& libra
     auto geometry = std::make_shared<PrefabGeometry>();
     geometry->materials = std::move(materials);
     MeshGen::MeshEvalBudget budget;
-    for (size_t i = 0; i < lods.size(); ++i)
+    const auto prepared = build ? PrepareParts(library, group, lods, stats, *build) : PartMeshes{};
+    std::vector<std::vector<PrefabMeshCache::MeshPtr>> sources(lods.size());
+    geometry->levels.resize(lods.size());
+    auto assemble = [&](size_t i)
     {
         std::vector<MeshGen::RawTriangleMesh> parts;
         std::string err;
-        size_t vertices = 0, triangles = 0;
-        PrefabGeometry::Level level{lods[i].at("screen_size").get<float>(), {}, {}};
+        auto& level = geometry->levels[i];
+        level.threshold = lods[i].at("screen_size").get<float>();
         for (const auto& part : group.parts)
         {
             if (int(i) > part.lastLod)
                 continue;
-            auto raw = EvaluateLod(library, part, lods[i], stats);
-            vertices += raw->positions.size();
-            triangles += raw->triangles.size();
-            Check(vertices <= budget.maxVertices && triangles <= budget.maxTriangles,
-                  part.id + ": group geometry budget exceeded");
+            const auto& raw = sources[i][parts.size()];
             RecordMaterialInputs(*raw, part.id, part.material, level.inputs);
             auto& mesh = parts.emplace_back(*raw);
             const auto t = Transform::FromMatrix(part.meshToGroup);
@@ -415,17 +471,34 @@ std::shared_ptr<const PrefabGeometry> CompileGroup(ProceduralAssetLibrary& libra
         }
         MeshGen::RawTriangleMesh merged;
         // A whole decoration group may be absent at this distance. Keep the LOD range empty.
-        if (parts.empty())
-        {
-            geometry->levels.push_back(std::move(level));
-            continue;
-        }
+        if (parts.empty()) return;
         if (!MeshGen::MergeRawMeshes(parts, budget, merged, err) ||
             !MeshGen::FinalizeMesh(merged, 45, budget, level.mesh, err))
             throw std::invalid_argument(group.name + ": " + err);
-        geometry->bounds.Merge(level.mesh.bounds);
-        geometry->levels.push_back(std::move(level));
+        if (build) build->AccountLevel(level.mesh);
+    };
+    for (size_t i = 0; i < lods.size(); ++i)
+    {
+        size_t vertices = 0, triangles = 0;
+        for (const auto& part : group.parts)
+        {
+            if (int(i) > part.lastLod) continue;
+            auto raw = EvaluateLod(library, part, lods[i], stats, build ? &prepared : nullptr, build);
+            vertices += raw->positions.size();
+            triangles += raw->triangles.size();
+            Check(vertices <= budget.maxVertices && triangles <= budget.maxTriangles,
+                  part.id + ": group geometry budget exceeded");
+            sources[i].push_back(std::move(raw));
+        }
+        if (!build)
+        {
+            assemble(i);
+            sources[i].clear();
+        }
     }
+    if (build) build->Run(lods.size(), assemble);
+    for (const auto& level : geometry->levels)
+        if (!level.mesh.vertices.empty()) geometry->bounds.Merge(level.mesh.bounds);
     library.CacheGeometry(std::move(key), geometry);
     return geometry;
 }
@@ -496,6 +569,7 @@ struct AssemblyBuilder
 {
     const PrefabInstance& src;
     ProceduralAssetLibrary& library;
+    ProceduralBuild* build;
     PrefabAssembly result;
     std::map<std::string, Mount> mounts;
     std::map<std::string, Transform> roots{{"body", Transform{}}};
@@ -815,7 +889,7 @@ struct AssemblyBuilder
         for (auto& pair : groups)
         {
             auto& g = pair.second;
-            auto geo = CompileGroup(library, g, lods, result);
+            auto geo = CompileGroup(library, g, lods, result, build);
             std::string inputError;
             if (!CheckGroupInputs(*geo, library, inputError))
                 throw std::invalid_argument(g.name + ": " + inputError);
@@ -843,11 +917,12 @@ struct AssemblyBuilder
 };
 } // namespace
 
-bool PrefabInstance::Compile(ProceduralAssetLibrary& library, PrefabAssembly& out, std::string& error) const
+bool PrefabInstance::Compile(ProceduralAssetLibrary& library, PrefabAssembly& out, std::string& error,
+                             ProceduralBuild* build) const
 {
     try
     {
-        out = AssemblyBuilder{*this, library}.Build();
+        out = AssemblyBuilder{*this, library, build}.Build();
         return true;
     }
     catch (const std::exception& e)

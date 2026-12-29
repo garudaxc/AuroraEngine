@@ -55,11 +55,26 @@ public:
         std::unordered_map<std::string, MeshGen::BakedMaterialImages>& outImages,
         std::string& error);
 
+    // Used only on an isolated, unculled scene snapshot. Its material requests
+    // share the live scheduler so the two scenes cannot double the frame budget.
+    struct Warmup
+    {
+        SceneDynamicRenderer& live;
+        std::size_t models = 0, surfaces = 0, readySurfaces = 0;
+        std::uint64_t frameGeometryUpload = 0;
+        bool ready = false;
+    };
+    // Vertex and index payloads, including every LOD, once per shared buffer.
+    std::uint64_t ResidentGeometryBytes() const;
+    bool CheckMaterials(const ModelComponent& model, const ProceduralAssetLibrary& assets,
+        std::string& error) const;
+
     // Ensures GPU meshes/textures exist for all dynamic models in the extracted scene,
     // updates read-only bounds/triangle stats, and synchronizes GPU-driven auto-batches.
     bool Prepare(ExtractedRenderScene& extracted, std::string& error,
         std::vector<ExtractedModelDraw>* shadowOnly = nullptr,
-        std::vector<ExtractedModelDraw>* reflected = nullptr);
+        std::vector<ExtractedModelDraw>* reflected = nullptr,
+        Warmup* warmup = nullptr);
     bool PrepareReflections(IShaderAssetLibrary& assets, std::string& error);
 
     std::vector<ShadowCasterDraw> CollectShadowCasters(const ExtractedRenderScene& extracted,
@@ -149,6 +164,7 @@ private:
         std::vector<SlotBinding> bindings;
         std::string geometryKey;
         uint64_t geometryToken = 0;
+        uint64_t geometryBytes = 0;
         bool vertexMasks = false;
         std::vector<std::string> slotNames;
         nlohmann::json fileMaterials;
@@ -290,8 +306,10 @@ private:
     ShadowDepthProgram depthStandard_, depthInstanced_, cutout_, cutoutInstanced_;
     GpuDrivenScene gpuDriven_;
 
-    std::unique_ptr<TextureGen::SurfaceBaker> surfaceBaker_;
-    uint64_t geometryBuilds_ = 0, vertexUploadBytes_ = 0;
+    std::shared_ptr<TextureGen::SurfaceBaker> surfaceBaker_;
+    bool advancedForWarmup_ = false;
+    void RecordGeometryUpload(GpuMeshEntry& entry, std::size_t vertices, std::size_t indices);
+    uint64_t geometryBuilds_ = 0, vertexUploadBytes_ = 0, geometryUploadBytes_ = 0;
     TextureGenerator* externalTextureGen_ = nullptr;
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
     std::unique_ptr<TextureGenerator> ownedTextureGen_;

@@ -807,8 +807,11 @@ bool SceneAgentBridge::TransferHistory(std::deque<json>& from, std::deque<json>&
     }
     const json& snapshot = from.back();
     json current = snapshot.is_array() ? CaptureBeforeEdit(snapshot) : scene_.Serialize(AgentDetailLevel::Full);
+    const bool restoreSession = snapshot.contains("scene_context") && hooks_.captureSession && hooks_.restoreSession;
+    if (restoreSession) current["scene_context"] = hooks_.captureSession();
     if (!RestoreEdit(snapshot, error))
         return false;
+    if (restoreSession) hooks_.restoreSession(snapshot.at("scene_context"));
     from.pop_back();
     to.push_back(std::move(current));
     NotifyMutated(reason);

@@ -40,6 +40,7 @@ python $cli mesh preview --session nordic --file $graph --graph-node surface --m
 - `--file` 在客户端读取 UTF-8 JSON，支持 BOM 和 `--file -` 标准输入。`--json` 接受相同内容。可传裸图、`mesh_graph` + `materials` 包装或完整参数对象。显式命令行选项覆盖同名参数。SDK 的 `mesh_validate(file=...)` 和 `mesh_define(file=...)` 由引擎打开路径，客户端本地文件可先读成字典。预览和 GLB 的 `--path` 写入引擎所在机器，推荐绝对路径。
 - `mesh validate` 连接运行中的引擎，在 CPU 校验图和材质，默认试算 `bounds`、`vertex_count`、`triangle_count`、`material_slots` 和 `eval_ms`。只校验用 `--no-evaluate`。验证已有资产用 `--asset`，参数覆盖用 `{"params":{"gain":1.6}}`。校验结果不能证明最终贴图、光照或可见性。
 - `mesh sample-field`、`sample-surface`、`preview` 和 `scatter-instances` 的源在 `mesh_graph`、`--asset` 和 `--node` 中三选一。`--graph-node` 默认取图输出。场景节点支持路径或正整数 ID，先读节点的 `procedural_params` 再应用本次 `params`。基础原语和 `gltf_static` 节点可直接作为三角面源，此时不传 `graph_node` 和 `params`。
+- `mesh scatter-instances` 默认存显式落点。加 `--persist-rule` 可保存具名或内联网格图、原语的散布规则和本次变换。重载时按保存的参数与种子重建，外部文件网格仍使用显式落点。可选 `--overrides '{"remove":[0],"replace":[{"index":1,"color_tint":[1,0,0]}],"add":[{"position":[1,2,3]}]}'`，编号从零开始，指向删除前的成功落点，位置和旋转采用目标局部空间。改变规则时重新检查编号。
 
 ### 注册、采样并贴地散布
 

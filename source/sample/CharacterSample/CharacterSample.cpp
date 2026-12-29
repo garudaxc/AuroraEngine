@@ -32,6 +32,7 @@
 #include "Render/SceneRenderer.h"
 #include "Render/SkinnedModel.h"
 #include "Scene/SceneRuntime.h"
+#include "Scene/SceneGeneration.h"
 #include "Render/TextureGen/TextureGraph.h"
 #include "Resource/AssetCatalog.h"
 #include "Resource/FbxAnimationLoader.h"
@@ -50,12 +51,14 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -154,6 +157,7 @@ struct Options
     fs::path modelPath;
     fs::path animDir;
     fs::path pngPath;
+    fs::path scenePath;
     std::string previewPose;
     std::string terrainPreset;
     std::string demo;
@@ -296,6 +300,16 @@ public:
                     return Fail("Failed to initialize GUI.");
 #endif
             }
+#if defined(_WIN32)
+            hostFiles_.push_back(loadedModelPath_.u8string());
+            for (const auto* name : {"clouds.json", "ocean-detail.ktx2", "catalog.json"})
+                if (fs::is_regular_file(demoDir_ / name))
+                    hostFiles_.push_back((demoDir_ / name).u8string());
+            generation_.SetHostFiles(hostFiles_);
+            if (!options_.scenePath.empty() &&
+                !generation_.Start(scene_, {{"path", options_.scenePath.u8string()}}, error))
+                return Fail(error);
+#endif
             return true;
         }
         catch (const std::exception& e)
@@ -306,9 +320,14 @@ public:
 
     void Shutdown()
     {
+#if defined(_WIN32)
+        generation_.Shutdown();
+        DiscardLoadingScene();
+#endif
         inspection_.reset();
         if (agentServer_)
         {
+            agentServer_->UnregisterCommand("scene.finalize");
             agentServer_->UnregisterCommand("demo.status");
             agentServer_->UnregisterCommand("demo.select");
             agentServer_->UnregisterCommand("demo.view");
@@ -357,13 +376,153 @@ public:
     }
 
 #if defined(_WIN32)
+    bool Loading() const { return generation_.Pending() || bool(staged_); }
+
+    nlohmann::json CaptureSession() const
+    {
+        return {{"demo", demo_.Capture()}, {"ocean_time_s", OceanTime()},
+                {"step_seconds", 1.0 / 60.0}, {"pre_roll_steps", 0}};
+    }
+
+    void DiscardLoadingScene()
+    {
+        renderer_.DiscardCandidate();
+        staged_.reset();
+        gpuReady_ = false;
+    }
+
+    void PrepareLoadingScene()
+    {
+        if (loadId_ != generation_.Id())
+        {
+            DiscardLoadingScene();
+            loadId_ = generation_.Id();
+            loadDevice_ = GRenderDevice->GetDeviceGeneration();
+            loadingError_.clear();
+        }
+        if (loadDevice_ != GRenderDevice->GetDeviceGeneration())
+            generation_.Fail("Render device changed while preparing scene");
+        auto target = generation_.Poll(scene_);
+        if (!target)
+        {
+            if (!generation_.Pending()) DiscardLoadingScene();
+            return;
+        }
+        std::string error;
+        if (!staged_)
+        {
+            const auto& context = generation_.Context();
+            stagedDemo_ = DemoSession{};
+            stagedOceanTime_ = context.value("ocean_time_s", 0.0);
+            if (!std::isfinite(stagedOceanTime_) || stagedOceanTime_ < 0 ||
+                context.value("pre_roll_steps", 0) != 0 || context.value("step_seconds", 1.0 / 60.0) != 1.0 / 60.0 ||
+                (!context.empty() && !stagedDemo_.Restore(context.at("demo"), error)))
+            {
+                generation_.Fail(error.empty() ? "Invalid or unsupported scene time settings" : error);
+                return;
+            }
+            staged_ = target;
+        }
+        if (!gpuReady_)
+        {
+            nlohmann::json progress;
+            if (!renderer_.PrepareCandidate(*target, gpuReady_, progress, error, &model_))
+                generation_.Fail(error.empty() ? "Scene resource preparation failed" : error);
+            generation_.Report(progress);
+            // The enclosing resource frame must be submitted before we can retire either renderer.
+            return;
+        }
+
+        auto world = std::make_unique<PhysicsWorld>();
+        PhysicsWorldConfig config;
+        config.deterministicSingleThread = options_.Offscreen() || options_.headless;
+        if (!world->Initialize(config) || !world->SyncFromScene(*target, [&](NodeId id) {
+                const auto* node = target->FindById(id);
+                return node ? renderer_.CandidateTerrainField(*node) : nullptr;
+            }, &error))
+        {
+            generation_.Fail(error.empty() ? "Scene collision preparation failed" : error);
+            return;
+        }
+
+        if (stagedDemo_.Mode().layout == DemoLayout::Inspection)
+        {
+            // Bind the rig, motions and audio catalogue against the candidate only.
+            InspectionSession check(*target, *world, controller_, locomotion_);
+            if (!check.Initialize(*model_.Skeleton(), demoDir_ / "catalog.json", nullptr, true, error))
+            {
+                generation_.Fail(error);
+                return;
+            }
+        }
+        // Defer the snapshot until the request can actually commit. Cancelled,
+        // superseded and failed requests never enter the live history.
+        auto undo = agentBridge_ ? agentBridge_->CaptureUndoState() : nlohmann::json{};
+        if (agentBridge_) undo["scene_context"] = CaptureSession();
+        if (!generation_.Commit(scene_)) return;
+        inspection_.reset();
+        controller_.DetachPhysics();
+        renderer_.CommitCandidate();
+        runtime_.AdoptPhysics(std::move(world));
+        controller_.AttachPhysics(&runtime_.Physics());
+        staged_.reset();
+        gpuReady_ = false;
+        demo_ = std::move(stagedDemo_);
+        oceanEpoch_ = SimulationControl::Get().TotalSimTime() - stagedOceanTime_;
+        RestoreCharacter();
+        if (!ConfigureInspection(error) && GLog) GLog->Error("%s", error.c_str());
+        SetRenderVisualizationCVar(PostProcessComp().visualizationMode_);
+        SelectDemoNode();
+        if (agentBridge_)
+        {
+            agentBridge_->Diagnostics().Invalidate();
+            agentBridge_->CommitExternalEdit(std::move(undo), "scene.load_async");
+        }
+    }
+
+    void ResourceFrame()
+    {
+        try { PrepareLoadingScene(); }
+        catch (const std::exception& e) { generation_.Fail(e.what()); }
+        if (!generation_.Pending())
+        {
+            const auto result = generation_.Status();
+            if (result.at("state") == "failed") loadingError_ = result.at("error").get<std::string>();
+        }
+    }
+
     void RenderDesktop()
     {
         if (options_.Offscreen())
             return;
 
         GuiNewFrame();
-        if (demo_.IsOcean() ? showOceanHud_ : showHud_)
+        if (generation_.Pending() || !loadingError_.empty())
+        {
+            const auto status = generation_.Status();
+            ImGui::SetNextWindowBgAlpha(0.94f);
+            ImGui::Begin("Scene loading", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+            if (generation_.Pending())
+            {
+                const auto& cpu = status.at("cpu");
+                ImGui::Text("CPU jobs  %u / %u", cpu.value("completed",0u), cpu.value("total",0u));
+                if (status.contains("resources"))
+                {
+                    const auto& r = status.at("resources");
+                    ImGui::Text("Models %u/%u   Materials %u/%u   Terrain %u/%u",
+                        r.value("models_ready",0u),r.value("models",0u),r.value("surfaces_ready",0u),
+                        r.value("surfaces",0u),r.value("terrains_ready",0u),r.value("terrains",0u));
+                }
+                if (ImGui::Button("Cancel")) generation_.Cancel();
+            }
+            else
+            {
+                ImGui::TextWrapped("%s", loadingError_.c_str());
+                if (ImGui::Button("Dismiss")) loadingError_.clear();
+            }
+            ImGui::End();
+        }
+        else if (demo_.IsOcean() ? showOceanHud_ : showHud_)
             DrawHud();
         uint viewW = 0, viewH = 0;
         GRenderDevice->GetFrameBufferSize(viewW, viewH);
@@ -381,6 +540,20 @@ public:
 
     bool RunOffscreen()
     {
+        if (!options_.scenePath.empty())
+        {
+            const auto start = std::chrono::steady_clock::now();
+            while (generation_.Pending())
+            {
+                ResourceFrame();
+                if (!GRenderDevice->FinishFrame()) return Fail("Scene upload failed");
+                if (!staged_) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (std::chrono::steady_clock::now() - start > std::chrono::seconds(120))
+                    generation_.Fail("Scene loading timed out");
+            }
+            const auto status = generation_.Status();
+            if (!status.at("committed").get<bool>()) return Fail(status.value("error","Scene load failed"));
+        }
         if (options_.smoke && !RunSmokeChecks())
             return false;
         if (!options_.smoke)
@@ -402,28 +575,41 @@ public:
     }
 
 #endif
+    void RestoreCharacter()
+    {
+        BindCharacterCallbacks();
+        // Runtime mesh metadata is deliberately not restored by the scene loader.
+        UpdateCharacterMeshStats();
+        runtime_.SyncPhysics();
+        if (auto* cc = CharComp())
+        {
+            controller_.Reset(cc->position_, cc->facingYaw_);
+            cc->positionDirty_ = false;
+            cc->resetRequested_ = false;
+        }
+        PullComponentOverrides();
+        locomotion_.Reset();
+        locomotion_.Update(controller_, 0.0f);
+        PushCharacterToScene();
+        if (runtime_.Physics().IsInitialized())
+            ApplyCameraCollisionToComponent(runtime_.Physics(), CameraComp(), 0.0f, true);
+        input_.ClearAll();
+    }
+
     void AttachAgent(AgentServer& server)
     {
         SceneAgentHooks hooks;
-        hooks.onSceneRestored = [this](Scene&) {
-            BindCharacterCallbacks();
-            // Runtime mesh metadata is deliberately not restored by the scene loader.
-            UpdateCharacterMeshStats();
-            runtime_.SyncPhysics();
-            if (auto* cc = CharComp())
-            {
-                controller_.Reset(cc->position_, cc->facingYaw_);
-                cc->positionDirty_ = false;
-                cc->resetRequested_ = false;
-            }
-            PullComponentOverrides();
-            locomotion_.Reset();
-            locomotion_.Update(controller_, 0.0f);
-            PushCharacterToScene();
-            if (runtime_.Physics().IsInitialized())
-                ApplyCameraCollisionToComponent(runtime_.Physics(), CameraComp(), 0.0f, true);
-            input_.ClearAll();
+#if defined(_WIN32)
+        hooks.captureSession = [this] { return CaptureSession(); };
+        hooks.restoreSession = [this](const nlohmann::json& context) {
+            std::string error;
+            oceanEpoch_ = SimulationControl::Get().TotalSimTime() - context.at("ocean_time_s").get<double>();
+            if ((!demo_.Restore(context.at("demo"), error) || !ConfigureInspection(error)) && GLog)
+                GLog->Error("%s", error.c_str());
+            SelectDemoNode();
         };
+#endif
+        hooks.onSceneRestored = [this](Scene&) { RestoreCharacter(); };
         hooks.onSceneMutated = [this](std::string_view) {
             SetRenderVisualizationCVar(PostProcessComp().visualizationMode_);
         };
@@ -445,6 +631,24 @@ public:
         agentBridge_ = std::make_unique<SceneAgentBridge>(scene_, std::move(hooks));
         agentBridge_->Attach(server);
         agentServer_ = &server;
+#if defined(_WIN32)
+        generation_.Attach(server, scene_);
+        server.RegisterCommand({"scene.finalize", "scene", "Save the reviewed scene and verify its project inputs.",
+            R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})"_schema,
+            AgentPermission::AssetPersist, false},
+            [this](const nlohmann::json& params, const AgentRequestContext&) {
+                if (!params.contains("path") || !params["path"].is_string() || params["path"].empty())
+                    return AgentResponse::Fail("invalid_params", "Expected a nonempty file path.");
+                std::string error;
+                const auto path = params.at("path").get<std::string>();
+                if (Loading()) return AgentResponse::Fail("not_ready", "A scene load is in progress.");
+                if (!renderer_.CheckSceneReady(scene_, error))
+                    return AgentResponse::Fail("not_ready", error);
+                if (!generation_.Finalize(scene_, path, CaptureSession(), error))
+                    return AgentResponse::Fail("save_failed", error);
+                return AgentResponse::Ok({{"path", path}, {"finalized", true}});
+            });
+#endif
         using json = nlohmann::json;
         server.RegisterCommand({"demo.status", "demo", "Current demo, view and controlled actor.",
             R"({"type":"object"})"_schema, AgentPermission::ReadOnly, false},
@@ -635,6 +839,7 @@ private:
         renderer_.Particles().Reset();
 #if defined(_WIN32)
         SetRelativeMouseMode(false);
+        loadingError_.clear();
 #else
         controls_.Reset();
 #endif
@@ -985,6 +1190,9 @@ private:
                     : LoadRetargetedGltfClips(f, model_.Skeleton(), fileRetargetOpts, imported, animErr);
                 if (ok)
                 {
+#if defined(_WIN32)
+                    hostFiles_.push_back(f.u8string());
+#endif
                     for (auto& clip : imported)
                         allClips_.push_back(std::move(clip));
                 }
@@ -1690,6 +1898,14 @@ private:
 #if defined(GA_PLATFORM_ANDROID)
     MobileControls controls_;
 #else
+    SceneGeneration generation_;
+    nlohmann::json hostFiles_ = nlohmann::json::array();
+    DemoSession stagedDemo_;
+    double stagedOceanTime_ = 0;
+    std::shared_ptr<Scene> staged_;
+    uint64_t loadId_ = 0, loadDevice_ = 0;
+    bool gpuReady_ = false;
+    std::string loadingError_;
     float smoothedMs_ = 16.67f;
     std::unique_ptr<TextureGenerator> textureGen_;
     std::shared_ptr<Texture> proceduralGroundTex_;
@@ -1710,6 +1926,8 @@ public:
     void OnConfigureStartup() override { ConfigureStartup(); }
     bool OnInitApp() override { return Initialize(); }
     void OnShutdownApp() override { Shutdown(); }
+    bool NeedsResourceFrame() const override { return Loading(); }
+    void OnResourceFrame() override { ResourceFrame(); }
     void OnUpdate(float dt) override { Update(dt); }
     void OnRender() override { RenderDesktop(); }
 };
@@ -1746,6 +1964,8 @@ int wmain(int argc, wchar_t** argv)
                     throw std::runtime_error("Expected --renderer dx11|vulkan.");
                 options.renderer = v == L"vulkan" ? RendererType::Vulkan : RendererType::DirectX11;
             }
+            else if (arg == L"--scene")
+                options.scenePath = fs::absolute(nextValue());
             else if (arg == L"--demo")
             {
                 options.demo = fs::path(nextValue()).u8string();
@@ -1819,6 +2039,7 @@ int wmain(int argc, wchar_t** argv)
                 }
                 std::cout << "  Default: station for interactive use, baseline for automation and custom rigs.\n"
                              "  [--width W --height H] [--smoke] [--pose idle|walk|run|jump] [--png FILE]\n"
+                             "  [--scene FILE] (saved scene, mutually exclusive with --demo)\n"
                              "  [--terrain-preset flat|nordic_hills|alpine_ridge|canyon|plateau]\n"
                              "  [--viz MODE] [--rtao on|off] [--shadow off|shadowmap|rt]\n"
                              "  [--asset-library DIR] (repeatable)\n"
@@ -1832,6 +2053,12 @@ int wmain(int argc, wchar_t** argv)
         }
 
         // Preserve existing capture, scripted and custom-character launch contracts.
+        if (!options.scenePath.empty())
+        {
+            if (!options.demo.empty() || !options.terrainPreset.empty() || options.smoke || !options.previewPose.empty())
+                throw std::runtime_error("--scene cannot be combined with --demo, --terrain-preset, --smoke or --pose.");
+            options.demo = "baseline";
+        }
         if (options.demo.empty())
         {
             const bool interactive = !options.Offscreen() && !options.headless && options.agentPipe.empty() &&

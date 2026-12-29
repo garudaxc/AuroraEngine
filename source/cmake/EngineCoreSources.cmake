@@ -41,6 +41,7 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponents.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/InstanceComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SurfaceDistribution.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/LODGroupComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ColliderComponent.cpp
@@ -48,6 +49,9 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneNode.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneRuntime.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneGeneration.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneRecipe.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralBuild.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAssetLibrary.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAgent.cpp

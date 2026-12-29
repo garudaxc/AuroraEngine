@@ -35,6 +35,9 @@ struct SceneAgentHooks
         std::string& error)> onBakeProceduralTextures;
     std::function<void(std::string_view reason)> onSceneMutated;
     std::function<void(Scene& scene)> onSceneRestored;
+    // Only full scene replacements restore the corresponding application session.
+    std::function<nlohmann::json()> captureSession;
+    std::function<void(const nlohmann::json&)> restoreSession;
     std::function<bool(const nlohmann::json&, nlohmann::json&, std::string&)> onPreviewTexture;
     std::function<bool(const nlohmann::json&, nlohmann::json&, std::string&)> onSurfaceTool;
 

@@ -64,6 +64,7 @@
 #include "Scene/Scene.h"
 #include "Scene/SceneAgentBridge.h"
 #include "Scene/SceneComponents.h"
+#include "Scene/SceneRecipe.h"
 #include "Scene/SceneSpatialIndex.h"
 #include "Scene/ColliderComponent.h"
 #include "Scene/TerrainComponent.h"
@@ -962,6 +963,79 @@ void TestReflectionAndSerialization()
     GA_CHECK(pp.bloom_.enabled); // untouched field preserved
 }
 
+void TestSceneRecipe()
+{
+    using nlohmann::json;
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("aurora-recipe-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!std::filesystem::create_directory(dir))
+    {
+        GA_CHECK(false);
+        return;
+    }
+    const auto host = dir / "animation.bin";
+    const auto mesh = dir / "stone.json";
+    const auto height = dir / "height.raw";
+    const json files = json::array({host.u8string()});
+    std::ofstream(host, std::ios::binary) << "pose-a";
+    std::ofstream(height, std::ios::binary) << "1234";
+    std::ofstream(mesh, std::ios::binary) << R"({
+        "nodes":{"box":{"op":"box","size":[1,1,1]}},"output":"box",
+        "materials":{"default":{"textures":{"base_color":"rock"}}}
+    })";
+
+    Scene source;
+    auto& model = source.CreateNode("Stone").AddComponent<ModelComponent>();
+    model.source_ = ModelSource::Procedural;
+    model.proceduralAsset_ = mesh.u8string();
+    auto& terrain = source.CreateNode("Slope").AddComponent<TerrainComponent>();
+    terrain.heightSource_ = height.u8string();
+    auto scene = source.Serialize(AgentDetailLevel::Full);
+    scene["scene_context"] = {{"time", 1.0 / 60.0}, {"seed", 0xff123456789abcdeull}};
+    json recipe;
+    std::string error;
+    GA_CHECK(!BuildSceneRecipe(json::object(), files, recipe, error));
+    GA_CHECK(!BuildSceneRecipe(scene, json::object(), recipe, error));
+    GA_CHECK(!BuildSceneRecipe(scene, json::array({123}), recipe, error));
+    const bool built = BuildSceneRecipe(scene, files, recipe, error);
+    GA_CHECK(built);
+    if (built)
+    {
+        GA_CHECK(recipe.at("files").size() == 4);
+        GA_CHECK(recipe.at("files").dump().find("texturegen/rock.json") != std::string::npos);
+        scene["scene_recipe"] = recipe;
+        const auto loaded = json::parse(scene.dump(2));
+        GA_CHECK(VerifySceneRecipe(loaded, loaded.at("scene_recipe"), files, error));
+        auto edited = loaded;
+        edited["scene_context"]["time"] = 0;
+        GA_CHECK(!VerifySceneRecipe(edited, recipe, files, error));
+        auto invalid = recipe;
+        invalid["generator_version"] = 99;
+        GA_CHECK(!VerifySceneRecipe(loaded, invalid, files, error));
+        invalid = recipe;
+        invalid["files"][0]["path"] = (dir / "unauthorized.bin").u8string();
+        GA_CHECK(!VerifySceneRecipe(loaded, invalid, files, error));
+        GA_CHECK(error.find("unauthorized.bin") == std::string::npos);
+
+        // Same-size edits must be caught even on filesystems with coarse timestamps.
+        std::ofstream(host, std::ios::binary) << "pose-b";
+        GA_CHECK(!VerifySceneRecipe(loaded, recipe, files, error));
+        GA_CHECK(error.find("animation.bin") != std::string::npos);
+        std::ofstream(host, std::ios::binary) << "pose-a";
+        std::ofstream(height, std::ios::binary) << "1235";
+        GA_CHECK(!VerifySceneRecipe(loaded, recipe, files, error));
+        GA_CHECK(error.find("Slope") != std::string::npos && error.find("height.raw") != std::string::npos);
+        std::ofstream(height, std::ios::binary) << "1234";
+        GA_CHECK(VerifySceneRecipe(loaded, recipe, files, error));
+    }
+    std::filesystem::remove(mesh);
+    GA_CHECK(!BuildSceneRecipe(scene, files, recipe, error));
+    GA_CHECK(error.find("Stone") != std::string::npos && error.find("stone.json") != std::string::npos);
+    std::filesystem::remove(host);
+    std::filesystem::remove(height);
+    std::filesystem::remove(dir);
+}
+
 void TestSceneGraphAndComponents()
 {
     // Transform SRT + LookAt + FromMatrix roundtrip
@@ -1114,6 +1188,65 @@ void TestProceduralAgentBridge()
     GA_CHECK(!scene.FindByPath("/Pine")->HasComponent<InstanceComponent>());
     GA_CHECK(bridge.Redo(error));
     GA_CHECK(call("instance.query", {{"node", "/Pine"}, {"limit", 2}})["result"] == page["result"]);
+
+    // Rule storage is opt-in. Its edits use the initial accepted placement
+    // order, so removing the first item must not redirect the second edit.
+    auto source = [&]() { return scene.FindByPath("/Pine")->GetComponent<InstanceComponent>()->SerializeSource(); };
+    GA_CHECK(source()["explicit_instances"].size() == 20);
+    scatter["count"] = 20;
+    scatter["persist_rule"] = true;
+    scatter["overrides"] = {
+        {"remove", {0}}, {"replace", json::array({{{"index", 1}, {"color_tint", {1, 0, 0}}}})},
+        {"add", json::array({{{"position", {1, 2, 3}}}})}
+    };
+    const auto placed = call("mesh.scatter_instances", scatter);
+    GA_CHECK(placed["ok"] == true);
+    if (!placed["ok"].get<bool>()) return;
+    GA_CHECK(placed["result"]["instance_count"] == 20);
+    const auto compact = source();
+    GA_CHECK(!compact.contains("explicit_instances"));
+    GA_CHECK(compact.at("surface_rule").at("asset") == "hill");
+    GA_CHECK(!compact.at("surface_rule").contains("mesh_graph"));
+    auto rows = [&]() { return call("instance.query", {{"node", "/Pine"}}).at("result").at("instances"); };
+    const auto expected = rows();
+    GA_CHECK(expected.at(0).at("position") == page.at("result").at("instances").at(1).at("position"));
+    GA_CHECK(expected.at(0).at("color_tint") == json::array({1, 0, 0, 1}));
+    GA_CHECK(expected.at(19).at("position") == json::array({1, 2, 3}));
+    const auto frozen = json::parse(scene.Serialize().dump());
+    GA_CHECK(scene.Deserialize(frozen, error));
+    GA_CHECK(rows() == expected && source() == compact);
+    GA_CHECK(bridge.Undo(error));
+    GA_CHECK(source().contains("explicit_instances"));
+    GA_CHECK(bridge.Redo(error));
+    GA_CHECK(rows() == expected && source() == compact);
+    const auto depth = bridge.UndoDepth();
+    for (const auto& bad : json::array({
+        {{"remove", {1, 1}}}, {{"remove", {20}}}, {{"remove", {0}}, {"replace", {{{"index", 0}, {"scale", 1}}}}},
+        {{"add", {{{"unknown", 1}}}}}, {{"replace", {{{"index", 0}, {"scale", -1}}}}}
+    }))
+    {
+        auto invalid = scatter;
+        invalid["overrides"] = bad;
+        GA_CHECK(call("mesh.scatter_instances", invalid)["ok"] == false);
+        GA_CHECK(rows() == expected && bridge.UndoDepth() == depth);
+    }
+    auto broken = frozen;
+    broken["procedural_assets"]["meshes"]["hill"]["mesh_graph"]["nodes"]["m"]["resolution_xy"] = 12;
+    GA_CHECK(!scene.Deserialize(broken, error));
+    GA_CHECK(rows() == expected);
+    broken = frozen;
+    broken["root"]["children"][1]["components"]["Instance"]["surface_rule"]["sampling"]["seed"] = 100;
+    GA_CHECK(!scene.Deserialize(broken, error));
+    GA_CHECK(rows() == expected);
+    // A later edit to the source asset must preserve the authored scatter.
+    auto replacement = graph;
+    replacement["nodes"]["m"]["resolution_xy"] = 12;
+    GA_CHECK(scene.ProceduralAssets().DefineMesh("hill", replacement, json::object(), error));
+    GA_CHECK(source().at("surface_rule").contains("mesh_graph"));
+    GA_CHECK(scene.Deserialize(scene.Serialize(), error));
+    GA_CHECK(rows() == expected);
+    scene.FindByPath("/Pine")->GetComponent<InstanceComponent>()->BakeToExplicit();
+    GA_CHECK(source()["explicit_instances"].size() == 20 && !source().contains("surface_rule"));
 }
 
 void TestSceneAgentBridge()
@@ -5579,6 +5712,7 @@ int main()
     TestReflectionAndSerialization();
     TestDeterministicRandom();
     TestInstanceComponentProcedural();
+    TestSceneRecipe();
     TestSceneGraphAndComponents();
     TestSceneAgentBridge();
     TestProceduralAgentBridge();

@@ -1,4 +1,7 @@
 #include "Scene/Scene.h"
+#include "Scene/InstanceComponent.h"
+#include "Scene/ProceduralBuild.h"
+#include "Scene/SceneGeneration.h"
 #include "Motion/Motion.h"
 #include "Scene/ProceduralPrefab.h"
 #include "Scene/SceneComponents.h"
@@ -968,7 +971,7 @@ bool Scene::Deserialize(const json& doc, std::string& error)
     return true;
 }
 
-bool Scene::LoadDocument(const json& doc, std::string& error)
+bool Scene::LoadDocument(const json& doc, std::string& error, ProceduralBuild* build)
 {
     const auto& srcRoot = doc.at("root");
     if (const auto it = srcRoot.find("name"); it != srcRoot.end())
@@ -1003,9 +1006,13 @@ bool Scene::LoadDocument(const json& doc, std::string& error)
         }
         nextNodeId_ = (std::max)(nextNodeId_, savedNext);
     }
+    if (build && !build->Prepare(*this, error)) return false;
+    if (!RestoreSurfaceDistributions(*this, error, build)) return false;
+    if (build) build->PrepareInstances(*this, false);
     for (auto* prefab : FindComponents<PrefabInstance>(false))
-        if (!prefab->Rebuild(error))
+        if ((build && build->Cancelled()) || !prefab->Rebuild(error, build))
             return false;
+    if (build) build->PrepareInstances(*this, true);
     if (!Motion::ValidateScene(*this, error)) return false;
     for (auto* model : FindComponents<ModelComponent>(false))
         if (!model->prefabGeometry_ && !CheckModelInputs(*model, proceduralAssets_, error))
@@ -1040,6 +1047,11 @@ void Scene::AdoptContents(Scene&& loaded)
 
 bool Scene::SaveToFile(const std::string& utf8Path, std::string& error) const
 {
+    return SaveSceneDocument(utf8Path, Serialize(AgentDetailLevel::Full), error);
+}
+
+bool SaveSceneDocument(const std::string& utf8Path, const json& document, std::string& error)
+{
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path path = fs::u8path(utf8Path);
@@ -1054,7 +1066,7 @@ bool Scene::SaveToFile(const std::string& utf8Path, std::string& error) const
             return false;
         }
         const std::string payload =
-            Serialize(AgentDetailLevel::Full).dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+            document.dump(document.contains("scene_recipe") ? -1 : 2, ' ', false, json::error_handler_t::replace) + "\n";
         out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
         out.flush();
         if (!out)

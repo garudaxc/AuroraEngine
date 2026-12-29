@@ -129,7 +129,7 @@ bool CheckModelInputs(const ModelComponent& model,const ProceduralAssetLibrary& 
 {
     if(model.prefabGeometry_) return CheckGroupInputs(*model.prefabGeometry_,library,error,model.prefabMaterialVariant_);
     if(model.source_!=ModelSource::Procedural && model.source_!=ModelSource::Primitive) return true;
-    const auto* mesh=model.source_==ModelSource::Procedural?library.FindMesh(model.proceduralAsset_):nullptr;
+    const auto* mesh=model.source_==ModelSource::Procedural?library.FindModelMesh(model.proceduralAsset_):nullptr;
     json slots=mesh?mesh->materials:json::object();
     if(!model.proceduralMaterial_.empty()) slots["default"]=model.proceduralMaterial_;
     for(auto& item:model.proceduralMaterialOverrides_.items()) slots[item.key()]=item.value();
@@ -148,9 +148,14 @@ bool CheckModelInputs(const ModelComponent& model,const ProceduralAssetLibrary& 
     auto cached = mesh->inputs.find(key);
     if(cached != mesh->inputs.end()) return Check(cached->second,materials,0,error);
     MeshGen::MeshNodeValue raw;
-    if(!MeshGen::MeshGraph::EvaluateNode(mesh->meshGraph,"",raw,error,model.proceduralParams_)) return false;
+    auto* source=mesh->PreparedRaw(model.proceduralParams_);
+    if(!source)
+    {
+        if(!MeshGen::MeshGraph::EvaluateNode(mesh->meshGraph,"",raw,error,model.proceduralParams_)) return false;
+        source=&raw.mesh;
+    }
     std::vector<MaterialInput> inputs;
-    RecordMaterialInputs(raw.mesh,model.proceduralAsset_,"",inputs);
+    RecordMaterialInputs(*source,model.proceduralAsset_,"",inputs);
     if(mesh->inputs.size()>=64) mesh->inputs.erase(mesh->inputs.begin());
     mesh->inputs.emplace(key,inputs);
     return Check(inputs,materials,0,error);

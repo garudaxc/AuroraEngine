@@ -2342,7 +2342,7 @@ bool MeshGraph::Validate(std::string& error, const json& paramOverrides, const M
 }
 
 bool MeshGraph::Evaluate(ProceduralModelData& outModel, std::string& error,
-    const json& paramOverrides, const MeshEvalBudget& budget) const
+    const json& paramOverrides, const MeshEvalBudget& budget, RawTriangleMesh* keepRaw) const
 {
     json resolved;
     if (!ResolveWithParams(paramOverrides, resolved, error))
@@ -2357,6 +2357,8 @@ bool MeshGraph::Evaluate(ProceduralModelData& outModel, std::string& error,
         return false;
     const auto endTime = std::chrono::steady_clock::now();
     outModel.evalTimeMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
+    if (keepRaw)
+        *keepRaw = std::move(value.mesh);
     return true;
 }
 

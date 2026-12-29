@@ -142,6 +142,21 @@ class ProceduralRuntimeTests(unittest.TestCase):
                 c.scene_save(output / "ridge.scene.json")
                 c.scene_load(path=output / "ridge.scene.json")
                 self.check_render(c, 96)
+                # Reuse the same scatter in compact form, including the sampled
+                # node's transform and non-default procedural parameters.
+                compact = c.mesh_scatter_instances("/Pines", 96, persist_rule=True, **params)
+                self.assertEqual(compact["result"]["instance_count"], 96)
+                c.scene_save(output / "ridge-rule.scene.json")
+                saved = json.loads((output / "ridge-rule.scene.json").read_text(encoding="utf-8"))
+                pine = next(n for n in saved["root"]["children"] if n["name"] == "Pines")
+                instances = pine["components"]["Instance"]
+                self.assertNotIn("explicit_instances", instances)
+                self.assertEqual(instances["surface_rule"]["asset"], "ridge")
+                self.assertLess((output / "ridge-rule.scene.json").stat().st_size,
+                                (output / "ridge.scene.json").stat().st_size)
+                c.scene_load(path=output / "ridge-rule.scene.json")
+                self.assertEqual(c.instance_query("/Pines", limit=96)["result"], page["result"])
+                self.check_render(c, 96)
                 # A loaded procedural scene must keep the follow rig and command system usable.
                 yaw = "scene.by_name.MainCamera.components.Camera.orbit_yaw"
                 initial = c.inspect_get(yaw)["result"]["value"]

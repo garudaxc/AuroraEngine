@@ -390,7 +390,7 @@ _PROCEDURAL_FIELDS = {
     "mesh.preview": _MESH_INSPECTION | {"path", "resolution", "axis", "slice", "mode", "bounds", "base_z", "scale_z"},
     "mesh.scatter_instances": _MESH_INPUT | {"target_node", "count", "seed", "expected_revision", "align_normal",
                                              "max_slope_deg", "min_distance", "offset_along_normal",
-                                             "yaw_range_deg", "scale_range"},
+                                             "yaw_range_deg", "scale_range", "persist_rule", "overrides"},
     "texture.schema": {"op", "recipe"},
     "texture.list_recipes": set(),
     "texture.validate": {"recipe", "graph", "graph_node", "materials", "tileable"},
@@ -545,7 +545,7 @@ def _procedural_payload(command: str, args: argparse.Namespace) -> dict:
     for key in data.keys() & {"points", "uv"}:
         if not isinstance(data[key], list) or not data[key]:
             raise ValueError(f"{key} must be a non-empty array")
-    for key in data.keys() & {"force", "evaluate", "bake_textures", "tileable", "align_normal", "measure_gpu",
+    for key in data.keys() & {"force", "evaluate", "bake_textures", "tileable", "align_normal", "persist_rule", "measure_gpu",
                               "require_closed", "intersections", "finalized", "progressive", "retry", "clear_cache"}:
         if type(data[key]) is not bool:
             raise ValueError(f"{key} must be a boolean")
@@ -610,9 +610,9 @@ def _scene_payload(args: argparse.Namespace) -> Any:
     ):
         raise ValueError("scene query-spatial only accepts --json/--file, --limit, --offset, and --count-only")
     if args.file is not None or args.payload is not None:
-        if args.action not in ("batch", "expand", "query", "query-spatial", "create", "duplicate", "set", "invoke", "spawn", "load"):
+        if args.action not in ("batch", "expand", "query", "query-spatial", "create", "duplicate", "set", "invoke", "spawn", "load", "load-async"):
             raise ValueError(f"scene {args.action} does not accept --file or --json")
-        if args.action == "load" and args.path:
+        if args.action in ("load", "load-async") and args.path:
             raise ValueError("Use either --path or a local JSON document for scene load")
     if args.include_ui and not args.capture:
         raise ValueError("--include-ui requires --capture")
@@ -623,8 +623,16 @@ def _scene_payload(args: argparse.Namespace) -> Any:
     payload = _read_json(args)
     if args.dry_run and args.action != "set":
         raise ValueError("--dry-run is supported only by scene set")
-    if args.expected_revision is not None and args.action not in ("set", "batch", "duplicate"):
-        raise ValueError("--expected-revision requires scene set, duplicate or batch")
+    if args.expected_revision is not None and args.action not in ("set", "batch", "duplicate", "load-async"):
+        raise ValueError("--expected-revision requires scene set, duplicate, batch or load-async")
+    if args.action == "load-cancel" and not args.load_id:
+        raise ValueError("scene load-cancel requires --load-id")
+    if args.finalize and args.action != "save":
+        raise ValueError("--finalize requires scene save")
+    if args.load_id is not None and args.action not in ("load-status", "load-cancel"):
+        raise ValueError("--load-id requires scene load-status or load-cancel")
+    if (args.wait or args.workers or args.max_cpu_bytes) and args.action != "load-async":
+        raise ValueError("--workers, --max-cpu-bytes and --wait require scene load-async")
     if args.component and args.action not in ("query", "invoke", "schema"):
         raise ValueError("--component requires scene query, invoke or schema")
     if args.action != "query" and args.component and len(args.component) != 1:
@@ -686,7 +694,7 @@ def _scene_payload(args: argparse.Namespace) -> Any:
             payload["count_only"] = True
         if "shape" not in payload:
             raise ValueError("scene query-spatial requires 'shape' (aabb|sphere|frustum|ray) in --json/--file")
-    elif args.action == "load":
+    elif args.action in ("load", "load-async"):
         if not args.path and args.file is None and args.payload is None:
             raise ValueError("scene load requires --path, --file, or --json")
     if args.action != "query":
@@ -791,6 +799,8 @@ def _add_procedural_parser(sub, domain: str, description: str) -> None:
     parser.add_argument("--max-edge", type=float, help="Warn on longer edges (local units)")
     parser.add_argument("--mode", choices=["shaded", "quality", "normal", "wireframe", "uv", "value", "axis", "convex", "concave", "occlusion"])
     parser.add_argument("--target-node", type=_parse_node_token, help="Scatter onto this existing Model node")
+    parser.add_argument("--persist-rule", action="store_true", default=None, help="Save the distribution recipe")
+    parser.add_argument("--overrides", type=json.loads, help="Scatter edits as a JSON object with remove/replace/add")
     parser.add_argument("--count", type=int, help="Number of instances to scatter")
     parser.add_argument("--expected-revision", type=int, help="Guard scatter-instances against stale edits")
 
@@ -964,7 +974,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_target_args(p_scene, required=False)
     p_scene.add_argument("action", choices=[
         "schema", "tree", "query", "query-spatial", "get", "create", "delete", "set", "invoke",
-        "batch", "spawn", "load-model", "undo", "redo", "export", "save", "load",
+        "batch", "spawn", "load-model", "undo", "redo", "export", "save", "load", "load-async", "load-status", "load-cancel",
         "duplicate", "expand", "export-template", "overlaps",
     ])
     p_scene.add_argument("--min-penetration", type=float, help="Minimum overlap thickness threshold for scene overlaps")
@@ -983,6 +993,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_scene.add_argument("--action-name")
     p_scene.add_argument("--primitive", choices=["box", "sphere", "plane", "cylinder", "cone"], default="box")
     p_scene.add_argument("--path")
+    p_scene.add_argument("--finalize", action="store_true", help="Record generation inputs with scene save")
+    p_scene.add_argument("--workers", type=int, default=0, help="Maximum CPU generation workers (0 = automatic)")
+    p_scene.add_argument("--max-cpu-bytes", type=int, default=0, help="Geometry and instance buffer budget")
+    p_scene.add_argument("--load-id", type=int)
+    p_scene.add_argument("--wait", action="store_true", help="Poll load-async until finished")
     source = p_scene.add_mutually_exclusive_group()
     source.add_argument("--json", dest="payload")
     source.add_argument("--file", help="Read local UTF-8 JSON instead of --json, or - for stdin")
@@ -1596,7 +1611,19 @@ def main() -> int:
                     _print_json(client.scene_export())
                 elif args.action == "save":
                     _assert(bool(args.path), "--path is required")
-                    _print_json(client.scene_save(args.path))
+                    _print_json(client.scene_save(args.path, **({"finalize": True} if args.finalize else {})))
+                elif args.action == "load-async":
+                    response = client.scene_load_async(path=args.path, document=payload if not args.path else None,
+                        workers=args.workers, max_cpu_bytes=args.max_cpu_bytes, expected_revision=args.expected_revision)
+                    if args.wait:
+                        response = client.scene_load_wait(response["result"]["id"])
+                    _print_json(response)
+                    if args.wait and not response["result"]["committed"]:
+                        return 1
+                elif args.action == "load-status":
+                    _print_json(client.scene_load_status(args.load_id))
+                elif args.action == "load-cancel":
+                    _print_json(client.scene_load_cancel(args.load_id))
                 else:
                     _print_json(client.scene_load(path=args.path, document=payload if not args.path else None))
                 return 0

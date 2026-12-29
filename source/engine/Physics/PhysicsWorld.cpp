@@ -479,15 +479,18 @@ JPH::ShapeRefC PhysicsWorld::BuildNodeBaseShape(const Scene& scene,
         {
             if ((mode == ColliderMode::Mesh || mode == ColliderMode::ConvexHull) && !model->proceduralAsset_.empty())
             {
-                if (const auto* procAsset = scene.ProceduralAssets().FindMesh(model->proceduralAsset_))
+                if (const auto* procAsset = scene.ProceduralAssets().FindModelMesh(model->proceduralAsset_))
                 {
                     MeshGen::MeshGraph graph;
-                    MeshGen::ProceduralModelData procModel;
+                    MeshGen::ProceduralModelData generated;
+                    const auto* prepared = procAsset->PreparedModel(model->proceduralParams_);
                     std::string meshErr;
-                    if (MeshGen::MeshGraph::FromJson(procAsset->meshGraph, graph, meshErr) &&
-                        graph.Evaluate(procModel, meshErr, model->proceduralParams_) &&
-                        !procModel.vertices.empty())
+                    if (!prepared && MeshGen::MeshGraph::FromJson(procAsset->meshGraph, graph, meshErr) &&
+                        graph.Evaluate(generated, meshErr, model->proceduralParams_))
+                        prepared = &generated;
+                    if (prepared && !prepared->vertices.empty())
                     {
+                        const auto& procModel = *prepared;
                         std::vector<Vector3f> positions;
                         positions.reserve(procModel.vertices.size());
                         for (const auto& v : procModel.vertices)

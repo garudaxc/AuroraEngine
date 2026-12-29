@@ -1,6 +1,8 @@
 # AuroraEngine 程序化游戏内容规划　P1、P2、P4
 
 > 初始基线为 `master` 的 `1f7d042`。P1 装配、[P2 材质](p2-procedural-materials.md)与 [P4 动作和音频](p4-runtime.md)已在 CharacterSample 的巡检场景中联动。接口可用性以各阶段的代码、schema 和实测结果为准。与[室外场景路线图](outdoor-agent-roadmap.md)并行，复用 M0～M2，沿用原阶段编号。
+>
+> Windows CharacterSample 已接入[程序化场景定稿与并行异步生成](procedural-scene-loading.md)。直接用现有工程探索、保存和重建场景。下文 P2 的发布验证保留为历史记录，不作为本轮交付要求。
 
 **先验证一个可以操作的工业箱体。** 同一份配方改变尺寸和漆色，生成可开合的门、合适的碰撞和远近模型。开门时把手与编号跟随，露出入口。关门时只响一次锁扣声。用这个物件验证跨模块接口，再扩大到千实例堆场和四足巡检机。
 
@@ -24,7 +26,7 @@ P2 按[一次确认的六项选择及实施规则](p2-procedural-materials.md#1-
 | [P2 程序化材质](p2-procedural-materials.md) | 多输出图、GPU 打包、Mip、漆面与锈蚀、贴片编号、生成预算 | 输出可共享的 PBR 纹理和状态，不负责场景摆放。投射贴花与 M4 协调。 |
 | [P4 动作与通用音频](p4-design-review.md) | 关节与门碰撞、可控四足、角色 IK、事件、程序化声音、音频资产和本地流送 | [CharacterSample 巡检场景](p4-runtime.md)支持同构建固定输入下的中途恢复。音频可独立使用或关闭。 |
 
-M3 的光影、P3 天气、P5 全项目裁剪发布和 Web 平台实现单独安排。首轮直接使用现有前向 PBR、定向阴影、物理、Agent 和 GPU 剔除。保留旧 MeshGraph、材质与样例路径，增量引入能力，避免要求所有原有场景迁移。
+M3 的光影、P3 天气和 Web 平台实现单独安排。首轮直接使用现有前向 PBR、定向阴影、物理、Agent 和 GPU 剔除。保留旧 MeshGraph、材质与样例路径，增量引入能力，避免要求所有原有场景迁移。
 
 ## 3. 数据与更新边界
 

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -27,6 +28,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -588,6 +590,7 @@ void SceneDynamicRenderer::Reset()
 void SceneDynamicRenderer::ResetOwnedTextureGenerator()
 {
     surfaceBaker_.reset();
+    advancedForWarmup_ = false;
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
     ownedTextureGen_.reset();
 #endif
@@ -810,7 +813,7 @@ TextureGen::SurfaceBaker* SceneDynamicRenderer::ResolveSurfaceBaker()
     if (!surfaceBaker_ && GRenderDevice && !surfaceLibrary_.empty())
     {
         // The archive reader and marking atlas uploader are independent of TextureGenerator.
-        auto baker = std::make_unique<TextureGen::SurfaceBaker>(std::filesystem::path{});
+        auto baker = std::make_shared<TextureGen::SurfaceBaker>(std::filesystem::path{});
         auto settings = baker->Settings();
         settings.storage.library = surfaceLibrary_;
         settings.archiveOnly = true;
@@ -823,10 +826,28 @@ TextureGen::SurfaceBaker* SceneDynamicRenderer::ResolveSurfaceBaker()
         // Archive uploads and R8 markings do not require a compute pipeline.
         const auto pack = externalTextureGen_ ? externalTextureGen_->PackPath() :
             !texturePackPath_.empty() ? texturePackPath_ : DetectDefaultTexturePack();
-        surfaceBaker_ = std::make_unique<TextureGen::SurfaceBaker>(pack);
+        surfaceBaker_ = std::make_shared<TextureGen::SurfaceBaker>(pack);
     }
 #endif
     return surfaceBaker_.get();
+}
+
+void SceneDynamicRenderer::RecordGeometryUpload(GpuMeshEntry& entry, std::size_t vertices, std::size_t indices)
+{
+    const uint64_t vertexBytes = vertices * (sizeof(GltfStaticVertex) + (entry.vertexMasks ? 4u : 0u));
+    entry.geometryBytes = vertexBytes + indices * sizeof(std::uint32_t);
+    vertexUploadBytes_ += vertexBytes;
+    geometryUploadBytes_ += entry.geometryBytes;
+}
+
+std::uint64_t SceneDynamicRenderer::ResidentGeometryBytes() const
+{
+    std::unordered_set<const CGPUGeometryBuffer*> seen;
+    std::uint64_t bytes = 0;
+    for (const auto& item : meshCache_)
+        if (item.second.buffer && seen.insert(item.second.buffer.get()).second)
+            bytes += item.second.geometryBytes;
+    return bytes;
 }
 
 nlohmann::json SceneDynamicRenderer::SurfaceStats() const
@@ -1252,6 +1273,61 @@ static uint64_t BindingSignature(const nlohmann::json& slots, const ModelCompone
     return HashString64(data);
 }
 
+bool SceneDynamicRenderer::CheckMaterials(const ModelComponent& model, const ProceduralAssetLibrary& assets,
+    std::string& error) const
+{
+    if (model.source_ != ModelSource::Procedural && (model.source_ != ModelSource::Primitive ||
+        (model.proceduralMaterial_.empty() && model.proceduralMaterialOverrides_.empty())))
+        return true;
+    const auto it = meshCache_.find(ResolveMeshKey(model, &assets));
+    if (it == meshCache_.end() || !it->second.buffer)
+    {
+        error = "Procedural materials have not been prepared. Run texture.wait with scope=all before finalizing.";
+        return false;
+    }
+    const auto& entry = it->second;
+    if (entry.textureStatus && !entry.textureStatus->firstError.empty())
+    {
+        error = entry.textureStatus->firstError;
+        return false;
+    }
+    if (model.prefabGeometry_ && model.prefabGeometry_->markingPage)
+    {
+        if (entry.sharedTextures.empty() || !entry.sharedTextures.front() || !entry.textureStatus ||
+            entry.textureStatus->slots.empty() || entry.textureStatus->slots.front().value("marking_page", "") !=
+                model.prefabGeometry_->markingPage->key)
+        {
+            error = "Marking atlas is not ready.";
+            return false;
+        }
+        return true;
+    }
+    const auto* asset = model.source_ == ModelSource::Procedural && !model.prefabGeometry_ ?
+        assets.FindModelMesh(model.proceduralAsset_) : nullptr;
+    const auto& slots = model.prefabGeometry_ ? model.prefabGeometry_->materials :
+                        asset ? asset->materials : entry.fileMaterials;
+    if (entry.materialRevision != BindingSignature(slots, model, &assets))
+    {
+        error = "Material bindings are stale. Run texture.wait with scope=all before finalizing.";
+        return false;
+    }
+    for (const auto& binding : entry.bindings)
+    {
+        const auto& ticket = binding.request;
+        if (!ticket) continue;
+        // A preview or the previous material can still be visible while the
+        // replacement is pending. Require the actual published target.
+        if (!ticket->Ready() || std::any_of(binding.indices.begin(), binding.indices.end(),
+                [&](size_t index) { return entry.materials[index].baked != ticket->visible; }))
+        {
+            error = binding.slot + ": " + (ticket->error.empty() ?
+                "target surface is not ready. Run texture.wait with scope=all before finalizing." : ticket->error);
+            return false;
+        }
+    }
+    return true;
+}
+
 SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreatePrimitive(
     const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error)
 {
@@ -1279,7 +1355,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreatePrimitive(
             entry.lods.push_back(GpuLodLevel{0u,1u,1.f});
             entry.geometryKey = geometryKey;
             entry.geometryToken = ++geometryBuilds_;
-            vertexUploadBytes_ += data.vertices.size()*sizeof(GltfStaticVertex);
+            RecordGeometryUpload(entry, data.vertices.size(), data.indices.size());
         }
         entry.subMeshes.front().materialIndex = -1;
     }
@@ -1313,6 +1389,7 @@ bool SceneDynamicRenderer::ReuseGeometry(const std::string& key, GpuMeshEntry& e
         entry.geometryToken = src.geometryToken;
         entry.vertexMasks = src.vertexMasks;
         entry.buffer = src.buffer;
+        entry.geometryBytes = src.geometryBytes;
         entry.subMeshes = src.subMeshes;
         entry.lods = src.lods;
         entry.bounds = src.bounds;
@@ -1330,7 +1407,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     const ModelComponent& model, const ProceduralAssetLibrary* assets, std::string& error)
 {
     if (model.proceduralAsset_.empty()) return nullptr;
-    const auto* asset = !model.prefabGeometry_ && assets ? assets->FindMesh(model.proceduralAsset_) : nullptr;
+    const auto* asset = !model.prefabGeometry_ && assets ? assets->FindModelMesh(model.proceduralAsset_) : nullptr;
     auto bindMaterials = [&](GpuMeshEntry& entry)
     {
         if (model.prefabGeometry_ && model.prefabGeometry_->markingPage)
@@ -1403,17 +1480,18 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
         return nullptr;
 
     MeshGen::MeshGraph graph;
+    const auto* prepared = asset ? asset->PreparedModel(model.proceduralParams_) : nullptr;
     nlohmann::json assetMaterials = nlohmann::json::object();
     if (model.prefabGeometry_)
         assetMaterials = model.prefabGeometry_->materials;
-    else if (const auto* named = assets ? assets->FindMesh(model.proceduralAsset_) : nullptr)
+    else if (asset)
     {
-        if (!MeshGen::MeshGraph::FromJson(named->meshGraph, graph, error))
+        if (!prepared && !MeshGen::MeshGraph::FromJson(asset->meshGraph, graph, error))
         {
             failedProceduralCache_[key] = model.geometryRevision_;
             return nullptr;
         }
-        assetMaterials = named->materials;
+        assetMaterials = asset->materials;
     }
     else
     {
@@ -1492,6 +1570,10 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
             indices.insert(indices.end(), level.mesh.indices.begin(), level.mesh.indices.end());
         }
     }
+    else if (prepared)
+    {
+        append(*prepared, 1.0f);
+    }
     else
     {
         MeshGen::ProceduralModelData data;
@@ -1505,7 +1587,9 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
         indices = std::move(data.indices);
     }
     entry.vertexMasks = !masks.empty();
-    auto buffer = BuildGpuBuffer(vertices, indices, entry.vertexMasks ? maskedFactory_ : vertexFactory_, masks);
+    const auto& uploadVertices = prepared ? prepared->vertices : vertices;
+    const auto& uploadIndices = prepared ? prepared->indices : indices;
+    auto buffer = BuildGpuBuffer(uploadVertices, uploadIndices, entry.vertexMasks ? maskedFactory_ : vertexFactory_, masks);
     if (!buffer)
     {
         error = "Failed to build GPU buffer for procedural model: " + model.proceduralAsset_;
@@ -1521,7 +1605,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateProcedural(
     entry.geometryKey = geometryKey;
     entry.slotNames = std::move(slotNames);
     if (!asset && !model.prefabGeometry_) entry.fileMaterials = std::move(assetMaterials);
-    vertexUploadBytes_ += vertices.size()*sizeof(GltfStaticVertex)+masks.size()*4;
+    RecordGeometryUpload(entry, uploadVertices.size(), uploadIndices.size());
     bindMaterials(entry);
 
     auto [it, _] = meshCache_.emplace(key, std::move(entry));
@@ -1564,6 +1648,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateGltf(
 
     GpuMeshEntry entry;
     entry.buffer = std::move(buffer);
+    RecordGeometryUpload(entry, scene.vertices.size(), scene.indices.size());
     entry.bounds = scene.bounds;
     entry.boundingSphere = BoundingSphereFromAabb(scene.bounds);
     entry.vertexCount = scene.vertices.size();
@@ -1805,6 +1890,7 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateCatalogAsse
 
     GpuMeshEntry entry;
     entry.buffer = std::move(buffer);
+    RecordGeometryUpload(entry, meshData.vertices.size(), meshData.indices.size());
     entry.bounds = meshData.bounds;
     entry.boundingSphere = (std::isfinite(meshData.boundingSphere.w) && meshData.boundingSphere.w > 1e-5f)
         ? meshData.boundingSphere
@@ -1923,12 +2009,32 @@ SceneDynamicRenderer::GpuMeshEntry* SceneDynamicRenderer::GetOrCreateCatalogAsse
 }
 
 bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string& error,
-    std::vector<ExtractedModelDraw>* shadowOnly, std::vector<ExtractedModelDraw>* reflected)
+    std::vector<ExtractedModelDraw>* shadowOnly, std::vector<ExtractedModelDraw>* reflected,
+    Warmup* warmup)
 {
     if (!initialized_ || !GRenderDevice)
         return true;
 
     EnsureDefaults();
+    const bool advanced = std::exchange(advancedForWarmup_, false);
+    if (warmup)
+    {
+        warmup->frameGeometryUpload = 0;
+        if (warmup->ready) return true;
+        auto& live = warmup->live;
+        if (!warmup->models)
+        {
+            texturePackPath_ = live.texturePackPath_;
+            surfaceLibrary_ = live.surfaceLibrary_;
+            live.ResolveSurfaceBaker();
+            surfaceBaker_ = live.surfaceBaker_;
+        }
+        if (surfaceBaker_ != live.surfaceBaker_)
+        {
+            error = "Texture generator changed while preparing scene.";
+            return false;
+        }
+    }
     ++frameCounter_;
     bool boundsChanged = false;
     std::vector<std::pair<ExtractedModelDraw*,GpuMeshEntry*>> materialDraws;
@@ -1966,7 +2072,7 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
         }
         draw.meshReady = entry->buffer != nullptr;
         draw.textureStatus = entry->textureStatus;
-        if (surfaceBaker_ && !entry->bindings.empty())
+        if (!warmup && surfaceBaker_ && !entry->bindings.empty())
         {
             materialDraws.emplace_back(&draw,entry);
             const auto center = (draw.worldBounds.vMin+draw.worldBounds.vMax)*0.5f;
@@ -1976,8 +2082,9 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
             // may still contain the closest objects in the view.
             const float priority = affectsVisibleBounds ?
                 (std::max)(0.f, distance - radius) / (std::max)(radius, .01f) : 1e30f;
-            for (const auto& binding : entry->bindings)
-                surfaceBaker_->Touch(binding.request,priority);
+            if (!advanced)
+                for (const auto& binding : entry->bindings)
+                    surfaceBaker_->Touch(binding.request,priority);
         }
         const std::uint32_t lodCount = (std::max)(1u, static_cast<std::uint32_t>(entry->lods.size()));
         draw.lodCount = lodCount;
@@ -2017,8 +2124,37 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
             draw.node->OwnerScene()->MarkSpatialDirty(draw.nodeId);
     };
 
-    for (auto& draw : extracted.dynamicModels)
-        prepareOne(draw, true);
+    if (warmup)
+    {
+        // The snapshot is stable. Continue from the previous draw rather than
+        // resolving every graph and file reference for every resource frame.
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        const auto first = warmup->models;
+        const auto bytes = geometryUploadBytes_;
+        const auto limit = surfaceBaker_ ? surfaceBaker_->Settings().maxUploadBytes : (8ull << 20);
+        while (warmup->models < extracted.dynamicModels.size())
+        {
+            auto& draw = extracted.dynamicModels[warmup->models];
+            prepareOne(draw, true);
+            if (!draw.meshReady || !error.empty() ||
+                (draw.textureStatus && !draw.textureStatus->firstError.empty()))
+            {
+                if (error.empty() && draw.textureStatus) error = draw.textureStatus->firstError;
+                if (error.empty()) error = "Missing GPU mesh";
+                error = draw.node->Path() + ": " + error;
+                return false;
+            }
+            ++warmup->models;
+            // A single mesh upload cannot be split. Always allow one to make progress.
+            warmup->frameGeometryUpload = geometryUploadBytes_ - bytes;
+            if (warmup->models-first >= 64 || warmup->frameGeometryUpload >= limit ||
+                Clock::now()-start >= std::chrono::milliseconds(2)) break;
+        }
+    }
+    else
+        for (auto& draw : extracted.dynamicModels)
+            prepareOne(draw, true);
     for (auto& draw : extracted.offFrustumInstancedModels)
         prepareOne(draw, false);
     if (reflected)
@@ -2032,12 +2168,49 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
 
     if (surfaceBaker_)
     {
-        surfaceBaker_->Advance();
+        if (warmup)
+        {
+            // SurfaceBaker retires untouched jobs. Include hidden candidate
+            // geometry as well as all still visible requests from the live view.
+            auto& live = warmup->live;
+            for (const auto& item : live.meshCache_)
+                if (item.second.lastUseFrame == live.frameCounter_)
+                    for (const auto& binding : item.second.bindings)
+                        surfaceBaker_->Touch(binding.request, 0.f);
+            for (const auto& item : meshCache_)
+                for (const auto& binding : item.second.bindings)
+                    surfaceBaker_->Touch(binding.request, 1.f);
+            live.advancedForWarmup_ = true;
+        }
+        if (!advanced) surfaceBaker_->Advance();
         for (const auto& [draw,entry] : materialDraws)
         {
             UpdateSurfaceBindings(*entry);
             draw->textureStatus = entry->textureStatus;
         }
+    }
+
+    if (warmup)
+    {
+        std::unordered_set<const TextureGen::SurfaceTicket*> seen;
+        warmup->readySurfaces = 0;
+        for (auto& item : meshCache_)
+        {
+            auto& entry = item.second;
+            entry.lastUseFrame = frameCounter_;
+            UpdateSurfaceBindings(entry);
+            if (entry.textureStatus && !entry.textureStatus->firstError.empty())
+            {
+                error = item.first + ": " + entry.textureStatus->firstError;
+                return false;
+            }
+            for (const auto& binding : entry.bindings)
+                if (binding.request && seen.insert(binding.request.get()).second && binding.request->Ready())
+                    ++warmup->readySurfaces;
+        }
+        warmup->surfaces = seen.size();
+        if (warmup->models < extracted.dynamicModels.size() || warmup->readySurfaces != warmup->surfaces)
+            return true;
     }
 
     // New, restored and resized meshes only acquire their bounds during Prepare.
@@ -2084,6 +2257,16 @@ bool SceneDynamicRenderer::Prepare(ExtractedRenderScene& extracted, std::string&
     for (auto& draw : extracted.offFrustumInstancedModels)
         ensureFallbackInst(draw);
 
+    if (warmup)
+    {
+        for (const auto& draw : extracted.dynamicModels)
+            if (draw.instances && draw.instanceCount != draw.instances->InstanceCount())
+            {
+                error = draw.node->Path() + ": instance upload failed.";
+                return false;
+            }
+        warmup->ready = true;
+    }
     EvictUnusedMeshes();
     return true;
 }

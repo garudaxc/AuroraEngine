@@ -280,7 +280,7 @@ SceneNode* PrefabInstance::Extract(std::uint32_t index, const std::string& name,
     return &root;
 }
 
-bool PrefabInstance::Rebuild(std::string& error)
+bool PrefabInstance::Rebuild(std::string& error, ProceduralBuild* build)
 {
     auto* scene = OwnerScene();
     if (!scene)
@@ -289,7 +289,7 @@ bool PrefabInstance::Rebuild(std::string& error)
         return false;
     }
     PrefabAssembly plan;
-    if (!Compile(scene->ProceduralAssets(), plan, error))
+    if (!Compile(scene->ProceduralAssets(), plan, error, build))
         return false;
     std::vector<InstanceRecord> records(1);
     if (!instances.is_null() && !Placements(instances, records, error)) return false;

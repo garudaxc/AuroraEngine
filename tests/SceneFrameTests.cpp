@@ -4,9 +4,190 @@
 #include "Render/SceneParticlePass.h"
 #include "Render/SceneRenderExtractor.h"
 #include "Render/ReflectionView.h"
+#include "Render/MeshGen/MeshGenTypes.h"
+#include "Scene/InstanceComponent.h"
+#include "Scene/SceneGeneration.h"
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <thread>
+
+namespace
+{
+template<class Check>
+void CheckSceneGeneration(const Check& check)
+{
+    using namespace Aurora;
+    using nlohmann::json;
+    Scene source;
+    const json graph = json::parse(R"({
+        "parameters":{"peak":1},
+        "nodes":{
+            "hill":{"op":"radial_height","radius":2,"peak":{"$param":"peak"}},
+            "surface":{"op":"heightfield_to_mesh","height":"hill","size_xy":[4,4],"resolution_xy":48}
+        },
+        "output":"surface"
+    })");
+    std::string error;
+    for (const char* name : {"hill", "alias"})
+        check(source.ProceduralAssets().DefineMesh(name, graph, json::object(), error), "define generation source");
+    for (int i = 0; i < 6; ++i)
+    {
+        auto& node = source.CreateNode("hill" + std::to_string(i));
+        auto& model = node.AddComponent<ModelComponent>();
+        model.source_ = ModelSource::Procedural;
+        model.proceduralAsset_ = i == 5 ? "alias" : "hill";
+        model.proceduralParams_ = {{"peak", i < 4 ? i+1 : 1}};
+        if (i == 0) node.AddComponent<InstanceComponent>();
+    }
+    const auto firstId = source.FindFirstByName("hill0")->Id();
+    const auto document = source.Serialize();
+    Scene live;
+    live.CreateNode("original");
+    SceneGeneration generation;
+    const auto poll = [&]() -> std::shared_ptr<Scene> {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (generation.Pending())
+        {
+            if (auto candidate = generation.Poll(live)) return candidate;
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                check(false, "generation timed out");
+                generation.Cancel();
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return {};
+    };
+    const json params = {{"peak", 1}};
+    MeshGen::ProceduralModelData reference;
+    for (int workers : {1, 4})
+    {
+        const auto revision = live.Revision();
+        const auto previous = live.Serialize();
+        check(generation.Start(live, {{"document", document}, {"workers", workers}}, error), "start CPU generation");
+        auto candidate = poll();
+        if (!candidate)
+        {
+            std::fprintf(stderr, "SceneFrameTests: %s\n", generation.Status().dump().c_str());
+            check(false, "candidate generation failed");
+            return;
+        }
+        check(generation.Status()["state"] == "preparing" && live.Serialize() == previous,
+              "background preparation preserves the active scene");
+        const auto cpu = generation.Status().at("cpu");
+        check(cpu["workers"] == workers && cpu["completed"] == cpu["total"] &&
+              cpu["peak_parallel"] >= 1 && cpu["peak_parallel"] <= workers &&
+              cpu["unique_meshes"] == 4 && cpu["mesh_reuses"] == 2 && cpu["instance_batches"] == 1 &&
+              cpu["bytes"] > 0, "worker limits, deduplication and instance generation");
+        generation.Commit(live);
+        check(!generation.Pending() && generation.Status()["committed"] == true && live.Revision() > revision &&
+              !live.FindFirstByName("original") && live.FindById(firstId), "commit publishes the staged scene");
+        auto* group = live.FindFirstComponent<InstanceComponent>();
+        check(group && !group->EnsureGenerated() && group->GpuData().size() == 16, "reuse generated instances after commit");
+        auto* mesh = live.ProceduralAssets().FindMesh("hill");
+        auto* alias = live.ProceduralAssets().FindMesh("alias");
+        const auto* data = mesh ? mesh->PreparedModel(params) : nullptr;
+        if (!data || data->vertices.empty())
+        {
+            check(false, "missing prepared mesh");
+            return;
+        }
+        check(alias && alias->PreparedModel(params) == data && mesh->PreparedRaw(params) &&
+              mesh->PreparedRaw(params) == alias->PreparedRaw(params), "equivalent named graphs share raw and render meshes");
+        if (workers == 1)
+            reference = *data;
+        else
+            check(reference.indices == data->indices &&
+                  std::equal(reference.vertices.begin(), reference.vertices.end(), data->vertices.begin(), data->vertices.end(),
+                    [](const auto& a, const auto& b) {
+                        return a.position == b.position && a.normal == b.normal && a.tangent == b.tangent && a.uv0 == b.uv0;
+                    }), "parallel generation preserves serial geometry");
+    }
+
+    auto changed = document;
+    auto& surface = changed["procedural_assets"]["meshes"]["hill"]["mesh_graph"]["nodes"]["surface"];
+    surface["base_z"] = 3;
+    const auto previous = live.Serialize();
+    const json request = {{"document", changed}};
+    check(generation.Start(live, request, error), "start cancellable generation");
+    const auto cancelled = generation.Id();
+    generation.Cancel();
+    check(!generation.Pending() && !generation.Poll(live) && generation.Status()["state"] == "cancelled",
+          "cancelled generation cannot publish");
+    check(generation.Start(live, {{"document", changed}, {"max_cpu_bytes", 1}}, error), "start budget test");
+    check(!poll() && generation.Status()["state"] == "failed" &&
+          generation.Status().value("error", std::string()).find("budget") != std::string::npos,
+          "reject generation exceeding CPU buffer limit");
+    auto malformed = changed;
+    malformed["procedural_assets"]["meshes"]["hill"]["mesh_graph"]["output"] = "absent";
+    check(generation.Start(live, {{"document", malformed}}, error), "start malformed graph");
+    check(!poll() && generation.Status()["state"] == "failed" && live.Serialize() == previous &&
+          generation.Status(cancelled)["state"] == "cancelled", "failed loads preserve live scene and cancellation history");
+    check(generation.Start(live, request, error), "start generation before edit");
+    live.CreateNode("new edit");
+    check(!generation.Poll(live) && !generation.Pending() && live.FindFirstByName("new edit") &&
+          generation.Status().value("error", std::string()).find("stale_revision") != std::string::npos,
+          "scene edit prevents obsolete replacement");
+    check(generation.Start(live, request, error), "retry edited source");
+    if (poll())
+    {
+        generation.Commit(live);
+        const auto* mesh = live.ProceduralAssets().FindMesh("hill");
+        const auto* data = mesh ? mesh->PreparedModel(params) : nullptr;
+        check(live.FindById(firstId) && data && !data->vertices.empty() &&
+              std::abs(data->vertices.front().position[2] - reference.vertices.front().position[2] - 3) < 1e-5f,
+              "changed graph under the same name and node id replaces prior geometry");
+    }
+    else check(false, "valid load must recover after failures and cancellation");
+
+    // File-backed and named references to the same graph share computation,
+    // while the original document retains only the path for file references.
+    const auto file = std::filesystem::temp_directory_path() /
+        ("aurora_generation_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
+    const auto path = file.u8string();
+    {
+        std::ofstream stream(file, std::ios::binary);
+        stream << json{{"mesh_graph", graph}}.dump();
+        check(stream.good(), "write temporary MeshGraph");
+    }
+    auto& fileModel = source.CreateNode("file").AddComponent<ModelComponent>();
+    fileModel.source_ = ModelSource::Procedural;
+    fileModel.proceduralAsset_ = path;
+    fileModel.proceduralParams_ = params;
+    const json fileRequest = {{"document", source.Serialize()}, {"workers", 4}};
+    check(generation.Start(live, fileRequest, error), "start file-backed generation");
+    if (auto loaded = poll())
+    {
+        auto& library = loaded->ProceduralAssets();
+        auto* fromFile = library.FindModelMesh(path);
+        auto* named = library.FindMesh("hill");
+        check(fromFile && named && fromFile->PreparedModel(params) &&
+              fromFile->PreparedModel(params) == named->PreparedModel(params) &&
+              generation.Status()["cpu"]["mesh_reuses"] == 3 &&
+              !library.FindMesh(path) && !library.Serialize()["meshes"].contains(path),
+              "file-backed geometry joins named tasks without embedding the source");
+        generation.Commit(live);
+    }
+    else check(false, "prepare MeshGraph from file");
+    check(generation.Start(live, fileRequest, error) && poll(), "prepare replacement from external MeshGraph");
+    const auto beforeFileChange = live.Revision();
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
+    check(!generation.Commit(live) && live.Revision() == beforeFileChange &&
+          generation.Status().value("error", std::string()).find(path) != std::string::npos,
+          "file changed after CPU preparation cannot replace the scene");
+    check(!ec && !live.ProceduralAssets().FindModelMesh(path), "invalidate removed file");
+    check(generation.Start(live, fileRequest, error) && !poll() &&
+          generation.Status().value("error", std::string()).find(path) != std::string::npos,
+          "missing mesh file fails with its path");
+}
+} // namespace
 
 int RunSceneFrameUnitTests()
 {
@@ -20,6 +201,7 @@ int RunSceneFrameUnitTests()
         }
     };
 
+    CheckSceneGeneration(check);
     {
         ExtractedCamera camera, mirror;
         camera.eye = Vector3f(.2f, -4, 2);

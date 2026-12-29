@@ -12,6 +12,7 @@
 namespace Aurora
 {
 class ProceduralAssetLibrary;
+class ProceduralBuild;
 
 // Immutable, shared by matching parts. Scene nodes own the lifetime, not the GPU cache.
 struct PrefabGeometry
@@ -148,8 +149,9 @@ public:
     std::set<std::uint32_t> excluded;
     SceneNode* Extract(std::uint32_t index, const std::string& name, std::string& error);
 
-    bool Compile(ProceduralAssetLibrary& library, PrefabAssembly& out, std::string& error) const;
-    bool Rebuild(std::string& error);
+    bool Compile(ProceduralAssetLibrary& library, PrefabAssembly& out, std::string& error,
+                 ProceduralBuild* build = nullptr) const;
+    bool Rebuild(std::string& error, ProceduralBuild* build = nullptr);
     bool PrepareAppearance(PrefabAssembly& plan, const std::vector<struct InstanceRecord>& records,
                            ProceduralAssetLibrary& library, std::string& error);
     std::shared_ptr<const PrefabAssembly> SharedBuild() const { return lastBuild_; }

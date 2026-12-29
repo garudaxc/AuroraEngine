@@ -13,7 +13,8 @@
 namespace Aurora
 {
 
-namespace MeshGen { struct ProceduralMaterialDesc; }
+namespace MeshGen { struct ProceduralMaterialDesc; struct RawTriangleMesh; struct ProceduralModelData; }
+struct PreparedMesh;
 
 struct ProceduralMeshAsset
 {
@@ -23,6 +24,10 @@ struct ProceduralMeshAsset
     std::uint64_t revision = 1;
     uint64_t geometryHash = 0;
     mutable std::map<std::string, std::vector<MaterialInput>> inputs;
+    // Populated on a private candidate only. Shared values remain immutable after adoption.
+    std::map<std::string, std::shared_ptr<const PreparedMesh>> prepared;
+    const MeshGen::RawTriangleMesh* PreparedRaw(const nlohmann::json& params) const;
+    const MeshGen::ProceduralModelData* PreparedModel(const nlohmann::json& params) const;
 };
 
 struct ProceduralMaterialAsset
@@ -51,6 +56,8 @@ public:
                     std::string& error);
     bool RemoveMesh(const std::string& name);
     const ProceduralMeshAsset* FindMesh(const std::string& name) const;
+    // Model references may also be paths. Loaded files never become named assets.
+    const ProceduralMeshAsset* FindModelMesh(const std::string& nameOrPath) const;
     std::vector<const ProceduralMeshAsset*> ListMeshes() const;
 
     bool DefineMaterial(const std::string& name, const nlohmann::json& definition, std::string& error);
@@ -78,11 +85,22 @@ public:
 
 private:
     friend class Scene; // Preserve revision ordering across staged scene loads.
+    friend class SceneGeneration;
+    friend class ProceduralBuild;
     void SetDependencies(const std::string& name, AssetDependencies dependencies);
     AssetDependencies DirectDependencies(const nlohmann::json& definition) const;
     std::map<std::string, AssetDependencies> dependencies_;
     std::map<AssetDependency, std::set<std::string>> dependents_;
     std::map<std::string, ProceduralMeshAsset> meshes_;
+    struct FileMesh
+    {
+        ProceduralMeshAsset asset;
+        std::uintmax_t size = 0;
+        std::int64_t modified = 0;
+        void Read();
+        bool Current() const;
+    };
+    std::map<std::string, FileMesh> files_;
     std::map<std::string, ProceduralMaterialAsset> materials_;
     std::map<std::string, nlohmann::json> prefabs_;
     std::map<std::string, std::uint64_t> prefabRevisions_;

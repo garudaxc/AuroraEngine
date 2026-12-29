@@ -121,7 +121,8 @@ public:
     bool IsInitialized() const { return initialized_; }
 
     // Prepares/polls async terrain builds & GPU uploads. Set syncBuild=true for deterministic single-frame completion.
-    bool Prepare(ExtractedRenderScene& extracted, bool syncBuild, std::string& error);
+    bool Prepare(ExtractedRenderScene& extracted, bool syncBuild, std::string& error,
+        bool staging = false);
 
     bool FlushAll(std::string& error);
 

@@ -10,6 +10,7 @@ class SceneDynamicRenderer;
 class SceneParticlePass;
 class TerrainRenderer;
 class TextureGenerator;
+struct TerrainCpuField;
 
 struct RendererConfig
 {
@@ -50,13 +51,27 @@ public:
     TerrainRenderer& Terrain() const;
     SceneParticlePass& Particles();
     void SetTextureGenerator(TextureGenerator* textures);
+    // Render thread, outside a pass, once before rendering the live scene.
+    // The caller submits the resource frame even if no game frame is drawn.
+    // Keep staged alive and unchanged until either Commit or Discard.
+    bool PrepareCandidate(Scene& staged, bool& ready, nlohmann::json& progress, std::string& error,
+        SkinnedModel* model = nullptr);
+    std::shared_ptr<const TerrainCpuField> CandidateTerrainField(const SceneNode& node) const;
+    // Commit invalidates borrowed references to renderer passes. No resources
+    // are transferred into the live state until the candidate is complete.
+    void CommitCandidate();
+    void DiscardCandidate();
+    // Read-only finalization check, including active models outside the camera.
+    bool CheckSceneReady(const Scene& scene, std::string& error) const;
     void Update(float dt);
     FrameResult Render(Scene& scene, const SceneViewRequest& request,
         const SceneSkin* skin = nullptr, const SceneDrawSource* source = nullptr);
 
 private:
     struct State;
+    struct Candidate;
     std::unique_ptr<State> state_;
+    std::unique_ptr<Candidate> candidate_;
     std::uint64_t nextRequestId_ = 0;
 };
 } // namespace Aurora

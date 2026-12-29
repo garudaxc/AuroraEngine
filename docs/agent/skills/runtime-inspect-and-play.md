@@ -28,6 +28,10 @@ try {
 
 检查 `result.applied_count=32`、`result.errors=0`，以及 `/Beacon` 的节点数从 28 回到 0。PNG 应显示蓝色夜景、金色菱形和两个青色尖塔。用 `scene load --path` 读取保存的完整场景。重复执行创建批次前先撤销旧批次或打开新场景。
 
+Windows CharacterSample 可用 `scene save --session night --path "$out\review.json" --finalize` 保存已就绪场景的配方、宿主配置及输入校验值。材质未就绪时先用 SDK 的 `texture_wait(scope="all", quality="target", timeout_ms=60000)` 和 `render_refresh()`。普通保存仍允许草稿。
+
+使用 `scene load-async --session night --path "$out\review.json" --workers 4` 在后台重建。用返回的 `result.id` 进行 `scene load-status --session night --load-id 1` 查询或 `scene load-cancel --session night --load-id 1` 取消。请求可加 `--wait` 在客户端等待，只有 `committed=true` 表示已切换。也可通过启动参数 `--scene <路径>` 直接选择场景。详见[程序化场景定稿与并行异步生成](../../architecture/procedural-scene-loading.md)。
+
 ### 会话生命周期
 
 - `session start` 默认 Vulkan Release、dev、显示窗口。`--config Debug`、`--renderer dx11` 可切换构建。自定义路径用 `--exe <EXE>` 替代 `--app`。`--extra-args` 置于末尾。启动返回 PID、进程标识、管道、启动参数和日志目录。命名实例的工作目录是独立日志目录，批次内引用外部资产时用绝对路径。

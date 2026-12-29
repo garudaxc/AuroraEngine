@@ -17,6 +17,8 @@ namespace Aurora
 {
 
 class CameraComponent;
+class ProceduralBuild;
+class SceneGeneration;
 
 class Scene
 {
@@ -161,9 +163,10 @@ public:
     bool LoadFromFile(const std::string& utf8Path, std::string& error);
 
 private:
+    friend class SceneGeneration;
     SceneNode* CreateNodeWithId(NodeId id, std::string name, SceneNode* parent, SceneNodeFlags flags, std::string* error = nullptr);
     void DetachAndDestroyAllNodes();
-    bool LoadDocument(const nlohmann::json& doc, std::string& error);
+    bool LoadDocument(const nlohmann::json& doc, std::string& error, ProceduralBuild* build = nullptr);
     void AdoptContents(Scene&& loaded);
     bool DeserializeNodeBody(SceneNode& node, const nlohmann::json& entry, std::string& error);
     void CollectSubtreeIds(const SceneNode& node, std::vector<NodeId>& out) const;

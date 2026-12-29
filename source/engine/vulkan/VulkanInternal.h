@@ -276,6 +276,10 @@ struct GeometryVulkan final : CGPUGeometryBuffer
 
 struct ShaderVulkan final : GPUShaderObject
 {
+    // A pipeline may outlive its modules until the commands using it finish.
+    // Serial numbers stay unique, so no bytecode copies or hash keys are needed.
+    struct Lifetime {};
+    const std::shared_ptr<Lifetime> token = std::make_shared<Lifetime>();
     explicit ShaderVulkan(std::shared_ptr<VulkanDeviceLifetime> ctx)
         : lifetime(std::move(ctx)), device(lifetime->device) {}
     ~ShaderVulkan() override { if (module) vkDestroyShaderModule(device, module, nullptr); }
@@ -341,7 +345,13 @@ inline VertexInput DescribeVertex(const CVertexFactory& factory, const ShaderVul
 
 struct Pipeline
 {
-    explicit Pipeline(VkDevice device) : device(device) {}
+    Pipeline(VkDevice device, const ShaderVulkan& primary, const ShaderVulkan* fragment = nullptr)
+        : device(device), vertex(primary.serial), pixel(fragment ? fragment->serial : 0),
+          primaryOwner(primary.token)
+    {
+        if (fragment) pixelOwner = fragment->token;
+    }
+    bool Expired() const { return primaryOwner.expired() || (pixel && pixelOwner.expired()); }
     ~Pipeline()
     {
         if (handle) vkDestroyPipeline(device, handle, nullptr);
@@ -360,6 +370,7 @@ struct Pipeline
     VkFormat colorFormat = VK_FORMAT_UNDEFINED;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     uint64 vertex = 0, pixel = 0;
+    std::weak_ptr<ShaderVulkan::Lifetime> primaryOwner, pixelOwner;
 };
 
 struct Bindings
@@ -722,6 +733,7 @@ private:
         const VkPresentInfoKHR* present = nullptr);
     Pipeline& PreparePipeline(const CVertexFactory&, const ShaderVulkan&, RenderOperator::EPrimitiveType, bool perInstance);
     Pipeline& PrepareComputePipeline(const ShaderVulkan&);
+    void RetireExpiredPipelines();
     void CreatePipelineLayout(Pipeline&, const std::vector<VkDescriptorSetLayoutBinding>&);
     VkDescriptorSet AllocateDrawSet(VkDescriptorSetLayout);
     VkDescriptorBufferInfo Snapshot(const BufferVulkan&);

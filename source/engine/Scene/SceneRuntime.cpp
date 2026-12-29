@@ -16,8 +16,8 @@ std::shared_ptr<const TerrainCpuField> SceneRuntime::TerrainField(NodeId id) con
 
 bool SceneRuntime::SyncPhysics(std::string& error)
 {
-    return !physics_.IsInitialized() ||
-        physics_.SyncFromScene(scene_, [this](NodeId id) { return TerrainField(id); }, &error);
+    return !physics_->IsInitialized() ||
+        physics_->SyncFromScene(scene_, [this](NodeId id) { return TerrainField(id); }, &error);
 }
 
 bool SceneRuntime::SyncPhysics()
@@ -49,7 +49,7 @@ void SceneRuntime::BindTerrainPhysics(SceneAgentHooks& hooks)
         return renderer_.Terrain().PrepareEdit(candidate, origin, field, commit, error);
     };
     hooks.onFlushTerrain = [this](bool sync, std::string& error) { return FlushTerrain(sync, error); };
-    hooks.onGetPhysicsWorld = [this]() { return physics_.IsInitialized() ? &physics_ : nullptr; };
+    hooks.onGetPhysicsWorld = [this]() { return physics_->IsInitialized() ? physics_.get() : nullptr; };
     hooks.onSyncPhysics = [this](std::string& error) { return SyncPhysics(error); };
 }
 } // namespace Aurora

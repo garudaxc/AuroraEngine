@@ -1413,9 +1413,37 @@ class AuroraAgentClient(ABC):
     def scene_export(self) -> Dict[str, Any]:
         return self.request("scene.export")
 
-    def scene_save(self, path: str | Path, *, resolve_local: bool = True) -> Dict[str, Any]:
+    def scene_save(self, path: str | Path, *, resolve_local: bool = True, finalize: bool = False) -> Dict[str, Any]:
         p = str(Path(path).resolve()) if resolve_local else str(path)
-        return self.request("scene.save", {"path": p})
+        return self.request("scene.finalize" if finalize else "scene.save", {"path": p})
+
+    def scene_load_async(self, *, path: Optional[str | Path] = None, document: Optional[dict] = None,
+                         resolve_local: bool = True, workers: int = 0, max_cpu_bytes: int = 0,
+                         expected_revision: Optional[int] = None) -> Dict[str, Any]:
+        """Submit a candidate. Poll by id to distinguish submission from a committed load."""
+        if (path is None) == (document is None):
+            raise ValueError("Pass exactly one path or document")
+        params = {"document": document} if document is not None else {
+            "path": str(Path(path).resolve()) if resolve_local else str(path)}
+        return self.request("scene.load_async", {**params, "workers": workers, "max_cpu_bytes": max_cpu_bytes},
+                            expected_revision=expected_revision)
+
+    def scene_load_status(self, load_id: Optional[int] = None) -> Dict[str, Any]:
+        return self.request("scene.load_status", {} if load_id is None else {"id": load_id})
+
+    def scene_load_cancel(self, load_id: int) -> Dict[str, Any]:
+        return self.request("scene.load_cancel", {"id": load_id})
+
+    def scene_load_wait(self, load_id: int, timeout_s: float = 120) -> Dict[str, Any]:
+        """Wait on the client without stepping the game. A timeout leaves the job running."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            response = self.scene_load_status(load_id)
+            if response["result"]["finished"]:
+                return response
+            if time.monotonic() >= deadline:
+                raise AuroraAgentError("timeout", f"Still waiting for scene load {load_id}")
+            time.sleep(.02)
 
     def scene_load(
         self,

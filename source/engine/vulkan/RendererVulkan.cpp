@@ -1001,6 +1001,19 @@ void RenderDeviceVulkan::Clear(int mask, const Color& color, float depth, uint8)
     }
 }
 
+void RenderDeviceVulkan::RetireExpiredPipelines()
+{
+    // The single frame fence has completed. Modules released by a scene
+    // swap or cancellation can no longer produce draws with these serials.
+    pipelines_.erase(std::remove_if(pipelines_.begin(), pipelines_.end(),
+        [](const auto& pipeline) { return pipeline->Expired(); }), pipelines_.end());
+    for (auto it = computePipelines_.begin(); it != computePipelines_.end(); )
+    {
+        if (it->second->Expired()) it = computePipelines_.erase(it);
+        else ++it;
+    }
+}
+
 VkResult RenderDeviceVulkan::Submit(VkSemaphore wait, VkSemaphore signal, const VkPresentInfoKHR* present)
 {
     if (captureCount_) CaptureBoundary("Barrier");
@@ -1041,6 +1054,7 @@ VkResult RenderDeviceVulkan::Submit(VkSemaphore wait, VkSemaphore signal, const 
     const auto waited = vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
     if (capture) FrameCapture::Cpu("Vk.WaitFence", begin);
     Check(waited, "wait for Vulkan frame");
+    RetireExpiredPipelines();
     submittedInterval_=intervalSerial_;
     framebuffers_.clear();
     sampledTargets_.clear();
@@ -1162,6 +1176,8 @@ bool RenderDeviceVulkan::FinishFrame()
         EndOutputPass();
         if (recording_)
             Submit();
+        else
+            RetireExpiredPipelines(); // Synchronous compute-only resource frame.
         return true;
     }
     catch (const std::exception& e)

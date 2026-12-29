@@ -1,5 +1,6 @@
 #include "Scene/SceneAgentBridge.h"
 #include "Scene/InstanceComponent.h"
+#include "Scene/SurfaceDistribution.h"
 #include "Scene/ProceduralPreview.h"
 #include "Scene/ProceduralPrefab.h"
 #include "Scene/ProceduralQuality.h"
@@ -345,56 +346,33 @@ AgentResponse Scatter(Scene& scene, SceneAgentBridge& bridge, const json& p)
     const auto inverse = target->WorldMatrix().Inverse();
     if (inverse._44 == 0 || !IsUniform(target->WorldMatrix()))
         return Invalid("target_node requires an invertible, uniform world scale without shear.");
-    MeshScatterParams sp;
-    std::uint64_t count = 0;
-    if (!ParseUInt64(p.at("count"), count, 1, InstanceComponent::kMaxInstances, error) ||
-        (p.contains("seed") && !ParseUInt64(p.at("seed"), sp.seed, 0, std::nullopt, error)) ||
-        (p.contains("yaw_range_deg") && !ParseVec2(p.at("yaw_range_deg"), sp.yawRangeDeg, -1e6, 1e6, error)) ||
-        (p.contains("scale_range") && !ParseVec2(p.at("scale_range"), sp.scaleRange, 0.0001, 1e4, error)))
-        return Invalid(error);
-    sp.count = static_cast<std::uint32_t>(count);
-    sp.alignNormal = p.value("align_normal", sp.alignNormal);
-    sp.maxSlopeDeg = p.value("max_slope_deg", sp.maxSlopeDeg);
-    sp.minDistance = p.value("min_distance", sp.minDistance);
-    sp.offsetAlongNormal = p.value("offset_along_normal", sp.offsetAlongNormal);
-    if (!(sp.maxSlopeDeg >= 0 && sp.maxSlopeDeg <= 180 && sp.minDistance >= 0 && sp.minDistance <= 1e4f &&
-        std::abs(sp.offsetAlongNormal) <= 1e3f && sp.scaleRange.x <= sp.scaleRange.y &&
-        sp.yawRangeDeg.x <= sp.yawRangeDeg.y))
-        return Invalid("Invalid scatter slope, distance, offset or inverted scale/yaw range.");
+    SurfaceDistribution distribution;
+    bool persist = false;
+    if (!distribution.Parse(p, error) ||
+        (p.contains("persist_rule") && !ParseBool(p.at("persist_rule"), persist, error))) return Invalid(error);
+    if (!persist && p.contains("overrides")) return Invalid("Scatter overrides require persist_rule=true.");
 
     MeshNodeValue value;
     const SceneNode* source = nullptr;
     if (!EvaluateSource(scene, p, value, source, error)) return Invalid(error);
     if (value.type != "mesh" || source == target)
         return Invalid("Use a mesh surface distinct from target_node.");
+    if (persist && !distribution.Freeze(scene, source, inverse, p, error)) return Invalid(error);
     if (source) ToWorld(value.mesh, *source);
 
-    MeshEvalBudget budget;
-    budget.maxArrayCopies = InstanceComponent::kMaxInstances;
-    MeshScatterStats stats;
-    std::vector<Transform> placements;
-    const bool success = SampleMeshScatter(value.mesh, sp, budget, placements, stats, error);
-    json result{{"target_node", target->Path()}, {"graph_node", value.id}, {"seed", sp.seed},
+    const bool success = distribution.Sample(value.mesh, inverse, error);
+    const auto& stats = distribution.stats;
+    json result{{"target_node", target->Path()}, {"graph_node", value.id}, {"seed", distribution.params.seed},
         {"requested", stats.requested}, {"placed", stats.placed}, {"rejected", stats.rejected},
         {"attempts", stats.attempts}, {"distance_rejected", stats.distanceRejected},
         {"slope_rejected_triangles", stats.slopeRejectedTriangles}, {"eligible_triangles", stats.eligibleTriangles}};
-    if (!success || placements.empty())
-        return AgentResponse::Fail("scatter_failed", error.empty() ? "No placements." : error, {}, std::move(result));
-    std::vector<InstanceRecord> records;
-    records.reserve(placements.size());
-    for (const auto& placement : placements)
-    {
-        const auto local = Transform::FromMatrix(placement.GetMatrix() * inverse);
-        const auto& scale = local.GetScale();
-        if (!(scale.x >= 0.0001f && scale.x <= 10000 && scale.y >= 0.0001f && scale.y <= 10000 &&
-            scale.z >= 0.0001f && scale.z <= 10000 && std::isfinite(local.GetTranslation().LengthSQ())))
-            return Invalid("Placement outside serializable local transform range.");
-        records.push_back({local.GetTranslation(), local.GetRotation(), scale});
-    }
+    if (!success && stats.placed) return Invalid(error);
+    if (!success) return AgentResponse::Fail("scatter_failed", error, {}, std::move(result));
+    if (persist) result["instance_count"] = distribution.records.size();
     // Commit as a single undoable edit only once every placement is valid.
     auto before = bridge.CaptureUndoState();
     auto& instances = target->AddComponent<InstanceComponent>();
-    instances.SetExplicitInstances(std::move(records));
+    instances.SetExplicitInstances(std::move(distribution.records), std::move(distribution.rule));
     bridge.CommitExternalEdit(std::move(before), "mesh.scatter_instances");
     return AgentResponse::Ok(std::move(result));
 }
@@ -452,7 +430,10 @@ json ScatterSchema()
     auto& properties = schema["properties"];
     properties.update(Properties({{"target_node", ""}, {"seed", "integer"}, {"align_normal", "boolean"},
         {"max_slope_deg", "number"}, {"min_distance", "number"}, {"offset_along_normal", "number"},
-        {"yaw_range_deg", "array"}, {"scale_range", "array"}}));
+        {"yaw_range_deg", "array"}, {"scale_range", "array"}, {"persist_rule", "boolean"}}));
+    properties["overrides"] = {{"type","object"}, {"description",
+        "Requires persist_rule. Original zero-based placement indices, local transforms."},
+        {"properties", Properties({{"remove","array"}, {"replace","array"}, {"add","array"}})}};
     properties["count"] = {{"type", "integer"}, {"minimum", 1}, {"maximum", InstanceComponent::kMaxInstances}};
     schema["required"] = {"target_node", "count"};
     return schema;

@@ -24,7 +24,7 @@ Pipeline& RenderDeviceVulkan::PrepareComputePipeline(const ShaderVulkan& shader)
 {
     if (auto it = computePipelines_.find(shader.serial); it != computePipelines_.end())
         return *it->second;
-    auto result = std::make_unique<Pipeline>(device_);
+    auto result = std::make_unique<Pipeline>(device_, shader);
     std::vector<VkDescriptorSetLayoutBinding> bindings;
     for (const auto& binding : shader.reflection.bindings)
         bindings.push_back({binding.binding, binding.type, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
@@ -623,9 +623,7 @@ Pipeline& RenderDeviceVulkan::PreparePipeline(const CVertexFactory& factory, con
     });
     if (found != pipelines_.end())
         return **found;
-    auto result = std::make_unique<Pipeline>(device_);
-    result->vertex = vertex.serial;
-    result->pixel = pixelSerial;
+    auto result = std::make_unique<Pipeline>(device_, vertex, pixel_);
     result->colorFormat = colorFormat;
     result->depthFormat = depthFormat;
     result->topology = topology;

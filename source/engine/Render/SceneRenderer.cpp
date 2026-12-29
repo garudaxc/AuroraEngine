@@ -161,9 +161,28 @@ struct SceneRenderer::State
     void Publish(RenderFrame& frame);
 };
 
+// Node IDs, terrain revisions and instance buffers can all repeat across
+// scenes. Keep a separate renderer state until *all* required inputs succeed.
+// Only the content-addressed surface scheduler is shared.
+struct SceneRenderer::Candidate
+{
+    explicit Candidate(Scene& scene, SceneDynamicRenderer& live) : source(&scene), warmup{live} {}
+    Scene* source;
+    SceneRenderer renderer;
+    SceneDynamicRenderer::Warmup warmup;
+    ExtractedRenderScene frame;
+    enum class Step { Skin, Sky, Ocean, Particles, Resources };
+    Step step = Step::Skin;
+    bool ready = false;
+};
+
 SceneRenderer::SceneRenderer() : state_(std::make_unique<State>()) {}
 SceneRenderer::~SceneRenderer() = default;
-void SceneRenderer::Reset() { state_ = std::make_unique<State>(); }
+void SceneRenderer::Reset()
+{
+    DiscardCandidate();
+    state_ = std::make_unique<State>();
+}
 bool SceneRenderer::RayTracingReady() const
 {
     return state_->lighting && state_->lighting->skinned && state_->lighting->skinned->RayTracingReady();
@@ -239,8 +258,201 @@ bool SceneRenderer::Initialize(IShaderAssetLibrary& assets, Scene& scene, std::s
     if (config.terrain && !next->terrain.Initialize(assets, error)) return false;
     if (config.hiZ) next->hiZ.Initialize(assets, next->hiZError);
     if (assets.Contains(PostProcess::FxaaShaderId)) next->post.Create(assets, next->fxaaError);
+    DiscardCandidate();
     state_.swap(next);
     return true;
+}
+
+bool SceneRenderer::PrepareCandidate(Scene& staged, bool& ready, nlohmann::json& progress,
+    std::string& error, SkinnedModel* model)
+try
+{
+    GA_PROFILE_SCOPE_CAT("SceneRenderer::PrepareCandidate", ProfileCategory::Render);
+    ready = false;
+    error.clear();
+    if (!GRenderDevice || !state_->assets || state_->generation != GRenderDevice->GetDeviceGeneration())
+    {
+        error = "Render device changed while preparing scene.";
+        return false;
+    }
+    if (!candidate_)
+    {
+        progress = {{"stage", "renderer"}};
+        candidate_ = std::make_unique<Candidate>(staged, state_->dynamic);
+        auto& next = candidate_->renderer;
+        if (!next.Initialize(*state_->assets, staged, error, state_->config)) return false;
+        next.SetTextureGenerator(state_->textures);
+        unsigned width = 0, height = 0;
+        GRenderDevice->GetFrameBufferSize(width, height);
+        auto& frame = candidate_->frame;
+        // Gather the whole active scene exactly once. Offscreen models must
+        // also be resident when the user moves the camera after loading.
+        frame = ExtractRenderScene(staged, width && height ? float(width) / height : 1.f, {false});
+        if (!frame.hasCamera)
+        {
+            error = "Candidate scene has no active camera.";
+            return false;
+        }
+        if ((!frame.terrains.empty() && !next.Terrain().IsInitialized()) ||
+            (!frame.dynamicModels.empty() && !next.Dynamic().IsInitialized()))
+        {
+            error = "Candidate requires unavailable terrain or dynamic shaders.";
+            return false;
+        }
+        const PostProcessComponent defaults;
+        ResolveViewLights(staged, frame, frame.postProcess ? *frame.postProcess : defaults,
+            next.state_->UsesSceneLighting() && next.HdrAvailable());
+        progress["models"] = frame.dynamicModels.size();
+        progress["terrains"] = frame.terrains.size();
+        return true;
+    }
+    auto& pending = *candidate_;
+    if (pending.source != &staged)
+    {
+        error = "Discard the previous scene candidate before preparing another.";
+        return false;
+    }
+    auto& next = *pending.renderer.state_;
+    auto& frame = pending.frame;
+    auto& warmup = pending.warmup;
+    progress = {{"stage", "terrain"}, {"models", frame.dynamicModels.size()}, {"terrains", frame.terrains.size()}};
+    if (pending.ready)
+    {
+        progress["stage"] = "ready";
+        ready = true;
+        return true;
+    }
+    if (next.terrain.IsInitialized() && !next.terrain.Prepare(frame, false, error, true))
+        return false;
+    const auto terrainsReady = static_cast<std::size_t>(std::count_if(frame.terrains.begin(), frame.terrains.end(),
+        [](const auto& draw) { return draw.ready && draw.terrain->buildState_ == "ready"; }));
+    progress["terrains_ready"] = terrainsReady;
+    progress["stage"] = "meshes_and_surfaces";
+    if (next.dynamic.IsInitialized())
+    {
+        if (!next.dynamic.Prepare(frame, error, nullptr, nullptr, &warmup)) return false;
+    }
+    else warmup.ready = true;
+    progress["models_ready"] = warmup.models;
+    progress["surfaces"] = warmup.surfaces;
+    progress["surfaces_ready"] = warmup.readySurfaces;
+    const auto stats = next.dynamic.SurfaceStats();
+    progress["surface_bytes"] = stats.value("used_bytes", uint64_t{});
+    progress["surface_peak_bytes"] = stats.value("peak_bytes", uint64_t{});
+    progress["surface_budget_bytes"] = stats.value("budget_bytes", uint64_t{});
+    progress["surface_frame_upload_bytes"] = stats.value("frame_upload_bytes", uint64_t{});
+    progress["surface_frame_dispatches"] = stats.value("frame_dispatches", uint64_t{});
+    progress["vertex_upload_bytes"] = stats.value("vertex_upload_bytes", uint64_t{});
+    progress["geometry_bytes"] = next.dynamic.ResidentGeometryBytes();
+    progress["live_geometry_bytes"] = state_->dynamic.ResidentGeometryBytes();
+    progress["geometry_frame_upload_bytes"] = warmup.frameGeometryUpload;
+    progress["terrain_bytes"] = next.terrain.GetLastFrameStats().vramBytes;
+    progress["live_terrain_bytes"] = state_->terrain.GetLastFrameStats().vramBytes;
+
+    // Spread independent initialization passes over resource frames. Their
+    // clocks stay at time zero regardless of the number of loading frames.
+    using Step = Candidate::Step;
+    if (pending.step == Step::Skin)
+    {
+        progress["stage"] = "skin";
+        if (model && !pending.renderer.PrepareSkin(*model, error)) return false;
+        pending.step = Step::Sky;
+        if (model) return true;
+    }
+    if (pending.step == Step::Sky)
+    {
+        progress["stage"] = "sky";
+        if (!next.sky.Prepare(*next.assets, frame,
+                pending.renderer.HdrAvailable() && next.UsesSceneLighting(), error))
+            return false;
+        next.lighting->environment.SetPhysicalSky(next.sky.Active() ? &next.sky : nullptr);
+        next.clouds.Prepare(*next.assets, frame, next.sky);
+        const auto sky = next.sky.Stats();
+        const auto clouds = next.clouds.Stats();
+        if (sky.at("requested").get<bool>() && !next.sky.Active() && sky.at("fallback") != "disabled")
+        {
+            error = "Physical sky: " + sky.at("fallback").get<std::string>();
+            return false;
+        }
+        if (clouds.at("requested").get<bool>() && !next.clouds.Map() &&
+            clouds.at("cloud_fallback") != "disabled_by_quality" && sky.at("fallback") != "disabled")
+        {
+            error = "Clouds: " + clouds.at("cloud_fallback").get<std::string>();
+            return false;
+        }
+        pending.step = Step::Ocean;
+        if (next.sky.Active()) return true;
+    }
+    if (pending.step == Step::Ocean)
+    {
+        progress["stage"] = "ocean";
+        if (frame.ocean && OceanRenderer::Enabled() &&
+            !next.ocean.Prepare(*next.assets, frame, next.config.oceanDetail, 0.0, error))
+            return false;
+        pending.step = Step::Particles;
+        if (frame.ocean) return true;
+    }
+    if (pending.step == Step::Particles)
+    {
+        progress["stage"] = "particles";
+        if (!next.particles.Prepare(frame, *next.assets, next.textures, next.config.particleDensity, error))
+            return false;
+        pending.step = Step::Resources;
+    }
+    ready = pending.ready = warmup.ready && terrainsReady == frame.terrains.size();
+    progress["stage"] = ready ? "ready" : !warmup.ready ? "meshes_and_surfaces" : "terrain";
+    return true;
+}
+catch (const std::exception& e)
+{
+    error = e.what();
+    ready = false;
+    return false;
+}
+
+std::shared_ptr<const TerrainCpuField> SceneRenderer::CandidateTerrainField(const SceneNode& node) const
+{
+    if (!candidate_ || candidate_->source != node.OwnerScene()) return {};
+    return candidate_->renderer.Terrain().GetCpuField(node);
+}
+
+void SceneRenderer::CommitCandidate()
+{
+    if (!candidate_ || !candidate_->ready) return;
+    state_.swap(candidate_->renderer.state_);
+    DiscardCandidate();
+}
+
+void SceneRenderer::DiscardCandidate()
+{
+    candidate_.reset();
+}
+
+bool SceneRenderer::CheckSceneReady(const Scene& scene, std::string& error) const
+{
+    error.clear();
+    if (!GRenderDevice || !state_->assets || state_->generation != GRenderDevice->GetDeviceGeneration())
+    {
+        error = "Scene renderer is unavailable or its device changed.";
+        return false;
+    }
+    // Extraction can flush the spatial index and generate instance data.
+    // Inspect the components directly without changing the live frame.
+    scene.VisitPreOrder([&](const SceneNode& node) {
+        if (!error.empty() || !node.IsActiveInHierarchy()) return;
+        const auto* terrain = node.GetComponent<TerrainComponent>();
+        if (terrain && terrain->IsEnabled() && terrain->visible_ &&
+            (terrain->buildState_ != "ready" || !state_->terrain.GetCpuField(node)))
+        {
+            error = node.Path() + ": terrain or its texture layers are not ready.";
+            return;
+        }
+        const auto* model = node.GetComponent<ModelComponent>();
+        if (model && model->IsEnabled() && model->visible_ &&
+            !state_->dynamic.CheckMaterials(*model, scene.ProceduralAssets(), error))
+            error = node.Path() + ": " + error;
+    });
+    return error.empty();
 }
 
 bool SceneRenderer::PrepareSkin(SkinnedModel& model, std::string& error)

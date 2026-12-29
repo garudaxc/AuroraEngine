@@ -725,6 +725,27 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
         }
 
         const float rawElapsed = timer.GetElapsedTime();
+        if (app.NeedsResourceFrame())
+        {
+            auto& profiler = Profiler::Get();
+            profiler.BeginFrame();
+            app.OnResourceFrame();
+            app.OnRender();
+            const bool ok = engine.RenderOneFrame(0.0f);
+            profiler.EndFrame();
+            if (!ok) return EXIT_FAILURE;
+            if (namedPipe) namedPipe->DispatchPendingRequest();
+            if (!app.NeedsResourceFrame())
+            {
+                timer.GetElapsedTime(); // Exclude the final upload/commit from the next step.
+                if (!hasRenderedInitialFrame)
+                {
+                    hasRenderedInitialFrame = true;
+                    if (finalizeStartup()) return EXIT_SUCCESS;
+                }
+            }
+            continue;
+        }
         float simDt = 0.0f;
         if (!SimulationControl::Get().TryAdvanceRealtimeFrame(rawElapsed, simDt))
         {

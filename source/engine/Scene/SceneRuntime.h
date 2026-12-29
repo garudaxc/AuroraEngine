@@ -13,7 +13,9 @@ class SceneRuntime
 {
 public:
     SceneRuntime(Scene& scene, SceneRenderer& renderer) : scene_(scene), renderer_(renderer) {}
-    PhysicsWorld& Physics() { return physics_; }
+    PhysicsWorld& Physics() { return *physics_; }
+    // Callers detach controllers from the old world before switching.
+    void AdoptPhysics(std::unique_ptr<PhysicsWorld> world) { physics_ = std::move(world); }
     std::shared_ptr<const TerrainCpuField> TerrainField(NodeId id) const;
     bool SyncPhysics(std::string& error);
     bool SyncPhysics();
@@ -23,6 +25,6 @@ public:
 private:
     Scene& scene_;
     SceneRenderer& renderer_;
-    PhysicsWorld physics_;
+    std::unique_ptr<PhysicsWorld> physics_ = std::make_unique<PhysicsWorld>();
 };
 } // namespace Aurora

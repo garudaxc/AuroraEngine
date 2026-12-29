@@ -1002,7 +1002,8 @@ void TerrainRenderer::EvictUnusedEntries()
     }
 }
 
-bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, std::string& error)
+bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, std::string& error,
+    bool staging)
 {
     GA_PROFILE_SCOPE_CAT("TerrainRenderer::Prepare", ProfileCategory::Render);
     error.clear();
@@ -1013,9 +1014,15 @@ bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, s
     lastStats_ = {};
     lastStats_.terrainCount = static_cast<std::uint32_t>(extracted.terrains.size());
 
+    // Candidate entries share one frame's upload allowance. Keep a bounded
+    // number of heightfields and their texture arrays in flight at a time.
+    int stagedUploads = 2;
+    unsigned building = 0;
     for (auto& draw : extracted.terrains)
     {
         if (!draw.terrain)
+            continue;
+        if (staging && building >= 2 && !entries_.count(draw.nodeId))
             continue;
         auto& slot = entries_[draw.nodeId];
         if (!slot)
@@ -1048,8 +1055,9 @@ bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, s
         else
         {
             // Non-blocking frame-budgeted GPU upload polling (max 2 GPU uploads per frame)
-            int uploadsLeft = 2;
-            if (entry.heightTex.PollUpload())
+            int perTerrain = 2;
+            auto& uploadsLeft = staging ? stagedUploads : perTerrain;
+            if (uploadsLeft > 0 && entry.heightTex.PollUpload())
                 --uploadsLeft;
             if (entry.heightTex.State() == ManagedTextureState::Ready)
                 PublishHeight(entry);
@@ -1068,6 +1076,24 @@ bool TerrainRenderer::Prepare(ExtractedRenderScene& extracted, bool syncBuild, s
         draw.ready = entry.quadtree.IsBuilt() && entry.heightTex.ActiveTexture() != nullptr;
         if (draw.mutableTerrain)
             UpdateEntryComponentStats(*draw.mutableTerrain, entry);
+
+        if (staging && draw.terrain->buildState_ != "ready")
+        {
+            ++building;
+            if (draw.terrain->buildState_ == "failed")
+            {
+                for (const auto* detail : {&entry.heightTex.LastError(), &entry.splatTex.LastError(),
+                         &entry.macroTex.LastError(), &entry.albedoArray.LastError(), &entry.normalArray.LastError(),
+                         &entry.ormArray.LastError(), &entry.heightArray.LastError()})
+                {
+                    if (detail->empty()) continue;
+                    error = draw.node->Path() + ": " + *detail;
+                    return false;
+                }
+                error = draw.node->Path() + ": terrain preparation failed.";
+                return false;
+            }
+        }
 
         if (entry.cpuField && entry.cpuField->IsValid())
         {

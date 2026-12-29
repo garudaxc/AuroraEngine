@@ -63,7 +63,8 @@ public:
     bool Evaluate(ProceduralModelData& outModel,
         std::string& error,
         const nlohmann::json& paramOverrides = nlohmann::json::object(),
-        const MeshEvalBudget& budget = {}) const;
+        const MeshEvalBudget& budget = {},
+        RawTriangleMesh* keepRaw = nullptr) const;
 
     // Evaluates only the requested node and its dependencies. Empty node selects output.
     // Unlike the model path this accepts a field as the result, without meshing it.

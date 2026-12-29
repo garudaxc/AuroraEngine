@@ -2,6 +2,9 @@
 #include "Core/DeterministicRandom.h"
 #include <algorithm>
 #include "Render/MeshGen/ProceduralMaterial.h"
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
 
 namespace Aurora
 {
@@ -44,9 +47,13 @@ bool ProceduralAssetLibrary::DefineMesh(const std::string& name, const json& mes
         return true;
     auto& entry = meshes_[name];
     entry.name = name;
+    if (entry.meshGraph != meshGraph)
+    {
+        entry.inputs.clear();
+        entry.prepared.clear();
+    }
     entry.meshGraph = meshGraph;
     entry.geometryHash = HashString64(meshGraph.dump());
-    entry.inputs.clear();
     entry.materials = slots;
     entry.revision = ++revision_;
     const auto it = dependents_.find({AssetDependencyKind::Mesh, name});
@@ -73,6 +80,45 @@ const ProceduralMeshAsset* ProceduralAssetLibrary::FindMesh(const std::string& n
 {
     const auto it = meshes_.find(name);
     return it != meshes_.end() ? &it->second : nullptr;
+}
+
+void ProceduralAssetLibrary::FileMesh::Read()
+{
+    const auto path = std::filesystem::u8path(asset.name);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec))
+        throw std::runtime_error("Procedural mesh asset not found: " + asset.name);
+    size = std::filesystem::file_size(path);
+    modified = std::filesystem::last_write_time(path).time_since_epoch().count();
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("Cannot open procedural mesh: " + asset.name);
+    try
+    {
+        auto doc = json::parse(input);
+        if (doc.contains("materials") && doc["materials"].is_object()) asset.materials = doc["materials"];
+        asset.meshGraph = doc.contains("mesh_graph") ? std::move(doc["mesh_graph"]) : std::move(doc);
+        asset.geometryHash = HashString64(asset.meshGraph.dump());
+    }
+    catch (const json::exception& e)
+    {
+        throw std::runtime_error(asset.name + ": " + e.what());
+    }
+    if (!Current()) throw std::runtime_error("Procedural mesh changed while reading: " + asset.name);
+}
+
+bool ProceduralAssetLibrary::FileMesh::Current() const
+{
+    const auto path = std::filesystem::u8path(asset.name);
+    std::error_code ec;
+    return std::filesystem::file_size(path, ec) == size && !ec &&
+        std::filesystem::last_write_time(path, ec).time_since_epoch().count() == modified && !ec;
+}
+
+const ProceduralMeshAsset* ProceduralAssetLibrary::FindModelMesh(const std::string& nameOrPath) const
+{
+    if (const auto* named = FindMesh(nameOrPath)) return named;
+    const auto it = files_.find(nameOrPath);
+    return it != files_.end() && it->second.Current() ? &it->second.asset : nullptr;
 }
 
 std::vector<const ProceduralMeshAsset*> ProceduralAssetLibrary::ListMeshes() const
@@ -345,6 +391,7 @@ void ProceduralAssetLibrary::Clear()
 {
     meshCache_.reset();
     geometry_.clear();
+    files_.clear();
     if (Empty())
         return;
     dependencies_.clear();

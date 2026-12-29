@@ -3,6 +3,7 @@
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 #include "Scene/SceneNode.h"
+#include "Scene/SurfaceDistribution.h"
 #include "Scene/Transform.h"
 
 #include <algorithm>
@@ -297,6 +298,89 @@ bool ParseInstanceRecordList(const nlohmann::json& j, std::vector<InstanceRecord
 }
 
 } // namespace
+
+bool SurfaceDistribution::ApplyOverrides(const nlohmann::json& overrides, std::string& error)
+{
+    if (!overrides.is_object())
+    {
+        error = "Scatter overrides must be an object.";
+        return false;
+    }
+    for (const auto& item : overrides.items())
+    {
+        if ((item.key() != "remove" && item.key() != "replace" && item.key() != "add") ||
+            !item.value().is_array() || item.value().size() > InstanceComponent::kMaxInstances)
+        {
+            error = "Expected remove, replace or add arrays in scatter overrides.";
+            return false;
+        }
+    }
+    if (overrides.empty())
+        return true;
+
+    const auto record = [&](const nlohmann::json& patch, bool replacement, InstanceRecord& dst) {
+        if (!patch.is_object() || patch.size() <= (replacement ? 1u : 0u) ||
+            (patch.contains("rotation_quat") && patch.contains("rotation_euler_deg")))
+        {
+            error = "Expected a scatter record with at most one rotation.";
+            return false;
+        }
+        for (const auto& field : patch.items())
+        {
+            const auto& key = field.key();
+            if (key != "position" && key != "scale" && key != "color_tint" && key != "rotation_quat" &&
+                key != "rotation_euler_deg" && !(replacement && key == "index"))
+            {
+                error = "Unknown scatter override field: " + key;
+                return false;
+            }
+        }
+        InstanceRecord parsed;
+        if (!ParseInstanceRecord(patch, parsed, error))
+            return false;
+        if (patch.contains("position")) dst.position = parsed.position;
+        if (patch.contains("scale")) dst.scale = parsed.scale;
+        if (patch.contains("color_tint")) dst.colorTint = parsed.colorTint;
+        if (patch.contains("rotation_quat") || patch.contains("rotation_euler_deg")) dst.rotation = parsed.rotation;
+        return true;
+    };
+
+    enum Edit : unsigned char { Unchanged, Removed, Replaced };
+    std::vector<Edit> edits(records.size(), Unchanged);
+    for (const auto edit : {Removed, Replaced})
+    {
+        const auto list = overrides.find(edit == Removed ? "remove" : "replace");
+        if (list == overrides.end()) continue;
+        for (const auto& patch : *list)
+        {
+            std::uint64_t index = 0;
+            if ((edit == Replaced && !patch.contains("index")) ||
+                !ReflectionDetail::ParseUInt64(edit == Removed ? patch : patch.at("index"), index, 0,
+                    std::nullopt, error) || index >= records.size() || edits[index] != Unchanged)
+            {
+                error = "Scatter override requires a unique, valid index in the original placements.";
+                return false;
+            }
+            edits[index] = edit;
+            if (edit == Replaced && !record(patch, true, records[index])) return false;
+        }
+    }
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < records.size(); ++i)
+        if (edits[i] != Removed) records[n++] = records[i];
+    records.resize(n);
+    if (const auto additions = overrides.find("add"); additions != overrides.end())
+    {
+        if (additions->size() > InstanceComponent::kMaxInstances - n)
+        {
+            error = "Too many scatter instances after overrides.";
+            return false;
+        }
+        for (const auto& patch : *additions)
+            if (!record(patch, false, records.emplace_back())) return false;
+    }
+    return true;
+}
 
 const EnumDesc& GetInstanceDistributionModeEnum()
 {
@@ -918,8 +1002,9 @@ AABB InstanceComponent::LocalBounds() const
     return localBounds_;
 }
 
-void InstanceComponent::SetExplicitInstances(std::vector<InstanceRecord> records)
+void InstanceComponent::SetExplicitInstances(std::vector<InstanceRecord> records, nlohmann::json surfaceRule)
 {
+    surfaceRule_ = std::move(surfaceRule);
     if (records.size() > kMaxInstances)
         records.resize(kMaxInstances);
     explicitInstances_ = std::move(records);
@@ -930,6 +1015,7 @@ void InstanceComponent::SetExplicitInstances(std::vector<InstanceRecord> records
 
 void InstanceComponent::AppendExplicitInstances(const std::vector<InstanceRecord>& records)
 {
+    surfaceRule_ = nullptr;
     const std::size_t remaining = explicitInstances_.size() < kMaxInstances
         ? (kMaxInstances - explicitInstances_.size())
         : 0u;
@@ -942,6 +1028,7 @@ void InstanceComponent::AppendExplicitInstances(const std::vector<InstanceRecord
 
 void InstanceComponent::ClearExplicitInstances()
 {
+    surfaceRule_ = nullptr;
     explicitInstances_.clear();
     MarkDirty();
     MarkSceneDirty("instance.clear_instances");
@@ -949,6 +1036,7 @@ void InstanceComponent::ClearExplicitInstances()
 
 void InstanceComponent::BakeToExplicit(const AABB& prototypeLocalBounds)
 {
+    surfaceRule_ = nullptr;
     EnsureGenerated(prototypeLocalBounds);
     explicitInstances_ = generatedInstances_;
     mode_ = InstanceDistributionMode::Explicit;
@@ -964,7 +1052,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
         .Field("enabled", &InstanceComponent::enabled_).Summary().Default(true)
         .EnumField("mode", &InstanceComponent::mode_, &GetInstanceDistributionModeEnum())
             .Summary().Default(InstanceDistributionMode::Grid)
-            .OnChanged([](InstanceComponent& c) { c.MarkDirty(); })
+            .OnChanged([](InstanceComponent& c) { c.surfaceRule_ = nullptr; c.MarkDirty(); })
         .Field("seed", &InstanceComponent::seed_).Summary().Default(std::uint64_t{1337})
             .OnChanged([](InstanceComponent& c) { c.MarkDirty(); })
         .Field("stream_id", &InstanceComponent::streamId_).Default(std::uint64_t{0})
@@ -1053,6 +1141,7 @@ const TypeDesc& InstanceComponent::StaticTypeDesc()
                 std::vector<InstanceRecord> parsed;
                 if (!ParseInstanceRecordList(val, parsed, err))
                     return false;
+                c.surfaceRule_ = nullptr;
                 c.explicitInstances_ = std::move(parsed);
                 c.MarkDirty();
                 return true;
