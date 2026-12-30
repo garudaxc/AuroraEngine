@@ -346,6 +346,8 @@ include(cmake/HairSample.cmake)
 include(cmake/AssetIngest.cmake)
 
 add_executable(GaUnitTests
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/TerrainHydrologyTests.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/TerrainFeatureTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/CameraProjectionTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/SceneFrameTests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../tests/ParticleEffectTests.cpp

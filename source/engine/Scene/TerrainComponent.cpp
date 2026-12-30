@@ -43,6 +43,159 @@ std::array<float, 3> ReadVec3(const nlohmann::json& j, const std::array<float, 3
     return fallback;
 }
 
+// Reflection patches and raw recipe loads must enforce the same constraints.
+using nlohmann::json;
+template<typename T>
+bool ReadOption(const json& obj, const char* name, T& output, std::string& error,
+    std::optional<double> lo = {}, std::optional<double> hi = {})
+{
+    const auto it = obj.find(name);
+    if (it == obj.end() || ReflectionDetail::FieldTraits<T>::FromJson(*it, output, lo, hi, error))
+        return true;
+    error = std::string(name) + ": " + error;
+    return false;
+}
+
+bool ParseFeature(const json& obj, TerrainFeature& f, std::string& error)
+{
+    auto fail = [&](const char* reason) { error = reason; return false; };
+    if (!obj.is_object() || !obj.contains("type") || !obj["type"].is_string())
+        return fail("Expected a feature object with a string type.");
+    f.type = ToLowerAscii(obj["type"].get<std::string>());
+    if (f.type != "mountain_range" && f.type != "road" && f.type != "river")
+        return fail("Expected mountain_range, road or river.");
+
+    if (obj.contains("points_xy"))
+        f.mode = "manual";
+    if (!ReadOption(obj, "mode", f.mode, error) || !ReadOption(obj, "seed_offset", f.seedOffset, error))
+        return false;
+    f.mode = ToLowerAscii(f.mode);
+    f.hasStart = obj.contains("start_xy");
+    f.hasEnd = obj.contains("end_xy");
+    if (f.mode == "manual")
+    {
+        if (f.hasStart || f.hasEnd || !obj.contains("points_xy") || !obj["points_xy"].is_array() ||
+            obj["points_xy"].size() < 2 || obj["points_xy"].size() > 4096)
+            return fail("Manual paths require 2..4096 points_xy and no start_xy or end_xy.");
+        for (const auto& pt : obj["points_xy"])
+        {
+            Vector2f p;
+            if (!ReflectionDetail::ParseVec2(pt, p, -1.0e7, 1.0e7, error))
+            {
+                error = "points_xy[" + std::to_string(f.pointsXY.size()) + "]: " + error;
+                return false;
+            }
+            if (!f.pointsXY.empty() && (p - f.pointsXY.back()).LengthSQ() < 1e-8f)
+                return fail("Adjacent points_xy must be distinct.");
+            f.pointsXY.push_back(p);
+        }
+    }
+    else if (f.mode == "auto")
+    {
+        if (obj.contains("points_xy"))
+            return fail("points_xy requires manual mode.");
+        if ((f.type == "road" && f.hasStart != f.hasEnd) ||
+            (f.type == "river" && f.hasEnd) || (f.type == "mountain_range" && (f.hasStart || f.hasEnd)))
+            return fail("Automatic roads accept paired start_xy/end_xy and rivers accept an optional start_xy.");
+        if (!ReadOption(obj, "start_xy", f.startXY, error, -1.0e7, 1.0e7) ||
+            !ReadOption(obj, "end_xy", f.endXY, error, -1.0e7, 1.0e7))
+            return false;
+        if (f.hasEnd && (f.startXY - f.endXY).LengthSQ() < 1e-8f)
+            return fail("start_xy and end_xy must be distinct.");
+    }
+    else
+        return fail("mode must be auto or manual.");
+
+    if (f.type == "mountain_range")
+    {
+        f.width = 120.0f;
+        f.layer = 3;
+        f.branches = 6;
+        if (!ReadOption(obj, "height", f.height, error, 0.01, 6000) ||
+            !ReadOption(obj, "left_slope", f.leftSlope, error, 0.25, 4) ||
+            !ReadOption(obj, "right_slope", f.rightSlope, error, 0.25, 4) ||
+            !ReadOption(obj, "branches", f.branches, error, 0, 32) ||
+            !ReadOption(obj, "layer", f.layer, error, 0, 3))
+            return false;
+    }
+    else if (f.type == "river")
+    {
+        f.width = 8.0f;
+        f.branches = f.mode == "auto" ? 2 : 0;
+        if (f.mode == "manual" && (obj.contains("branches") || obj.contains("threshold_area")))
+            return fail("River branches and threshold_area require auto mode.");
+        if (!ReadOption(obj, "branches", f.branches, error, 0, 32) ||
+            !ReadOption(obj, "depth", f.depth, error, 0.01, 6000) ||
+            !ReadOption(obj, "threshold_area", f.thresholdArea, error, 0, 8192 * 8192) ||
+            !ReadOption(obj, "bed_layer", f.bedLayer, error, 0, 3) ||
+            !ReadOption(obj, "bank_layer", f.bankLayer, error, 0, 3))
+            return false;
+    }
+    else if (!ReadOption(obj, "shoulder", f.shoulder, error, 0, 8192) ||
+             !ReadOption(obj, "max_slope_deg", f.maxSlopeDeg, error, 0, 89) ||
+             !ReadOption(obj, "layer", f.layer, error, 0, 3))
+        return false;
+    return ReadOption(obj, "width", f.width, error, 0.25, 8192) &&
+           ReadOption(obj, "falloff", f.falloff, error, 0, 8192);
+}
+
+bool ParseFeatures(const json& doc, std::vector<TerrainFeature>& out, std::string& error)
+{
+    if (!doc.is_array() || doc.size() > 128)
+    {
+        error = "features must be an array of at most 128 items.";
+        return false;
+    }
+    for (const auto& obj : doc)
+    {
+        TerrainFeature f;
+        if (!ParseFeature(obj, f, error))
+        {
+            error = "features[" + std::to_string(out.size()) + "]: " + error;
+            return false;
+        }
+        out.push_back(std::move(f));
+    }
+    return true;
+}
+
+bool ParseErosion(const json& doc, TerrainErosion& erosion, std::string& error)
+{
+    if (!doc.is_object())
+    {
+        error = "erosion must be an object.";
+        return false;
+    }
+    for (const char* name : {"hydraulic", "thermal"})
+    {
+        if (!doc.contains(name))
+            continue;
+        const auto& params = doc[name];
+        const bool hydraulic = std::string_view(name) == "hydraulic";
+        bool enabled = true;
+        int iterations = hydraulic ? 8 : 4;
+        if (!params.is_object())
+        {
+            error = std::string("erosion.") + name + " must be an object.";
+            return false;
+        }
+        if (!ReadOption(params, "enabled", enabled, error) ||
+            !ReadOption(params, "iterations", iterations, error, 1, 64) ||
+            !ReadOption(params, "strength", hydraulic ? erosion.strength : erosion.thermalStrength,
+                error, 0, hydraulic ? 1.0 : 0.5) ||
+            (hydraulic && !ReadOption(params, "deposition", erosion.deposition, error, 0, 1)) ||
+            (!hydraulic && !ReadOption(params, "talus_angle_deg", erosion.talusAngleDeg, error, 1, 89)))
+        {
+            error = std::string("erosion.") + name + "." + error;
+            return false;
+        }
+        if (enabled)
+            (hydraulic ? erosion.hydraulicIterations : erosion.thermalIterations) = iterations;
+    }
+    return ReadOption(doc, "rock_layer", erosion.rockLayer, error, 0, 3) &&
+           ReadOption(doc, "sediment_layer", erosion.sedimentLayer, error, 0, 3);
+}
+
 void ParseLayerChannelOrFallback(const nlohmann::json& texturesObj, const char* key,
     TextureChannelRole role, const std::array<float, 4>& constantFallback,
     const std::string& surfaceAsset, const std::string& proceduralRecipe,
@@ -290,6 +443,20 @@ const TypeDesc& TerrainComponent::StaticTypeDesc()
             .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
         .Field("splat_ops", &TerrainComponent::splatOps_)
             .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
+        .Field("features", &TerrainComponent::features_)
+            .Help("Array of mountain_range, river or road features. Use world-space points_xy or mode auto.")
+            .Validate([](const FieldDesc&, const json& value, std::string& error) {
+                std::vector<TerrainFeature> parsed;
+                return ParseFeatures(value, parsed, error);
+            })
+            .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
+        .Field("erosion", &TerrainComponent::erosion_)
+            .Help("Hydraulic and thermal erosion profiles and rock_layer/sediment_layer material indices.")
+            .Validate([](const FieldDesc&, const json& value, std::string& error) {
+                TerrainErosion parsed;
+                return ParseErosion(value, parsed, error);
+            })
+            .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
         .Field("layers", &TerrainComponent::layers_)
             .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
         .Field("macro_variation", &TerrainComponent::macroVariation_)
@@ -319,6 +486,7 @@ bool ParseTerrainRecipe(const TerrainComponent& comp, const Vector3f& nodeWorldP
 {
     error.clear();
     outRecipe = TerrainRecipe{};
+    outRecipe.revision = comp.terrainRevision_;
     outRecipe.worldOriginXY = Vector2f(nodeWorldPos.x, nodeWorldPos.y);
     outRecipe.worldOriginZ = nodeWorldPos.z;
     outRecipe.worldSizeXY = Vector2f(
@@ -334,6 +502,9 @@ bool ParseTerrainRecipe(const TerrainComponent& comp, const Vector3f& nodeWorldP
     outRecipe.lodMorphStart = std::clamp(comp.lodMorphStart_, 0.25f, 0.95f);
     outRecipe.seed = comp.seed_;
     outRecipe.preset = ToLowerAscii(comp.preset_.empty() ? "nordic_hills" : comp.preset_);
+    if (!ParseFeatures(comp.features_, outRecipe.features, error) ||
+        !ParseErosion(comp.erosion_, outRecipe.erosion, error))
+        return false;
 
     if (!comp.heightSource_.is_null() && !comp.heightSource_.empty())
     {

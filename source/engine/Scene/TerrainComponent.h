@@ -97,8 +97,46 @@ struct TerrainSplatOp
     std::vector<Vector2f> pointsXY;
 };
 
+struct TerrainFeature
+{
+    std::string type; // mountain_range | river | road
+    std::string mode = "auto";
+    std::vector<Vector2f> pointsXY;
+    Vector2f startXY = Vector2f::ZERO;
+    Vector2f endXY = Vector2f::ZERO;
+    bool hasStart = false;
+    bool hasEnd = false;
+    float width = 4.0f; // full width, in metres
+    float shoulder = 1.0f;
+    float falloff = 6.0f;
+    float maxSlopeDeg = 12.0f;
+    float height = 60.0f;
+    float leftSlope = 1.0f;  // cross-section exponent
+    float rightSlope = 1.0f;
+    float depth = 2.0f;
+    float thresholdArea = 0.0f;
+    int branches = 0;
+    int layer = 2;
+    int bedLayer = 2;
+    int bankLayer = 1;
+    std::uint64_t seedOffset = 0;
+};
+
+struct TerrainErosion
+{
+    int hydraulicIterations = 0;
+    int thermalIterations = 0;
+    float strength = 0.3f;
+    float deposition = 0.45f;
+    float talusAngleDeg = 38.0f;
+    float thermalStrength = 0.3f;
+    int rockLayer = 3;
+    int sedimentLayer = 2;
+};
+
 struct TerrainRecipe
 {
+    std::uint64_t revision = 0;
     Vector2f worldOriginXY = Vector2f::ZERO;
     float worldOriginZ = 0.0f;
     Vector2f worldSizeXY{256.0f, 256.0f};
@@ -117,6 +155,12 @@ struct TerrainRecipe
     TextureSourceSpec splatSource;
     std::vector<TerrainHeightOp> heightOps;
     std::vector<TerrainSplatOp> splatOps;
+    std::vector<TerrainFeature> features;
+    TerrainErosion erosion;
+    bool HasLandforms() const
+    {
+        return !features.empty() || erosion.hydraulicIterations > 0 || erosion.thermalIterations > 0;
+    }
     std::array<TerrainLayerConfig, 4> layers;
     TerrainMacroConfig macro;
 };
@@ -159,6 +203,8 @@ public:
     nlohmann::json splatSource_;
     nlohmann::json heightOps_;
     nlohmann::json splatOps_;
+    nlohmann::json features_ = nlohmann::json::array();
+    nlohmann::json erosion_ = nlohmann::json::object();
     nlohmann::json layers_;
     nlohmann::json macroVariation_;
 

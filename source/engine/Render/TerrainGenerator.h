@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,15 @@ struct TerrainSampleResult
     float slopeDeg = 0.0f;
     std::array<float, 4> splatWeights{1.0f, 0.0f, 0.0f, 0.0f};
     int dominantLayer = 0;
+};
+
+struct TerrainProfile
+{
+    std::string type;
+    size_t featureIndex = 0;
+    std::vector<Vector3f> points; // world XYZ, river reference surface or road grade
+    float width = 0.0f;
+    float depth = 0.0f;
 };
 
 // Shared CPU height/splat representation synchronized between GPU CDLOD rendering and physics.
@@ -40,6 +50,11 @@ struct TerrainCpuField
 
     uint32 splatResolution = 0;
     std::vector<uint8_t> splatRgba8;     // optional cached CPU splatmap [sy * splatResolution + sx] * 4
+    std::map<std::string, std::vector<uint8_t>> masks; // unnormalized relative to each other, height grid
+    std::vector<uint8_t> featureLayers; // two bits each for mountain, riverbed, bank and road
+    std::vector<TerrainProfile> paths;
+    std::map<std::string, double> timingsMs;
+    float SampleMask(const std::string& name, float x, float y) const;
 
     bool IsValid() const
     {
@@ -69,6 +84,8 @@ std::vector<TerrainHeightOp> ResolveEffectiveHeightOps(const TerrainRecipe& reci
 bool GenerateTerrainHeightFieldFromSource(const TerrainRecipe& recipe, TerrainCpuField& outField,
     std::atomic<bool>* cancelFlag, std::string& error);
 bool GenerateTerrainSplatFromSource(const TerrainRecipe& recipe, TerrainCpuField& field,
+    std::atomic<bool>* cancelFlag, std::string& error);
+std::shared_ptr<const TerrainCpuField> BuildSharedTerrainField(const TerrainRecipe& recipe,
     std::atomic<bool>* cancelFlag, std::string& error);
 
 // Deterministic CPU heightfield generation (supports optional external R16_UNORM base payload).

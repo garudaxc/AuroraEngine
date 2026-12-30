@@ -46,6 +46,7 @@ class DemoSuiteTests(unittest.TestCase):
                           "reflections": "studio-reflections"},
             "yard": {"standard": "station", "daylight": "outdoor-lighting", "inspection": "inspection"},
             "stress": {"ridge": "ridge", "depot": "depot"},
+            "terrain-valley": {"standard": "terrain-valley"},
             "particles": {"standard": "particles"},
             "vfx": {"standard": "vfx"},
             "night-lighting": {"standard": "night-lighting"},
@@ -60,7 +61,7 @@ class DemoSuiteTests(unittest.TestCase):
             verify.assert_called_once_with(Path("CharacterSample.exe"), "vulkan", Path("frames"), "night-lighting")
 
     def test_render_scenarios_are_opt_in_on_both_hosts(self):
-        for name in ("ocean", "studio-reflections"):
+        for name in ("ocean", "studio-reflections", "terrain-valley"):
             with self.subTest(name=name):
                 self.assertNotIn(name, verify_demo.DAILY)
                 with patch.object(cli, "run_demo_suite") as desktop:

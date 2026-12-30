@@ -164,7 +164,8 @@ private:
         std::uint64_t depthPreparedFrame = 0;
         TerrainRecipe recipe;
         std::shared_ptr<const TerrainCpuField> cpuField;
-        std::shared_ptr<TerrainCpuField> pendingCpuField;
+        struct PendingField { std::shared_ptr<const TerrainCpuField> value; };
+        std::shared_ptr<PendingField> pendingCpuField;
         TerrainQuadtree quadtree;
 
         ManagedTexture heightTex;

@@ -89,6 +89,8 @@
 #include "zip/zlib.h"
 
 int RunMeshGenUnitTests();
+int TestTerrainHydrology();
+int TestTerrainFeatures();
 int RunSceneFrameUnitTests();
 int RunParticleEffectUnitTests();
 int RunPhysicsUnitTests();
@@ -5803,6 +5805,8 @@ int main()
     TestAuroraMeshAndAssetCatalog();
     TestTextureSourceAndAsyncCompressor();
     TestTerrainGeneratorAndQuadtree();
+    gFailures += TestTerrainHydrology();
+    gFailures += TestTerrainFeatures();
     TestJoltPhysicsAndCollision();
     TestCharacterVirtualAndCameraCollision();
     TestTerrainAndPhysicsAgentCommands();

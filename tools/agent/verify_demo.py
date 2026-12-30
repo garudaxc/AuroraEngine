@@ -19,6 +19,7 @@ DEMO_MODES = {
     "particles": ("particles", "standard"),
     "vfx": ("vfx", "standard"),
     "ridge": ("stress", "ridge"),
+    "terrain-valley": ("terrain-valley", "standard"),
     "depot": ("stress", "depot"),
     "rt-flat": ("character", "rt"),
     "projectors": ("character", "projectors"),
@@ -550,6 +551,154 @@ def check_special(c, name, out, report):
             report["skipped"] = "Hardware ray tracing unsupported. Shadow map fallback verified."
 
 
+def _valley_maps(c, out, masks, side=256):
+    """Sample world-space thumbnails, north up. Preserve independent masks and all four splat channels."""
+    import struct
+    import zlib
+
+    channels = ("grass", "soil", "gravel", "granite")
+    layers = {name: bytearray() for name in [*masks, *channels]}
+    rgba = bytearray()
+    coords = [(i + .5) * 512 / side - 256 for i in range(side)]
+    for y in range(0, side, 4096 // side):
+        points = [[x, -v] for v in coords[y:y + 4096 // side] for x in coords]
+        samples = c.terrain_sample(points, masks=masks)["result"]["samples"]
+        require(len(samples) == len(points), "Incomplete valley preview")
+        for sample in samples:
+            for name in masks:
+                layers[name].append(round(255 * sample["masks"][name]))
+            pixel = [round(255 * w) for w in sample["splat_weights"]]
+            pixel[pixel.index(max(pixel))] += 255 - sum(pixel)
+            rgba.extend(pixel)
+            for name, value in zip(channels, pixel, strict=True):
+                layers[name].append(value)
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    header = struct.pack(">IIBBBBB", side, side, 8, 0, 0, 0, 0)
+    for name, plane in layers.items():
+        rows = b"".join(b"\0" + plane[i:i + side] for i in range(0, len(plane), side))
+        (out / f"map-{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    # Match the engine's row order (minY first) in the packed weight texture.
+    # Its alpha is the rock weight. Use the grayscale previews to inspect it.
+    stride = side * 4
+    rows = b"".join(b"\0" + rgba[i:i + stride] for i in range(len(rgba) - stride, -1, -stride))
+    header = struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0)
+    (out / "splat-rgba8.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    return {name: max(plane) for name, plane in layers.items()}
+
+
+def _run_valley_road(c, points, out, report):
+    """Steer the follow camera toward the next bend. Only injected controls move the actor."""
+    c.request("demo.view", {"index": 0})
+    c.step(4, DT)
+    snapshot(c, out / "road-start.png")
+    state = c.physics_status()["result"]["character"]
+    require(state["has_physics"] and state["grounded"] and
+            math.dist(points[0][:2], state["position"][:2]) < .5, state)
+    trace = [state["position"]]
+    aim = 1
+    dt = 1 / 30
+    frames = 0
+    for _ in range(80):
+        x, y = trace[-1][:2]
+        if math.dist([x, y], points[-1][:2]) < 1.1:
+            break
+        while aim < len(points) - 1 and math.dist([x, y], points[aim][:2]) < 4.5:
+            aim += 1
+        dx, dy = points[aim][0] - x, points[aim][1] - y
+        c.scene_set("/MainCamera", components={"Camera": {"orbit_yaw": math.atan2(dy, dx)}})
+        steps = min(20, max(1, int(math.hypot(dx, dy) / (5.6 * dt))))
+        c.key_hold("W", frames=steps)
+        c.key_hold("Shift", frames=steps)
+        c.step(steps, dt)
+        frames += steps
+        state = c.physics_status()["result"]["character"]
+        trace.append(state["position"])
+        require(state["grounded"] and not state["sliding"], state)
+    c.step(12, dt)
+    trace.append(c.physics_status()["result"]["character"]["position"])
+    ground = c.terrain_sample([p[:2] for p in trace], masks=["road"])["result"]["samples"]
+    run = report["run"] = dict(dt=dt, input_frames=frames, checkpoints=len(trace),
+        distance_m=sum(math.dist(a, b) for a, b in zip(trace, trace[1:])),
+        finish_error_m=math.dist(trace[-1][:2], points[-1][:2]),
+        min_road_mask=min(s["masks"]["road"] for s in ground))
+    snapshot(c, out / "road-finish.png")
+    require(run["finish_error_m"] < 1.6 and run["min_road_mask"] > .5 and run["distance_m"] > 175, run)
+
+
+def check_terrain_valley(c, out, report, *, mobile=False):
+    c.terrain_flush()
+    terrain = c.terrain_summary(detail="full")["result"]["terrains"][0]
+    report["terrain"] = {k: terrain[k] for k in ("world_size_xy", "heightmap_resolution", "splatmap_resolution",
+                         "actual_height_range", "mask_names", "timings_ms", "estimated_vram_bytes")}
+    masks = ["mountain", "ridge", "flow", "erosion", "deposition", "road", "road_shoulder",
+             "riverbed", "riverbank", "vegetation_exclusion"]
+    require(terrain["world_size_xy"] == [512, 512] and set(masks) <= set(terrain["mask_names"])
+            and terrain["heightmap_resolution"] == terrain["splatmap_resolution"] == 1024, report["terrain"])
+    for i, label in enumerate(("valley", "confluence", "ridges", "survey"), 1):
+        c.request("demo.view", {"index": i})
+        snapshot(c, out / (label + ".png"))
+        require(c.render_stats()["result"]["terrain"]["visible_patches"] > 0, label)
+    for mode in ("slope", "terrain-lod", "lit"):
+        c.scene_set("/PostProcess", components={"PostProcess": {"visualization_mode": mode}})
+        if mode != "lit":
+            snapshot(c, out / (mode + ".png"))
+
+    road, = [p for p in terrain["paths"] if p["type"] == "road"]
+    rivers = sorted((p for p in terrain["paths"] if p["type"] == "river"), key=lambda p: -p["width"])
+    require(len(rivers) == 2, "Missing river or tributary")
+    junction = rivers[1]["points"][-1]
+    report["junction_gap_m"] = min(math.dist(p, junction) for p in rivers[0]["points"])
+    require(report["junction_gap_m"] < .001, "Tributary doesn't meet the main river at the same elevation")
+    profiles = report["profiles"] = []
+    for path in [road, *rivers]:
+        points = path["points"]
+        spec = terrain["features"][path["feature_index"]]
+        is_road = path["type"] == "road"
+        mask = "road" if is_road else "riverbed"
+        layer = spec["layer" if is_road else "bed_layer"]
+        require(len(points) >= 3, "Missing path profile")
+        if is_road:
+            grade = max(math.degrees(math.atan2(abs(b[2]-a[2]), math.dist(a[:2], b[:2])))
+                        for a, b in zip(points, points[1:]))
+            report["max_grade_deg"] = grade
+            require(.1 < grade <= spec["max_slope_deg"] + .01, grade)
+        else:
+            require(all(a[2] >= b[2] - 1e-4 for a, b in zip(points, points[1:])), "Uphill river")
+        # Avoid the open outlet on the outer edge of the collision grid.
+        stations = points[1:-1:max(1, len(points) // 128)]
+        samples = c.terrain_sample([p[:2] for p in stations], masks=[mask, "vegetation_exclusion"])["result"]["samples"]
+        rays = [dict(origin=[x, y, 220], direction=[0, 0, -1]) for x, y, _ in stations]
+        hits = c.physics_raycast(rays=rays, layers=["terrain"])["result"]["results"]
+        require(all(h["hit"] and h["node_path"] == "/Terrain" for h in hits), mask)
+        row = dict(type=path["type"], stations=len(stations),
+                   min_mask=min(s["masks"][mask] for s in samples),
+                   min_exclusion=min(s["masks"]["vegetation_exclusion"] for s in samples),
+                   min_weight=min(s["splat_weights"][layer] for s in samples),
+                   max_error_m=max(abs(s["height"] - h["point"][2]) for s, h in zip(samples, hits, strict=True)))
+        profiles.append(row)
+        require(row["min_mask"] > .7 and row["min_weight"] > .5 and row["min_exclusion"] > .7
+                and row["max_error_m"] < .001 and all(abs(sum(s["splat_weights"]) - 1) < 1e-5 for s in samples), row)
+        if not is_road:
+            row["min_depth_m"] = min(p[2] - s["height"] for p, s in zip(stations, samples, strict=True))
+            require(row["min_depth_m"] > 0, row)
+
+    if not mobile and os.getenv("AURORA_VALLEY_PREVIEWS", "1") != "0":
+        maxima = report["preview_max_u8"] = _valley_maps(c, out, masks)
+        require(all(maxima.values()), maxima)
+    _run_valley_road(c, road["points"], out, report)
+    c.request("demo.view", {"index": 3})
+    eroded = snapshot(c, out / "erosion-on.png")
+    c.terrain_set_recipe(node="/Terrain", erosion={"hydraulic": {"enabled": False}, "thermal": {"enabled": False}})
+    before = snapshot(c, out / "erosion-off.png")
+    report["erosion_diff"] = compare_png(eroded, before)
+    require(report["erosion_diff"]["changed_ratio"] > .001, report["erosion_diff"])
+
+
 def check_outdoor_lighting(c, out, report, *, mobile=False):
     """Inspect the first published frame and the actual GPU attachments, not only scene intent."""
     def frame(label):
@@ -906,6 +1055,8 @@ def run_case(executable, renderer, name, out, report):
                 check_vfx(c, out, report)
             elif name == "station":
                 check_station(c, out, report)
+            elif name == "terrain-valley":
+                check_terrain_valley(c, out, report)
             elif name == "ocean":
                 check_ocean(c, out, report)
             elif name == "projectors":

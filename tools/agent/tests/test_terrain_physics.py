@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 AGENT_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = AGENT_DIR.parent.parent
@@ -15,7 +18,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import aurora_cli
-from aurora_client import AuroraAgentError, AuroraSession
+from aurora_client import AuroraAgentError, AuroraPipeClient, AuroraSession
 import scene_templates
 
 
@@ -84,6 +87,29 @@ class TerrainPhysicsOfflineTests(unittest.TestCase):
             aurora_cli._parse_points_arg("[[1,2],[3,4]]", 2, "pts"),
             [[1.0, 2.0], [3.0, 4.0]],
         )
+
+    def test_landform_cli_sdk_payloads(self) -> None:
+        def request(*args):
+            with patch.object(sys, "argv", ["aurora_cli", "terrain", *args, "--pipe", "test"]), \
+                    patch.object(AuroraPipeClient, "_send_raw", return_value=b'{"ok":true}') as send, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(aurora_cli.main(), 0)
+                return json.loads(send.call_args.args[0])
+
+        query = request("sample", "--node", "/Terrain", "--points", "1,2;3,4", "--masks", "riverbed, road")
+        self.assertEqual(query["command"], "terrain.sample")
+        self.assertEqual(query["params"], dict(node="/Terrain", points=[[1, 2], [3, 4]], masks=["riverbed", "road"]))
+        self.assertNotIn("masks", request("sample", "--points", "0,0")["params"])
+        road = request("sculpt", "--op", "road", "--start=-22,0", "--end", "31,41",
+                       "--width", "5", "--max-slope-deg", "10", "--async", "--expected-revision", "12")
+        self.assertEqual(road["params"], dict(op="road", start_xy=[-22, 0], end_xy=[31, 41],
+                                              width=5, max_slope_deg=10, sync=False))
+        self.assertEqual(road["expected_revision"], 12)
+        terrain = dict(features=[dict(type="mountain_range", branches=3)], erosion=dict(hydraulic=dict(iterations=3)))
+        update = request("set-recipe", "--json", json.dumps(terrain))
+        self.assertEqual(update["params"], dict(terrain, sync=True))
+        create = scene_templates.normalize_create_node(dict(op="create_node", name="Hills", terrain=terrain))
+        self.assertEqual(create["components"]["Terrain"], terrain)
 
     def test_nordic_terrain_example_schema(self) -> None:
         recipe_path = AGENT_DIR / "examples" / "nordic_terrain.json"
@@ -316,6 +342,54 @@ class TerrainPhysicsLiveTests(unittest.TestCase):
                 self.assertIn("terrain", stats)
                 self.assertGreater(stats["terrain"]["visible_patches"], 0)
                 self.assertGreater(stats["terrain"]["triangles"], 0)
+
+                # Feature edits must survive reflection and history without changing the old op arrays.
+                client.terrain_set_recipe(node="/Terrain", preset="flat", height_ops=[], splat_ops=[],
+                                          features=[], erosion={}, world_size_xy=[128, 128],
+                                          heightmap_resolution=128, splatmap_resolution=256)
+                rev = client.status()["revision"]
+                for patch_fields in (
+                    dict(features=[dict(type="road", points_xy=[[3, 0], [3, 0]])]),
+                    dict(features=[dict(type="river", width=-1)]),
+                    dict(features=[dict(type="road", start_xy=[0, 0])]),
+                    dict(erosion=dict(hydraulic=dict(iterations=65))),
+                    dict(erosion=dict(thermal=dict(strength=0.8))),
+                ):
+                    with self.assertRaises(AuroraAgentError) as bad:
+                        client.terrain_set_recipe(node="/Terrain", **patch_fields)
+                    self.assertEqual(bad.exception.code, "invalid_params")
+                    self.assertEqual(client.status()["revision"], rev)
+                road = client.terrain_sculpt("road", points_xy=[[0, -40], [0, 40]], width=6, layer=2,
+                                             expected_revision=rev)["result"]
+                self.assertEqual((road["kind"], road["height_op_count"], road["feature_count"]), ("feature", 0, 1))
+                summary = client.terrain_summary()["result"]["terrains"][0]
+                self.assertIn("road", summary["mask_names"])
+                self.assertNotIn("paths", summary)
+                full = client.terrain_summary(detail="full")["result"]["terrains"][0]
+                self.assertEqual(full["features"][0]["type"], "road")
+                self.assertFalse(full["paths_truncated"])
+                self.assertEqual(full["paths"][0]["feature_index"], 0)
+                self.assertEqual(len(full["paths"][0]["points"][0]), 3)
+                self.assertIn("splat", full["timings_ms"])
+                with self.assertRaises(AuroraAgentError) as bad:
+                    client.terrain_sample([[0, 0]], masks=["invalid"])
+                self.assertEqual(bad.exception.code, "invalid_params")
+
+                def road_samples():
+                    return client.terrain_sample([[0, 0], [12, 0], [0, 100]],
+                                                 masks=["road", "riverbed"])["result"]["samples"]
+
+                samples = road_samples()
+                self.assertGreater(samples[0]["masks"]["road"], 0.95)
+                self.assertEqual(samples[0]["dominant_layer"], 2)
+                self.assertEqual(samples[0]["masks"]["riverbed"], 0)
+                self.assertEqual(samples[1]["masks"]["road"], 0)
+                self.assertFalse(samples[2]["inside"])
+                self.assertEqual(samples[2]["masks"]["road"], 0)
+                client.scene_undo()
+                self.assertEqual(road_samples()[0]["masks"]["road"], 0)
+                client.scene_redo()
+                self.assertEqual(road_samples(), samples)
 
                 # Zero engine error logs
                 err_logs = client.logs(min_severity="error")["result"]

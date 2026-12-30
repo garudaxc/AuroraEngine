@@ -1054,6 +1054,7 @@ def build_parser() -> argparse.ArgumentParser:
     terr_src.add_argument("--json", dest="payload", help="JSON payload for recipe or sculpt parameters")
     terr_src.add_argument("--file", help="UTF-8 JSON recipe file, or - for stdin")
     p_terr.add_argument("--points", help="Semicolon-separated XY points '0,0;15,20' or JSON [[x,y],...]")
+    p_terr.add_argument("--masks", help="Comma-separated terrain.sample masks, e.g. road,riverbed,flow")
     p_terr.add_argument("--preset", help="Terrain preset (flat|nordic_hills|alpine_ridge|canyon|plateau|custom)")
     p_terr.add_argument("--seed", type=int, help="Deterministic terrain seed")
     p_terr.add_argument("--world-size", help="World size XY in meters, e.g. '256,256'")
@@ -1061,14 +1062,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_terr.add_argument("--max-height", type=float, help="Maximum terrain height in meters")
     p_terr.add_argument("--resolution", type=int, help="Heightmap power-of-two resolution (64..2048)")
     p_terr.add_argument("--create-if-missing", action="store_true", help="Create Terrain node if missing during set-recipe")
-    p_terr.add_argument("--op", help="Sculpt op (flatten_disk|stamp_hill|flatten_path|paint_disk|paint_path|...)")
+    p_terr.add_argument("--op", help="Sculpt op (road|river|mountain_range|flatten_disk|stamp_hill|paint_path|...)")
+    p_terr.add_argument("--mode", choices=["auto", "manual"], help="Feature path generation (manual with --points)")
+    p_terr.add_argument("--start", help="Automatic road start or river source XY")
+    p_terr.add_argument("--end", help="Automatic road destination XY")
+    p_terr.add_argument("--height", type=float, help="Mountain height in meters")
+    p_terr.add_argument("--branches", type=int, help="Mountain spurs or automatic river tributaries")
+    p_terr.add_argument("--max-slope-deg", type=float, help="Maximum longitudinal road grade in degrees")
+    p_terr.add_argument("--shoulder", type=float, help="Road shoulder width in meters")
+    p_terr.add_argument("--depth", type=float, help="River depth in meters")
+    p_terr.add_argument("--bed-layer", type=int, help="Riverbed layer index [0..3]")
+    p_terr.add_argument("--bank-layer", type=int, help="Riverbank layer index [0..3]")
     p_terr.add_argument("--center", help="Sculpt center XY, e.g. '0,0'")
     p_terr.add_argument("--radius", type=float, help="Sculpt brush radius in meters")
     p_terr.add_argument("--falloff", type=float, help="Sculpt falloff distance in meters")
     p_terr.add_argument("--target-height", type=float, help="Target height for flatten_disk / flatten_path")
     p_terr.add_argument("--delta-height", type=float, help="Height delta for stamp_hill")
-    p_terr.add_argument("--width", type=float, help="Path width in meters for flatten_path / paint_path")
-    p_terr.add_argument("--layer", type=int, help="Splat layer index [0..3] for paint_disk / paint_path")
+    p_terr.add_argument("--width", type=float, help="Full feature or path width in meters")
+    p_terr.add_argument("--layer", type=int, help="Splat layer index [0..3] for painting, roads or mountains")
     p_terr.add_argument("--strength", type=float, help="Sculpt or paint strength")
     p_terr.add_argument("--sync", dest="sync", action="store_true", default=True, help="Wait for terrain rebuild (default)")
     p_terr.add_argument("--async", dest="sync", action="store_false", help="Queue rebuild asynchronously")
@@ -1307,7 +1318,11 @@ def main() -> int:
                 elif args.action == "sample":
                     pts = _parse_points_arg(args.points, 2, "--points") if args.points else base_payload.get("points")
                     _assert(bool(pts), "--points or JSON 'points' is required for terrain sample")
-                    _print_json(client.terrain_sample(pts, node=node_tok if node_tok is not None else base_payload.get("node")))
+                    masks = ([name.strip() for name in args.masks.split(",")]
+                             if args.masks is not None else base_payload.get("masks"))
+                    _print_json(client.terrain_sample(
+                        pts, node=node_tok if node_tok is not None else base_payload.get("node"), masks=masks,
+                    ))
                 elif args.action == "set-recipe":
                     fields = dict(base_payload)
                     if args.preset is not None:
@@ -1322,11 +1337,11 @@ def main() -> int:
                         fields["max_height"] = args.max_height
                     if args.resolution is not None:
                         fields["heightmap_resolution"] = args.resolution
-                    target_node = node_tok if node_tok is not None else fields.pop("node", None)
+                    target_node = fields.pop("node", None)
                     recipe_obj = fields.pop("recipe", None)
                     _print_json(client.terrain_set_recipe(
                         recipe_obj,
-                        node=target_node,
+                        node=node_tok if node_tok is not None else target_node,
                         sync=args.sync,
                         create_if_missing=args.create_if_missing or bool(fields.pop("create_if_missing", False)),
                         expected_revision=args.expected_revision,
@@ -1334,13 +1349,26 @@ def main() -> int:
                     ))
                 elif args.action == "sculpt":
                     fields = dict(base_payload)
-                    op_name = args.op or fields.pop("op", None)
+                    op_name = fields.pop("op", None)
+                    op_name = args.op or op_name
                     _assert(bool(op_name), "--op or JSON 'op' is required for terrain sculpt")
                     if args.center is not None:
                         fields["center_xy"] = _parse_float_vec(args.center, 2, "--center")
                     if args.points is not None:
                         fields["points_xy"] = _parse_points_arg(args.points, 2, "--points")
+                    if args.start is not None:
+                        fields["start_xy"] = _parse_float_vec(args.start, 2, "--start")
+                    if args.end is not None:
+                        fields["end_xy"] = _parse_float_vec(args.end, 2, "--end")
                     for arg_val, key in (
+                        (args.mode, "mode"),
+                        (args.height, "height"),
+                        (args.branches, "branches"),
+                        (args.max_slope_deg, "max_slope_deg"),
+                        (args.shoulder, "shoulder"),
+                        (args.depth, "depth"),
+                        (args.bed_layer, "bed_layer"),
+                        (args.bank_layer, "bank_layer"),
                         (args.radius, "radius"),
                         (args.falloff, "falloff"),
                         (args.target_height, "target_height"),
@@ -1351,10 +1379,10 @@ def main() -> int:
                     ):
                         if arg_val is not None:
                             fields[key] = arg_val
-                    target_node = node_tok if node_tok is not None else fields.pop("node", None)
+                    target_node = fields.pop("node", None)
                     _print_json(client.terrain_sculpt(
                         op_name,
-                        node=target_node,
+                        node=node_tok if node_tok is not None else target_node,
                         sync=args.sync,
                         expected_revision=args.expected_revision,
                         **fields,

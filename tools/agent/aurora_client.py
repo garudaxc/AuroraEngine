@@ -613,10 +613,16 @@ class AuroraAgentClient(ABC):
         points: Sequence[Sequence[float]],
         *,
         node: Optional[int | str] = None,
+        masks: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
+        """Read terrain and optional named 0..1 feature masks at world XY points."""
         params: Dict[str, Any] = {"points": [list(p) for p in points]}
         if node is not None:
             params["node"] = node
+        if masks is not None:
+            if isinstance(masks, str):
+                raise ValueError("masks must be a sequence of mask names")
+            params["masks"] = list(masks)
         return self.request("terrain.sample", params)
 
     def terrain_set_recipe(

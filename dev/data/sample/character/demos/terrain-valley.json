@@ -1,0 +1,114 @@
+{
+  "spawn": [-41, -104, 0],
+  "yaw_deg": 90,
+  "initial_view": 1,
+  "views": [
+    {"name": "The valley road", "eye": [62, -183, 81], "target": [7, 63, 31], "fov": 50},
+    {"name": "Headwater junction", "eye": [-8, -9, 43], "target": [29, 49, 20], "fov": 53},
+    {"name": "Eastern escarpment", "eye": [23, -52, 69], "target": [158, -35, 52], "fov": 57},
+    {"name": "Watershed survey", "eye": [0, -2, 570], "target": [0, 0, 0], "fov": 61}
+  ],
+  "Camera": {"far_plane": 1000},
+  "Light": {
+    "direction_to_light": [-0.76, -0.36, 0.54],
+    "color": [1, 0.92, 0.8], "intensity": 6.9, "cast_shadows": true,
+    "shadow_normal_bias": 0.96, "shadow_bias": 0.00016
+  },
+  "Environment": {
+    "mode": "physical_sky", "sun_node": "/SunLight", "show_sky": true,
+    "infinite_ground_enabled": false,
+    "atmosphere": {"ground_albedo": [0.18, 0.2, 0.14], "aerosol_scale": 0.86},
+    "clouds": {"enabled": true, "seed": 41, "coverage": 0.39, "base_altitude_m": 1500,
+               "top_altitude_m": 2500, "extinction_per_m": 0.006}
+  },
+  "PostProcess": {
+    "exposure_ev": -0.48, "shadow_mode": "shadowmap", "fxaa_enabled": true,
+    "csm": {"enabled": true, "distance_m": 420}
+  },
+  "nodes": [
+    {
+      "name": "Terrain",
+      "components": {
+        "Terrain": {
+          "preset": "custom",
+          "seed": 3107,
+          "world_size_xy": [512, 512],
+          "min_height": -32,
+          "max_height": 192,
+          "heightmap_resolution": 1024,
+          "splatmap_resolution": 1024,
+          "layer_texture_resolution": 256,
+          "lod_distance_scale": 3,
+          "height_ops": [
+            {"op": "domain_warp", "frequency": 0.008, "octaves": 3, "strength": 17},
+            {"op": "fbm", "frequency": 0.006, "octaves": 5, "amplitude": 8, "offset": 6},
+            {"op": "ridged", "frequency": 0.011, "octaves": 4, "amplitude": 3, "sharpness": 1.65},
+            {"op": "stamp_hill", "center_xy": [5, 250], "radius": 290, "falloff": 170, "delta_height": 32},
+            {"op": "stamp_hill", "center_xy": [-96, -62], "radius": 34, "falloff": 52, "delta_height": 8}
+          ],
+          "features": [
+            {
+              "type": "mountain_range", "width": 142, "height": 102, "branches": 11,
+              "points_xy": [[-229, 144], [-169, 183], [-97, 172], [-44, 218], [26, 211], [105, 182], [173, 186], [235, 132]],
+              "left_slope": 1.2, "right_slope": 0.9, "seed_offset": 31
+            },
+            {
+              "type": "mountain_range", "width": 164, "height": 74, "branches": 9,
+              "points_xy": [[-198, -215], [-158, -135], [-185, -57], [-137, 25], [-171, 91], [-157, 145]],
+              "left_slope": 0.85, "right_slope": 1.4, "seed_offset": 52
+            },
+            {
+              "type": "mountain_range", "width": 145, "height": 68, "branches": 7,
+              "points_xy": [[177, 135], [147, 71], [185, 12], [158, -85], [191, -171], [166, -231]],
+              "left_slope": 1.1, "right_slope": 1.5, "seed_offset": 77
+            },
+            {
+              "type": "river", "width": 10, "depth": 1.8, "falloff": 4, "bed_layer": 1, "bank_layer": 2,
+              "points_xy": [[7, 169], [-11, 116], [18, 96], [2, 65], [21, 30], [13, -8], [38, -47], [14, -94], [41, -131], [23, -180], [53, -222], [48, -256]]
+            },
+            {
+              "type": "river", "width": 6, "depth": 1.2, "falloff": 3, "bed_layer": 1, "bank_layer": 2,
+              "points_xy": [[111, 128], [83, 96], [91, 64], [54, 56], [21, 30]]
+            },
+            {
+              "type": "road", "width": 4, "shoulder": 1.1, "falloff": 5, "max_slope_deg": 12, "layer": 2,
+              "points_xy": [[-41, -104], [-41, -83], [-33, -55], [-46, -22], [-36, 10], [-52, 45], [-62, 78]]
+            }
+          ],
+          "erosion": {
+            "hydraulic": {"enabled": true, "iterations": 6, "strength": 0.24, "deposition": 0.29},
+            "thermal": {"enabled": true, "iterations": 4, "talus_angle_deg": 38, "strength": 0.3},
+            "rock_layer": 3, "sediment_layer": 1
+          },
+          "layers": [
+            {
+              "name": "alpine_meadow", "procedural_recipe": "grass",
+              "fallback_albedo": [0.118, 0.204, 0.058], "tile_size_m": 4, "height_contrast": 0.13,
+              "splat_rule": {"base_weight": 0.65, "height_range": [-20, 59], "height_falloff": 17,
+                             "slope_range_deg": [0, 26], "slope_falloff_deg": 8, "noise_strength": 0.33}
+            },
+            {
+              "name": "dark_alluvium", "procedural_recipe": "soil",
+              "fallback_albedo": [0.117, 0.109, 0.096], "tile_size_m": 2.5, "fallback_roughness": 0.63,
+              "splat_rule": {"height_range": [-20, 42], "slope_range_deg": [10, 29], "concavity_bias": 0.75,
+                             "noise_scale": 0.025, "noise_strength": 0.29, "weight_scale": 0.65}
+            },
+            {
+              "name": "ochre_gravel", "procedural_recipe": "gravel",
+              "fallback_albedo": [0.33, 0.27, 0.205], "tile_size_m": 2, "height_contrast": 0.12,
+              "splat_rule": {"height_range": [26, 90], "slope_range_deg": [18, 43], "concavity_bias": 0.23,
+                             "noise_scale": 0.044, "noise_strength": 0.34}
+            },
+            {
+              "name": "blue_granite", "procedural_recipe": "rock", "triplanar": true,
+              "fallback_albedo": [0.24, 0.255, 0.28], "tile_size_m": 8, "height_contrast": 0.2,
+              "splat_rule": {"height_range": [-32, 192], "slope_range_deg": [32, 90], "slope_falloff_deg": 9,
+                             "concavity_bias": -0.31, "noise_scale": 0.045, "noise_strength": 0.27}
+            }
+          ],
+          "macro_variation": {"near_scale_m": 24, "far_scale_m": 110, "tint_strength": 0.34, "roughness_strength": 0.11}
+        }
+      }
+    }
+  ]
+}

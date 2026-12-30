@@ -137,7 +137,12 @@ float4 Main(TerrainVertexOutput input) : SV_TARGET
     float3 B = NormalizeOrZero(cross(macroN, T));
 
     // 2. Sample splat weights and compute Height-Based Splat Blending
-    float4 rawW = TerrainSplatMap.Sample(TerrainClampSampler, input.terrainUv);
+    uint splatWidth, splatHeight;
+    TerrainSplatMap.GetDimensions(splatWidth, splatHeight);
+    float2 splatSize = float2(splatWidth, splatHeight);
+    float2 site = saturate((input.worldPosition.xy - TerrainMinXY_SizeXY.xy) / TerrainMinXY_SizeXY.zw);
+    float2 splatUv = (site * (splatSize - 1.0) + 0.5) / splatSize;
+    float4 rawW = TerrainSplatMap.Sample(TerrainClampSampler, splatUv);
     float rawSum = rawW.x + rawW.y + rawW.z + rawW.w;
     rawW = rawSum > 1e-4 ? (rawW / rawSum) : float4(1.0, 0.0, 0.0, 0.0);
 

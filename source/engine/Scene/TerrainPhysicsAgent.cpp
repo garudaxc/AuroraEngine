@@ -5,6 +5,7 @@
 #include "Physics/PhysicsTypes.h"
 #include "Physics/PhysicsWorld.h"
 #include "Render/TerrainGenerator.h"
+#include "Render/TerrainFeatures.h"
 #include "Resource/AssetCatalog.h"
 #include "Resource/TextureSource.h"
 #include "Scene/ColliderComponent.h"
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <set>
@@ -51,6 +53,12 @@ namespace
 using nlohmann::json;
 
 constexpr std::size_t kMaxTerrainSamples = 4096u;
+// Reserve space for protocol metadata when returning generated path profiles.
+constexpr std::size_t kTerrainReplyBudget = 4u * 1024u * 1024u - 4096u;
+constexpr const char* kTerrainMasks[] = {
+    "mountain", "ridge", "road", "road_shoulder", "riverbed", "riverbank",
+    "flow", "erosion", "deposition", "vegetation_exclusion",
+};
 constexpr std::size_t kMaxPhysicsBatchRays = 1024u;
 constexpr std::size_t kMaxDropPoints = 1024u;
 
@@ -327,10 +335,21 @@ std::shared_ptr<const TerrainCpuField> BuildCpuTerrainField(const Vector3f& orig
     if (!ParseTerrainRecipe(terrain, origin, recipe, error))
         return nullptr;
 
-    auto field = std::make_shared<TerrainCpuField>();
-    if (!GenerateTerrainHeightFieldFromSource(recipe, *field, nullptr, error) ||
-        !GenerateTerrainSplatFromSource(recipe, *field, nullptr, error))
-        return nullptr;
+    std::shared_ptr<const TerrainCpuField> field;
+    if (recipe.HasLandforms())
+    {
+        field = BuildSharedTerrainField(recipe, nullptr, error);
+        if (!field)
+            return nullptr;
+    }
+    else
+    {
+        auto base = std::make_shared<TerrainCpuField>();
+        if (!GenerateTerrainHeightFieldFromSource(recipe, *base, nullptr, error) ||
+            !GenerateTerrainSplatFromSource(recipe, *base, nullptr, error))
+            return nullptr;
+        field = std::move(base);
+    }
 
     terrain.UpdateRuntimeBounds(field->actualMinZ, field->actualMaxZ, origin.z);
     terrain.buildState_ = "cpu_ready";
@@ -392,7 +411,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     };
 
     auto getOrBuildTerrainField = [this](SceneNode& node, TerrainComponent& terrain, bool preferHostFlush,
-        std::string& error) -> std::shared_ptr<const TerrainCpuField> {
+        std::string& error, bool allowBuild = true) -> std::shared_ptr<const TerrainCpuField> {
         if (hooks_.onGetTerrainField)
         {
             auto field = hooks_.onGetTerrainField(node.Id());
@@ -412,6 +431,8 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
         {
             return it->second.field;
         }
+        if (!allowBuild)
+            return nullptr;
         auto built = BuildCpuTerrainField(node.WorldPosition(), terrain, error);
         if (built)
             cache[node.Id()] = {sig, built};
@@ -549,7 +570,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // 1. terrain.summary
     // ========================================================================
     add("terrain.summary", "terrain",
-        "Summarize terrain nodes, dimensions, resolutions, texture source kinds, build progress and VRAM usage.",
+        "Summarize terrain, feature masks, timings and VRAM. Full detail includes recipes and world-space path profiles.",
         R"({"properties":{"node":null},"type":"object"})"_schema,
         AgentPermission::ReadOnly, true,
         [this, getOrBuildTerrainField](const json& params, const AgentRequestContext& ctx) -> AgentResponse {
@@ -561,6 +582,8 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             json items = json::array();
             std::uint64_t totalVram = 0;
             std::uint64_t totalUncomp = 0;
+            std::size_t remainingBytes = kTerrainReplyBudget;
+            bool pathsTruncated = false;
             for (SceneNode* node : nodes)
             {
                 auto* tc = node->GetComponent<TerrainComponent>();
@@ -570,11 +593,10 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 std::string parseErr;
                 const bool recipeValid = ParseTerrainRecipe(*tc, node->WorldPosition(), recipe, parseErr);
 
-                if (tc->buildState_ == "empty")
-                {
-                    std::string buildErr;
-                    getOrBuildTerrainField(*node, *tc, false, buildErr);
-                }
+                // Never start a duplicate erosion pass just to poll an in-flight build.
+                std::string buildErr;
+                auto field = getOrBuildTerrainField(*node, *tc, false, buildErr,
+                    tc->buildState_ == "empty" && !hooks_.onGetTerrainField);
 
                 json layerSources = json::array();
                 if (recipeValid)
@@ -620,6 +642,10 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                     {"lod_distance_scale", tc->lodDistanceScale_},
                     {"height_op_count", tc->heightOps_.is_array() ? tc->heightOps_.size() : 0u},
                     {"splat_op_count", tc->splatOps_.is_array() ? tc->splatOps_.size() : 0u},
+                    {"feature_count", tc->features_.size()},
+                    {"path_count", field ? field->paths.size() : 0u},
+                    {"mask_names", json::array()},
+                    {"timings_ms", json::object()},
                     {"sources", json{
                         {"height", recipeValid ? SourceKindName(recipe.heightSource.kind) : "invalid"},
                         {"splat", recipeValid ? SourceKindName(recipe.splatSource.kind) : "invalid"},
@@ -635,14 +661,56 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                     {"compression_savings_pct", savingsPct},
                 };
 
+                if (field)
+                {
+                    for (const auto& mask : field->masks)
+                        item["mask_names"].push_back(mask.first);
+                    item["timings_ms"] = field->timingsMs;
+                }
                 if (ctx.detail == AgentDetailLevel::Full)
                 {
                     item["height_source"] = tc->heightSource_;
                     item["splat_source"] = tc->splatSource_;
                     item["height_ops"] = tc->heightOps_;
                     item["splat_ops"] = tc->splatOps_;
+                    item["features"] = tc->features_;
+                    item["erosion"] = tc->erosion_;
                     item["layers"] = tc->layers_;
                     item["macro_variation"] = tc->macroVariation_;
+                    item["paths"] = json::array();
+                    item["paths_truncated"] = false;
+                    const auto bytes = item.dump().size() + 1;
+                    if (bytes > remainingBytes)
+                        return AgentResponse::Fail("response_too_large", "Full terrain recipe exceeds reply budget.",
+                            "Select a single node or request summary detail.");
+                    remainingBytes -= bytes;
+                    if (field)
+                    {
+                        for (const auto& path : field->paths)
+                        {
+                            // Budget for three JSON numbers and separators per point.
+                            // Keep complete paths only, so the last point is always the endpoint.
+                            const bool variable = path.type == "river" && path.featureIndex < recipe.features.size() &&
+                                recipe.features[path.featureIndex].mode == "auto";
+                            const size_t pathBytes = 192 + (variable ? 106 : 80) * path.points.size();
+                            if (pathBytes > remainingBytes)
+                            {
+                                item["paths_truncated"] = true;
+                                pathsTruncated = true;
+                                break;
+                            }
+                            remainingBytes -= pathBytes;
+                            json points = json::array();
+                            for (const auto& p : path.points)
+                                points.push_back(Vec3ToJson(p));
+                            item["paths"].push_back({
+                                {"type", path.type}, {"feature_index", path.featureIndex},
+                                {"width", path.width}, {"depth", path.depth}, {"points", std::move(points)},
+                            });
+                            if (variable)
+                                item["paths"].back()["section_scales"] = RiverSectionScales(*field, path);
+                        }
+                    }
                 }
                 items.push_back(std::move(item));
             }
@@ -650,20 +718,23 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             const bool summary = ctx.detail == AgentDetailLevel::Summary;
             std::vector<std::string> omitted;
             if (summary)
-                omitted = {"terrains.height_ops", "terrains.splat_ops", "terrains.layers", "terrains.macro_variation"};
+                omitted = {"terrains.height_ops", "terrains.splat_ops", "terrains.features", "terrains.erosion",
+                    "terrains.paths", "terrains.layers", "terrains.macro_variation"};
+            else if (pathsTruncated)
+                omitted = {"terrains.paths"};
             return AgentResponse::Ok(json{
                 {"count", items.size()},
                 {"total_vram_bytes", totalVram},
                 {"total_uncompressed_equivalent_bytes", totalUncomp},
                 {"terrains", std::move(items)},
-            }, ctx.detail, summary, std::move(omitted));
+            }, ctx.detail, summary || pathsTruncated, std::move(omitted));
         });
 
     // ========================================================================
     // 2. terrain.sample
     // ========================================================================
     add("terrain.sample", "terrain",
-        "Batch sample terrain world height, unit normal, slope angle and 4-layer splat weights at XY points (1..4096).",
+        "Sample world height, normal, slope, splat weights and optional feature masks at 1..4096 XY points.",
         AgentSchema::Deferred([] {
             auto schema = json::parse(R"({
                 "properties":{"node":null,"points":{"minItems":1,"type":"array"}},
@@ -671,6 +742,10 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 "type":"object"
             })");
             schema["properties"]["points"]["maxItems"] = kMaxTerrainSamples;
+            schema["properties"]["masks"] = {
+                {"type", "array"}, {"maxItems", std::size(kTerrainMasks)},
+                {"items", {{"type", "string"}, {"enum", kTerrainMasks}}},
+            };
             return schema;
         }),
         AgentPermission::ReadOnly, false,
@@ -681,6 +756,19 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 return AgentResponse::Fail("invalid_params", "Expected 'points' array with 1 to 4096 [x, y] items.");
             }
             std::string err;
+            std::vector<std::string> masks;
+            if (params.contains("masks"))
+            {
+                const auto& names = params["masks"];
+                if (!names.is_array() || names.size() > std::size(kTerrainMasks) ||
+                    !ReflectionDetail::ParseStringList(names, masks, err))
+                    return AgentResponse::Fail("invalid_params", "Expected an array of terrain mask names.");
+                for (const auto& name : masks)
+                {
+                    if (std::find(std::begin(kTerrainMasks), std::end(kTerrainMasks), name) == std::end(kTerrainMasks))
+                        return AgentResponse::Fail("invalid_params", "Unknown terrain mask: " + name);
+                }
+            }
             SceneNode* node = FindTerrainNode(scene_, params, false, err);
             if (!node)
                 return AgentResponse::Fail("node_not_found", err);
@@ -706,7 +794,12 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                     {"splat_weights", {s.splatWeights[0], s.splatWeights[1], s.splatWeights[2], s.splatWeights[3]}},
                     {"dominant_layer", s.dominantLayer},
                 });
+                for (const auto& name : masks)
+                    samples.back()["masks"][name] = s.inside ? field->SampleMask(name, xy.x, xy.y) : 0.0f;
             }
+            if (samples.size() > 3072 && !masks.empty() && samples.dump().size() > kTerrainReplyBudget)
+                return AgentResponse::Fail("response_too_large", "Terrain samples exceed reply budget.",
+                    "Request fewer XY points or fewer masks.");
             return AgentResponse::Ok(json{
                 {"node_id", node->Id()},
                 {"node_path", node->Path()},
@@ -725,6 +818,8 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 "cast_shadow":{"type":"boolean"},
                 "collision_enabled":{"type":"boolean"},
                 "create_if_missing":{"type":"boolean"},
+                "erosion":{"type":"object"},
+                "features":{"type":"array"},
                 "height_ops":{"type":"array"},
                 "height_source":{"type":"object"},
                 "heightmap_resolution":{"type":"integer"},
@@ -772,7 +867,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 "patch_grid_size", "lod_distance_scale", "lod_morph_start",
                 "triplanar_slope_min_deg", "triplanar_slope_max_deg",
                 "seed", "preset", "height_source", "splat_source",
-                "height_ops", "splat_ops", "layers", "macro_variation",
+                "height_ops", "splat_ops", "features", "erosion", "layers", "macro_variation",
             };
 
             json patch = json::object();
@@ -837,27 +932,41 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
     // 4. terrain.sculpt
     // ========================================================================
     add("terrain.sculpt", "terrain",
-        "Append a non-destructive sculpt or splat paint operator (undoable via scene.undo) and optionally rebuild.",
+        "Append a road, river, mountain_range, sculpt or paint operation and optionally rebuild. Use set_recipe for erosion.",
         R"({
             "properties":{
+                "bank_layer":{"type":"integer"},
+                "bed_layer":{"type":"integer"},
                 "blend":{"type":"string"},
+                "branches":{"type":"integer"},
                 "center":{"type":"array"},
                 "center_xy":{"type":"array"},
                 "delta_height":{"type":"number"},
+                "depth":{"type":"number"},
+                "end_xy":{"type":"array"},
                 "falloff":{"type":"number"},
+                "height":{"type":"number"},
                 "iterations":{"type":"integer"},
                 "layer":{"type":"integer"},
+                "left_slope":{"type":"number"},
+                "max_slope_deg":{"type":"number"},
+                "mode":{"type":"string","enum":["auto","manual"]},
                 "node":null,
                 "op":{"type":"string"},
                 "points":{"type":"array"},
                 "points_xy":{"type":"array"},
                 "radius":{"type":"number"},
+                "right_slope":{"type":"number"},
+                "seed_offset":{"type":"integer"},
+                "shoulder":{"type":"number"},
                 "smoothness":{"type":"number"},
+                "start_xy":{"type":"array"},
                 "steps":{"type":"integer"},
                 "strength":{"type":"number"},
                 "sync":{"type":"boolean"},
                 "talus_angle_deg":{"type":"number"},
                 "target_height":{"type":"number"},
+                "threshold_area":{"type":"number"},
                 "weight":{"type":"number"},
                 "width":{"type":"number"}
             },
@@ -873,11 +982,12 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
 
             const std::string opKind = ToLowerAscii(params["op"].get<std::string>());
             const bool isSplatOp = (opKind == "paint_disk" || opKind == "paint_path");
+            const bool isFeature = opKind == "road" || opKind == "river" || opKind == "mountain_range";
             static const std::set<std::string> kAllowedHeightOps{
                 "flatten_disk", "stamp_hill", "flatten_path", "terrace", "thermal_erosion",
                 "fbm", "ridged", "voronoi", "domain_warp", "clamp_remap",
             };
-            if (!isSplatOp && !kAllowedHeightOps.count(opKind))
+            if (!isFeature && !isSplatOp && !kAllowedHeightOps.count(opKind))
                 return AgentResponse::Fail("invalid_params", "Unsupported sculpt op: " + opKind);
 
             std::string err;
@@ -932,7 +1042,20 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                     return AgentResponse::Fail("invalid_params", err);
             }
 
-            if (isSplatOp)
+            if (isFeature)
+            {
+                opDoc = json{{"type", opKind}};
+                for (const char* k : {"mode", "points_xy", "start_xy", "end_xy", "seed_offset",
+                    "width", "falloff", "shoulder", "layer", "bed_layer", "bank_layer", "max_slope_deg",
+                    "depth", "height", "branches", "threshold_area", "left_slope", "right_slope"})
+                {
+                    if (params.contains(k))
+                        opDoc[k] = params[k];
+                }
+                if (params.contains("points") && !opDoc.contains("points_xy"))
+                    opDoc["points_xy"] = params["points"];
+            }
+            else if (isSplatOp)
             {
                 if (!params.contains("layer") || !params["layer"].is_number_integer())
                     return AgentResponse::Fail("invalid_params", opKind + " requires integer 'layer' in [0, 3].");
@@ -960,7 +1083,9 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             const bool sync = params.value("sync", true);
             const auto startTime = std::chrono::steady_clock::now();
 
-            if (isSplatOp)
+            if (isFeature)
+                candidate.features_.push_back(opDoc);
+            else if (isSplatOp)
             {
                 if (!candidate.splatOps_.is_array())
                     candidate.splatOps_ = json::array();
@@ -1000,7 +1125,8 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 {"node_id", node->Id()},
                 {"node_path", node->Path()},
                 {"op", opKind},
-                {"kind", isSplatOp ? "splat" : "height"},
+                {"kind", isFeature ? "feature" : (isSplatOp ? "splat" : "height")},
+                {"feature_count", tc->features_.size()},
                 {"height_op_count", tc->heightOps_.is_array() ? tc->heightOps_.size() : 0u},
                 {"splat_op_count", tc->splatOps_.is_array() ? tc->splatOps_.size() : 0u},
                 {"revision", server_ ? server_->Revision() : scene_.Revision()},

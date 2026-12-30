@@ -12,7 +12,7 @@ from aurora_client import AndroidAdbSession, decode_png_rgb
 from verify_android_touch import check_touch
 from verify_demo import (DEMO_MODES, DT, check_inspection, check_ocean, check_outdoor_lighting,
                          check_particles, check_projectors, check_special, check_station,
-                         check_studio_reflections, require, snapshot)
+                         check_studio_reflections, check_terrain_valley, require, snapshot)
 from verify_night_lighting import check_night_lighting
 
 PACKAGE = "com.gaengine.character"
@@ -174,6 +174,8 @@ def _run_case(c, name, out, report):
         check_touch(c, out, report.setdefault("touch", {}))
     elif name == "station":
         check_station(c, out, report)
+    elif name == "terrain-valley":
+        check_terrain_valley(c, out, report, mobile=True)
     elif name == "particles":
         check_particles(c, out, report)
     elif name == "ocean":

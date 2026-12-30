@@ -378,6 +378,63 @@ class TerrainIntegrationTests(unittest.TestCase):
         c.scene_undo()
         self.assertAlmostEqual(self.ray(0, 0)["point"][2], 4, delta=.001)
 
+    def test_feature_splat_alignment(self):
+        """A narrow red road near the map edge stays fixed when changing splat resolution."""
+        c = self.c
+        recipe = calibration_plane()
+        recipe["layers"] = nordic()["layers"]
+        for i, layer in enumerate(recipe["layers"]):
+            layer["fallback_albedo"] = [1, 0, 0] if i == 2 else [0, 1, 0]
+            layer["splat_rule"] = dict(base_weight=float(i == 0), weight_scale=0)
+        recipe["features"] = [dict(type="road", points_xy=[[25, -24], [25, 24]], width=4, layer=2)]
+        centers = {}
+        for size in (64, 512):
+            recipe["splatmap_resolution"] = size
+            c.terrain_set_recipe(recipe, node="/Terrain", create_if_missing=True)
+            c.scene_set("/MainCamera", transform={"position": [25, -4, 10]},
+                        components={"Camera": {"rig_mode": "free", "fov_deg": 52}})
+            c.scene_invoke("/MainCamera", "Camera", "look_at", {"target": [25, 0, 0]})
+            c.render_refresh()
+            path = self.out / f"splat-{size}.png"
+            c.screenshot(path)
+            width, _, rgb = decode_png_rgb(path, rows=(180, 181))
+            red = [x for x in range(width) if rgb[3*x] > rgb[3*x+1] * 1.35 and rgb[3*x] > 40]
+            self.assertGreater(len(red), 30)
+            centers[size] = (min(red) + max(red) + 1) * .5
+            self.assertAlmostEqual(centers[size], width * .5, delta=3)
+        self.metrics["road_center_pixels"] = centers
+        self.assertLess(abs(centers[64] - centers[512]), 3)
+
+    def test_automatic_features(self):
+        c = self.c
+        recipe = dict(preset="flat", seed=4201, world_size_xy=[127, 90],
+                      heightmap_resolution=128, splatmap_resolution=256, layer_texture_resolution=64,
+                      features=[dict(type="mountain_range", width=60, height=25),
+                                dict(type="river", width=5, branches=2),
+                                dict(type="road", width=3, max_slope_deg=9)],
+                      erosion=dict(hydraulic=dict(iterations=3), thermal=dict(iterations=2)))
+        c.terrain_set_recipe(recipe, node="/Terrain", create_if_missing=True, sync=False)
+        c.terrain_flush()
+        first = c.terrain_summary(detail="full")["result"]["terrains"][0]
+        self.assertTrue({"erosion", "deposition", "flow", "road", "riverbed", "mountain"} <= set(first["mask_names"]))
+        self.assertEqual({p["type"] for p in first["paths"]}, {"road", "river"})
+        for path in first["paths"]:
+            if path["type"] == "river":
+                self.assertEqual(sorted(path["section_scales"]), path["section_scales"])
+                self.assertEqual(len(path["section_scales"]), len(path["points"]))
+                self.assertTrue(all(b[2] <= a[2] for a, b in zip(path["points"], path["points"][1:])))
+        revision = c.status()["revision"]
+        with self.assertRaises(AuroraAgentError):
+            c.terrain_set_recipe(node="/Terrain", features=[
+                dict(type="river", points_xy=[[0, 45], [0, -45]]),
+                dict(type="road", start_xy=[-42, 0], end_xy=[42, 0])])
+        self.assertEqual(revision, c.status()["revision"])
+        self.assertEqual(first["paths"], c.terrain_summary(detail="full")["result"]["terrains"][0]["paths"])
+        c.terrain_set_recipe(node="/Terrain", seed=187)
+        c.scene_undo()
+        c.terrain_flush()
+        self.assertEqual(first["paths"], c.terrain_summary(detail="full")["result"]["terrains"][0]["paths"])
+
     def test_layer_recolor(self):
         """A full-coverage procedural layer must react to a base colour edit in the same process."""
         c = self.c

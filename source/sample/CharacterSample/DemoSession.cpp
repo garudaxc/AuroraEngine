@@ -192,16 +192,11 @@ void Assemble(const std::filesystem::path& directory, DemoLayout layout, const j
     {
         // Recipe overrides are restricted to presentation settings on host nodes.
         auto& components = child.at("components");
-        for (const char* key : {"Light", "Environment", "PostProcess"})
+        for (const char* key : {"Camera", "Light", "Environment", "PostProcess"})
             if (components.contains(key) && recipe.contains(key))
                 components[key].merge_patch(recipe.at(key));
-        if (layout == DemoLayout::Ocean)
-        {
-            if (components.contains("Camera"))
-                components["Camera"].merge_patch(recipe.at("Camera"));
-            if (components.contains("Terrain"))
-                components["Terrain"]["enabled"] = false;
-        }
+        if (layout == DemoLayout::Ocean && components.contains("Terrain"))
+            components["Terrain"]["enabled"] = false;
         if ((layout == DemoLayout::Particles || layout == DemoLayout::Ocean) && child.at("name") == "Character")
             components.at("Model")["visible"] = false;
     }
@@ -258,6 +253,7 @@ const std::vector<DemoGroup>& DemoSession::Groups()
         {"stress", "Stress tests", {
             {"ridge", "ridge", "Ridge", DemoLayout::Ridge},
             {"depot", "depot", "Depot", DemoLayout::Depot}}},
+        {"terrain-valley", "Alpine valley", {{"terrain-valley", "standard", "Standard", DemoLayout::Character}}},
         {"particles", "Particles", {{"particles", "standard", "Standard", DemoLayout::Particles}}},
 #if defined(_WIN32)
         {"vfx", "GPU effects", {{"vfx", "standard", "Impact and fire", DemoLayout::Particles}}},

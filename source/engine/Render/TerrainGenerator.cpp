@@ -1,11 +1,15 @@
 #include "Core/stdheader.h"
 #include "Render/TerrainGenerator.h"
+#include "Render/TerrainFeatures.h"
 #include "Render/MeshGen/SdfNoise.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <chrono>
+#include <mutex>
+#include <tuple>
 
 namespace Aurora
 {
@@ -544,6 +548,57 @@ bool GenerateTerrainSplatFromSource(const TerrainRecipe& recipe, TerrainCpuField
     return true;
 }
 
+std::shared_ptr<const TerrainCpuField> BuildSharedTerrainField(const TerrainRecipe& recipe,
+    std::atomic<bool>* cancelFlag, std::string& error)
+{
+    // Revisions are allocated globally by TerrainComponent. Keep only weak references
+    // after publication so scene unload and renderer eviction also release the masks.
+    struct Slot
+    {
+        std::mutex building;
+        std::weak_ptr<const TerrainCpuField> field;
+    };
+    using Key = std::tuple<std::uint64_t, float, float, float>;
+    static std::mutex registryMutex;
+    static std::map<Key, std::shared_ptr<Slot>> registry;
+    std::shared_ptr<Slot> slot;
+    if (recipe.revision != 0)
+    {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        for (auto it = registry.begin(); it != registry.end();)
+        {
+            if (it->second.use_count() == 1 && it->second->field.expired())
+                it = registry.erase(it);
+            else
+                ++it;
+        }
+        auto& entry = registry[{recipe.revision, recipe.worldOriginXY.x, recipe.worldOriginXY.y, recipe.worldOriginZ}];
+        if (!entry) entry = std::make_shared<Slot>();
+        slot = entry;
+    }
+    else
+        slot = std::make_shared<Slot>();
+
+    std::lock_guard<std::mutex> building(slot->building);
+    error.clear();
+    if (auto existing = slot->field.lock()) return existing;
+    auto field = std::make_shared<TerrainCpuField>();
+    if (!GenerateTerrainHeightFieldFromSource(recipe, *field, cancelFlag, error)) return {};
+    const auto begin = std::chrono::steady_clock::now();
+    if (!GenerateTerrainSplatFromSource(recipe, *field, cancelFlag, error))
+    {
+        if (recipe.splatSource.kind == TextureSourceKind::File && error.find("KTX2") != std::string::npos)
+            error += " Feature painting needs a CPU-readable splat source. Use an RGBA8 PNG.";
+        return {};
+    }
+    field->timingsMs["splat"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        slot->field = field;
+    }
+    return field;
+}
+
 bool GenerateTerrainHeightField(const TerrainRecipe& recipe,
     const TextureMipPayload* externalBaseHeight,
     TerrainCpuField& outField,
@@ -552,6 +607,7 @@ bool GenerateTerrainHeightField(const TerrainRecipe& recipe,
 {
     error.clear();
     const uint32 res = ClampTerrainPowerOfTwo(recipe.heightmapResolution, 64u, 2048u);
+    const auto begin = std::chrono::steady_clock::now();
     const size_t count = static_cast<size_t>(res) * res;
 
     outField = TerrainCpuField{};
@@ -794,6 +850,13 @@ bool GenerateTerrainHeightField(const TerrainRecipe& recipe,
         }
     }
 
+    if (recipe.HasLandforms())
+    {
+        std::vector<Vector2f>().swap(sampleCoords);
+        outField.timingsMs["base"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        if (!ApplyTerrainFeatures(recipe, outField, h, cancelFlag, error)) return false;
+    }
+
     // 2. Decode the same R16_UNORM vertices used for both rendering and collision.
     outField.heightUnorm16.resize(count);
     outField.heightMeters.resize(count);
@@ -909,6 +972,9 @@ bool GenerateTerrainSplatRgba8(const TerrainRecipe& recipe,
             }
         }
     }
+
+    if (recipe.HasLandforms() &&
+        !PaintTerrainFeatures(recipe, heightField, res, outRgba8, cancelFlag, error)) return false;
 
     // 2. Apply non-destructive splat painting ops
     for (const auto& op : recipe.splatOps)

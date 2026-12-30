@@ -584,9 +584,13 @@ bool PhysicsWorld::SyncFromScene(const Scene& scene,
                         // Resolve the same external source rather than inventing a flat base.
                         TerrainRecipe recipe;
                         auto generated = std::make_shared<TerrainCpuField>();
-                        if (ParseTerrainRecipe(*terrain, worldPos, recipe, hfErr) &&
-                            GenerateTerrainHeightFieldFromSource(recipe, *generated, nullptr, hfErr))
-                            field = std::move(generated);
+                        if (ParseTerrainRecipe(*terrain, worldPos, recipe, hfErr))
+                        {
+                            if (recipe.HasLandforms())
+                                field = BuildSharedTerrainField(recipe, nullptr, hfErr);
+                            else if (GenerateTerrainHeightFieldFromSource(recipe, *generated, nullptr, hfErr))
+                                field = std::move(generated);
+                        }
                     }
                     if (field && field->IsValid() && UpsertTerrainHeightField(node.Id(), field, sig, &hfErr))
                         anyBodyMutated = true;

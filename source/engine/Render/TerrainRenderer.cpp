@@ -21,7 +21,7 @@ constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 bool UseDirectSplatUpload(const TerrainRecipe& recipe)
 {
     const auto& source = recipe.splatSource;
-    return source.kind == TextureSourceKind::File && recipe.splatOps.empty() &&
+    return !recipe.HasLandforms() && source.kind == TextureSourceKind::File && recipe.splatOps.empty() &&
         source.path.size() >= 5 && source.path.compare(source.path.size() - 5, 5, ".ktx2") == 0;
 }
 
@@ -744,8 +744,8 @@ void TerrainRenderer::KickHeightBuild(TerrainGpuEntry& entry)
     entry.heightArray.SetFallbackTexture(fallbackHeightArray_.get());
     entry.layersRequested = false;
 
-    auto pendingField = std::make_shared<TerrainCpuField>();
-    entry.pendingCpuField = pendingField;
+    auto pending = std::make_shared<TerrainGpuEntry::PendingField>();
+    entry.pendingCpuField = pending;
     const TerrainRecipe recipeCopy = entry.recipe;
 
     // The callback produces the CPU field as well as the mip payload. A cached mip alone
@@ -753,15 +753,20 @@ void TerrainRenderer::KickHeightBuild(TerrainGpuEntry& entry)
     TextureSourceSpec heightSpec;
     heightSpec.kind = TextureSourceKind::Procedural;
     auto heightSource = CreateTextureSourceFromSpec(heightSpec,
-        [recipeCopy, pendingField](const TextureSourceSpec&, const TextureTargetSpec&,
+        [recipeCopy, pending](const TextureSourceSpec&, const TextureTargetSpec&,
             TextureMipPayload& out, std::atomic<bool>& cancelled, std::string& error) -> bool {
-            if (!GenerateTerrainHeightFieldFromSource(recipeCopy, *pendingField, &cancelled, error))
-                return false;
-
-            // Finish all writes on the private worker copy before the main thread publishes it.
-            if (!UseDirectSplatUpload(recipeCopy) &&
-                !GenerateTerrainSplatFromSource(recipeCopy, *pendingField, &cancelled, error))
-                return false;
+            if (recipeCopy.HasLandforms())
+                pending->value = BuildSharedTerrainField(recipeCopy, &cancelled, error);
+            else
+            {
+                auto field = std::make_shared<TerrainCpuField>();
+                if (!GenerateTerrainHeightFieldFromSource(recipeCopy, *field, &cancelled, error) ||
+                    (!UseDirectSplatUpload(recipeCopy) &&
+                     !GenerateTerrainSplatFromSource(recipeCopy, *field, &cancelled, error))) return false;
+                pending->value = std::move(field);
+            }
+            const auto& pendingField = pending->value;
+            if (!pendingField) return false;
 
             out.width = pendingField->resolution;
             out.height = pendingField->resolution;
@@ -913,7 +918,8 @@ void TerrainRenderer::PublishHeight(TerrainGpuEntry& entry)
 {
     if (!entry.pendingCpuField)
         return;
-    entry.cpuField = std::move(entry.pendingCpuField);
+    entry.cpuField = std::move(entry.pendingCpuField->value);
+    entry.pendingCpuField.reset();
     entry.quadtree.Build(*entry.cpuField, entry.recipe.patchGridSize);
     entry.heightUploadedRevision = entry.requestedRevision;
     KickSplatAndLayerBuilds(entry);
