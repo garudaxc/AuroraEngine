@@ -155,7 +155,7 @@ def check_cluster_encoding(c, out, report):
         c.cvar_set(key, original)
 
 
-def _run_case(c, name, out, report):
+def _run_case(c, name, out, report, *, android_inputs=True):
     demo = report["demo"] = c.request("demo.status")["result"]
     require(demo["id"] == name and (demo["group"], demo["mode"]) == DEMO_MODES[name], demo)
     report["initial_pipeline"] = c.render_stats(detail="full")["result"]["pipeline"]
@@ -171,7 +171,8 @@ def _run_case(c, name, out, report):
             require(csm["pcf_samples"] == 4, csm)
     if name == "baseline":
         snapshot(c, out / "baseline.png")
-        check_touch(c, out, report.setdefault("touch", {}))
+        if android_inputs:
+            check_touch(c, out, report.setdefault("touch", {}))
     elif name == "station":
         check_station(c, out, report)
     elif name == "terrain-valley":
@@ -184,7 +185,8 @@ def _run_case(c, name, out, report):
         check_studio_reflections(c, out, report, mobile=True)
     elif name == "inspection":
         check_inspection(c, out, report)
-        check_latch(c, report)
+        if android_inputs:
+            check_latch(c, report)
     elif name == "outdoor-lighting":
         check_outdoor_lighting(c, out, report, mobile=True)
     elif name == "projectors":

@@ -1,4 +1,5 @@
 #include "DemoSession.h"
+#include "Render/RHI/RenderProfile.h"
 #include "NightLighting.h"
 
 #include <algorithm>
@@ -261,6 +262,20 @@ const std::vector<DemoGroup>& DemoSession::Groups()
         {"night-lighting", "Night lighting", {{"night-lighting", "standard", "Standard", DemoLayout::Night}}},
         {"ocean", "Open ocean", {{"ocean", "standard", "Standard", DemoLayout::Ocean}}},
     };
+#if defined(_WIN32)
+    if (Aurora::IsMobileRender())
+    {
+        // The VFX sample uses Windows-only runtime TextureGen masks.
+        static const auto mobileGroups = [] {
+            auto result = groups;
+            result.erase(std::remove_if(result.begin(), result.end(), [](const auto& group) {
+                return std::string_view(group.id) == "vfx";
+            }), result.end());
+            return result;
+        }();
+        return mobileGroups;
+    }
+#endif
     return groups;
 }
 

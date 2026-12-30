@@ -7,7 +7,10 @@
 #include "Core/AgentServer.h"
 #if defined(_WIN32)
 #include "Core/Application.h"
+#include "Core/CVarConfig.h"
+#include "MobilePreview.h"
 #include "PlatformWin.h"
+#include "RenderDocWin.h"
 #else
 #include "MobileCharacterSample.h"
 #include "MobileControls.h"
@@ -23,6 +26,7 @@
 #include "Physics/PhysicsWorld.h"
 #include "Render/Diagnostics/SceneDiagnostics.h"
 #include "Render/RHI/FrameReadback.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/RHI/Gui.h"
 #include "Render/Diagnostics/ProfilerOverlay.h"
 #include "Render/Diagnostics/RenderVisualization.h"
@@ -57,6 +61,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -169,6 +174,10 @@ struct Options
     bool headless = false;
     bool noVSync = false;
     bool agentReadOnly = false;
+    bool renderDoc = false;
+    std::optional<unsigned> initialView;
+    std::optional<std::array<float, 7>> initialCamera;
+    nlohmann::json publication = nlohmann::json::object();
 
     bool Offscreen() const { return smoke || !pngPath.empty() || !previewPose.empty(); }
     const char* BackendName() const { return renderer == RendererType::Vulkan ? "vulkan" : "dx11"; }
@@ -205,6 +214,8 @@ public:
 #if defined(_WIN32)
     void ConfigureStartup()
     {
+        if (IsMobileRender())
+            GetCommandSystem().SetCVarText("r.Vulkan.RayTracing", "false", CVarSource::Code);
         if (options_.noVSync)
             GetCommandSystem().SetCVarText("r.Present.VSync", "false", CVarSource::CommandLine);
         if (std::getenv("GA_TEST_VK_VALIDATION"))
@@ -221,17 +232,24 @@ public:
             const fs::path exeDir = GetExecutableDirectory();
             const bool vk = options_.renderer == RendererType::Vulkan;
 
-            const auto packPath = FindShaderPack(exeDir, "fbxviewer", vk);
-            const fs::path shaderRoot = packPath.empty()
-                ? ResolveFirstExisting({
-                    vk ? (exeDir / "fbxviewer.vulkan") : fs::path{},
-                    fs::current_path() / "dev/data/shader/dx11",
-                    exeDir / "../../dev/data/shader/dx11",
-                })
-                : fs::path{};
-
-            assets_ = OpenShaderAssets(shaderRoot, packPath, error);
-            options_.assetsDir = exeDir / "assets";
+            if (IsMobileRender())
+            {
+                assets_ = OpenShaderAssets(exeDir / "mobile/fbxviewer.vulkan", {}, error);
+                GLog->Info("Mobile Preview: %s", options_.publication.dump().c_str());
+            }
+            else
+            {
+                const auto packPath = FindShaderPack(exeDir, "fbxviewer", vk);
+                const fs::path shaderRoot = packPath.empty()
+                    ? ResolveFirstExisting({
+                        vk ? (exeDir / "fbxviewer.vulkan") : fs::path{},
+                        fs::current_path() / "dev/data/shader/dx11",
+                        exeDir / "../../dev/data/shader/dx11",
+                    })
+                    : fs::path{};
+                assets_ = OpenShaderAssets(shaderRoot, packPath, error);
+                options_.assetsDir = exeDir / "assets";
+            }
 #else
             assets_ = OpenShaderAssets("fbxviewer.vulkan", {}, error);
 #endif
@@ -243,9 +261,7 @@ public:
             config.particleDensity = demoDir_ / "clouds.json";
             config.effectDirectory = demoDir_;
             config.oceanDetail = demoDir_ / "ocean-detail.ktx2";
-#if defined(GA_PLATFORM_ANDROID)
-            config.surfaceLibrary = options_.assetsDir;
-#endif
+            if (IsMobileRender()) config.surfaceLibrary = options_.assetsDir;
             config.onTerrainPrepared = [this](std::string& err) { return runtime_.SyncPhysics(err); };
             if (!renderer_.Initialize(*assets_, scene_, error, config) ||
                 !LoadCharacterAndAnimations(error) || !renderer_.PrepareSkin(model_, error))
@@ -267,7 +283,7 @@ public:
                 pp.shadowMode_ = rtAvailable ? SceneShadowMode::RayTraced : SceneShadowMode::ShadowMap;
 
 #if defined(_WIN32)
-            TryInitProceduralGround(exeDir);
+            if (!IsMobileRender()) TryInitProceduralGround(exeDir);
             if (options_.Offscreen() && DemoSession::Find(options_.demo)->layout == DemoLayout::Inspection)
             {
                 // A single-frame capture has no later frame to publish pending surfaces.
@@ -292,6 +308,25 @@ public:
                 ResetCharacterState();
             else if (!LoadDemo(options_.demo, error))
                 return Fail(error);
+
+#if defined(_WIN32)
+            if (options_.initialView)
+            {
+                if (*options_.initialView > demo_.views.size()) return Fail("Invalid --view for demo.");
+                SelectView(*options_.initialView);
+            }
+            if (options_.initialCamera)
+            {
+                const auto& v = *options_.initialCamera;
+                const Vector3f eye(v[0], v[1], v[2]), forward(v[3], v[4], v[5]);
+                if (forward.LengthSQ() < 1e-6f || v[6] < 1 || v[6] > 179) return Fail("Invalid camera pose.");
+                auto& cam = CameraComp();
+                cam.rigMode_ = CameraRigMode::Free;
+                cam.fovDeg_ = v[6];
+                cam.Owner()->SetWorldPosition(eye);
+                cam.Owner()->LookAt(eye + forward);
+            }
+#endif
 
             if (!options_.Offscreen())
             {
@@ -330,6 +365,7 @@ public:
         {
             agentServer_->UnregisterCommand("scene.finalize");
             agentServer_->UnregisterCommand("demo.status");
+            agentServer_->UnregisterCommand("render.profile");
             agentServer_->UnregisterCommand("demo.select");
             agentServer_->UnregisterCommand("demo.view");
             agentServer_ = nullptr;
@@ -651,6 +687,28 @@ public:
             });
 #endif
         using json = nlohmann::json;
+        server.RegisterCommand({"render.profile", "render", "Startup rendering profile, active mobile assets and overrides.",
+            R"({"type":"object"})"_schema, AgentPermission::ReadOnly, false},
+            [this](const json&, const AgentRequestContext&) {
+                json result = options_.publication;
+                result["profile"] = IsMobileRender() ? "mobile" : "desktop";
+                result["renderer"] = options_.BackendName();
+                result["config"] = IsMobileRender() ? "mobile.cfg" : "";
+                result["mobile_reflections"] = UseMobileReflections();
+                result["surface_mode"] = IsMobileRender() ? "archive" : "desktop";
+                result["ray_tracing"] = GRenderDevice && GRenderDevice->GetCapabilities().rayTracing;
+                auto& vars = GetCommandSystem();
+                result["configured"] = json::object();
+                result["overrides"] = json::object();
+                for (const auto& name : vars.ListCVarNames(CVarFlags::Engine))
+                {
+                    const auto info = vars.DescribeCVar(name);
+                    if (!info || info->source == CVarSource::Default || name.rfind("r.", 0) != 0) continue;
+                    auto& dest = result[info->source == CVarSource::ConfigFile ? "configured" : "overrides"];
+                    std::visit([&](const auto& value) { dest[name] = value; }, info->value);
+                }
+                return AgentResponse::Ok(std::move(result));
+            });
         server.RegisterCommand({"demo.status", "demo", "Current demo, view and controlled actor.",
             R"({"type":"object"})"_schema, AgentPermission::ReadOnly, false},
             [this](const json&, const AgentRequestContext&) {
@@ -1108,6 +1166,7 @@ private:
     bool LoadCharacterAndAnimations(std::string& error)
     {
         fs::path modelFile = options_.modelPath;
+        if (IsMobileRender()) modelFile = options_.assetsDir / "Xbot.glb";
         if (modelFile.empty())
         {
             modelFile = ResolveFirstExisting({
@@ -1463,7 +1522,8 @@ private:
         SceneViewRequest view(width, height);
         if (!scene_.ComponentNodes("Ocean")->empty())
             view.oceanTime = OceanTime();
-        view.synchronousTerrain = options_.Offscreen() || options_.headless;
+        // Hidden RenderDoc sessions still capture ordinary presented frames.
+        view.synchronousTerrain = options_.Offscreen() || (options_.headless && !options_.renderDoc);
         // An explicit async override is used by performance captures. Keep the
         // usual deterministic headless diagnostics for all other sessions.
         view.exactGpuStats = view.synchronousTerrain && GetGpuDrivenSettings().readbackMode != "async";
@@ -1537,6 +1597,59 @@ private:
         toggle("Spotlights", LightType::Spot);
     }
 
+    void DrawDeveloperControls()
+    {
+        if (!ImGui::TreeNode("Rendering and capture")) return;
+        if (options_.renderer == RendererType::Vulkan)
+        {
+            ImGui::Text("Profile   %s", IsMobileRender() ? "Mobile Preview" : "Desktop");
+            const bool compatible = options_.modelPath.empty() && options_.scenePath.empty() &&
+                options_.assetLibraries.empty() && options_.animDir.empty() &&
+                options_.terrainPreset.empty() && std::string_view(demo_.Mode().id) != "vfx";
+            if (!compatible)
+                ImGui::TextDisabled("Switch profiles from a shared, packaged demo.");
+            else if (ImGui::Button(IsMobileRender() ? "Restart in Desktop" : "Restart in Mobile Preview"))
+                ImGui::OpenPopup("Restart CharacterSample?");
+            if (ImGui::BeginPopupModal("Restart CharacterSample?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            {
+                ImGui::TextUnformatted("Reload the packaged demo and camera in a new process.\n"
+                    "Unsaved edits and the current Agent connection will be lost.");
+                if (ImGui::Button("Restart"))
+                {
+                    ImGui::CloseCurrentPopup();
+                    try
+                    {
+                        const auto dir = GetExecutableDirectory();
+                        if (!IsMobileRender()) CheckMobilePublication(dir / "mobile");
+                        uint w = 0, h = 0;
+                        GRenderDevice->GetFrameBufferSize(w, h);
+                        std::wostringstream args;
+                        args.precision(9);
+                        args << L"--renderer vulkan --render-profile " << (IsMobileRender() ? L"desktop" : L"mobile")
+                             << L" --demo " << fs::u8path(demo_.Mode().id).wstring() << L" --view " << demo_.view
+                             << L" --width " << std::clamp(w, 64u, 4096u) << L" --height " << std::clamp(h, 64u, 4096u);
+                        if (options_.renderDoc) args << L" --renderdoc";
+                        const auto& cam = CameraComp();
+                        if (cam.rigMode_ == CameraRigMode::Free)
+                        {
+                            const auto eye = cam.GetEye(), f = cam.GetForward();
+                            args << L" --camera-pose " << eye.x << L' ' << eye.y << L' ' << eye.z
+                                 << L' ' << f.x << L' ' << f.y << L' ' << f.z << L' ' << cam.fovDeg_;
+                        }
+                        if (RestartWithProfile(dir / "CharacterSample.exe", args.str(), demoError_))
+                            PostQuitMessage(0);
+                    }
+                    catch (const std::exception& e) { demoError_ = e.what(); }
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+        }
+        RenderDocWin::DrawControls();
+        ImGui::TreePop();
+    }
+
     void DrawHud()
     {
         GA_PROFILE_SCOPE_CAT("CharacterSample::DrawHud", ProfileCategory::UI);
@@ -1550,7 +1663,8 @@ private:
         const float fps = smoothedMs_ > 0.01f ? 1000.0f / smoothedMs_ : 0.0f;
         ImGui::TextColored(ImVec4(0.46f, 0.85f, 0.9f, 1), "AURORA   /   SCENE DEMO");
         ImGui::SameLine(236);
-        ImGui::TextDisabled("%s   %.0f FPS", options_.BackendName(), fps);
+        ImGui::TextDisabled("%s   %.0f FPS", IsMobileRender() ? "Mobile VK" : options_.BackendName(), fps);
+        DrawDeveloperControls();
         ImGui::Separator();
         const auto load = [this](const DemoMode& mode) {
             demoError_.clear();
@@ -1606,7 +1720,7 @@ private:
             auto next = pp.reflections_;
             bool changed = ImGui::Checkbox("Planar", &next.planar);
             ImGui::SameLine();
-            changed |= ImGui::Checkbox("Screen space", &next.ssr);
+            if (!UseMobileReflections()) changed |= ImGui::Checkbox("Screen space", &next.ssr);
             if (changed)
             {
                 auto before = agentBridge_ ? agentBridge_->CaptureUndoState() : nlohmann::json();
@@ -1952,6 +2066,8 @@ int wmain(int argc, wchar_t** argv)
     {
         RegisterEngineCVars();
         Options options;
+        RenderProfile profile = RenderProfile::Desktop;
+        bool widthSet = false, heightSet = false;
         for (int i = 1; i < argc; ++i)
         {
             const std::wstring arg = argv[i];
@@ -1972,17 +2088,44 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--demo")
             {
                 options.demo = fs::path(nextValue()).u8string();
-                if (!DemoSession::Find(options.demo))
-                    throw std::runtime_error("Unknown demo: " + options.demo);
+            }
+            else if (arg == L"--render-profile")
+            {
+                const auto value = nextValue();
+                if (value != L"desktop" && value != L"mobile")
+                    throw std::runtime_error("Expected --render-profile desktop|mobile.");
+                profile = value == L"mobile" ? RenderProfile::Mobile : RenderProfile::Desktop;
+            }
+            else if (arg == L"--renderdoc")
+                options.renderDoc = true;
+            else if (arg == L"--view")
+                options.initialView = ParseUnsigned(nextValue(), 0, 4096);
+            else if (arg == L"--camera-pose")
+            {
+                auto& pose = options.initialCamera.emplace();
+                for (auto& v : pose)
+                {
+                    const auto argValue = nextValue();
+                    size_t read = 0;
+                    v = std::stof(argValue, &read);
+                    if (read != argValue.size() || !std::isfinite(v) || std::abs(v) > 1e7f)
+                        throw std::runtime_error("Invalid --camera-pose.");
+                }
             }
             else if (arg == L"--model")
                 options.modelPath = fs::absolute(nextValue());
             else if (arg == L"--anim-dir")
                 options.animDir = fs::absolute(nextValue());
             else if (arg == L"--width")
+            {
+                widthSet = true;
                 options.width = ParseUnsigned(nextValue(), 64, 4096);
+            }
             else if (arg == L"--height")
+            {
+                heightSet = true;
                 options.height = ParseUnsigned(nextValue(), 64, 4096);
+            }
             else if (arg == L"--smoke")
                 options.smoke = true;
             else if (arg == L"--png")
@@ -2032,7 +2175,8 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--help")
             {
                 std::cout << "CharacterSample --renderer dx11|vulkan [--model FILE.glb] [--anim-dir DIR]\n"
-                             "  [--demo ID]\n";
+                             "  [--render-profile desktop|mobile] [--renderdoc] [--demo ID] [--view INDEX]\n"
+                             "  [--camera-pose eyeX eyeY eyeZ dirX dirY dirZ fov]\n";
                 for (const auto& group : DemoSession::Groups())
                 {
                     std::cout << "    " << group.label << ":";
@@ -2056,6 +2200,38 @@ int wmain(int argc, wchar_t** argv)
         }
 
         // Preserve existing capture, scripted and custom-character launch contracts.
+        if (!SetRenderProfile(profile)) throw std::runtime_error("Render profile already locked.");
+        if (!options.demo.empty() && !DemoSession::Find(options.demo))
+            throw std::runtime_error("Demo unavailable for selected render profile: " + options.demo);
+        if (IsMobileRender())
+        {
+#if !defined(USE_VULKAN)
+            throw std::runtime_error("Mobile Preview requires a Windows Vulkan build.");
+#endif
+            if (options.renderer != RendererType::Vulkan)
+                throw std::runtime_error("Mobile Preview requires --renderer vulkan.");
+            if (!options.modelPath.empty() || !options.animDir.empty() || !options.scenePath.empty() ||
+                !options.assetLibraries.empty() || !options.terrainPreset.empty())
+                throw std::runtime_error("Mobile Preview uses the Android publication. Select a packaged --demo.");
+            if (options.rtaoOverride.value_or(false) || options.shadowOverride == SceneShadowMode::RayTraced)
+                throw std::runtime_error("Hardware ray tracing is unavailable in Mobile Preview.");
+            const auto root = GetExecutableDirectory() / "mobile";
+            options.publication = CheckMobilePublication(root);
+            options.assetsDir = root / "assets";
+            // Match AndroidCharacterApp: apply once, before creating the device or the default scene.
+            const auto report = LoadCVarConfig(options.assetsDir / "mobile.cfg");
+            if (report.status != CVarConfigStatus::Ok)
+                throw std::runtime_error("Cannot load mobile.cfg: " + report.error);
+            for (const auto& issue : report.diagnostics)
+                std::cerr << "mobile.cfg line " << issue.line << ": skipped " << issue.name << '\n';
+            options.publication["applied"] = report.applied;
+            options.publication["skipped"] = report.diagnostics.size();
+            if (!widthSet && !heightSet)
+            {
+                options.width = 1920;
+                options.height = 1080;
+            }
+        }
         if (!options.scenePath.empty())
         {
             if (!options.demo.empty() || !options.terrainPreset.empty() || options.smoke || !options.previewPose.empty())
@@ -2070,7 +2246,7 @@ int wmain(int argc, wchar_t** argv)
         }
         if (options.demo != "baseline" && !options.terrainPreset.empty())
             throw std::runtime_error("--terrain-preset can only be used with the baseline demo.");
-        AssetCatalog::Global().MountFromEnvironment();
+        if (!IsMobileRender()) AssetCatalog::Global().MountFromEnvironment();
         for (const auto& libDir : options.assetLibraries)
         {
             std::string mountErr;
@@ -2082,7 +2258,8 @@ int wmain(int argc, wchar_t** argv)
         AgentPipeOptions agentPipe;
         CharacterSampleApp app(options);
         WindowsApplicationOptions window;
-        window.title = L"AuroraEngine CharacterSample";
+        window.title = IsMobileRender() ? L"AuroraEngine CharacterSample - Mobile Preview" : L"AuroraEngine CharacterSample";
+        window.renderDoc = options.renderDoc;
         window.width = static_cast<int>(options.width);
         window.height = static_cast<int>(options.height);
         window.rendererOverride = options.renderer;

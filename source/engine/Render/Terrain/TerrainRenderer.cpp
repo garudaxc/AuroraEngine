@@ -2,8 +2,10 @@
 #include "Render/Terrain/TerrainRenderer.h"
 #include "Render/Common/GridPatch.h"
 #include "Core/Log.h"
+#include "Core/DeterministicRandom.h"
 #include "Core/Profiler.h"
 #include "Render/RHI/Renderer.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Scene/SceneNode.h"
 
 #include <algorithm>
@@ -40,8 +42,11 @@ std::shared_ptr<ITextureSource> BuildLayerChannelSource(const TerrainLayerConfig
     if (spec.kind == TextureSourceKind::Procedural)
     {
         const TerrainLayerConfig layerCopy = layer;
+        // std::hash differs between libc++ and MSVC. Keep legacy desktop seeds
+        // while using an identical source key on Android and in its PC preview.
+        const auto key = layer.name + ":" + layer.proceduralRecipe;
         const std::uint64_t channelSeed = baseSeed ^ (static_cast<std::uint64_t>(channel) * 0x9e3779b97f4a7c15ull) ^
-            std::hash<std::string>{}(layer.name + ":" + layer.proceduralRecipe);
+            (IsMobileRender() ? HashString64(key) : std::hash<std::string>{}(key));
         // The generated pixels also depend on captured layer data outside the declarative source.
         TextureSourceSpec keyed = spec;
         keyed.proceduralParams = nlohmann::json{
@@ -574,8 +579,7 @@ bool TerrainRenderer::Initialize(IShaderAssetLibrary& assets, std::string& error
         return false;
     }
 
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    if (assets.Contains("terrain-cdlod-compact"))
+    if (IsMobileRender() && assets.Contains("terrain-cdlod-compact"))
     {
         std::string detail;
         const auto asset = assets.Load("terrain-cdlod-compact", detail);
@@ -586,7 +590,6 @@ bool TerrainRenderer::Initialize(IShaderAssetLibrary& assets, std::string& error
             if (GLog) GLog->Warning("Terrain compact lighting unavailable: %s", detail.c_str());
         }
     }
-#endif
 
     if (shadowAsset_)
     {

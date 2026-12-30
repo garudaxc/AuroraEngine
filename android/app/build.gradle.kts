@@ -8,6 +8,8 @@ val repoRootDir = rootProject.projectDir.parentFile
 val gaSample = providers.gradleProperty("gaSample").getOrElse("FBXViewer")
 require(gaSample == "CharacterSample" || gaSample == "FBXViewer")
 val isCharacter = gaSample == "CharacterSample"
+val mobileShaderDebug = providers.gradleProperty("gaMobileShaderDebug").getOrElse("false").toBooleanStrict()
+require(!mobileShaderDebug || isCharacter) { "gaMobileShaderDebug requires CharacterSample" }
 val shaderAssets = layout.buildDirectory.dir(if (isCharacter) "generated/ga_character_shaders" else "generated/ga_assets")
 val characterAssets = File(repoRootDir, "intermediate/android/character-assets")
 val characterIndex = layout.buildDirectory.dir("generated/ga_character_index")
@@ -132,9 +134,11 @@ val prepareVulkanAssets by tasks.registering(Exec::class) {
     val script = File(repoRootDir, "tools/compile_android_vulkan_shaders.ps1")
     val outDir = shaderAssets.get().asFile
     inputs.property("sample", gaSample)
+    inputs.property("mobileShaderDebug", mobileShaderDebug)
     if (!isCharacter) inputs.dir(File(repoRootDir, "tests/assets/fbx"))
     System.getenv("VULKAN_SDK")?.let {
         inputs.file(File(it, "Bin/dxc.exe"))
+        inputs.files(fileTree(File(it, "Bin")) { include("dxcompiler.dll", "dxil.dll") })
         inputs.file(File(it, "Bin/spirv-val.exe"))
     }
     inputs.dir(File(repoRootDir, "dev/data/shader/dx11"))
@@ -154,6 +158,7 @@ val prepareVulkanAssets by tasks.registering(Exec::class) {
         "-ForceRecompile"
     )
     if (isCharacter) args("-SkipFbx", "-MobileRender")
+    if (mobileShaderDebug) args("-MobileShaderDebug")
 }
 
 // The native loaders enumerate real directories. Ship an index so extraction on

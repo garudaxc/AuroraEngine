@@ -718,6 +718,10 @@ bool RendererDx11::DispatchCompute(const ComputeDispatchDesc& desc)
     if (renderPassStack_.empty())
         ImmediateContext->IASetVertexBuffers(0, 2, nullVbs, zeroStrides, zeroOffsets);
 
+    const auto* label = desc.debugName && *desc.debugName ? desc.debugName : "Compute";
+    BeginLabel(label);
+    for (uint32 slot = 0; slot < maxUavSlot; ++slot)
+        NameOutput(uavs[slot], label, "Output", slot);
     ImmediateContext->CSSetShader(dxShader->ComputeShader, nullptr, 0);
     if (maxSrvSlot > 0)
         ImmediateContext->CSSetShaderResources(0, maxSrvSlot, srvs.data());
@@ -729,6 +733,7 @@ bool RendererDx11::DispatchCompute(const ComputeDispatchDesc& desc)
         ImmediateContext->CSSetSamplers(0, maxSamplerSlot, samplers.data());
 
     ImmediateContext->Dispatch(desc.groupCountX, desc.groupCountY, desc.groupCountZ);
+    EndLabel();
     Profiler::Get().RecordComputeDispatch();
     RhiDebugTracker::Get().OnDispatchCompute(desc);
 

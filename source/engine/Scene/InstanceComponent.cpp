@@ -1,5 +1,6 @@
 #include "Scene/InstanceComponent.h"
 #include "Core/DeterministicRandom.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 #include "Scene/SceneNode.h"
@@ -20,6 +21,30 @@ namespace
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
+
+// A constructor's arguments have no prescribed evaluation order. Consume each
+// seeded stream in Android's XYZ order, preserving the established MSVC desktop
+// layouts (ZYX). A constant axis must not consume a random number.
+template<class X, class Y, class Z>
+Vector3f SampleAxes(X x, Y y, Z z)
+{
+#if defined(_WIN32)
+    if (!IsMobileRender())
+    {
+        const float vz = z();
+        const float vy = y();
+        return {x(), vy, vz};
+    }
+#endif
+    return {x(), y(), z()};
+}
+
+Vector3f SampleRange(DeterministicRng& rng, const Vector3f& low, const Vector3f& high)
+{
+    return SampleAxes([&] { return rng.RangeFloat(low.x, high.x); },
+                      [&] { return rng.RangeFloat(low.y, high.y); },
+                      [&] { return rng.RangeFloat(low.z, high.z); });
+}
 
 float SrgbToLinear(float c)
 {
@@ -662,6 +687,7 @@ void InstanceComponent::RebuildInternal(const AABB& prototypeLocalBounds) const
         const float zMin = (std::min)(heightRange_.x, heightRange_.y);
         const float zMax = (std::max)(heightRange_.x, heightRange_.y);
         const bool flatZ = isBox ? (halfExtents.z <= 1e-6f) : (std::fabs(zMax - zMin) <= 1e-6f);
+        const Vector3f box(halfExtents.x, halfExtents.y, flatZ ? 0.0f : halfExtents.z);
 
         // Optional natural cluster centers
         std::vector<Vector3f> clusters;
@@ -673,10 +699,7 @@ void InstanceComponent::RebuildInternal(const AABB& prototypeLocalBounds) const
             {
                 if (isBox)
                 {
-                    clusters.push_back(Vector3f(
-                        clusterRng.RangeFloat(-halfExtents.x, halfExtents.x),
-                        clusterRng.RangeFloat(-halfExtents.y, halfExtents.y),
-                        flatZ ? 0.0f : clusterRng.RangeFloat(-halfExtents.z, halfExtents.z)));
+                    clusters.push_back(SampleRange(clusterRng, -box, box));
                 }
                 else
                 {
@@ -695,10 +718,8 @@ void InstanceComponent::RebuildInternal(const AABB& prototypeLocalBounds) const
             {
                 const Vector3f& center = clusters[posRng.NextBounded(static_cast<std::uint32_t>(clusters.size()))];
                 const float sigma = (std::max)(clusterRadius_, 0.01f) * 0.5f;
-                Vector3f p(
-                    center.x + posRng.NextNormal(0.0f, sigma),
-                    center.y + posRng.NextNormal(0.0f, sigma),
-                    flatZ ? center.z : (center.z + posRng.NextNormal(0.0f, sigma)));
+                const auto offset = [&] { return posRng.NextNormal(0.0f, sigma); };
+                Vector3f p = center + SampleAxes(offset, offset, [&] { return flatZ ? 0.0f : offset(); });
                 if (isBox)
                 {
                     p.x = std::clamp(p.x, -halfExtents.x, halfExtents.x);
@@ -737,10 +758,7 @@ void InstanceComponent::RebuildInternal(const AABB& prototypeLocalBounds) const
 
             if (isBox)
             {
-                return Vector3f(
-                    posRng.RangeFloat(-halfExtents.x, halfExtents.x),
-                    posRng.RangeFloat(-halfExtents.y, halfExtents.y),
-                    flatZ ? 0.0f : posRng.RangeFloat(-halfExtents.z, halfExtents.z));
+                return SampleRange(posRng, -box, box);
             }
             const float u = posRng.NextFloat01();
             const float r = std::sqrt(rMin * rMin + (rMax * rMax - rMin * rMin) * u);
@@ -880,7 +898,7 @@ void InstanceComponent::RebuildInternal(const AABB& prototypeLocalBounds) const
             rec.position.z += jitterRng.RangeFloat(-positionJitter_.z, positionJitter_.z);
 
         // Rotation variation (independent substream)
-        Vector3f eulerDeg = rotRng.RangeVec3(rotationMinDeg_, rotationMaxDeg_);
+        Vector3f eulerDeg = SampleRange(rotRng, rotationMinDeg_, rotationMaxDeg_);
         if (c.hasBaseYaw)
             eulerDeg.z += c.baseYawDeg;
         Transform rotTr;
@@ -896,7 +914,7 @@ void InstanceComponent::RebuildInternal(const AABB& prototypeLocalBounds) const
         }
         else
         {
-            sc = scaleRng.RangeVec3(scaleMin_, scaleMax_);
+            sc = SampleRange(scaleRng, scaleMin_, scaleMax_);
         }
         if (scaleFalloff_ > 0.0f)
         {

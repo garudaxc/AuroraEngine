@@ -22,6 +22,15 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def content_id(hashes):
+    """Stable identity shared by the Android extraction index and Windows Mobile Preview."""
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def baked_asset(name):
+    return name.startswith("surfaces-v1/") or (name.startswith("demos/clouds.") and name.endswith(".png"))
+
+
 def content():
     files = {p.relative_to(SAMPLE): p for p in SAMPLE.rglob("*") if p.is_file()}
     files.update({Path("demos") / Path(name).name: ROOT / name for name in EXTRA})
@@ -89,8 +98,7 @@ def reuse_bake(files, previous):
         key = "demos/" + name
         if previous.get(key) != sources[key]:
             return None
-    cooked = {k: v for k, v in previous.items()
-              if k.startswith("surfaces-v1/") or (k.startswith("demos/clouds.") and k.endswith(".png"))}
+    cooked = {k: v for k, v in previous.items() if baked_asset(k)}
     if not any(k.endswith("/manifest.json") for k in cooked) or not any(k.endswith(".png") for k in cooked):
         return None
     if previous.keys() - sources.keys() - cooked.keys():
@@ -113,8 +121,7 @@ def publish(hashes, index, apk_index):
         actual = {p.relative_to(STAGE).as_posix() for p in STAGE.rglob("*") if p.is_file()}
         if actual != hashes.keys():
             raise ValueError(f"Untracked or missing staged assets in {STAGE}: {sorted(actual ^ hashes.keys())}")
-        version = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
-        write_json(apk_index, {"version": version,
+        write_json(apk_index, {"version": content_id(hashes),
                                "files": {key: (STAGE / key).stat().st_size for key in hashes}})
 
 

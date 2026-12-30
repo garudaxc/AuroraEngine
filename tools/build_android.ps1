@@ -13,10 +13,15 @@ param(
     [string]$Config = "Debug",
 
     [ValidateSet("FBXViewer", "CharacterSample")]
-    [string]$Sample = "FBXViewer"
+    [string]$Sample = "FBXViewer",
+
+    [switch]$MobileShaderDebug
 )
 
 $ErrorActionPreference = "Stop"
+if ($MobileShaderDebug -and ($Sample -ne "CharacterSample" -or $Mode -eq "NativeOnly")) {
+    throw "-MobileShaderDebug requires a CharacterSample APK build."
+}
 if ($Config -eq "Profile" -and $Mode -ne "Apk") {
     throw "Profile is an APK-only configuration. Use -Mode Apk -Config Profile."
 }
@@ -215,7 +220,8 @@ function Invoke-ApkBuild {
     $env:ANDROID_HOME = $sdk
     Push-Location $androidDir
     try {
-        & $gradleCmd $task "-PgaAbi=$Abi" "-PgaSample=$Sample" --no-daemon
+        $shaderDebug = $MobileShaderDebug.IsPresent.ToString().ToLowerInvariant()
+        & $gradleCmd $task "-PgaAbi=$Abi" "-PgaSample=$Sample" "-PgaMobileShaderDebug=$shaderDebug" --no-daemon
         if ($LASTEXITCODE -ne 0) { throw "Gradle $task failed ($LASTEXITCODE)" }
     }
     finally {

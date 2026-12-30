@@ -258,11 +258,14 @@ bool RendererDx11::DispatchTextures(const TextureDispatch* passes, size_t count,
             return false;
         auto* cb = constants->Buffer();
         auto* uav = output->writable.Get();
+        BeginLabel("TextureGen");
+        NameOutput(uav, "TextureGen", "Output");
         ImmediateContext->CSSetShader(shader->ComputeShader, nullptr, 0);
         ImmediateContext->CSSetConstantBuffers(0, 1, &cb);
         ImmediateContext->CSSetShaderResources(0, 3, inputs);
         ImmediateContext->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
         ImmediateContext->Dispatch(pass.groupsX, pass.groupsY, 1);
+        EndLabel();
         Profiler::Get().RecordComputeDispatch();
         ID3D11ShaderResourceView* empty[3]{};
         uav = nullptr;

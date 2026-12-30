@@ -35,6 +35,7 @@
 #include "Render/RHI/RenderState.h"
 #include "Render/Diagnostics/RenderVisualization.h"
 #include "Render/RHI/Renderer.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/RHI/RhiDebug.h"
 #include "Render/Lighting/RtaoPass.h"
 #include "Render/Lighting/RtShadowPass.h"
@@ -3237,6 +3238,28 @@ void TestDeterministicRandom()
 
 void TestInstanceComponentProcedural()
 {
+#if defined(_WIN32)
+    // First foreground boulder of the packaged ridge scene. Android Clang
+    // consumed XYZ, while existing Windows desktop assets used ZYX.
+    const auto original = GetRenderProfile();
+    for (auto profile : {RenderProfile::Desktop, RenderProfile::Mobile})
+    {
+        GA_CHECK(SetRenderProfile(profile));
+        Scene ridge;
+        auto& field = ridge.CreateNode("ForegroundBoulders").AddComponent<InstanceComponent>();
+        field.mode_ = InstanceDistributionMode::ScatterBox;
+        field.seed_ = 7001;
+        field.boxExtents_ = Vector3f(16, 6, 2);
+        field.count_ = 1;
+        field.MarkDirty();
+        field.EnsureGenerated(AABB(Vector3f(-.5f, -.5f, -.4f), Vector3f(.5f, .5f, .4f)));
+        GA_CHECK(field.InstanceCount() == 1);
+        const auto expected = profile == RenderProfile::Mobile
+            ? Vector3f(-4.02386f, .63565f, .51071f) : Vector3f(4.08568f, .63565f, -.50298f);
+        GA_CHECK((field.Instances().at(0).position - expected).LengthSQ() < 1e-8f);
+    }
+    GA_CHECK(SetRenderProfile(original));
+#endif
     Scene scene;
     auto& node = scene.CreateNode("Grove");
     auto& model = node.AddComponent<ModelComponent>();

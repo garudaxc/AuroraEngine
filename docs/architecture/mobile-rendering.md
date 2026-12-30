@@ -8,7 +8,7 @@ Android 在首次创建设备前读取 `mobile.cfg` 的 `[ConsoleVariables]`。�
 
 ## 分辨率和材质
 
-CharacterSample 按 SurfaceView 实际宽高比请求短边 1080 的渲染缓冲，SM-G9730 为 2280×1080。触摸坐标按实际 Surface 尺寸换算。应用不修改系统分辨率。Android CharacterSample 单独编译 `GA_MOBILE_RENDER`，其他应用和桌面仍使用通用着色器。
+CharacterSample 按 SurfaceView 实际宽高比请求短边 1080 的渲染缓冲，SM-G9730 为 2280×1080。触摸坐标按实际 Surface 尺寸换算。应用不修改系统分辨率。Android CharacterSample 和 Windows Vulkan 的 [Mobile Preview](mobile-preview.md) 共用 `GA_MOBILE_RENDER` 着色器和移动渲染策略。默认桌面档与其他应用继续使用各自的着色器。
 
 保留 GGX、方向光和局部光、金属度、粗糙度、发光、主要法线、阴影、雾、天空、云和后处理。移动端环境漫反射取 4 项 SH，物理天空的镜面反射选最近一级。地形保留四层颜色和 ORM、权重和基础层细节法线，省略多层三平面采样。粗糙度连续变化和陡坡处可能更容易看到分级和拉伸。
 

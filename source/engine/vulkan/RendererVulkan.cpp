@@ -1,6 +1,7 @@
 #include "vulkan/VulkanInternal.h"
 #include "Render/RHI/RhiDebug.h"
 #include "Core/EngineCVars.h"
+#include "Render/RHI/RenderProfile.h"
 #if defined(_WIN32)
 #include "PlatformWin.h"
 #elif defined(__ANDROID__)
@@ -47,7 +48,7 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     uint32 loaderVersion = VK_API_VERSION_1_1;
     auto enumerateInstanceVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
         vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
-    if (enumerateInstanceVersion && enumerateInstanceVersion(&loaderVersion) == VK_SUCCESS &&
+    if (!IsMobileRender() && enumerateInstanceVersion && enumerateInstanceVersion(&loaderVersion) == VK_SUCCESS &&
         loaderVersion >= VK_API_VERSION_1_2)
     {
         app.apiVersion = VK_API_VERSION_1_2;
@@ -66,7 +67,6 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     std::vector<const char*> instanceExtensions{VK_KHR_SURFACE_EXTENSION_NAME, VK_OHOS_SURFACE_EXTENSION_NAME};
 #endif
     std::vector<const char*> instanceLayers;
-    bool enableDebugMessenger = false;
     if (VulkanValidationLayerEnabled())
     {
         uint32 layerCount = 0;
@@ -81,21 +81,6 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
                 if (hasValidation)
                 {
                     instanceLayers.push_back("VK_LAYER_KHRONOS_validation");
-                    uint32 extCount = 0;
-                    if (vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr) == VK_SUCCESS)
-                    {
-                        std::vector<VkExtensionProperties> exts(extCount);
-                        if (vkEnumerateInstanceExtensionProperties(nullptr, &extCount, exts.data()) == VK_SUCCESS)
-                        {
-                            if (std::any_of(exts.begin(), exts.end(), [](const auto& e) {
-                                return std::strcmp(e.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
-                            }))
-                            {
-                                instanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-                                enableDebugMessenger = true;
-                            }
-                        }
-                    }
                 }
                 else if (GLog)
                 {
@@ -104,6 +89,18 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
             }
         }
     }
+    // The capture layer can expose debug-utils without the validation layer.
+    bool debugUtils = false;
+    uint32 extCount = 0;
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr) == VK_SUCCESS)
+    {
+        std::vector<VkExtensionProperties> exts(extCount);
+        if (vkEnumerateInstanceExtensionProperties(nullptr, &extCount, exts.data()) == VK_SUCCESS)
+            debugUtils = std::any_of(exts.begin(), exts.end(), [](const auto& e) {
+                return std::strcmp(e.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
+            });
+    }
+    if (debugUtils) instanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     VkInstanceCreateInfo instance{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     instance.pApplicationInfo = &app;
     instance.enabledLayerCount = static_cast<uint32>(instanceLayers.size());
@@ -113,7 +110,17 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
     Check(vkCreateInstance(&instance, nullptr, &instance_), "vkCreateInstance");
     lifetime_ = std::make_shared<VulkanDeviceLifetime>();
     lifetime_->instance = instance_;
-    if (enableDebugMessenger)
+    if (debugUtils)
+    {
+        beginLabel_ = reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
+            vkGetInstanceProcAddr(instance_, "vkCmdBeginDebugUtilsLabelEXT"));
+        endLabel_ = reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(
+            vkGetInstanceProcAddr(instance_, "vkCmdEndDebugUtilsLabelEXT"));
+        if (!beginLabel_ || !endLabel_) { beginLabel_ = nullptr; endLabel_ = nullptr; }
+        setName_ = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
+            vkGetInstanceProcAddr(instance_, "vkSetDebugUtilsObjectNameEXT"));
+    }
+    if (debugUtils && !instanceLayers.empty())
     {
         auto createMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
             vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
@@ -175,7 +182,12 @@ void RenderDeviceVulkan::Initialize(CScreen& screen)
         ? (std::min)(deviceProps.limits.maxSamplerAnisotropy, 16.0f)
         : 1.0f;
     supportsAstcLdr_ = available.textureCompressionASTC_LDR != VK_FALSE;
+    // Android's mobile texture path uses uncompressed fallbacks on non-BC devices.
+    // Keep the PC preview on that path without claiming support for ASTC.
     supportsBc_ = available.textureCompressionBC != VK_FALSE;
+#if defined(_WIN32)
+    if (IsMobileRender()) supportsBc_ = false;
+#endif
     VkPhysicalDeviceFeatures enabledFeatures{};
     enabledFeatures.shaderStorageImageExtendedFormats = available.shaderStorageImageExtendedFormats;
     enabledFeatures.drawIndirectFirstInstance = supportsDrawIndirectFirstInstance_ ? VK_TRUE : VK_FALSE;
@@ -777,30 +789,42 @@ void RenderDeviceVulkan::EndRenderPass()
     RhiDebugTracker::Get().OnEndRenderPass(*this);
 }
 
+void RenderDeviceVulkan::BeginLabel(VkCommandBuffer command, const char* name) const
+{
+    if (!beginLabel_) return;
+    VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
+    label.pLabelName = name && *name ? name : "Aurora";
+    beginLabel_(command, &label);
+}
+
+void RenderDeviceVulkan::EndLabel(VkCommandBuffer command) const
+{
+    if (endLabel_) endLabel_(command);
+}
+
+void RenderDeviceVulkan::NameImage(ImageStorage& image, const char* pass, const char* role, uint32 index) const
+{
+    if (!setName_ || image.debugNamed) return;
+    std::string name = std::string(pass) + "." + role;
+    if (index) name += std::to_string(index);
+    name += " " + std::to_string(image.extent.width) + "x" + std::to_string(image.extent.height);
+    VkDebugUtilsObjectNameInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
+    info.objectType = VK_OBJECT_TYPE_IMAGE;
+    static_assert(sizeof(info.objectHandle) == sizeof(image.image));
+    std::memcpy(&info.objectHandle, &image.image, sizeof(image.image));
+    info.pObjectName = name.c_str();
+    image.debugNamed = setName_(device_, &info) == VK_SUCCESS;
+}
+
 void RenderDeviceVulkan::PushDebugGroup(const char* name)
 {
     RhiDebugTracker::Get().OnPushDebugGroup(name);
-    if (!recording_ || !instance_ || !name)
-        return;
-    const auto beginLabel = reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
-        vkGetInstanceProcAddr(instance_, "vkCmdBeginDebugUtilsLabelEXT"));
-    if (beginLabel)
-    {
-        VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
-        label.pLabelName = name;
-        beginLabel(frame_, &label);
-    }
+    if (recording_) BeginLabel(frame_, name);
 }
 
 void RenderDeviceVulkan::PopDebugGroup()
 {
-    if (recording_ && instance_)
-    {
-        const auto endLabel = reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(
-            vkGetInstanceProcAddr(instance_, "vkCmdEndDebugUtilsLabelEXT"));
-        if (endLabel)
-            endLabel(frame_);
-    }
+    if (recording_) EndLabel(frame_);
     RhiDebugTracker::Get().OnPopDebugGroup();
 }
 
@@ -934,11 +958,13 @@ void RenderDeviceVulkan::BeginOutputPass(const char* label)
     pass.renderPass = GetRenderPass(colorFormat, depthFormat);
     pass.framebuffer = framebuffer->handle;
     pass.renderArea.extent = framebuffer->color ? framebuffer->color->extent : framebuffer->depth->extent;
-    if (captureCount_)
-    {
-        if (label && *label) output_.passLabel.Set(label);
-        CaptureBoundary("Barrier");
-    }
+    if ((beginLabel_ || captureCount_) && label && *label) output_.passLabel.Set(label);
+    if (captureCount_) CaptureBoundary("Barrier");
+    const char* fallback = color == mainColor_.get() ? "MainOutput" : "Graphics";
+    const char* name = output_.passLabel.text[0] ? output_.passLabel.text : fallback;
+    if (colorStorage) NameImage(*colorStorage, color == mainColor_.get() ? "MainOutput" : name, "Color");
+    if (depthStorage) NameImage(*depthStorage, depth == mainDepth_.get() ? "MainOutput" : name, "Depth");
+    BeginLabel(frame_, name);
     vkCmdBeginRenderPass(frame_, &pass, VK_SUBPASS_CONTENTS_INLINE);
     activeFramebuffer_ = framebuffer;
 }
@@ -948,13 +974,14 @@ void RenderDeviceVulkan::EndOutputPass()
     if (!activeFramebuffer_)
         return;
     vkCmdEndRenderPass(frame_);
+    EndLabel(frame_);
     if (captureCount_)
     {
         const auto fallback = output_.color == mainColor_.get() ? "MainOutput" : "Graphics";
         CaptureBoundary(output_.passLabel.text[0] ? output_.passLabel.text : fallback);
-        // A direct UI pass has no logical parent to restore on the next frame.
-        if (outputStack_.empty()) output_.passLabel.text[0] = 0;
     }
+    // A direct UI pass has no logical parent to restore on the next frame.
+    if (outputStack_.empty()) output_.passLabel.text[0] = 0;
     if (activeFramebuffer_->color)
         TransitionTarget(frame_, *activeFramebuffer_->color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (activeFramebuffer_->depth && (activeFramebuffer_->depth->usage & VK_IMAGE_USAGE_SAMPLED_BIT))
@@ -1044,11 +1071,7 @@ VkResult RenderDeviceVulkan::Submit(VkSemaphore wait, VkSemaphore signal, const 
         if (capture) FrameCapture::Cpu("Vk.Present", start);
         return result;
     };
-#if defined(__ANDROID__) && defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    constexpr bool presentEarly = true;
-#else
-    constexpr bool presentEarly = false;
-#endif
+    const bool presentEarly = IsMobileRender();
     auto status = (present && presentEarly) ? queuePresent() : VK_SUCCESS;
     begin = capture ? FrameCapture::NowNs() : 0;
     const auto waited = vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);

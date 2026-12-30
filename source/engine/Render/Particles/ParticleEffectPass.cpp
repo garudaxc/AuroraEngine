@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "Render/Particles/ParticleEffectPass.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/Particles/GPUParticleSystem.h"
 #include "Render/Pipeline/SceneRenderExtractor.h"
 #include "Render/TextureGen/TextureGraph.h"
@@ -139,6 +140,8 @@ struct Mask
         {
             source = mask.value("recipe", "inline");
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
+            if (IsMobileRender())
+                throw std::runtime_error("The mobile render profile requires a baked file mask.");
             if (!textures)
                 throw std::runtime_error("TextureGen is unavailable for this effect");
             Json graph = mask.contains("graph") ? mask.at("graph") :

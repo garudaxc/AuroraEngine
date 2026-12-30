@@ -2,6 +2,7 @@
 #include "Core/SimulationControl.h"
 #include "Render/Common/CameraProjectionUtils.h"
 #include "Render/MeshGen/GlbExporter.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/TextureGen/MaterialTextureStatus.h"
 #include "Scene/InstanceComponent.h"
 #include "Scene/LODGroupComponent.h"
@@ -619,6 +620,12 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
                 compressed.push_back("bc7");
         }
         return AgentResponse::Ok({{"renderer", backend}, {"max_lights", LightRig::MaxLights},
+            {"render_profile", IsMobileRender() ? "mobile" : "desktop"},
+            {"mobile_reflections", UseMobileReflections()},
+            {"compute", caps.compute}, {"sampler_anisotropy", caps.samplerAnisotropy},
+            {"max_sampler_anisotropy", caps.maxSamplerAnisotropy},
+            {"texture_compression_bc", caps.textureCompressionBC},
+            {"texture_compression_astc", caps.textureCompressionASTC},
             {"atmosphere", info.pipeline.value("atmosphere", json::object())},
             {"clouds", info.pipeline.value("clouds", json::object())},
             {"csm", info.pipeline.value("csm", json::object())},
@@ -642,7 +649,7 @@ AgentResponse SceneDiagnostics::Snapshot::Query(const std::string& cmd, const js
             {"procedural_mesh", true},
             {"terrain_cdlod", true},
             {"catalog_assets", true},
-            {"procedural_textures", caps.compute},
+            {"procedural_textures", caps.compute && !IsMobileRender()},
             {"infinite_ground_light_slots", info.infiniteGroundLightSlots}}, detail);
     }
     if (cmd.rfind("camera.", 0) == 0 && cmd != "camera.screen_bounds")

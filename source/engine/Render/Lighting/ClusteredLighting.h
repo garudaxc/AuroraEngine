@@ -51,6 +51,7 @@ struct ViewLights
     NodeId sunId = InvalidNodeId;
     bool modern = false, requested = false, supported = false, active = false;
     bool low = false, invalidSun = false, hasLocalBox = false;
+    bool pretransformed = false, reused = false;
     unsigned visibleLocal = 0, localCount = 0, directionalCount = 0, localShadows = 0;
     unsigned localCapacity = 256, maxLightsPerTile = 0;
     int maxClusterLights = -1;

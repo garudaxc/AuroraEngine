@@ -1,5 +1,6 @@
 #include "vulkan/VulkanInternal.h"
 #include "Core/StartupProfiler.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/RHI/RhiDebug.h"
 
 namespace Aurora
@@ -172,12 +173,15 @@ bool RenderDeviceVulkan::DispatchTextures(const TextureDispatch* passes, size_t 
             for (size_t i = 0; i < count; ++i)
             {
                 const auto& step = steps[i];
+                BeginLabel(command, "TextureGen");
+                NameImage(*step.output, "TextureGen", "Output", static_cast<uint32>(i));
                 TransitionTargetMip(command, *step.output, 0, VK_IMAGE_LAYOUT_GENERAL);
                 vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, step.pipeline->handle);
                 vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, step.pipeline->layout,
                     0, 1, &step.set, 0, nullptr);
                 vkCmdDispatch(command, passes[i].groupsX, passes[i].groupsY, 1);
                 TransitionTargetMip(command, *step.output, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                EndLabel(command);
             }
             if (pool.queries)
                 vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool.queries, 1);
@@ -205,12 +209,10 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
     bool blocked = !outputStack_.empty();
     if (blocked && !activeFramebuffer_ && desc.CanRunBetweenPasses(output_.color, output_.depth))
         blocked = false;
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
     // An outer logical pass (e.g. FXAA) can remain on the stack between
     // physical passes. A texture dispatch does not modify its saved output.
-    if (!activeFramebuffer_ && desc.recordInFrame && desc.uavTextureCount && !desc.uavBufferCount)
+    if (IsMobileRender() && !activeFramebuffer_ && desc.recordInFrame && desc.uavTextureCount && !desc.uavBufferCount)
         blocked = false;
-#endif
     if (!supportsCompute_ || failed_ || blocked || !shader || shader->device != device_ ||
         shader->stage != ShaderStage::Compute || !desc.groupCountX || !desc.groupCountY || !desc.groupCountZ ||
         desc.groupCountX > maxComputeGroups_[0] || desc.groupCountY > maxComputeGroups_[1] ||
@@ -557,13 +559,20 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
                 else
                     TransitionTargetMip(command, *req.img, req.mipLevel, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
+            const auto* name = desc.debugName && *desc.debugName ? desc.debugName : "Compute";
+            uint32 targetIndex = 0;
             for (const auto& req : uavImagesToTransition)
+            {
+                NameImage(*req.img, name, "Output", targetIndex++);
                 TransitionTargetMip(command, *req.img, req.mipLevel, VK_IMAGE_LAYOUT_GENERAL);
+            }
 
             if (desc.recordInFrame && captureCount_) CaptureBoundary("Barrier");
+            BeginLabel(command, name);
             vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.handle);
             vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, 0, 1, &set, 0, nullptr);
             vkCmdDispatch(command, desc.groupCountX, desc.groupCountY, desc.groupCountZ);
+            EndLabel(command);
             if (desc.recordInFrame && captureCount_)
                 CaptureBoundary(desc.debugName && *desc.debugName ? desc.debugName : "Compute");
 
@@ -587,11 +596,10 @@ bool RenderDeviceVulkan::DispatchCompute(const ComputeDispatchDesc& desc)
         if (desc.recordInFrame)
         {
             record(frame_);
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-            for (uint32 i = 0; i < desc.uavBufferCount; ++i)
-                if (auto* target = dynamic_cast<BufferVulkan*>(desc.uavBuffers[i].buffer))
-                    target->lastComputeWrite = recordingSerial_;
-#endif
+            if (IsMobileRender())
+                for (uint32 i = 0; i < desc.uavBufferCount; ++i)
+                    if (auto* target = dynamic_cast<BufferVulkan*>(desc.uavBuffers[i].buffer))
+                        target->lastComputeWrite = recordingSerial_;
         }
         else
             Upload(record, desc.debugName && *desc.debugName ? desc.debugName : "Compute");

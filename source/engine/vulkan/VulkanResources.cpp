@@ -1,4 +1,5 @@
 #include "vulkan/VulkanInternal.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Resource/FileSystem.h"
 #include "stb/stb_image.h"
 
@@ -819,11 +820,9 @@ bool RenderDeviceVulkan::ReadBuffer(const GPUBuffer& buffer, void* destination, 
         }
     }
     bool pendingWrite = recording_ && (native->GetDesc().bindFlags & GPU_BUFFER_BIND_UNORDERED_ACCESS);
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
     // Submit waits for its fence. The other culling stats slot is already host-visible
     // unless this command buffer wrote it. Exact readbacks still flush current work.
-    pendingWrite = pendingWrite && native->lastComputeWrite == recordingSerial_;
-#endif
+    if (IsMobileRender()) pendingWrite = pendingWrite && native->lastComputeWrite == recordingSerial_;
     if (pendingWrite)
     {
         if (!FinishFrame())

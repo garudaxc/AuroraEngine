@@ -37,6 +37,7 @@ struct WindowsApplicationOptions
     std::optional<RendererType> rendererOverride;
     std::filesystem::path startupProfileOutput;
     bool exitAfterFirstFrame = false;
+    bool renderDoc = false;
 };
 
 // A capture callback runs after drawing the first frame, before presenting it.

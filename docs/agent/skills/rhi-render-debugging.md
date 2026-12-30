@@ -1,5 +1,7 @@
 # Skill: RHI 帧诊断与中间 RenderTarget 排查
 
+需要在 GPU 调试器中回放实际绘制时，参见 [Mobile Preview 与 RenderDoc](../../architecture/mobile-preview.md#renderdoc-抓帧)。Windows 会话可用 `--renderdoc` 启动，按 F12 或通过 `renderdoc capture` 排队生成 RDC。
+
 ## 1. 核心命令
 
 先查[场景渲染诊断](scene-diagnostics.md)的 `render lights`、`render node-status`、`render material-status`、`render stats`，确认上次渲染的节点和通道。需要定位 Shader 输入、具体 Draw、像素数值或读取中间目标时，再执行下面的 RHI 命令。RHI 捕获会渲染新帧，比较时注意帧号和暂停状态。

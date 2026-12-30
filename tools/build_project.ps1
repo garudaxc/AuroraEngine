@@ -5,6 +5,8 @@ param(
     [string]$Config = 'Release',
     [ValidateSet('DX11', 'Vulkan')]
     [string]$Backend = 'DX11',
+    [switch]$MobilePreview,
+    [switch]$MobileShaderDebug,
     [switch]$Help
 )
 
@@ -50,6 +52,7 @@ $moduleKeys = [ordered]@{
 
 if ($Help) {
     Write-Host 'Usage: build.bat [-Modules "Engine,FBXViewer" | -Modules All] [-Config Debug|Release] [-Backend DX11|Vulkan]'
+    Write-Host '       build.bat -Modules CharacterSample -Backend Vulkan -MobilePreview [-MobileShaderDebug]'
     Write-Host "Modules: $($moduleNames -join ', ')"
     exit 0
 }
@@ -232,6 +235,14 @@ if ($interactiveBuild) {
 # Normalize casing so menu and CLI requests use the same Ninja cache.
 $Config = @('Debug', 'Release') -eq $Config
 $Backend = @('DX11', 'Vulkan') -eq $Backend
+if ($MobilePreview -and ($Backend -ne 'Vulkan' -or 'CharacterSample' -notin $selectedModules)) {
+    [Console]::Error.WriteLine('-MobilePreview requires -Modules CharacterSample and -Backend Vulkan.')
+    exit 2
+}
+if ($MobileShaderDebug -and !$MobilePreview) {
+    [Console]::Error.WriteLine('-MobileShaderDebug requires -MobilePreview.')
+    exit 2
+}
 if ($Backend -eq 'DX11') {
     $vulkanOnly = @($selectedModules | Where-Object { $_ -in @('DigitalHuman', 'HairSample') })
     if ($vulkanOnly.Count -eq $selectedModules.Count) {
@@ -278,6 +289,12 @@ try {
     if ($result -eq 0) {
         Publish-BuildModules -BuildDirectory (Join-Path $buildRoot $Config) -Binaries (Join-Path $repo 'Binaries') `
             -SelectedModules $selectedModules -Configuration $Config -RenderBackend $Backend
+        if ($MobilePreview) {
+            $previewArgs = @('publish', '--config', $Config)
+            if ($MobileShaderDebug) { $previewArgs += '--shader-debug' }
+            & python -B (Join-Path $PSScriptRoot 'mobile_preview.py') @previewArgs
+            if ($LASTEXITCODE -ne 0) { throw "Mobile Preview publication failed ($LASTEXITCODE)." }
+        }
     } else {
         [Console]::Error.WriteLine("Build failed (exit $result).")
     }

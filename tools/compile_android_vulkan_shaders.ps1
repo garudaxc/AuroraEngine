@@ -6,10 +6,12 @@ param(
     [string]$OutputAssetsDir = "",
     [switch]$SkipFbx,
     [switch]$MobileRender,
+    [switch]$MobileShaderDebug,
     [switch]$ForceRecompile
 )
 
 $ErrorActionPreference = "Stop"
+if ($MobileShaderDebug -and !$MobileRender) { throw "-MobileShaderDebug requires -MobileRender." }
 $repoRoot = (Get-Item -LiteralPath (Join-Path $PSScriptRoot "..")).FullName
 if (-not $OutputAssetsDir) {
     $OutputAssetsDir = Join-Path $repoRoot "android\app\build\generated\ga_assets"
@@ -33,6 +35,7 @@ New-Item -ItemType Directory -Force -Path $shaderOutDir | Out-Null
 # The same standalone output folder can be reused for different sample profiles.
 $profileStamp = (Get-Item -LiteralPath $shaderOutDir).Parent.FullName + ".shader-profile"
 $profileKey = if ($MobileRender) { "mobile" } else { "default" }
+if ($MobileShaderDebug) { $profileKey += "-debug" }
 if (-not (Test-Path -LiteralPath $profileStamp) -or ([string](Get-Content -LiteralPath $profileStamp -Raw)).Trim() -ne $profileKey) {
     $ForceRecompile = $true
     # If compilation is interrupted neither profile can reuse a partially converted set.
@@ -89,8 +92,18 @@ function Invoke-CompileStage {
     $dxcArgs = @("-spirv", "-fspv-target-env=vulkan1.1", "-T", "${Profile}_6_0", "-E", $Entry,
                  "-D", "GA_MOBILE_REFLECTIONS=1")
     if ($MobileRender) { $dxcArgs += @("-D", "GA_MOBILE_RENDER=1") }
+    # Embed source and line mappings without changing optimization or embedding
+    # the compiler invocation (which contains target-specific output paths).
+    if ($MobileShaderDebug) {
+        $dxcArgs += "-fspv-debug=line"
+        # Keep absolute checkout paths out of embedded OpString records.
+        $SourcePath = $SourcePath.Substring($shaderRoot.Length + 1)
+        $tmpSpv = [System.IO.Path]::GetFullPath($tmpSpv)
+    }
     $dxcArgs += $ShiftArgs + @("-Fo", $tmpSpv, $SourcePath)
-    & $dxc @dxcArgs
+    if ($MobileShaderDebug) { Push-Location -LiteralPath $shaderRoot }
+    try { & $dxc @dxcArgs }
+    finally { if ($MobileShaderDebug) { Pop-Location } }
     if ($LASTEXITCODE -ne 0) {
         throw "dxc.exe failed for $Id ($Profile) from $SourcePath"
     }

@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "Render/Ocean/OceanRenderer.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Core/CmdSystem.h"
 #include "Render/Common/GridPatch.h"
 #include "Render/Ocean/OceanWaves.h"
@@ -38,11 +39,7 @@ bool Performance(const OceanComponent& component)
 {
     int mode = Options().performance.Get();
     if (mode < 0) mode = component.performance_;
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    return mode != 0;
-#else
-    return mode == 1;
-#endif
+    return IsMobileRender() ? mode != 0 : mode == 1;
 }
 
 constexpr unsigned Levels = 16;

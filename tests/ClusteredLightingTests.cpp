@@ -1,5 +1,7 @@
 #include "Core/CmdSystem.h"
+#include "Render/Lighting/DirectionalShadow.h"
 #include "Render/Pipeline/SceneRenderExtractor.h"
+#include "Render/RHI/RenderProfile.h"
 #include <cmath>
 #include <cstdio>
 
@@ -305,5 +307,27 @@ int main()
         "depth fitting includes the projector bounding sphere");
     check(ViewLights::Receiver(0xffff, true).x == 0 && ViewLights::Receiver(0, false).x == 65535 &&
         (static_cast<unsigned>(ViewLights::Receiver(289, true).x) & 32u) == 0, "receiver mask encoding");
+#if defined(_WIN32)
+    // The test executable starts without a device. The profile must be
+    // shared with the engine library, and it cannot change after startup.
+    RegisterDirectionalShadowCVars();
+    set("r.Shadow.Directional.PcfSamples", "4");
+    ViewLights preview;
+    preview.active = true;
+    preview.localCount = preview.localCapacity = 128;
+    preview.grid.words = 2;
+    check(GetRenderProfile() == RenderProfile::Desktop && !UseMobileReflections() &&
+        !preview.UseCompactPass(), "desktop defaults to the general lighting path");
+    check(SetRenderProfile(RenderProfile::Mobile) && IsMobileRender() && UseMobileReflections() &&
+        preview.UseCompactPass(), "mobile selects compact shaders for point lights and four-tap PCF");
+    preview.hasLocalBox = true;
+    check(!preview.UseCompactPass(), "mobile projectors retain the general shader");
+    preview.hasLocalBox = false;
+    set("r.Shadow.Directional.PcfSamples", "9");
+    check(!preview.UseCompactPass(), "non-four-tap PCF keeps the general shader");
+    LockRenderProfile();
+    check(SetRenderProfile(RenderProfile::Mobile) && !SetRenderProfile(RenderProfile::Desktop) &&
+        IsMobileRender(), "locked profile survives a device restart");
+#endif
     return failures ? 1 : 0;
 }

@@ -7,6 +7,7 @@
 #include "Render/MeshGen/MeshGraph.h"
 #include "Render/MeshGen/ProceduralMesh.h"
 #include "Render/RHI/Renderer.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/TextureGen/MaterialTextureStatus.h"
 #include "Render/TextureGen/TextureGraph.h"
 #include "Resource/AssetCatalog.h"
@@ -300,7 +301,6 @@ std::unique_ptr<CGPUGeometryBuffer> BuildGpuBuffer(const std::vector<GltfStaticV
     return GRenderDevice->CreateGeometryBuffer(&geometry, &factory, GeometryBufferDesc{});
 }
 
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
 std::shared_ptr<const ShaderAsset> LoadMobileVariant(IShaderAssetLibrary& assets, const std::string& id)
 {
     if (!assets.Contains(id)) return {};
@@ -309,7 +309,6 @@ std::shared_ptr<const ShaderAsset> LoadMobileVariant(IShaderAssetLibrary& assets
     if (!variant && GLog) GLog->Warning("Optional shader %s unavailable: %s", id.c_str(), detail.c_str());
     return variant;
 }
-#endif
 
 } // namespace
 
@@ -501,19 +500,20 @@ bool SceneDynamicRenderer::Initialize(IShaderAssetLibrary& assets, std::string& 
         return false;
     }
     shaderAsset_ = std::move(shader);
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    auto loadVariants = [&](const std::string& name, PbrVariants& variants, bool vertexMasks)
+    if (IsMobileRender())
     {
-        variants.compact = LoadMobileVariant(assets, name + "-compact");
-        if (vertexMasks) return;
-        variants.solid = LoadMobileVariant(assets, name + "-solid");
-        variants.compactSolid = LoadMobileVariant(assets, name + "-compact-solid");
-    };
-    loadVariants("forward-pbr", standardVariants_, false);
-    loadVariants("forward-pbr-instanced", instancedVariants_, false);
-    loadVariants("forward-pbr-masked", maskedVariants_, true);
-    loadVariants("forward-pbr-masked-instanced", maskedInstancedVariants_, true);
-#endif
+        auto loadVariants = [&](const std::string& name, PbrVariants& variants, bool vertexMasks)
+        {
+            variants.compact = LoadMobileVariant(assets, name + "-compact");
+            if (vertexMasks) return;
+            variants.solid = LoadMobileVariant(assets, name + "-solid");
+            variants.compactSolid = LoadMobileVariant(assets, name + "-compact-solid");
+        };
+        loadVariants("forward-pbr", standardVariants_, false);
+        loadVariants("forward-pbr-instanced", instancedVariants_, false);
+        loadVariants("forward-pbr-masked", maskedVariants_, true);
+        loadVariants("forward-pbr-masked-instanced", maskedInstancedVariants_, true);
+    }
     maskedShaderAsset_ = assets.Load("forward-pbr-masked",error);
     if (!maskedShaderAsset_) return false;
     maskedInstancedShaderAsset_ = assets.Load("forward-pbr-masked-instanced",error);
@@ -613,6 +613,7 @@ void SceneDynamicRenderer::SetTexturePackPath(const std::filesystem::path& packP
 bool SceneDynamicRenderer::HasTextureGenerator() const
 {
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
+    if (IsMobileRender()) return false;
     if (externalTextureGen_ || ownedTextureGen_)
         return true;
     return GRenderDevice && GRenderDevice->SupportsCompute() &&
@@ -625,7 +626,7 @@ bool SceneDynamicRenderer::HasTextureGenerator() const
 TextureGenerator* SceneDynamicRenderer::ResolveTextureGenerator()
 {
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
-    if (!GRenderDevice || !GRenderDevice->SupportsCompute())
+    if (IsMobileRender() || !GRenderDevice || !GRenderDevice->SupportsCompute())
         return nullptr;
     if (externalTextureGen_)
         return externalTextureGen_;
@@ -821,7 +822,7 @@ TextureGen::SurfaceBaker* SceneDynamicRenderer::ResolveSurfaceBaker()
         surfaceBaker_ = std::move(baker);
     }
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
-    if (!surfaceBaker_ && GRenderDevice)
+    if (!IsMobileRender() && !surfaceBaker_ && GRenderDevice)
     {
         // Archive uploads and R8 markings do not require a compute pipeline.
         const auto pack = externalTextureGen_ ? externalTextureGen_->PackPath() :
@@ -2881,11 +2882,12 @@ bool SceneDynamicRenderer::PrepareReflections(IShaderAssetLibrary& assets, std::
     // BindSubMaterial selects the solid program only after resolving every
     // material slot. Textured and clipped receivers keep the full shader.
     PbrVariants variants;
-#if defined(GA_MOBILE_RENDER) && GA_MOBILE_RENDER
-    variants.solid = LoadMobileVariant(assets, "forward-pbr-reflections-solid");
-    variants.compact = LoadMobileVariant(assets, "forward-pbr-reflections-compact");
-    variants.compactSolid = LoadMobileVariant(assets, "forward-pbr-reflections-compact-solid");
-#endif
+    if (IsMobileRender())
+    {
+        variants.solid = LoadMobileVariant(assets, "forward-pbr-reflections-solid");
+        variants.compact = LoadMobileVariant(assets, "forward-pbr-reflections-compact");
+        variants.compactSolid = LoadMobileVariant(assets, "forward-pbr-reflections-compact-solid");
+    }
     if (!reflective_.Bind(asset, error, &variants)) return false;
     reflective_.bucket = "reflection";
     if (reflective_.solid) reflective_.solid->bucket = "reflection-solid";

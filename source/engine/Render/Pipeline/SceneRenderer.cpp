@@ -17,12 +17,12 @@
 #include "Render/Characters/SceneSkinnedPass.h"
 #include "Render/Terrain/TerrainRenderer.h"
 #include "Render/Pipeline/ViewTimings.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/Reflections/ReflectionView.h"
 #if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
 #include "Render/Reflections/ReflectionPyramid.h"
-#else
-#include "Shader/ShaderAsset.h"
 #endif
+#include "Shader/ShaderAsset.h"
 
 #include <algorithm>
 #include <limits>
@@ -130,11 +130,10 @@ struct SceneRenderer::State
     std::unique_ptr<RenderTarget> mirrorColor, mirrorDepth;
 #if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
     ReflectionPyramid mirrorPyramid, screenPyramid;
-#else
+#endif
     std::unique_ptr<GPUShaderObject> mirrorFilter;
     std::unique_ptr<Texture> coarseMirror;
     bool FilterMobileMirror(unsigned width, unsigned height);
-#endif
     PostProcess post;
     std::string fxaaError, hiZError;
 
@@ -845,7 +844,7 @@ void SceneRenderer::State::SelectReflections(Scene& scene, RenderFrame& f)
         planar = false;
     }
 #if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
-    if (r.ssr)
+    if (!UseMobileReflections() && r.ssr)
         for (const auto& d : f.scene.dynamicModels)
             if (!d.instances && d.model->ssrReceiver_ && !(planar && d.model->planarReceiver_))
                 f.ssr = true;
@@ -868,7 +867,6 @@ void SceneRenderer::State::SelectReflections(Scene& scene, RenderFrame& f)
     ResolveViewLights(scene, *f.mirror, f.post, UsesSceneLighting());
 }
 
-#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
 bool SceneRenderer::State::FilterMobileMirror(unsigned width, unsigned height)
 {
     auto& device = *GRenderDevice;
@@ -909,7 +907,6 @@ bool SceneRenderer::State::FilterMobileMirror(unsigned width, unsigned height)
     desc.debugName = "PlanarPrefilter";
     return device.DispatchCompute(desc);
 }
-#endif
 
 bool SceneRenderer::State::DrawMirror(RenderFrame& f)
 {
@@ -918,11 +915,8 @@ bool SceneRenderer::State::DrawMirror(RenderFrame& f)
     auto& device = *GRenderDevice;
     auto& mirror = *f.mirror;
     const auto& r = f.post.reflections_;
-#if defined(GA_PLATFORM_ANDROID) || defined(GA_PLATFORM_OHOS)
-    const float scale = std::clamp(r.mobileScale, .125f, .5f);
-#else
-    const float scale = std::clamp(r.scale, .125f, 1.f);
-#endif
+    const float scale = UseMobileReflections() ? std::clamp(r.mobileScale, .125f, .5f)
+                                               : std::clamp(r.scale, .125f, 1.f);
     const unsigned w = (std::max)(1u, unsigned(f.sceneWidth * scale + .5f));
     const unsigned h = (std::max)(1u, unsigned(f.sceneHeight * scale + .5f));
     if (!mirrorColor || !mirrorDepth || mirrorColor->GetDesc().nWidth != w || mirrorColor->GetDesc().nHeight != h)
@@ -966,29 +960,34 @@ bool SceneRenderer::State::DrawMirror(RenderFrame& f)
     p.depth = mirrorDepth.get();
     p.trace = Vector4f(float(w),float(h),0,0);
 #if !defined(GA_PLATFORM_ANDROID) && !defined(GA_PLATFORM_OHOS)
-    if (mirrorPyramid.Prepare(*assets, mirrorColor.get(), mirrorDepth.get(), error))
+    if (!UseMobileReflections())
     {
-        p.color = mirrorPyramid.Color();
-        p.depth = mirrorPyramid.Depth();
-    }
-    else f.reflectionFallback = error;
-#else
-    // Only the small mirror is reduced. No main-view copy or SSR mips.
-    p.coarse = p.color;
-    const auto cw = (w + 7) / 8, ch = (h + 7) / 8;
-    if (r.filterStrength > 0 && FilterMobileMirror(cw, ch))
-    {
-        p.coarse = coarseMirror.get();
-        p.trace.z = float(cw);
-        p.trace.w = float(ch);
+        if (mirrorPyramid.Prepare(*assets, mirrorColor.get(), mirrorDepth.get(), error))
+        {
+            p.color = mirrorPyramid.Color();
+            p.depth = mirrorPyramid.Depth();
+        }
+        else f.reflectionFallback = error;
     }
     else
-    {
-        if (r.filterStrength > 0) f.reflectionFallback = "mobile_prefilter_unavailable";
-        p.trace.z = float(w);
-        p.trace.w = float(h);
-    }
 #endif
+    {
+        // Only the small mirror is reduced. No main-view copy or SSR mips.
+        p.coarse = p.color;
+        const auto cw = (w + 7) / 8, ch = (h + 7) / 8;
+        if (r.filterStrength > 0 && FilterMobileMirror(cw, ch))
+        {
+            p.coarse = coarseMirror.get();
+            p.trace.z = float(cw);
+            p.trace.w = float(ch);
+        }
+        else
+        {
+            if (r.filterStrength > 0) f.reflectionFallback = "mobile_prefilter_unavailable";
+            p.trace.z = float(w);
+            p.trace.w = float(h);
+        }
+    }
     p.planarActive = true;
     p.viewProjection = mirror.camera.viewProj;
     MatrixInverse(p.inverse, p.viewProjection);
@@ -1200,6 +1199,8 @@ void SceneRenderer::State::Publish(RenderFrame& f)
     info.particleStats = particles.Stats().ToJson();
     info.effectStats = effects.Stats();
     info.pipeline = {{"request_id", result.requestId}, {"device_generation", generation},
+        {"render_profile", IsMobileRender() ? "mobile" : "desktop"},
+        {"mobile_reflections", UseMobileReflections()},
         {"viewport", {rect.x, rect.y, rect.width, rect.height}}, {"fxaa", result.fxaa},
         {"replayed", result.replayed}, {"hi_z", result.hiZ}, {"gpu_culling", result.gpuCulling},
         {"hdr", result.hdr}, {"shadow_map", result.shadowMap}, {"rt_shadow", result.rtShadow}, {"rtao", result.rtao},
@@ -1239,6 +1240,7 @@ void SceneRenderer::State::Publish(RenderFrame& f)
         {"truncated_local", lightInfo.modern ? lightInfo.visibleLocal - lightInfo.localCount : 0u},
         {"tile_size", grid.tile}, {"grid", {grid.columns, grid.rows, grid.slices}},
         {"max_lights_per_tile", lightInfo.maxLightsPerTile},
+        {"pretransformed", lightInfo.pretransformed}, {"reused", lightInfo.reused},
         {"mask_words", grid.words}, {"quality", lightInfo.low ? "low" : "standard"},
         {"table_format", "rgba32f"}, {"max_cluster_lights", nullptr}};
     if (lightInfo.invalidSun)

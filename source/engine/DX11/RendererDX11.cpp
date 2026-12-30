@@ -30,6 +30,7 @@ static IDXGISwapChain* SwapChain = nullptr;
 static UINT PresentInterval = 1;
 static ComPtr<ID3D11RenderTargetView> RenderTargetView;
 static ComPtr<ID3D11DepthStencilView> DepthStencilView;
+static ComPtr<ID3DUserDefinedAnnotation> Annotation;
 static uint FrameBufferWidth = 0;
 static uint FrameBufferHeight = 0;
 
@@ -161,6 +162,9 @@ bool CreateDX11Device(CScreen* InScreen)
             if (!PresentInterval && GLog) GLog->Info("Presentation mode: DX11 interval 0");
             D3D11Device = device.Detach();
             ImmediateContext = context.Detach();
+            ImmediateContext->QueryInterface(IID_PPV_ARGS(Annotation.ReleaseAndGetAddressOf()));
+            if (Annotation && !Annotation->GetStatus() && !GetModuleHandleW(L"renderdoc.dll"))
+                Annotation.Reset();
             break;
         }
         GLog->Warning("DX11 device creation failed for driver %d: 0x%08lX", driver, hr);
@@ -810,6 +814,10 @@ bool RendererDx11::BeginRenderPass(const RenderPassDesc& desc)
     activeColorTarget_ = resolvedColorTarget;
     activeDepthTarget_ = resolvedDepthTarget;
 
+    const auto* label = desc.debugName && *desc.debugName ? desc.debugName : "Graphics";
+    BeginLabel(label);
+    NameOutput(targetRtv, targetRtv == RenderTargetView.Get() ? "MainOutput" : label, "Color");
+    NameOutput(targetDsv, targetDsv == DepthStencilView.Get() ? "MainOutput" : label, "Depth");
     ImmediateContext->OMSetRenderTargets(targetRtv ? 1u : 0u, targetRtv ? &targetRtv : nullptr, targetDsv);
     GDeviceState = {};
     GDeviceState.rts[0] = targetRtv;
@@ -878,35 +886,45 @@ void RendererDx11::EndRenderPass()
     ImmediateContext->OMSetBlendState(saved.blend.Get(), saved.blendFactor, saved.sampleMask);
     ImmediateContext->RSSetState(saved.rasterizer.Get());
     ImmediateContext->RSSetViewports(saved.viewportCount, saved.viewports.data());
+    EndLabel();
     RhiDebugTracker::Get().OnEndRenderPass(*this);
+}
+
+void RendererDx11::BeginLabel(const char* name)
+{
+    if (!Annotation) return;
+    wchar_t wide[256];
+    const bool valid = name && *name && MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, ARRAYSIZE(wide));
+    Annotation->BeginEvent(valid ? wide : L"Aurora");
+}
+
+void RendererDx11::EndLabel()
+{
+    if (Annotation) Annotation->EndEvent();
+}
+
+void RendererDx11::NameOutput(ID3D11View* view, const char* pass, const char* role, uint32 slot)
+{
+    if (!Annotation || !view) return;
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(resource.GetAddressOf());
+    UINT length = 0;
+    if (!resource || SUCCEEDED(resource->GetPrivateData(WKPDID_D3DDebugObjectName, &length, nullptr)))
+        return;
+    std::string name = std::string(pass) + "." + role;
+    if (slot) name += std::to_string(slot);
+    resource->SetPrivateData(WKPDID_D3DDebugObjectName, static_cast<UINT>(name.size()), name.data());
 }
 
 void RendererDx11::PushDebugGroup(const char* name)
 {
     RhiDebugTracker::Get().OnPushDebugGroup(name);
-    if (!ImmediateContext || !name)
-        return;
-    ComPtr<ID3DUserDefinedAnnotation> annotation;
-    if (SUCCEEDED(ImmediateContext->QueryInterface(IID_PPV_ARGS(annotation.GetAddressOf()))) && annotation)
-    {
-        std::wstring wide;
-        while (*name)
-        {
-            wide.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*name)));
-            ++name;
-        }
-        annotation->BeginEvent(wide.c_str());
-    }
+    BeginLabel(name);
 }
 
 void RendererDx11::PopDebugGroup()
 {
-    if (ImmediateContext)
-    {
-        ComPtr<ID3DUserDefinedAnnotation> annotation;
-        if (SUCCEEDED(ImmediateContext->QueryInterface(IID_PPV_ARGS(annotation.GetAddressOf()))) && annotation)
-            annotation->EndEvent();
-    }
+    EndLabel();
     RhiDebugTracker::Get().OnPopDebugGroup();
 }
 
@@ -1008,6 +1026,7 @@ void RendererDx11::Shutdown()
 
     SwapChain->Release();
     SwapChain = nullptr;
+    Annotation.Reset();
     ImmediateContext->Flush();
     ImmediateContext->Release();
     ImmediateContext = nullptr;

@@ -224,6 +224,7 @@ if(WIN32)
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/GuiWin.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/Input.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/NamedPipe.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/RenderDocWin.cpp
     )
 endif()
 source_group_by_dir(GA_ENGINE_RUNTIME_SOURCES)
@@ -238,7 +239,7 @@ if(USE_VULKAN)
     target_link_libraries(engine PUBLIC ga_vulkan)
 endif()
 if(WIN32)
-    target_link_libraries(engine PRIVATE advapi32 psapi PUBLIC ole32 windowscodecs)
+    target_link_libraries(engine PRIVATE advapi32 psapi shell32 PUBLIC ole32 windowscodecs)
 endif()
 
 

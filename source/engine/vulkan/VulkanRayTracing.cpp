@@ -1,4 +1,5 @@
 #include "vulkan/VulkanInternal.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Core/EngineCVars.h"
 
 #if GA_VULKAN_RAY_TRACING
@@ -34,7 +35,7 @@ void RenderDeviceVulkan::QueryRayTracingSupport(VkPhysicalDevice physical,
     const std::vector<VkExtensionProperties>& extensions)
 {
     supportsRayTracing_ = false;
-    if (!VulkanRayTracingEnabled())
+    if (IsMobileRender() || !VulkanRayTracingEnabled())
         return;
     if (instanceApiVersion_ < VK_API_VERSION_1_2 || deviceApiVersion_ < VK_API_VERSION_1_2)
         return;

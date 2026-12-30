@@ -14,6 +14,8 @@
 
 ## 2. 产物与缓存路径
 
+Windows Vulkan 的 CharacterSample 可显式加 `-MobilePreview`，发布与 Android 共用的移动资源并用 `--render-profile mobile` 启动。构建、可选 Shader 行号、APK 校验和双端实帧对照见 [Mobile Preview](../../architecture/mobile-preview.md)。
+
 | 后端 | 配置 | CMake/CTest 目录 | 发布目录前缀 |
 | :--- | :--- | :--- | :--- |
 | Vulkan | Debug | `intermediate\windows\Vulkan\Debug` | `Binaries\<模块>-vk-debug` |

@@ -78,9 +78,10 @@ def _help_tree() -> Dict[str, Any]:
             "vfx": "Discover and validate ParticleEffect assets, preview ticks and compare reference frames offline.",
             "instance": "Query a node's instances with --node, --offset and --limit.",
             "scene": "Query, duplicate, export-template, expand offline, or batch --file FILE [--capture PNG --check-errors].",
-            "render": "Query capabilities, lights, node-status, material-status, visibility or stats for the last rendered scene.",
+            "render": "Query profile, capabilities, lights, node-status, material-status, visibility or stats.",
+            "renderdoc": "Check capture status or queue RDC files on a Windows session launched with --renderdoc.",
             "camera": "Project, screen-ray, unproject, screen-bounds or frustum using the rendered viewport.",
-            "verify": "Run verification suites (smoke | playthrough | demo | rhi | cross-backend | android | android-character | harmonyos | all).",
+            "verify": "Run verification suites (smoke | playthrough | demo | mobile-preview | rhi | cross-backend | android | android-character | harmonyos | all).",
             "smoke-fbx": "Run end-to-end Phase 0 verification against FBXViewer.",
         },
     }
@@ -899,6 +900,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("a", type=Path)
     p_diff.add_argument("b", type=Path)
 
+    rd = sub.add_parser("renderdoc", help="Windows RenderDoc capture").add_subparsers(dest="action", required=True)
+    _add_target_args(rd.add_parser("status", help="Show pending captures, files and errors"))
+    capture = rd.add_parser("capture", help="Queue RDCs. If paused, step delay + frames, then query status.")
+    _add_target_args(capture)
+    capture.add_argument("--frames", type=int, default=1, help="Number of consecutive captures (1-16)")
+    capture.add_argument("--delay", type=int, default=0, help="Skip this many simulation frames (0-3600)")
+
     p_rhi = sub.add_parser("rhi", help="RHI frame diagnostics commands")
     _add_target_args(p_rhi)
     p_rhi.add_argument("action", choices=["capture", "passes", "work", "dump", "pick", "export-target"])
@@ -953,7 +961,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_asset.add_argument("--albedo-range", type=json.loads, help="Target linear luminance range [min,max] as JSON")
 
     for group, actions in (
-        ("render", ["capabilities", "refresh", "stats", "culling", "lights", "node-status", "material-status", "visibility"]),
+        ("render", ["profile", "capabilities", "refresh", "stats", "culling", "lights", "node-status", "material-status", "visibility"]),
         ("camera", ["project", "screen-ray", "unproject", "screen-bounds", "frustum"]),
     ):
         diag = sub.add_parser(group, help="Inspect the last rendered scene and actual viewport")
@@ -1146,14 +1154,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver = sub.add_parser("verify", help="Run automated verification suite")
     p_ver.add_argument(
         "--suite",
-        choices=["smoke", "playthrough", "demo", "rhi", "cross-backend", "android", "android-character", "harmonyos", "all"],
+        choices=["smoke", "playthrough", "demo", "mobile-preview", "rhi", "cross-backend", "android", "android-character", "harmonyos", "all"],
         default="playthrough",
     )
     p_ver.add_argument("--renderer", choices=["vulkan", "dx11"], default="vulkan")
     p_ver.add_argument("--fbx-viewer", type=Path)
     p_ver.add_argument("--fbx-viewer-dx11", type=Path)
     p_ver.add_argument("--character-sample", type=Path)
-    p_ver.add_argument("--scenario", choices=SCENARIOS, help="Run one demo or android-character scenario")
+    p_ver.add_argument("--scenario", choices=SCENARIOS, help="Run one demo, mobile-preview or android-character scenario")
     p_ver.add_argument("--serial", help="Device serial (for --suite android or harmonyos)")
     p_ver.add_argument("--package", default="com.gaengine.app", help="Android package name (for --suite android)")
     p_ver.add_argument("--bundle", default="com.gaengine.fbxviewer", help="HarmonyOS bundle name (for --suite harmonyos)")
@@ -1203,10 +1211,15 @@ def main() -> int:
             )
             return 0
         if args.subcommand == "verify":
-            _assert(args.scenario is None or args.suite in ("demo", "android-character"), "--scenario requires demo or android-character")
+            _assert(args.scenario is None or args.suite in ("demo", "mobile-preview", "android-character"), "--scenario requires a CharacterSample suite")
             _assert(args.scenario != "vfx" or args.suite == "demo", "vfx requires the Windows demo suite")
-            if args.suite in ("demo", "all"):
+            if args.suite in ("demo", "mobile-preview", "all"):
                 _assert(args.character_sample is not None, f"--character-sample is required for {args.suite}")
+            if args.suite == "mobile-preview":
+                _assert(args.renderer == "vulkan", "Mobile Preview requires Vulkan")
+                from verify_mobile_preview import run_mobile_preview_suite
+                run_mobile_preview_suite(args.character_sample, args.out_dir, args.scenario)
+                return 0
             if args.suite == "demo":
                 run_demo_suite(args.character_sample, args.renderer, args.out_dir, args.scenario)
                 return 0
@@ -1527,6 +1540,11 @@ def main() -> int:
                                                    frames=args.frames, normalized=args.normalized,
                                                    delay_frames=args.delay_frames))
                 return 0
+            if args.subcommand == "renderdoc":
+                reply = (client.renderdoc_status() if args.action == "status" else
+                         client.renderdoc_capture(args.frames, delay=args.delay))
+                _print_json(reply)
+                return 0 if reply["ok"] else 1
             if args.subcommand == "rhi":
                 if args.action == "capture":
                     _print_json(client.rhi_capture_frame(args.detail))

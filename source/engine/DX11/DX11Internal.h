@@ -236,6 +236,9 @@ public:
     PresentationStats GetPresentationStats() const override { return presentation_; }
 
 private:
+    static void BeginLabel(const char* name);
+    static void EndLabel();
+    static void NameOutput(ID3D11View* view, const char* pass, const char* role, uint32 slot = 0);
     PresentationStats presentation_;
     struct FrameQueries
     {

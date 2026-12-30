@@ -768,6 +768,16 @@ class AuroraAgentClient(ABC):
     def render_capabilities(self) -> Dict[str, Any]:
         return self.request("render.capabilities")
 
+    def render_profile(self) -> Dict[str, Any]:
+        return self.request("render.profile")
+
+    def renderdoc_status(self) -> Dict[str, Any]:
+        return self.request("renderdoc.status")
+
+    def renderdoc_capture(self, frames: int = 1, *, delay: int = 0) -> Dict[str, Any]:
+        """Queue simulation frames. A paused session must be stepped separately."""
+        return self.request("renderdoc.capture", {"frames": frames, "delay": delay})
+
     def render_refresh(self, detail: str = "summary") -> Dict[str, Any]:
         return self.request("render.refresh", detail=detail)
 

@@ -180,6 +180,7 @@ struct ImageStorage
     std::shared_ptr<VulkanDeviceLifetime> lifetime;
     VkDevice device;
     VkImage image = VK_NULL_HANDLE;
+    bool debugNamed = false;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     std::vector<VkImageView> mipViews;
@@ -209,7 +210,7 @@ struct Framebuffer
     std::shared_ptr<ImageStorage> color, depth;
 };
 
-// Names often point at temporary caller storage. Copy only during a detailed capture.
+// Names often point at temporary caller storage. Copy only when tracing.
 struct CaptureLabel
 {
     char text[56]{};
@@ -728,6 +729,9 @@ private:
     bool SetOutputTargets(RenderTarget* color, RenderTarget* depth);
     void BeginOutputPass(const char* label = nullptr);
     void EndOutputPass();
+    void BeginLabel(VkCommandBuffer command, const char* name) const;
+    void EndLabel(VkCommandBuffer command) const;
+    void NameImage(ImageStorage& image, const char* pass, const char* role, uint32 index = 0) const;
     void ClearOutput(int mask, const Color&, float);
     VkResult Submit(VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE,
         const VkPresentInfoKHR* present = nullptr);
@@ -748,6 +752,9 @@ private:
     std::shared_ptr<VulkanDeviceLifetime> lifetime_;
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;
+    PFN_vkCmdBeginDebugUtilsLabelEXT beginLabel_ = nullptr;
+    PFN_vkCmdEndDebugUtilsLabelEXT endLabel_ = nullptr;
+    PFN_vkSetDebugUtilsObjectNameEXT setName_ = nullptr;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory_{};

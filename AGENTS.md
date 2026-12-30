@@ -95,6 +95,7 @@ python .\tools\agent\aurora_cli.py verify --suite harmonyos --serial <serial> --
 - 灯光、材质、提交统计与坐标投影：[scene-diagnostics.md](docs/agent/skills/scene-diagnostics.md)
 - `FBXViewer` 与 `CharacterSample` 自动试玩剧本：[fbxviewer-and-character-playthrough.md](docs/agent/skills/fbxviewer-and-character-playthrough.md)
 - RHI 帧诊断、RT 读回与资产校验回滚：[rhi-render-debugging.md](docs/agent/skills/rhi-render-debugging.md)
+- Windows Vulkan 移动预览、RenderDoc 截帧和 Android 对照：[mobile-preview.md](docs/architecture/mobile-preview.md)
 - `TextureGraph` 程序化纹理与 PBR 纹理路由预设：[assets-and-texturegen.md](docs/agent/skills/assets-and-texturegen.md)
 - 扫描资产离线摄入、`preview_sheet.png` 与 `asset.*` 目录发现：[scanned-assets-and-catalog.md](docs/agent/skills/scanned-assets-and-catalog.md)
 - CDLOD 地形控制、非破坏性雕刻与 Jolt 物理查询/贴地：[terrain-and-physics.md](docs/agent/skills/terrain-and-physics.md)

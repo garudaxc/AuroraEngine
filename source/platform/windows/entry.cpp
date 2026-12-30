@@ -1,4 +1,5 @@
 #include "NamedPipe.h"
+#include "RenderDocWin.h"
 
 #include "Core/AgentServer.h"
 #include "Core/Application.h"
@@ -178,6 +179,8 @@ void WindowsInputWndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam
 
 static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    if (message == WM_KEYDOWN && wParam == VK_F12 && !(lParam & (1 << 30)) && RenderDocWin::OnHotkey())
+        return 0;
     switch (message)
     {
     case WM_CLOSE:
@@ -358,6 +361,7 @@ static const char* RendererTypeName(RendererType type)
 
 static bool ExecuteSingleFrame(Engine& engine, Application& app, float dt, NamedPipeServer* dispatchPipe)
 {
+    RenderDocWin::Frame capture;
     Profiler& profiler = Profiler::Get();
     profiler.BeginFrame();
     bool frameOk = true;
@@ -376,6 +380,7 @@ static bool ExecuteSingleFrame(Engine& engine, Application& app, float dt, Named
         }
         frameOk = engine.RenderOneFrame(dt);
     }
+    capture.Finish(frameOk);
     if (GRenderDevice)
     {
         const PresentationStats ps = GRenderDevice->GetPresentationStats();
@@ -505,6 +510,7 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
             if (server)
             {
                 InputInjector::Get().Reset(GEventDisPatcher);
+                RenderDocWin::Detach(*server);
                 server->ClearHostHooks();
             }
         }
@@ -517,6 +523,7 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
 
     if (agentServer)
     {
+        RenderDocWin::Attach(*agentServer);
         AgentHostHooks hooks;
         hooks.stepOneFrame = [&](float dt) -> bool {
             if (GMainScreen.Minimized && !headless)
@@ -802,6 +809,8 @@ static int EngineLoop(Engine& engine, Application& app, NamedPipeServer* namedPi
 
 int RunWindowsApplication(const char* commandLine, const WindowsApplicationOptions& options)
 {
+    if (!RenderDocWin::Initialize(options.renderDoc))
+        return EXIT_FAILURE;
     RegisterEngineCVars();
     if (auto* application = Application::GetCurrentApplication())
         application->OnConfigureStartup();

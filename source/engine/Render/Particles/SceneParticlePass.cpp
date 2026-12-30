@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "Render/Particles/SceneParticlePass.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/Pipeline/SceneRenderExtractor.h"
 #include "Render/TextureGen/TextureGraph.h"
 #include "Resource/TextureSource.h"
@@ -120,49 +121,54 @@ bool SceneParticlePass::Prepare(const ExtractedRenderScene& scene, IShaderAssetL
     if (params.gasCount && !densityGraph.empty() && (!density_ || densitySeed_ != pc.seed_))
     {
 #if defined(_WIN32) && (defined(USE_DX11) || defined(USE_VULKAN))
-        try
+        if (!IsMobileRender())
         {
-            TextureGenParams tex;
-            tex.width = tex.height = 128;
-            tex.seed = pc.seed_;
-            if (!textures || !(density_ = textures->Generate(TextureGraph::Load(densityGraph), tex)))
+            try
             {
-                error = "Particle density texture generation failed.";
+                TextureGenParams tex;
+                tex.width = tex.height = 128;
+                tex.seed = pc.seed_;
+                if (!textures || !(density_ = textures->Generate(TextureGraph::Load(densityGraph), tex)))
+                {
+                    error = "Particle density texture generation failed.";
+                    return false;
+                }
+            }
+            catch (const std::exception& e)
+            {
+                error = e.what();
                 return false;
             }
-            densitySeed_ = pc.seed_;
         }
-        catch (const std::exception& e)
-        {
-            error = e.what();
-            return false;
-        }
+        else
 #else
         (void)textures;
-        // A linear red channel exported from the same graph and seed as the live generator.
-        auto image = densityGraph;
-        image.replace_extension(std::to_string(pc.seed_) + ".png");
-        TextureMipPayload payload;
-        TextureTargetSpec target;
-        target.generateMips = false;
-        std::atomic<bool> cancelled{false};
-        if (!FileTextureSource(image).ProducePayload(payload, target, cancelled, error))
-            return false;
-        if (!payload.IsValid() || payload.width != 128 || payload.height != 128 ||
-            payload.format != Surface::FMT_R8G8B8A8)
+#endif
         {
-            error = "Invalid particle density texture: " + image.u8string();
-            return false;
-        }
-        const Texture::Desc desc{128, 128, 1, 1, payload.format, Surface::USAGE_DEFAULT, 0, 0};
-        density_ = device.CreateTexture2D(desc, {payload.mips[0].data(), payload.mips[0].size(), 128 * 4});
-        if (!density_)
-        {
-            error = "Cannot upload particle density texture: " + image.u8string();
-            return false;
+            // A linear red channel exported from the same graph and seed as the live generator.
+            auto image = densityGraph;
+            image.replace_extension(std::to_string(pc.seed_) + ".png");
+            TextureMipPayload payload;
+            TextureTargetSpec target;
+            target.generateMips = false;
+            std::atomic<bool> cancelled{false};
+            if (!FileTextureSource(image).ProducePayload(payload, target, cancelled, error))
+                return false;
+            if (!payload.IsValid() || payload.width != 128 || payload.height != 128 ||
+                payload.format != Surface::FMT_R8G8B8A8)
+            {
+                error = "Invalid particle density texture: " + image.u8string();
+                return false;
+            }
+            const Texture::Desc desc{128, 128, 1, 1, payload.format, Surface::USAGE_DEFAULT, 0, 0};
+            density_ = device.CreateTexture2D(desc, {payload.mips[0].data(), payload.mips[0].size(), 128 * 4});
+            if (!density_)
+            {
+                error = "Cannot upload particle density texture: " + image.u8string();
+                return false;
+            }
         }
         densitySeed_ = pc.seed_;
-#endif
     }
     stats_ = {};
     stats_.node = owner_;

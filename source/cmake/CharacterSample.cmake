@@ -1,6 +1,7 @@
 if(WIN32 AND TARGET ViewerShaderPacks)
     add_executable(CharacterSample WIN32
         sample/CharacterSample/CharacterSample.cpp
+        sample/CharacterSample/MobilePreview.cpp
         sample/CharacterSample/DemoSession.cpp
         sample/CharacterSample/NightLighting.cpp
         sample/CharacterSample/InspectionSession.cpp
@@ -9,7 +10,7 @@ if(WIN32 AND TARGET ViewerShaderPacks)
     target_compile_options(CharacterSample PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
     target_link_options(CharacterSample PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/ENTRY:wmainCRTStartup>)
     target_include_directories(CharacterSample PRIVATE sample/CharacterSample)
-    target_link_libraries(CharacterSample PRIVATE engine winmm)
+    target_link_libraries(CharacterSample PRIVATE engine winmm bcrypt)
 
     set(character_src_assets "${CMAKE_CURRENT_SOURCE_DIR}/../dev/data/sample/character")
     set(character_runtime_assets "${viewerArtifactDir}/assets")

@@ -1,4 +1,5 @@
 #include "Render/RHI/Renderer.h"
+#include "Render/RHI/RenderProfile.h"
 #include "Render/RHI/FrameReadback.h"
 #include "Shader/ShaderAsset.h"
 #include "Core/Log.h"
@@ -97,6 +98,12 @@ IRenderDevice* CreateVulkanDevice(CScreen* screen);
 
 IRenderDevice* IRenderDevice::CreateDevice(RendererType InType, CScreen* InScreen)
 {
+    if (IsMobileRender() && InType != RendererType::Vulkan)
+    {
+        GLog->Error("CreateDevice: the mobile render profile requires Vulkan.");
+        return nullptr;
+    }
+    LockRenderProfile();
     IRenderDevice* device = nullptr;
     if (InType == RendererType::DirectX11)
     {
