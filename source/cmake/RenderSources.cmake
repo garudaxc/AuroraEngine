@@ -79,6 +79,8 @@ set(GA_RENDER_COMMON_SOURCES
     Terrain/TerrainFeatures.cpp
     Terrain/TerrainGenerator.cpp
     Terrain/TerrainHydrology.cpp
+    Terrain/TerrainRiver.cpp
+    Terrain/TerrainWatershed.cpp
     Terrain/TerrainRenderer.cpp
 
     TextureGen/MarkingAtlas.cpp

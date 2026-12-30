@@ -13,6 +13,9 @@ using namespace Aurora;
 using json = nlohmann::json;
 namespace
 {
+constexpr char kValley[] = "terrain-valley";
+constexpr char kClassicValley[] = "terrain-valley-classic";
+
 json Read(const std::filesystem::path& file)
 {
     std::ifstream stream(file, std::ios::binary);
@@ -176,7 +179,19 @@ void AddWorkLights(json& children)
 
 json ReadRecipe(const std::filesystem::path& directory, const DemoMode& mode)
 {
-    auto recipe = Read(directory / (std::string(mode.id) + ".json"));
+    const bool classicValley = std::string_view(mode.id) == kClassicValley;
+    auto recipe = Read(directory / (std::string(classicValley ? kValley : mode.id) + ".json"));
+    if (classicValley)
+    {
+        // Both views of the valley use the same seed, controls, lighting and cameras.
+        for (auto& node : recipe.at("nodes"))
+            if (node.at("name") == "Terrain")
+            {
+                node.at("components").at("Terrain")["landform_mode"] = "classic";
+                return recipe;
+            }
+        throw std::runtime_error("Valley demo requires a Terrain node.");
+    }
     if (mode.layout != DemoLayout::Daylight)
         return recipe;
     // Daylight inherits the yard's terrain and prefabs. The replacement arrays
@@ -254,7 +269,9 @@ const std::vector<DemoGroup>& DemoSession::Groups()
         {"stress", "Stress tests", {
             {"ridge", "ridge", "Ridge", DemoLayout::Ridge},
             {"depot", "depot", "Depot", DemoLayout::Depot}}},
-        {"terrain-valley", "Alpine valley", {{"terrain-valley", "standard", "Standard", DemoLayout::Character}}},
+        {kValley, "Alpine valley", {
+            {kValley, "standard", "Watershed", DemoLayout::Character},
+            {kClassicValley, "classic", "Classic", DemoLayout::Character}}},
         {"particles", "Particles", {{"particles", "standard", "Standard", DemoLayout::Particles}}},
 #if defined(_WIN32)
         {"vfx", "GPU effects", {{"vfx", "standard", "Impact and fire", DemoLayout::Particles}}},
@@ -311,6 +328,10 @@ bool DemoSession::Load(const std::filesystem::path& directory, const std::string
             next.spawn = Point(recipe.at("spawn"));
             next.yaw = recipe.value("yaw_deg", -90.0f) * (Mathf::PI / 180);
             ReadViews(next, recipe.at("views"), recipe.value("initial_view", 0u));
+            // Keep the selected viewpoint for direct A/B comparisons. Reload still resets it.
+            if (next.group_ == result.group_ && next.mode_ != result.mode_ &&
+                std::string_view(next.Group().id) == kValley && result.view <= next.views.size())
+                next.view = result.view;
             Assemble(directory, next.Mode().layout, recipe, doc);
         }
         // Scene::Deserialize preserves the previous scene on a failed prefab link.

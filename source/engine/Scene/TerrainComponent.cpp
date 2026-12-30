@@ -45,6 +45,15 @@ std::array<float, 3> ReadVec3(const nlohmann::json& j, const std::array<float, 3
 
 // Reflection patches and raw recipe loads must enforce the same constraints.
 using nlohmann::json;
+
+bool ValidateLandformMode(std::string_view mode, std::string& error)
+{
+    if (mode == "classic" || mode == "watershed")
+        return true;
+    error = "landform_mode must be classic or watershed.";
+    return false;
+}
+
 template<typename T>
 bool ReadOption(const json& obj, const char* name, T& output, std::string& error,
     std::optional<double> lo = {}, std::optional<double> hi = {})
@@ -120,6 +129,12 @@ bool ParseFeature(const json& obj, TerrainFeature& f, std::string& error)
     }
     else if (f.type == "river")
     {
+        std::string profile = "uniform";
+        if (!ReadOption(obj, "profile", profile, error)) return false;
+        profile = ToLowerAscii(profile);
+        if (profile != "natural" && profile != "uniform")
+            return fail("Expected river profile uniform or natural.");
+        f.naturalRiver = profile == "natural";
         f.width = 8.0f;
         f.branches = f.mode == "auto" ? 2 : 0;
         if (f.mode == "manual" && (obj.contains("branches") || obj.contains("threshold_area")))
@@ -178,6 +193,18 @@ bool ParseErosion(const json& doc, TerrainErosion& erosion, std::string& error)
         {
             error = std::string("erosion.") + name + " must be an object.";
             return false;
+        }
+        if (hydraulic)
+        {
+            std::string routing = "d8";
+            if (!ReadOption(params, "routing", routing, error)) return false;
+            routing = ToLowerAscii(routing);
+            if (routing != "mfd" && routing != "d8")
+            {
+                error = "Expected erosion.hydraulic.routing d8 or mfd.";
+                return false;
+            }
+            erosion.multiFlow = routing == "mfd";
         }
         if (!ReadOption(params, "enabled", enabled, error) ||
             !ReadOption(params, "iterations", iterations, error, 1, 64) ||
@@ -435,6 +462,13 @@ const TypeDesc& TerrainComponent::StaticTypeDesc()
             .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
         .Field("preset", &TerrainComponent::preset_).Summary().Default(std::string("nordic_hills"))
             .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
+        .Field("landform_mode", &TerrainComponent::landformMode_).Summary().Default(std::string("watershed"))
+            .Help("Use watershed generation by default. Select classic to compare landforms.")
+            .Validate([](const FieldDesc&, const json& value, std::string& error) {
+                std::string mode;
+                return ReflectionDetail::ParseString(value, mode, error) && ValidateLandformMode(mode, error);
+            })
+            .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
         .Field("height_source", &TerrainComponent::heightSource_)
             .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
         .Field("splat_source", &TerrainComponent::splatSource_)
@@ -444,14 +478,14 @@ const TypeDesc& TerrainComponent::StaticTypeDesc()
         .Field("splat_ops", &TerrainComponent::splatOps_)
             .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
         .Field("features", &TerrainComponent::features_)
-            .Help("Array of mountain_range, river or road features. Use world-space points_xy or mode auto.")
+            .Help("Array of mountain_range, river or road features. Use world-space points_xy or mode auto. River profile: uniform or natural.")
             .Validate([](const FieldDesc&, const json& value, std::string& error) {
                 std::vector<TerrainFeature> parsed;
                 return ParseFeatures(value, parsed, error);
             })
             .OnChanged([](TerrainComponent& c) { c.MarkTerrainDirty(); })
         .Field("erosion", &TerrainComponent::erosion_)
-            .Help("Hydraulic and thermal erosion profiles and rock_layer/sediment_layer material indices.")
+            .Help("Hydraulic (routing d8 or mfd) and thermal erosion profiles and rock_layer/sediment_layer material indices.")
             .Validate([](const FieldDesc&, const json& value, std::string& error) {
                 TerrainErosion parsed;
                 return ParseErosion(value, parsed, error);
@@ -502,9 +536,11 @@ bool ParseTerrainRecipe(const TerrainComponent& comp, const Vector3f& nodeWorldP
     outRecipe.lodMorphStart = std::clamp(comp.lodMorphStart_, 0.25f, 0.95f);
     outRecipe.seed = comp.seed_;
     outRecipe.preset = ToLowerAscii(comp.preset_.empty() ? "nordic_hills" : comp.preset_);
-    if (!ParseFeatures(comp.features_, outRecipe.features, error) ||
+    if (!ValidateLandformMode(comp.landformMode_, error) ||
+        !ParseFeatures(comp.features_, outRecipe.features, error) ||
         !ParseErosion(comp.erosion_, outRecipe.erosion, error))
         return false;
+    outRecipe.watershed = comp.landformMode_ == "watershed";
 
     if (!comp.heightSource_.is_null() && !comp.heightSource_.empty())
     {

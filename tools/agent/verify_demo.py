@@ -630,24 +630,53 @@ def _run_valley_road(c, points, out, report):
     require(run["finish_error_m"] < 1.6 and run["min_road_mask"] > .5 and run["distance_m"] > 175, run)
 
 
-def check_terrain_valley(c, out, report, *, mobile=False):
-    c.terrain_flush()
-    terrain = c.terrain_summary(detail="full")["result"]["terrains"][0]
-    report["terrain"] = {k: terrain[k] for k in ("world_size_xy", "heightmap_resolution", "splatmap_resolution",
-                         "actual_height_range", "mask_names", "timings_ms", "estimated_vram_bytes")}
-    masks = ["mountain", "ridge", "flow", "erosion", "deposition", "road", "road_shoulder",
-             "riverbed", "riverbank", "vegetation_exclusion"]
-    require(terrain["world_size_xy"] == [512, 512] and set(masks) <= set(terrain["mask_names"])
-            and terrain["heightmap_resolution"] == terrain["splatmap_resolution"] == 1024, report["terrain"])
-    for i, label in enumerate(("valley", "confluence", "ridges", "survey"), 1):
-        c.request("demo.view", {"index": i})
-        snapshot(c, out / (label + ".png"))
-        require(c.render_stats()["result"]["terrain"]["visible_patches"] > 0, label)
-    for mode in ("slope", "terrain-lod", "lit"):
-        c.scene_set("/PostProcess", components={"PostProcess": {"visualization_mode": mode}})
-        if mode != "lit":
-            snapshot(c, out / (mode + ".png"))
+def _valley_sections(c, rivers, report, *, natural, mobile):
+    """Check the main channel and the tributary where it cuts across the steep eastern slope."""
+    step = 1 if mobile else .5
+    radius = int(16 / step)
+    count = 2 * radius + 1
+    probes = []
+    main = (80, 52, -8, -30, -70, -110, -155, -205)
+    for index, station_y in enumerate((*main, 84, 78, 72)):
+        points = rivers[int(index >= len(main))]["points"]
+        i = min(range(1, len(points) - 1), key=lambda j: abs(points[j][1] - station_y))
+        x, y, _ = points[i]
+        dx, dy = (points[i + 1][j] - points[i - 1][j] for j in (0, 1))
+        scale = step / math.hypot(dx, dy)
+        probes.extend([x - dy * scale * k, y + dx * scale * k] for k in range(-radius, radius + 1))
+    samples = c.terrain_sample(probes, masks=["riverbed", "riverbank"])["result"]["samples"]
+    require(len(samples) == len(probes), "Incomplete river sections")
+    for s in samples:
+        w = s["splat_weights"]
+        require(s["inside"] and len(w) == 4 and min(w) >= 0 and abs(sum(w) - 1) < 1e-5, s)
 
+    rows = report["river_sections"] = []
+    banks = []
+    for start in range(0, len(samples), count):
+        section = samples[start:start + count]
+        # Integrate coverage so sub-texel movement does not quantize the width to whole samples.
+        width = sum(s["masks"]["riverbed"] for s in section) * step
+        banks.extend(s["splat_weights"] for s in section
+                     if s["masks"]["riverbank"] > .25 and s["masks"]["riverbed"] < .5)
+        z = section[radius]["height"]
+        relief = min(max(s["height"] for s in side) - z for side in (section[:radius], section[radius+1:]))
+        rows.append(dict(center_xy=probes[start + radius], bed_width_m=width, lower_bank_relief_m=relief,
+                         max_grade=max(abs(a["height"] - b["height"]) / step
+                                       for a, b in zip(section, section[1:]))))
+    widths = [row["bed_width_m"] for row in rows[:len(main)]]
+    require(banks, "No riverbank samples")
+    metrics = report["river_section_stats"] = dict(
+        width_range_m=max(widths) - min(widths), bank_samples=len(banks),
+        mixed_bank_ratio=sum(max(w) < .8 for w in banks) / len(banks),
+        min_tributary_relief_m=min(row["lower_bank_relief_m"] for row in rows[len(main):]),
+        bank_gravel_stddev=pstdev(w[2] for w in banks))
+    if natural:
+        require(min(widths) > 0 and metrics["width_range_m"] > .4
+                and metrics["mixed_bank_ratio"] > .75 and metrics["bank_gravel_stddev"] > .025
+                and metrics["min_tributary_relief_m"] > 0, metrics)
+
+
+def _valley_paths(c, terrain, report, *, mobile):
     road, = [p for p in terrain["paths"] if p["type"] == "road"]
     rivers = sorted((p for p in terrain["paths"] if p["type"] == "river"), key=lambda p: -p["width"])
     require(len(rivers) == 2, "Missing river or tributary")
@@ -681,22 +710,143 @@ def check_terrain_valley(c, out, report, *, mobile=False):
                    min_weight=min(s["splat_weights"][layer] for s in samples),
                    max_error_m=max(abs(s["height"] - h["point"][2]) for s, h in zip(samples, hits, strict=True)))
         profiles.append(row)
-        require(row["min_mask"] > .7 and row["min_weight"] > .5 and row["min_exclusion"] > .7
+        require(row["min_mask"] > .7 and row["min_exclusion"] > .7
                 and row["max_error_m"] < .001 and all(abs(sum(s["splat_weights"]) - 1) < 1e-5 for s in samples), row)
+        if is_road or spec.get("profile") != "natural":
+            require(row["min_weight"] > .5, row)
         if not is_road:
+            weights = [s["splat_weights"] for s in samples]
+            row.update(profile=spec.get("profile", "uniform"),
+                       min_soil_gravel_rock=min(sum(w[1:]) for w in weights),
+                       mean_soil=sum(w[layer] for w in weights) / len(weights),
+                       non_pure_soil_ratio=sum(w[layer] < .95 for w in weights) / len(weights))
             row["min_depth_m"] = min(p[2] - s["height"] for p, s in zip(stations, samples, strict=True))
             require(row["min_depth_m"] > 0, row)
+            if row["profile"] == "natural":
+                require(row["min_soil_gravel_rock"] > .6 and row["mean_soil"] > .2
+                        and row["non_pure_soil_ratio"] > .4, row)
 
+    river_profiles = [row["profile"] for row in profiles if row["type"] == "river"]
+    natural = "natural" in river_profiles
+    report["routing"] = terrain["erosion"]["hydraulic"].get("routing", "d8")
+    if natural or report["routing"] == "mfd":
+        require(river_profiles == ["natural", "natural"] and report["routing"] == "mfd",
+                (river_profiles, report["routing"]))
+    _valley_sections(c, rivers, report, natural=natural, mobile=mobile)
+    return road["points"]
+
+
+_VALLEY_MASKS = ("mountain", "ridge", "flow", "erosion", "deposition", "road", "road_shoulder",
+                 "riverbed", "riverbank", "vegetation_exclusion")
+_WATERSHED_MASKS = ("channel", "divide")
+
+
+def _valley_landform(c, report, *, mobile):
+    """Measure relief and drainage topology even when full map exports are disabled."""
+    side = 16 if mobile else 32
+    coords = [(i + .5) * 512 / side - 256 for i in range(side)]
+    points = [[x, y] for y in coords for x in coords]
+    masks = ("mountain", "ridge", *_WATERSHED_MASKS)
+    samples = c.terrain_sample(points, masks=masks)["result"]["samples"]
+    require(len(samples) == len(points) and all(s["inside"] for s in samples), "Incomplete valley grid")
+    heights = [s["height"] for s in samples]
+    report["relief_m"] = max(heights) - min(heights)
+    for name in masks:
+        values = [s["masks"][name] for s in samples]
+        report[name] = dict(min=min(values), max=max(values), mean=sum(values) / len(values))
+        require(all(0 <= v <= 1 for v in values) and max(values) > min(values), (name, report[name]))
+    require(any(s["masks"]["channel"] != s["masks"]["divide"] for s in samples), "Identical channel and divide")
+    return heights
+
+
+def _valley_bank_shadows(lit, unshadowed):
+    """Catch false caster silhouettes on the sun-facing bank in fixed view 2."""
+    w, h, shaded = decode_png_rgb(lit)
+    width, height, clear = decode_png_rgb(unshadowed)
+    require((width, height) == (w, h), "Mismatched shadow comparison")
+    # A globally disabled shadow pass would also hide the triangles.
+    require(any(clear[i] - shaded[i] > 50 for i in range(0, len(clear), 3 * 16)),
+            "No directional shadow in the confluence view")
+    # At 1280 x 720 these are the two small outcrops just above the bend.
+    fractions = []
+    for left, top, right, bottom in ((96, 144, 110, 163), (117, 163, 133, 176)):
+        dark = count = 0
+        for y in range(round(h * top / 720), round(h * bottom / 720)):
+            for x in range(round(w * left / 1280), round(w * right / 1280)):
+                i = (y * w + x) * 3
+                base = sum(clear[i:i+3])
+                if base > 3 * 55:
+                    count += 1
+                    dark += 2 * sum(shaded[i:i+3]) < base
+        require(count > 0, "Expected a sunlit bank in the confluence view")
+        fractions.append(dark / count)
+    require(max(fractions) < .08, f"Unexpected self-shadow on river bank: {fractions}")
+    return fractions
+
+
+def check_terrain_valley(c, out, report, *, mobile=False):
+    c.terrain_flush()
+    terrain = c.terrain_summary(detail="full")["result"]["terrains"][0]
+    report["terrain"] = {k: terrain[k] for k in ("world_size_xy", "heightmap_resolution", "splatmap_resolution",
+                         "actual_height_range", "mask_names", "timings_ms", "estimated_vram_bytes")}
+    landform = report["terrain"]["landform_mode"] = terrain.get("landform_mode")
+    require(landform == "watershed", f"Expected watershed landform_mode, got {landform!r}")
+    masks = _VALLEY_MASKS + _WATERSHED_MASKS
+    require(terrain["world_size_xy"] == [512, 512] and set(masks) <= set(terrain["mask_names"])
+            and terrain["heightmap_resolution"] == terrain["splatmap_resolution"] == 1024, report["terrain"])
+    for i, label in enumerate(("valley", "confluence", "ridges", "survey"), 1):
+        c.request("demo.view", {"index": i})
+        snapshot(c, out / (label + ".png"))
+        require(c.render_stats()["result"]["terrain"]["visible_patches"] > 0, label)
+        if i == 2 and not mobile:
+            c.scene_set("/SunLight", components={"Light": {"cast_shadows": False}})
+            try:
+                clear = snapshot(c, out / "confluence-no-shadows.png")
+            finally:
+                c.scene_set("/SunLight", components={"Light": {"cast_shadows": True}})
+            report["bank_shadow_fractions"] = _valley_bank_shadows(out / "confluence.png", clear)
+    for mode in ("slope", "terrain-lod", "lit"):
+        c.scene_set("/PostProcess", components={"PostProcess": {"visualization_mode": mode}})
+        if mode != "lit":
+            snapshot(c, out / (mode + ".png"))
+
+    road = _valley_paths(c, terrain, report, mobile=mobile)
     if not mobile and os.getenv("AURORA_VALLEY_PREVIEWS", "1") != "0":
         maxima = report["preview_max_u8"] = _valley_maps(c, out, masks)
         require(all(maxima.values()), maxima)
-    _run_valley_road(c, road["points"], out, report)
+    _run_valley_road(c, road, out, report)
     c.request("demo.view", {"index": 3})
     eroded = snapshot(c, out / "erosion-on.png")
-    c.terrain_set_recipe(node="/Terrain", erosion={"hydraulic": {"enabled": False}, "thermal": {"enabled": False}})
+    heights = _valley_landform(c, report.setdefault("watershed", {}), mobile=mobile)
+    # Replace only the two enable flags. Keep routing, material layers and all other parameters fixed.
+    erosion = terrain["erosion"].copy()
+    for phase in ("hydraulic", "thermal"):
+        erosion[phase] = dict(erosion.get(phase, {}), enabled=False)
+    c.terrain_set_recipe(node="/Terrain", erosion=erosion)
     before = snapshot(c, out / "erosion-off.png")
     report["erosion_diff"] = compare_png(eroded, before)
     require(report["erosion_diff"]["changed_ratio"] > .001, report["erosion_diff"])
+    disabled = c.terrain_summary(detail="full")["result"]["terrains"][0]
+    off = report["erosion_off"] = {k: disabled[k] for k in ("landform_mode", "mask_names", "timings_ms")}
+    persistent = set(masks) - {"flow", "erosion", "deposition"}
+    require(disabled["landform_mode"] == landform and disabled["erosion"] == erosion
+            and persistent <= set(disabled["mask_names"]), off)
+    unweathered = _valley_landform(c, off, mobile=mobile)
+    off["mean_height_change_m"] = sum(abs(a - b) for a, b in zip(heights, unweathered, strict=True)) / len(heights)
+    relief = report["watershed"]["relief_m"]
+    require(.75 * relief < off["relief_m"] < 1.25 * relief and 0 < off["mean_height_change_m"] < .1 * relief, off)
+
+    # A second rebuild restores the exact erosion recipe for a same-view mode comparison.
+    c.terrain_set_recipe(node="/Terrain", landform_mode="classic", erosion=terrain["erosion"])
+    classic = c.terrain_summary(detail="full")["result"]["terrains"][0]
+    fallback = report["classic"] = {k: classic[k] for k in ("landform_mode", "mask_names", "timings_ms")}
+    require(classic["landform_mode"] == "classic" and set(_VALLEY_MASKS) <= set(classic["mask_names"])
+            and not set(_WATERSHED_MASKS).intersection(classic["mask_names"]), fallback)
+    for key in ("seed", "features", "erosion"):
+        require(classic[key] == terrain[key], f"Changing landform_mode also changed {key}")
+    _valley_paths(c, classic, fallback, mobile=mobile)
+    report["landform_diff"] = compare_png(eroded, snapshot(c, out / "classic.png"))
+    require(report["landform_diff"]["changed_ratio"] > .001, report["landform_diff"])
 
 
 def check_outdoor_lighting(c, out, report, *, mobile=False):
@@ -1040,7 +1190,7 @@ def run_case(executable, renderer, name, out, report):
     with tempfile.TemporaryDirectory(prefix="aurora-demo-") as empty:
         session = AuroraSession(executable, renderer=renderer, agent_mode="dev", headless=True,
                                 extra_args=["--demo", name, "--width", "1280", "--height", "720"],
-                                cwd=empty, log_dir=out, startup_timeout_s=90)
+                                cwd=empty, log_dir=out, startup_timeout_s=120 if name == "terrain-valley" else 90)
         with session as c:
             c.pause()
             c.step(3, DT)

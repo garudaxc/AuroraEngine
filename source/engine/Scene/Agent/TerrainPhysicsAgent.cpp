@@ -57,7 +57,7 @@ constexpr std::size_t kMaxTerrainSamples = 4096u;
 constexpr std::size_t kTerrainReplyBudget = 4u * 1024u * 1024u - 4096u;
 constexpr const char* kTerrainMasks[] = {
     "mountain", "ridge", "road", "road_shoulder", "riverbed", "riverbank",
-    "flow", "erosion", "deposition", "vegetation_exclusion",
+    "flow", "channel", "divide", "erosion", "deposition", "vegetation_exclusion",
 };
 constexpr std::size_t kMaxPhysicsBatchRays = 1024u;
 constexpr std::size_t kMaxDropPoints = 1024u;
@@ -631,6 +631,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                     {"visible", tc->visible_},
                     {"collision_enabled", tc->collisionEnabled_},
                     {"preset", tc->preset_},
+                    {"landform_mode", tc->landformMode_},
                     {"seed", tc->seed_},
                     {"world_size_xy", {tc->worldSizeXY_.x, tc->worldSizeXY_.y}},
                     {"height_range", {tc->minHeight_, tc->maxHeight_}},
@@ -692,7 +693,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                             // Keep complete paths only, so the last point is always the endpoint.
                             const bool variable = path.type == "river" && path.featureIndex < recipe.features.size() &&
                                 recipe.features[path.featureIndex].mode == "auto";
-                            const size_t pathBytes = 192 + (variable ? 106 : 80) * path.points.size();
+                            const size_t pathBytes = 192 + (!path.sectionScales.empty() ? 132 : variable ? 106 : 80) * path.points.size();
                             if (pathBytes > remainingBytes)
                             {
                                 item["paths_truncated"] = true;
@@ -707,7 +708,12 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                                 {"type", path.type}, {"feature_index", path.featureIndex},
                                 {"width", path.width}, {"depth", path.depth}, {"points", std::move(points)},
                             });
-                            if (variable)
+                            if (!path.sectionScales.empty())
+                            {
+                                item["paths"].back()["section_scales"] = path.sectionScales;
+                                item["paths"].back()["depth_scales"] = path.depthScales;
+                            }
+                            else if (variable)
                                 item["paths"].back()["section_scales"] = RiverSectionScales(*field, path);
                         }
                     }
@@ -823,6 +829,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 "height_ops":{"type":"array"},
                 "height_source":{"type":"object"},
                 "heightmap_resolution":{"type":"integer"},
+                "landform_mode":{"type":"string","enum":["classic","watershed"]},
                 "layer_texture_resolution":{"type":"integer"},
                 "layers":{"type":"array"},
                 "lod_distance_scale":{"type":"number"},
@@ -866,7 +873,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 "heightmap_resolution", "splatmap_resolution", "layer_texture_resolution",
                 "patch_grid_size", "lod_distance_scale", "lod_morph_start",
                 "triplanar_slope_min_deg", "triplanar_slope_max_deg",
-                "seed", "preset", "height_source", "splat_source",
+                "seed", "preset", "landform_mode", "height_source", "splat_source",
                 "height_ops", "splat_ops", "features", "erosion", "layers", "macro_variation",
             };
 
@@ -920,6 +927,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 {"revision", server_ ? server_->Revision() : scene_.Revision()},
                 {"scene_revision", scene_.Revision()},
                 {"preset", tc->preset_},
+                {"landform_mode", tc->landformMode_},
                 {"seed", tc->seed_},
                 {"synced", sync},
                 {"actual_height_range", {tc->actualMinHeight_, tc->actualMaxHeight_}},
@@ -955,6 +963,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
                 "op":{"type":"string"},
                 "points":{"type":"array"},
                 "points_xy":{"type":"array"},
+                "profile":{"type":"string"},
                 "radius":{"type":"number"},
                 "right_slope":{"type":"number"},
                 "seed_offset":{"type":"integer"},
@@ -1045,7 +1054,7 @@ void SceneAgentBridge::RegisterTerrainAndPhysicsCommands(AgentServer& server)
             if (isFeature)
             {
                 opDoc = json{{"type", opKind}};
-                for (const char* k : {"mode", "points_xy", "start_xy", "end_xy", "seed_offset",
+                for (const char* k : {"mode", "profile", "points_xy", "start_xy", "end_xy", "seed_offset",
                     "width", "falloff", "shoulder", "layer", "bed_layer", "bank_layer", "max_slope_deg",
                     "depth", "height", "branches", "threshold_area", "left_slope", "right_slope"})
                 {

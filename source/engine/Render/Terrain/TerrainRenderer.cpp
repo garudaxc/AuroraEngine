@@ -1429,18 +1429,30 @@ bool TerrainRenderer::DrawShadow(const ExtractedRenderScene& extracted,
         if (!patch || !patch->geometry)
             continue;
 
-        uint32 shadowLod = (std::min)(1u, entry.quadtree.MaxLodLevel());
-        if (worldTexel > 0)
+        // Cull against the light so off-screen terrain still casts. LOD and
+        // morph must follow the receiver's camera, or a finer caster can sit
+        // above the visible surface and shadow it along triangle edges.
+        const auto& eye = extracted.camera.eye;
+        if (extracted.hasCamera)
         {
-            float step = (std::max)(entry.cpuField->CellSizeX(), entry.cpuField->CellSizeY());
-            shadowLod = 0;
-            while (step > 0 && step * 2 <= worldTexel && shadowLod < entry.quadtree.MaxLodLevel())
-            {
-                ++shadowLod;
-                step *= 2;
-            }
+            entry.quadtree.SelectPatches(lightWorldToClip, eye, entry.recipe.lodDistanceScale,
+                entry.recipe.lodMorphStart, 0u, entry.shadowPatches);
         }
-        entry.quadtree.SelectShadowPatches(lightWorldToClip, shadowLod, entry.shadowPatches);
+        else
+        {
+            uint32 shadowLod = (std::min)(1u, entry.quadtree.MaxLodLevel());
+            if (worldTexel > 0)
+            {
+                float step = (std::max)(entry.cpuField->CellSizeX(), entry.cpuField->CellSizeY());
+                shadowLod = 0;
+                while (step > 0 && step * 2 <= worldTexel && shadowLod < entry.quadtree.MaxLodLevel())
+                {
+                    ++shadowLod;
+                    step *= 2;
+                }
+            }
+            entry.quadtree.SelectShadowPatches(lightWorldToClip, shadowLod, entry.shadowPatches);
+        }
         if (entry.shadowPatches.empty()) continue;
         if (cascade >= entry.shadowPatchInstanceBuffer.size() ||
             !EnsurePatchInstanceBuffer(entry.shadowPatchInstanceBuffer[cascade],
@@ -1458,7 +1470,8 @@ bool TerrainRenderer::DrawShadow(const ExtractedRenderScene& extracted,
             static_cast<float>(entry.quadtree.MaxLodLevel())));
         shadow_.object.Set(shadow_.texelParams, Vector4f(static_cast<float>(field.resolution),
             1.0f / static_cast<float>(field.resolution), field.CellSizeX(), field.CellSizeY()));
-        shadow_.object.Set(shadow_.morphCamera, Vector4f(0.0f, 0.0f, 0.0f, 0.0f));
+        shadow_.object.Set(shadow_.morphCamera, extracted.hasCamera
+            ? Vector4f(eye.x, eye.y, eye.z, 1.0f) : Vector4f(0.0f, 0.0f, 0.0f, 0.0f));
         shadow_.material.SetTexture(shadow_.heightmapTex, entry.heightTex.ActiveTexture());
 
         RenderOperator op(patch->geometry.get(), RenderOperator::PT_TRIANGLELIST, 0, 0,

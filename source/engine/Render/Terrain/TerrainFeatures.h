@@ -11,11 +11,11 @@ struct TerrainPath
     float scale = 1.0f;
 };
 
-// Multiply the profile's reference width and depth by the scale at each station.
+// Legacy automatic channels use the same catchment scale for width and depth.
 std::vector<float> RiverSectionScales(const TerrainCpuField& field, const TerrainProfile& profile);
 
 bool ApplyTerrainHydrology(const TerrainRecipe& recipe, TerrainCpuField& field, std::vector<float>& h,
-    std::vector<TerrainPath>& rivers, std::atomic<bool>* cancelFlag, std::string& error);
+    std::vector<TerrainPath>& rivers, std::atomic<bool>* cancelFlag, std::string& error, bool preRoute = false);
 bool ApplyTerrainFeatures(const TerrainRecipe& recipe, TerrainCpuField& field, std::vector<float>& h,
     std::atomic<bool>* cancelFlag, std::string& error);
 bool PaintTerrainFeatures(const TerrainRecipe& recipe, const TerrainCpuField& field, uint32 res,

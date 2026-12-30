@@ -120,6 +120,7 @@ struct TerrainFeature
     int bedLayer = 2;
     int bankLayer = 1;
     std::uint64_t seedOffset = 0;
+    bool naturalRiver = false;
 };
 
 struct TerrainErosion
@@ -132,6 +133,7 @@ struct TerrainErosion
     float thermalStrength = 0.3f;
     int rockLayer = 3;
     int sedimentLayer = 2;
+    bool multiFlow = false;
 };
 
 struct TerrainRecipe
@@ -157,8 +159,10 @@ struct TerrainRecipe
     std::vector<TerrainSplatOp> splatOps;
     std::vector<TerrainFeature> features;
     TerrainErosion erosion;
+    bool watershed = true;
     bool HasLandforms() const
     {
+        // The choice of generator alone must not allocate masks or repaint an imported terrain.
         return !features.empty() || erosion.hydraulicIterations > 0 || erosion.thermalIterations > 0;
     }
     std::array<TerrainLayerConfig, 4> layers;
@@ -199,6 +203,7 @@ public:
     // Procedural recipe & unified texture sources (JSON-serialized, lightweight)
     std::uint64_t seed_ = 4201ull;
     std::string preset_ = "nordic_hills"; // flat | nordic_hills | alpine_ridge | canyon | plateau | custom
+    std::string landformMode_ = "watershed"; // watershed | classic
     nlohmann::json heightSource_;
     nlohmann::json splatSource_;
     nlohmann::json heightOps_;

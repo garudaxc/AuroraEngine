@@ -1,5 +1,6 @@
 #include "Core/stdheader.h"
 #include "Render/Terrain/TerrainFeatures.h"
+#include "Render/Terrain/TerrainDrainage.h"
 
 #include <algorithm>
 #include <array>
@@ -9,122 +10,142 @@ namespace Aurora
 {
 namespace
 {
-// A temporary drainage tree. Outlets are the boundary samples. The flood only
-// raises its own routing keys, leaving the actual lake beds available for carving.
-struct Drainage
-{
-    const int n;
-    const float dx, dy, diagonal;
-    const Vector2f origin;
-    const std::array<int, 8> offsets;
-    const std::array<float, 8> lengths;
-    std::atomic<bool>* cancel;
-    std::vector<int> receiver, order, area;
-
-    Drainage(const TerrainCpuField& field, std::atomic<bool>* flag)
-        : n(static_cast<int>(field.resolution)), dx(field.CellSizeX()), dy(field.CellSizeY()),
-          diagonal(std::hypot(dx, dy)), origin(field.WorldMinXY()),
-          offsets{1, -1, n, -n, n + 1, n - 1, -n + 1, -n - 1},
-          lengths{dx, dx, dy, dy, diagonal, diagonal, diagonal, diagonal}, cancel(flag) {}
-
-    bool Cancelled() const { return cancel && cancel->load(std::memory_order_relaxed); }
-
-    Vector2f Position(int i) const
-    {
-        return origin + Vector2f(static_cast<float>(i % n) * dx, static_cast<float>(i / n) * dy);
-    }
-
-    float Length(int i, int j) const
-    {
-        const int step = std::abs(i - j);
-        return step == n ? dy : (step == 1 ? dx : diagonal);
-    }
-
-    bool Route(const std::vector<float>& h)
-    {
-        // 16-bit priority buckets give O(grid size + 65536) work even when a
-        // large plateau drains through one spillway. Reuse area as FIFO links.
-        struct Bucket { int first = -1, last = -1; };
-        std::vector<Bucket> queues(65536);
-        std::vector<uint16_t> key(h.size());
-        const auto range = std::minmax_element(h.begin(), h.end());
-        const float scale = 65535.0f / (std::max)(0.001f, *range.second - *range.first);
-        receiver.assign(h.size(), -1);
-        area.assign(h.size(), -1);
-        order.clear();
-        order.reserve(h.size());
-
-        auto queue = [&](int i, int parent, int level) {
-            receiver[i] = parent;
-            const float value = (h[i] - *range.first) * scale;
-            key[i] = static_cast<uint16_t>((std::max)(level, static_cast<int>(std::clamp(value, 0.f, 65535.f) + 0.5f)));
-            Bucket& q = queues[key[i]];
-            if (q.first == -1)
-                q.first = i;
-            else
-                area[q.last] = i;
-            q.last = i;
-        };
-        for (int i = 0; i < n; ++i)
-        {
-            queue(i, i, 0);
-            queue(n * n - 1 - i, n * n - 1 - i, 0);
-            if (i > 0 && i + 1 < n)
-            {
-                queue(i * n, i * n, 0);
-                queue(i * n + n - 1, i * n + n - 1, 0);
-            }
-        }
-        for (int level = 0; level <= 65535; ++level)
-        {
-            Bucket& q = queues[level];
-            while (q.first != -1)
-            {
-                if ((order.size() & 16383u) == 0u && Cancelled())
-                    return false;
-                const int i = q.first;
-                q.first = area[i];
-                area[i] = 1;
-                order.push_back(i);
-                // Every strictly lower neighbour has already drained. On flats
-                // the FIFO predecessor supplies a strictly earlier receiver.
-                const int x = i % n;
-                const bool edge = receiver[i] == i;
-                float best = 0.0f;
-                for (int k = 0; k < 8; ++k)
-                {
-                    const int j = i + offsets[k];
-                    if (edge && (j < 0 || j >= n * n || std::abs(j % n - x) > 1))
-                        continue;
-                    if (receiver[j] == -1)
-                        queue(j, i, level);
-                    else if (!edge && key[j] < level)
-                    {
-                        const float slope = static_cast<float>(level - key[j]) / lengths[k];
-                        if (slope > best)
-                        {
-                            best = slope;
-                            receiver[i] = j;
-                        }
-                    }
-                }
-            }
-        }
-        for (auto it = order.rbegin(); it != order.rend(); ++it)
-        {
-            const int i = *it;
-            if (receiver[i] != i)
-                area[receiver[i]] += area[i];
-        }
-        return !Cancelled();
-    }
-};
+using TerrainDetail::Drainage;
 
 void AddMask(uint8_t& value, float metres)
 {
     // Both transport passes write the same distance scale. The two masks can
     // overlap if a sample is incised in one pass and receives soil in another.
     value = static_cast<uint8_t>((std::min)(255.f, value + 510.f * metres + 0.5f));
+}
+
+// Spread only this iteration's change, leaving the source relief intact.
+// Jacobi diffusion has variance 2 * weight * pitch^2 per axis per pass.
+// Bound work on very dense grids and keep at least 20% at the source.
+bool SpreadSediment(const Drainage& grid, const TerrainCpuField& field, const std::vector<float>& h,
+    std::vector<float>& delta, std::vector<float>& scratch)
+{
+    constexpr float sigma = 0.55f; // metres
+    const float pitch = (std::min)(grid.dx, grid.dy);
+    const int passes = static_cast<int>(std::clamp(std::ceil(sigma * sigma / (0.4f * pitch * pitch)), 1.f, 4.f));
+    const float wx = (std::min)(0.2f, sigma * sigma / (2.f * passes * grid.dx * grid.dx));
+    const float wy = (std::min)(0.2f, sigma * sigma / (2.f * passes * grid.dy * grid.dy));
+    for (int pass = 0; pass < passes; ++pass)
+    {
+        scratch = delta;
+        auto spread = [&](int i, int j, float weight) {
+            // Limit each exchange by both cells' headroom before applying
+            // its weight. Equal and opposite transfers preserve net volume.
+            if (delta[i] < delta[j])
+                std::swap(i, j);
+            const float amount = weight * (std::min)({delta[i] - delta[j],
+                (h[i] - field.minHeight) + delta[i], (field.maxHeight - h[j]) - delta[j]});
+            scratch[i] -= amount;
+            scratch[j] += amount;
+        };
+        for (int y = 0; y < grid.n; ++y)
+        {
+            if ((y & 15) == 0 && grid.Cancelled())
+                return false;
+            for (int x = 0; x < grid.n; ++x)
+            {
+                const int i = y * grid.n + x;
+                if (x + 1 < grid.n)
+                    spread(i, i + 1, wx);
+                if (y + 1 < grid.n)
+                    spread(i, i + grid.n, wy);
+            }
+        }
+        delta.swap(scratch);
+    }
+    return true;
+}
+
+bool ErodeMultiFlow(const TerrainErosion& erosion, Drainage& grid, TerrainCpuField& field,
+    std::vector<float>& h, std::vector<float>& sediment)
+{
+    auto& wear = field.masks["erosion"];
+    auto& deposit = field.masks["deposition"];
+    const float cellArea = grid.dx * grid.dy;
+    const float maxCut = 0.5f * (std::min)(1.f, std::sqrt(cellArea));
+    // Excess load travels farther along the floodplain instead of building
+    // a one-cell levee where a channel suddenly flattens.
+    const float maxFill = 0.16f * maxCut;
+    std::vector<uint16_t> levels;
+    std::vector<float> water(h.size()), delta(h.size());
+    for (int iteration = 0; iteration < erosion.hydraulicIterations; ++iteration)
+    {
+        if (grid.Cancelled() || (iteration % 4 == 0 && !grid.Route(h, &levels)))
+            return false;
+        std::fill(sediment.begin(), sediment.end(), 0.f);
+        std::fill(water.begin(), water.end(), cellArea);
+        std::fill(delta.begin(), delta.end(), 0.f);
+        for (int rank = static_cast<int>(grid.order.size()) - 1; rank >= 0; --rank)
+        {
+            if ((rank & 16383) == 0 && grid.Cancelled())
+                return false;
+            const int i = grid.order[rank];
+            if (grid.receiver[i] == i)
+                continue; // Export the remaining load at boundary outlets.
+            float total = 0.f, slopeSum = 0.f, dropSum = 0.f;
+            std::array<float, 8> weights{};
+            for (int k = 0; k < 8; ++k)
+            {
+                const int j = i + grid.offsets[k];
+                if (levels[j] >= levels[i] || h[j] >= h[i])
+                    continue;
+                const float drop = h[i] - h[j];
+                const float slope = drop / grid.lengths[k];
+                weights[k] = slope * slope;
+                total += weights[k];
+                slopeSum += weights[k] * slope;
+                dropSum += weights[k] * drop;
+            }
+            if (total == 0.f)
+            {
+                // Flat, flooded or locally reversed after a previous pass.
+                // The flood predecessor guarantees at least one exit. Do
+                // not use the artificial spill gradient for incision.
+                for (int k = 0; k < 8; ++k)
+                {
+                    const int j = i + grid.offsets[k];
+                    if (grid.area[j] < rank)
+                    {
+                        weights[k] = 1.f / grid.lengths[k];
+                        total += weights[k];
+                    }
+                }
+            }
+            const float invTotal = 1.f / total;
+            const float capacity = erosion.strength * std::sqrt(water[i]) * (slopeSum * invTotal);
+            const float deficit = capacity - sediment[i];
+            if (deficit > 0.f)
+                delta[i] = -(std::min)({0.25f * deficit, 0.45f * dropSum * invTotal, maxCut, h[i] - field.minHeight});
+            else
+                delta[i] = (std::min)({-deficit * erosion.deposition, maxFill, field.maxHeight - h[i]});
+            const float load = sediment[i] - delta[i];
+            for (int k = 0; k < 8; ++k)
+            {
+                if (weights[k] == 0.f)
+                    continue;
+                const int j = i + grid.offsets[k];
+                const float fraction = weights[k] * invTotal;
+                water[j] += water[i] * fraction;
+                sediment[j] += load * fraction;
+            }
+        }
+        if (!SpreadSediment(grid, field, h, delta, water))
+            return false;
+        for (size_t i = 0; i < h.size(); ++i)
+        {
+            h[i] += delta[i];
+            if (delta[i] < 0.f)
+                AddMask(wear[i], -delta[i]);
+            else
+                AddMask(deposit[i], delta[i]);
+        }
+    }
+    return true;
 }
 
 bool Erode(const TerrainErosion& erosion, Drainage& grid, TerrainCpuField& field, std::vector<float>& h)
@@ -137,7 +158,9 @@ bool Erode(const TerrainErosion& erosion, Drainage& grid, TerrainCpuField& field
     const float cellArea = grid.dx * grid.dy;
     const float maxStep = (std::min)(0.5f, 0.5f * std::sqrt(cellArea));
 
-    for (int iteration = 0; iteration < erosion.hydraulicIterations; ++iteration)
+    if (erosion.multiFlow && erosion.hydraulicIterations > 0 && !ErodeMultiFlow(erosion, grid, field, h, work))
+        return false;
+    for (int iteration = 0; !erosion.multiFlow && iteration < erosion.hydraulicIterations; ++iteration)
     {
         if (grid.Cancelled() || (iteration % 4 == 0 && !grid.Route(h)))
             return false;
@@ -397,12 +420,18 @@ bool ExtractRiver(const TerrainRecipe& recipe, size_t index, const Drainage& gri
 } // namespace
 
 bool ApplyTerrainHydrology(const TerrainRecipe& recipe, TerrainCpuField& field, std::vector<float>& h,
-    std::vector<TerrainPath>& rivers, std::atomic<bool>* cancelFlag, std::string& error)
+    std::vector<TerrainPath>& rivers, std::atomic<bool>* cancelFlag, std::string& error, bool preRoute)
 {
-    auto automatic = [](const TerrainFeature& f) { return f.type == "river" && f.mode == "auto"; };
-    const bool hydraulic = recipe.erosion.hydraulicIterations > 0;
-    const bool routing = hydraulic || std::any_of(recipe.features.begin(), recipe.features.end(), automatic);
-    if (!routing && recipe.erosion.thermalIterations == 0)
+    // Natural channels need a route before the wide valley can guide erosion.
+    // Uniform channels keep their original post-erosion extraction order.
+    auto automatic = [preRoute](const TerrainFeature& f) {
+        return f.type == "river" && f.mode == "auto" && f.naturalRiver == preRoute;
+    };
+    const bool hydraulic = !preRoute && recipe.erosion.hydraulicIterations > 0;
+    const bool thermal = !preRoute && recipe.erosion.thermalIterations > 0;
+    const bool routing = hydraulic || (thermal && field.masks.count("flow")) ||
+        std::any_of(recipe.features.begin(), recipe.features.end(), automatic);
+    if (!routing && !thermal)
         return true;
     if (field.resolution < 2 || field.resolution > 2048 ||
         field.worldSizeXY.x <= 0.f || field.worldSizeXY.y <= 0.f ||
@@ -415,7 +444,7 @@ bool ApplyTerrainHydrology(const TerrainRecipe& recipe, TerrainCpuField& field, 
     error = "Cancelled.";
     if (grid.Cancelled())
         return false;
-    if ((hydraulic || recipe.erosion.thermalIterations > 0) && !Erode(recipe.erosion, grid, field, h))
+    if ((hydraulic || thermal) && !Erode(recipe.erosion, grid, field, h))
         return false;
     if (routing)
     {

@@ -31,6 +31,7 @@
       "components": {
         "Terrain": {
           "preset": "custom",
+          "landform_mode": "watershed",
           "seed": 3107,
           "world_size_xy": [512, 512],
           "min_height": -32,
@@ -63,11 +64,11 @@
               "left_slope": 1.1, "right_slope": 1.5, "seed_offset": 77
             },
             {
-              "type": "river", "width": 10, "depth": 1.8, "falloff": 4, "bed_layer": 1, "bank_layer": 2,
+              "type": "river", "profile": "natural", "width": 10, "depth": 1.8, "falloff": 4, "bed_layer": 1, "bank_layer": 2,
               "points_xy": [[7, 169], [-11, 116], [18, 96], [2, 65], [21, 30], [13, -8], [38, -47], [14, -94], [41, -131], [23, -180], [53, -222], [48, -256]]
             },
             {
-              "type": "river", "width": 6, "depth": 1.2, "falloff": 3, "bed_layer": 1, "bank_layer": 2,
+              "type": "river", "profile": "natural", "width": 6, "depth": 1.2, "falloff": 3, "bed_layer": 1, "bank_layer": 2,
               "points_xy": [[111, 128], [83, 96], [91, 64], [54, 56], [21, 30]]
             },
             {
@@ -76,32 +77,32 @@
             }
           ],
           "erosion": {
-            "hydraulic": {"enabled": true, "iterations": 6, "strength": 0.24, "deposition": 0.29},
+            "hydraulic": {"enabled": true, "routing": "mfd", "iterations": 6, "strength": 0.24, "deposition": 0.29},
             "thermal": {"enabled": true, "iterations": 4, "talus_angle_deg": 38, "strength": 0.3},
             "rock_layer": 3, "sediment_layer": 1
           },
           "layers": [
             {
               "name": "alpine_meadow", "procedural_recipe": "grass",
-              "fallback_albedo": [0.118, 0.204, 0.058], "tile_size_m": 4, "height_contrast": 0.13,
+              "fallback_albedo": [0.118, 0.204, 0.058], "tile_size_m": 4, "height_contrast": 0.36,
               "splat_rule": {"base_weight": 0.65, "height_range": [-20, 59], "height_falloff": 17,
                              "slope_range_deg": [0, 26], "slope_falloff_deg": 8, "noise_strength": 0.33}
             },
             {
               "name": "dark_alluvium", "procedural_recipe": "soil",
-              "fallback_albedo": [0.117, 0.109, 0.096], "tile_size_m": 2.5, "fallback_roughness": 0.63,
+              "fallback_albedo": [0.117, 0.109, 0.096], "tile_size_m": 2.5, "height_contrast": 0.5, "fallback_roughness": 0.63,
               "splat_rule": {"height_range": [-20, 42], "slope_range_deg": [10, 29], "concavity_bias": 0.75,
                              "noise_scale": 0.025, "noise_strength": 0.29, "weight_scale": 0.65}
             },
             {
               "name": "ochre_gravel", "procedural_recipe": "gravel",
-              "fallback_albedo": [0.33, 0.27, 0.205], "tile_size_m": 2, "height_contrast": 0.12,
+              "fallback_albedo": [0.33, 0.27, 0.205], "tile_size_m": 2, "height_contrast": 0.5,
               "splat_rule": {"height_range": [26, 90], "slope_range_deg": [18, 43], "concavity_bias": 0.23,
                              "noise_scale": 0.044, "noise_strength": 0.34}
             },
             {
               "name": "blue_granite", "procedural_recipe": "rock", "triplanar": true,
-              "fallback_albedo": [0.24, 0.255, 0.28], "tile_size_m": 8, "height_contrast": 0.2,
+              "fallback_albedo": [0.24, 0.255, 0.28], "tile_size_m": 8, "height_contrast": 0.32,
               "splat_rule": {"height_range": [-32, 192], "slope_range_deg": [32, 90], "slope_falloff_deg": 9,
                              "concavity_bias": -0.31, "noise_scale": 0.045, "noise_strength": 0.27}
             }

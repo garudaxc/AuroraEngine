@@ -63,12 +63,17 @@ python -B tools/agent/aurora_cli.py session start --name valley --exe Binaries/C
 python -B tools/agent/aurora_cli.py terrain flush --session valley
 python -B tools/agent/aurora_cli.py terrain summary --session valley --node /Terrain
 # 顺序为路面、河床、支流汇入口。以负数开头的参数用等号传递。
-python -B tools/agent/aurora_cli.py terrain sample --session valley --points="-41,-83;13,-8;21,30" --masks road,riverbed,riverbank,flow,erosion,deposition,vegetation_exclusion
+python -B tools/agent/aurora_cli.py terrain sample --session valley --points="-41,-83;13,-8;21,30" --masks road,riverbed,riverbank,flow,channel,divide,erosion,deposition,vegetation_exclusion
+# 只切换地貌算法。改回 watershed 可恢复新版。
+python -B tools/agent/aurora_cli.py terrain set-recipe --session valley --node /Terrain --landform-mode classic
+python -B tools/agent/aurora_cli.py terrain flush --session valley
 ```
 
+- `landform_mode` 默认为 `watershed`，显式指定 `classic` 可对照旧算法。没有地貌特征且未启用独立侵蚀时不执行流域处理。山谷的 `channel` 和 `divide` 两张遮罩分别反映流域阶段的沟谷强度和分水岭，记录主河精刻、筑路前的地貌。CharacterSample 的 Alpine valley 菜单可切换 Watershed 和 Classic，并保留当前预设机位。菜单切换会重载场景，保留临时编辑时请用上面的配方命令。
+- 运行 `python -B tools/agent/compare_terrain_valley.py --character-sample Binaries/Character-vk-debug/CharacterSample.exe --renderer vulkan --out-dir tools/out/valley_compare` 可在独立进程中采集两组四机位实帧。工具用 512² 个世界坐标采样最终高度，按场景太阳方向计算无材质地形明暗图，不包含投影。输出含两份 little-endian float32 高度、PNG 和 `report.json`。比较坡度和岩石权重时两种模式都使用旧版选出的同一组山地点。
 - 摘要中的 `feature_count` 计配方条目，`path_count` 计已生成的道路和河道，支流单独计数。`mask_names` 列出已生成遮罩，`timings_ms` 记录 CPU 生成阶段耗时。异步改动后先执行 `terrain flush`。
-- `terrain summary --session valley --node /Terrain --detail full` 返回原始 `features`、`erosion` 和 `paths`。每条路径的 `feature_index` 指向配方下标，`points` 是世界 XYZ 中心线，道路 Z 表示路基标高，河流 Z 表示水面参考高程。自动河流的 `section_scales` 逐点乘以路径的 `width`、`depth` 即可得到当地河宽、深度。河床实际高度由 `terrain sample` 读取，场景只雕刻河槽。超出回复预算会省略后续完整路径，检查 `paths_truncated` 和顶层 `omitted`。
-- `terrain sample` 每次最多 4096 个点。传入 `--masks` 才会返回每点的 `masks`，名称可选 `mountain`、`ridge`、`road`、`road_shoulder`、`riverbed`、`riverbank`、`flow`、`erosion`、`deposition`、`vegetation_exclusion`。每个值独立落在 0..1，未生成的遮罩或地形外点返回 0。未知名称报错。`flow` 是天然地形汇水强度，可通过水力侵蚀或自动河网生成。植被布置可查询 `vegetation_exclusion`。
+- `terrain summary --session valley --node /Terrain --detail full` 返回原始 `features`、`erosion` 和 `paths`。每条路径的 `feature_index` 指向配方下标，`points` 是世界 XYZ 中心线，道路 Z 表示路基标高，河流 Z 表示水面参考高程。自然河流的 `section_scales`、`depth_scales` 分别乘以路径的 `width`、`depth` 得到当地参考宽深。普通自动河流沿用同一组 `section_scales` 缩放宽深。河床实际高度由 `terrain sample` 读取，场景只雕刻河槽。超出回复预算会省略后续完整路径，检查 `paths_truncated` 和顶层 `omitted`。
+- `terrain sample` 每次最多 4096 个点。传入 `--masks` 才会返回每点的 `masks`，名称可选 `mountain`、`ridge`、`channel`、`divide`、`road`、`road_shoulder`、`riverbed`、`riverbank`、`flow`、`erosion`、`deposition`、`vegetation_exclusion`。每个值独立落在 0..1，未生成的遮罩或地形外点返回 0。未知名称报错。`flow` 是天然地形汇水强度，可通过水力侵蚀或自动河网生成。植被布置可查询 `vegetation_exclusion`。
 - `splat_weights` 是四层材质的归一化 CPU 权重，默认层 0..3 依次为草地、泥土、砂砾、岩石。引擎在绘制时还会执行高度混合。道路和河床都能使用砂砾，用独立遮罩区分二者。追加 `splat_ops` 可以覆盖自动配色，遮罩保持原值。
 
 ### 3.2 编辑配方
@@ -78,7 +83,7 @@ python -B tools/agent/aurora_cli.py terrain sample --session valley --points="-4
 | type | 常用参数及默认值 | 编辑要点 |
 | --- | --- | --- |
 | `mountain_range` | `width=120`、`height=60`、`branches=6`、`layer=3` | `left_slope`、`right_slope` 为沿主脊方向两侧的剖面指数，范围 0.25..4，默认 1。支脊数 0..32。 |
-| `river` | `width=8`、`depth=2`、`falloff=6`、`bed_layer=2`、`bank_layer=1` | 手动按上游到下游给点，先写主河，再让支流终点落到主河。自动模式可指定源头 `start_xy`、汇水面积阈值 `threshold_area`（m²，0 自动）和支流数量上限 `branches`（默认 2）。 |
+| `river` | `profile="uniform"`、`width=8`、`depth=2`、`falloff=6`、`bed_layer=2`、`bank_layer=1` | 手动按上游到下游给点，先写主河，再让支流终点落到主河。自动模式可指定源头 `start_xy`、汇水面积阈值 `threshold_area`（m²，0 自动）和支流数量上限 `branches`（默认 2）。 |
 | `road` | `width=4`、`shoulder=1`、`falloff=6`、`max_slope_deg=12`、`layer=2` | 自动模式可成对给出 `start_xy`、`end_xy`。端点应在地形内且离河槽足够远。跨河受阻时移动端点到同岸。 |
 
 通过 `terrain sculpt --op road`、`--op river`、`--op mountain_range` 追加单条特征。需要替换整个特征数组或设置侵蚀时使用 `terrain set-recipe --file` 或 SDK。只更新提交的顶层字段，`features: []` 清空特征，`erosion: {}` 关闭新增侵蚀阶段，原 `height_ops` 中的 `thermal_erosion` 仍有效。建议从可编辑的 RGBA8 权重图或程序化基底开始，外部 BC7 KTX2 不能直接在 CPU 上叠画。
@@ -112,6 +117,8 @@ c.scene_undo()
 ```
 
 `hydraulic` 和 `thermal` 子对象存在即启用，设置 `enabled: false` 可单独停用。示例列出默认数值。两种侵蚀各支持 1..64 轮，水力 `strength` 和 `deposition` 范围 0..1，热侵蚀 `strength` 范围 0..0.5。同步构建失败时旧场景保留，异步构建错误由 `terrain flush` 报告。收到 `stale_revision` 时重新查询版本，核对配方再编辑。
+
+复现山谷的河岸过渡时，给干流和支流都指定 `profile: "natural"`，在侵蚀前形成宽谷，侵蚀后按两岸地形和弯曲方向调整河槽。`riverbed`、`riverbank` 仍可用于空间查询，查看实际材质请读取 `splat_weights`。水力侵蚀的 `routing` 默认 `"d8"`，山谷选择 `"mfd"` 让水和泥沙向多个下游格分散。两项可以分别启用。
 
 ```powershell
 python -B tools/agent/aurora_cli.py session stop valley

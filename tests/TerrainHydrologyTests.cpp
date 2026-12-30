@@ -99,8 +99,10 @@ int TestTerrainHydrology()
 
     // A ramp feeds a flat shelf. Compare across a drainage rebuild and make
     // sure a second identical run produces exactly the same transport masks.
+    for (bool multiFlow : {false, true})
     {
         TerrainRecipe ramp = recipe;
+        ramp.erosion.multiFlow = multiFlow;
         ramp.erosion.hydraulicIterations = 5;
         TerrainCpuField field = base, repeated = base;
         std::vector<TerrainPath> rivers;
@@ -123,6 +125,40 @@ int TestTerrainHydrology()
         auto copy = before;
         GA_CHECK(ApplyTerrainHydrology(ramp, repeated, copy, rivers, nullptr, error));
         GA_CHECK(h == copy && field.masks == repeated.masks && rivers.empty());
+    }
+
+    // A single source drains to all eight sides. A fully settling load
+    // stays inside the map, even after spreading beyond the first ring.
+    {
+        TerrainCpuField field = base;
+        field.worldSizeXY = {126.f, 126.f};
+        TerrainRecipe mound = recipe;
+        mound.worldSizeXY = field.worldSizeXY;
+        mound.erosion.multiFlow = true;
+        mound.erosion.hydraulicIterations = 1;
+        mound.erosion.deposition = 1.f;
+        std::vector<TerrainPath> rivers;
+        constexpr int centre = 32 * n + 32;
+        std::vector<float> h(n * n, 0.f);
+        h[centre] = 1.5f;
+        GA_CHECK(ApplyTerrainHydrology(mound, field, h, rivers, nullptr, error));
+        GA_CHECK(h[centre] < 1.5f && h[centre + 1] > h[centre + n + 1]);
+        for (int offset : {1, -1, n, -n})
+        {
+            GA_CHECK(std::abs(h[centre + offset] - h[centre + 1]) < 1.e-6f);
+            GA_CHECK(h[centre + 2 * offset] > 0.f);
+        }
+        for (int offset : {n + 1, n - 1, -n + 1, -n - 1})
+            GA_CHECK(h[centre + offset] > 0.f);
+        GA_CHECK(std::abs(std::accumulate(h.begin(), h.end(), 0.0) - 1.5) < 1.e-6);
+
+        // An enclosed depression has no real gradient toward the spillway.
+        // Priority-Flood must drain it without inventing erosive energy.
+        std::fill(h.begin(), h.end(), 0.f);
+        h[centre] = -1.5f;
+        const auto before = h;
+        GA_CHECK(ApplyTerrainHydrology(mound, field, h, rivers, nullptr, error));
+        GA_CHECK(h == before);
     }
 
     // At 45 degrees a 1.5 m isolated mound exceeds the talus angle along Y

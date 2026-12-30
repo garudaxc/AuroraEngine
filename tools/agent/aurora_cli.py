@@ -1064,6 +1064,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_terr.add_argument("--points", help="Semicolon-separated XY points '0,0;15,20' or JSON [[x,y],...]")
     p_terr.add_argument("--masks", help="Comma-separated terrain.sample masks, e.g. road,riverbed,flow")
     p_terr.add_argument("--preset", help="Terrain preset (flat|nordic_hills|alpine_ridge|canyon|plateau|custom)")
+    p_terr.add_argument("--landform-mode", choices=("classic", "watershed"),
+                        help="Terrain set-recipe generation mode. Omit to keep the current mode.")
     p_terr.add_argument("--seed", type=int, help="Deterministic terrain seed")
     p_terr.add_argument("--world-size", help="World size XY in meters, e.g. '256,256'")
     p_terr.add_argument("--min-height", type=float, help="Minimum terrain height in meters")
@@ -1081,6 +1083,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_terr.add_argument("--depth", type=float, help="River depth in meters")
     p_terr.add_argument("--bed-layer", type=int, help="Riverbed layer index [0..3]")
     p_terr.add_argument("--bank-layer", type=int, help="Riverbank layer index [0..3]")
+    p_terr.add_argument("--profile", choices=("uniform", "natural"), help="River cross-section profile")
     p_terr.add_argument("--center", help="Sculpt center XY, e.g. '0,0'")
     p_terr.add_argument("--radius", type=float, help="Sculpt brush radius in meters")
     p_terr.add_argument("--falloff", type=float, help="Sculpt falloff distance in meters")
@@ -1340,6 +1343,8 @@ def main() -> int:
                     fields = dict(base_payload)
                     if args.preset is not None:
                         fields["preset"] = args.preset
+                    if args.landform_mode is not None:
+                        fields["landform_mode"] = args.landform_mode
                     if args.seed is not None:
                         fields["seed"] = args.seed
                     if args.world_size is not None:
@@ -1382,6 +1387,7 @@ def main() -> int:
                         (args.depth, "depth"),
                         (args.bed_layer, "bed_layer"),
                         (args.bank_layer, "bank_layer"),
+                        (args.profile, "profile"),
                         (args.radius, "radius"),
                         (args.falloff, "falloff"),
                         (args.target_height, "target_height"),

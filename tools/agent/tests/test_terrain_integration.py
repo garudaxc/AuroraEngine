@@ -416,7 +416,9 @@ class TerrainIntegrationTests(unittest.TestCase):
         c.terrain_set_recipe(recipe, node="/Terrain", create_if_missing=True, sync=False)
         c.terrain_flush()
         first = c.terrain_summary(detail="full")["result"]["terrains"][0]
-        self.assertTrue({"erosion", "deposition", "flow", "road", "riverbed", "mountain"} <= set(first["mask_names"]))
+        self.assertEqual(first["landform_mode"], "watershed")
+        self.assertTrue({"erosion", "deposition", "flow", "road", "riverbed", "mountain", "channel", "divide"}
+                        <= set(first["mask_names"]))
         self.assertEqual({p["type"] for p in first["paths"]}, {"road", "river"})
         for path in first["paths"]:
             if path["type"] == "river":
@@ -434,6 +436,25 @@ class TerrainIntegrationTests(unittest.TestCase):
         c.scene_undo()
         c.terrain_flush()
         self.assertEqual(first["paths"], c.terrain_summary(detail="full")["result"]["terrains"][0]["paths"])
+
+    def test_natural_river_sculpt(self):
+        c = self.c
+        c.terrain_set_recipe(node="/Terrain", create_if_missing=True, preset="flat", seed=3107,
+                             world_size_xy=[127, 127], heightmap_resolution=128, splatmap_resolution=256,
+                             layer_texture_resolution=64, min_height=-16, max_height=32,
+                             erosion=dict(hydraulic=dict(iterations=2, routing="mfd")))
+        c.terrain_sculpt("river", node="/Terrain", profile="natural", width=10, depth=2,
+                         points_xy=[[0, 54], [-10, 25], [0, 0], [9, -25], [0, -60]])
+        c.terrain_flush()
+        terrain = c.terrain_summary(node="/Terrain", detail="full")["result"]["terrains"][0]
+        self.assertEqual(terrain["features"][0]["profile"], "natural")
+        self.assertEqual(terrain["erosion"]["hydraulic"]["routing"], "mfd")
+        river, = terrain["paths"]
+        for key in ("section_scales", "depth_scales"):
+            self.assertEqual(len(river[key]), len(river["points"]))
+            self.assertGreater(min(river[key]), 0)
+            self.assertGreater(max(river[key]) - min(river[key]), .01)
+        self.assertNotEqual(river["depth_scales"], river["section_scales"])
 
     def test_layer_recolor(self):
         """A full-coverage procedural layer must react to a base colour edit in the same process."""

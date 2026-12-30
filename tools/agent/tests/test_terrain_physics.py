@@ -59,6 +59,10 @@ class TerrainPhysicsOfflineTests(unittest.TestCase):
         self.assertEqual(a2.radius, 8.0)
         self.assertTrue(a2.sync)
 
+        river = parser.parse_args(["terrain", "sculpt", "--session", "outdoor",
+                                   "--op", "river", "--profile", "natural"])
+        self.assertEqual(river.profile, "natural")
+
         a3 = parser.parse_args([
             "physics", "raycast", "--session", "outdoor",
             "--origin", "0,0,100", "--dir", "0,0,-1", "--max-dist", "200", "--layers", "terrain,static",
@@ -108,6 +112,14 @@ class TerrainPhysicsOfflineTests(unittest.TestCase):
         terrain = dict(features=[dict(type="mountain_range", branches=3)], erosion=dict(hydraulic=dict(iterations=3)))
         update = request("set-recipe", "--json", json.dumps(terrain))
         self.assertEqual(update["params"], dict(terrain, sync=True))
+        for mode in ("classic", "watershed"):
+            switch = request("set-recipe", "--node", "/Terrain", "--landform-mode", mode,
+                             "--expected-revision", "17")
+            self.assertEqual(switch, dict(command="terrain.set_recipe", expected_revision=17,
+                                          params=dict(node="/Terrain", landform_mode=mode, sync=True)))
+        override = request("set-recipe", "--json", json.dumps(dict(terrain, landform_mode="classic")),
+                           "--landform-mode", "watershed")
+        self.assertEqual(override["params"], dict(terrain, landform_mode="watershed", sync=True))
         create = scene_templates.normalize_create_node(dict(op="create_node", name="Hills", terrain=terrain))
         self.assertEqual(create["components"]["Terrain"], terrain)
 
@@ -231,6 +243,9 @@ class TerrainPhysicsLiveTests(unittest.TestCase):
                 self.assertTrue(summary["ok"])
                 t0 = summary["result"]["terrains"][0]
                 self.assertEqual(t0["path"], "/Terrain")
+                self.assertEqual(t0["landform_mode"], "watershed")
+                self.assertNotIn("watershed", t0["timings_ms"])
+                self.assertEqual(t0["mask_names"], [])
                 self.assertEqual(t0["build_state"], "ready")
                 self.assertGreater(t0["compression_savings_pct"], 60.0)
 
@@ -349,6 +364,8 @@ class TerrainPhysicsLiveTests(unittest.TestCase):
                                           heightmap_resolution=128, splatmap_resolution=256)
                 rev = client.status()["revision"]
                 for patch_fields in (
+                    dict(landform_mode="unknown"),
+                    dict(landform_mode=1),
                     dict(features=[dict(type="road", points_xy=[[3, 0], [3, 0]])]),
                     dict(features=[dict(type="river", width=-1)]),
                     dict(features=[dict(type="road", start_xy=[0, 0])]),

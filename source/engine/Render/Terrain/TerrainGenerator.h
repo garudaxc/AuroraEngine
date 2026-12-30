@@ -30,6 +30,7 @@ struct TerrainProfile
     std::vector<Vector3f> points; // world XYZ, river reference surface or road grade
     float width = 0.0f;
     float depth = 0.0f;
+    std::vector<float> sectionScales, depthScales; // independent station multipliers for natural rivers
 };
 
 // Shared CPU height/splat representation synchronized between GPU CDLOD rendering and physics.
@@ -52,6 +53,7 @@ struct TerrainCpuField
     std::vector<uint8_t> splatRgba8;     // optional cached CPU splatmap [sy * splatResolution + sx] * 4
     std::map<std::string, std::vector<uint8_t>> masks; // unnormalized relative to each other, height grid
     std::vector<uint8_t> featureLayers; // two bits each for mountain, riverbed, bank and road
+    std::vector<uint8_t> riverCover, riverGravel; // optional alluvial cover and its gravel fraction
     std::vector<TerrainProfile> paths;
     std::map<std::string, double> timingsMs;
     float SampleMask(const std::string& name, float x, float y) const;
