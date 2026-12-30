@@ -11,7 +11,7 @@
 #include "Render/MeshGen/Sdf2D.h"
 #include "Render/MeshGen/Sdf3D.h"
 #include "Resource/GltfStaticScene.h"
-#include "Scene/ProceduralPrefab.h"
+#include "Scene/Procedural/ProceduralPrefab.h"
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 #include "Scene/ColliderComponent.h"

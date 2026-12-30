@@ -1,8 +1,8 @@
 #pragma once
 
 #include "FbxScene.h"
-#include "Render/BloomPass.h"
-#include "Render/Renderer.h"
+#include "Render/PostProcess/BloomPass.h"
+#include "Render/RHI/Renderer.h"
 
 #include <array>
 #include <filesystem>

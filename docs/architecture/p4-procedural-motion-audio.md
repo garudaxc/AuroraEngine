@@ -9,8 +9,8 @@
 | 对象 | 需要观察的行为 | 复用入口 |
 |---|---|---|
 | P1 工业箱门 | 开合、限位、中途反向、碰撞同步、锁扣声只触发一次 | P1 可动根、[PhysicsWorld](../../source/engine/Physics/PhysicsWorld.h)、[场景节点](../../source/engine/Scene/SceneNode.h) |
-| 原创四足巡检机 | 站立、起步、转向、斜坡、失足回收、停步、材质相关脚步声 | [物理查询](../../source/engine/Physics/PhysicsTypes.h)、[地形采样](../../source/engine/Render/TerrainGenerator.h)、P1 刚性零件 |
-| CharacterSample 骨骼 | 保留原有移动与镜头，接入一个手臂目标和一条腿部约束，权重为零时结果与原样例相同 | [动画混合](../../source/engine/Animation/SkeletalAnimation.h)、[CharacterLocomotion](../../source/sample/CharacterSample/CharacterLocomotion.h)、[SkinnedModel](../../source/engine/Render/SkinnedModel.cpp) |
+| 原创四足巡检机 | 站立、起步、转向、斜坡、失足回收、停步、材质相关脚步声 | [物理查询](../../source/engine/Physics/PhysicsTypes.h)、[地形采样](../../source/engine/Render/Terrain/TerrainGenerator.h)、P1 刚性零件 |
+| CharacterSample 骨骼 | 保留原有移动与镜头，接入一个手臂目标和一条腿部约束，权重为零时结果与原样例相同 | [动画混合](../../source/engine/Animation/SkeletalAnimation.h)、[CharacterLocomotion](../../source/sample/CharacterSample/CharacterLocomotion.h)、[SkinnedModel](../../source/engine/Render/Characters/SkinnedModel.cpp) |
 
 P4 可在 P1 交付锚点与关节契约后开始。可用简单盒体和基础颜色跑通，无需等 P2、天气或 M3。角色控制器负责根运动与碰撞，姿态求解器只负责相对姿态。暂不把机器人导航、动力学平衡、全身布娃娃或通用动画编辑器列入首批。
 

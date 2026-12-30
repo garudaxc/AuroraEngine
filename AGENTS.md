@@ -9,8 +9,8 @@
 - **关键目录**：
   - `source/engine/Core/`：`Engine`、`CmdSystem`/`CVar`、`Log`（含环形缓冲）、`Profiler`、`SimulationControl`、`InspectHub`、`CheckpointRegistry`、`AgentServer`、`Reflection`、`Serialization`。
   - `source/engine/Motion/` 和 `source/engine/Audio/` 提供关节驱动、四足步态、角色 IK、空间音效和混音。接入流程见[动作与音频指南](docs/architecture/p4-runtime.md)。
-  - `source/engine/Scene/`：`Scene`、`SceneNode`、`SceneComponent`、`SceneComponents`（`Camera`/`Light`/`Model`/`Environment`/`PostProcess`/`ParticleSystem`）、`SceneAgentBridge`、`Transform`、`AABB`、`EventDispatcher`、`InputState`、`InputInjector`。
-  - `source/engine/Render/`：渲染通道、`SceneRenderer`、`FrameComposer`、`SceneRenderExtractor`、`SceneDynamicRenderer`、`SceneParticlePass`、`SceneSkinnedPass`、`SceneInspectorUi`、`ProceduralMesh`、`HdrScene`、`BloomPass`、`DirectionalShadow`、`RtaoPass`、`RtShadowPass`、`MeshGen/`、`TextureGen/`。程序化 Agent 命令见 `source/engine/Scene/ProceduralAgent.cpp` 和 `SceneAgentBridge.cpp`。
+  - `source/engine/Scene/` 保留场景图、组件、变换和输入。配方、预制体、异步生成和表面分布见 [Procedural/](source/engine/Scene/Procedural/)，场景、程序化和地形物理命令见 [Agent/](source/engine/Scene/Agent/)。
+  - `source/engine/Render/` 按职责分组，详见[渲染源码导航](source/engine/Render/README.md)。设备接口在 `RHI/`，帧调度在 `Pipeline/`，功能通道在各自目录。新增跨平台渲染源文件登记到 [RenderSources.cmake](source/cmake/RenderSources.cmake)。
   - `source/platform/windows/`：`entry.cpp`（主循环、Headless、AgentServer 挂载）、`NamedPipe.cpp`、`FrameReadbackWin.cpp`。
   - `source/sample/`：`CharacterSample`（主验收 Demo）、`FBXViewer`、`DigitalHuman`、`ScenePlayer`。
   - 写实外海使用 `CharacterSample --demo ocean`。海况、程序化细节、实帧录制与 Android 性能复测见[外海指南](docs/architecture/ocean.md)。

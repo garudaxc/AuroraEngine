@@ -1,5 +1,5 @@
 #include "DX11/DX11Internal.h"
-#include "Render/RhiDebug.h"
+#include "Render/RHI/RhiDebug.h"
 #include "DX11/ShaderAssetsDX11.h"
 #include "Core/EngineCVars.h"
 #include "Core/Log.h"

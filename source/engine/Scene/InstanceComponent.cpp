@@ -3,7 +3,7 @@
 #include "Scene/Scene.h"
 #include "Scene/SceneComponents.h"
 #include "Scene/SceneNode.h"
-#include "Scene/SurfaceDistribution.h"
+#include "Scene/Procedural/SurfaceDistribution.h"
 #include "Scene/Transform.h"
 
 #include <algorithm>

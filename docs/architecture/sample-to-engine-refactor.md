@@ -6,8 +6,8 @@
 
 | 阶段 | 已落地的内容 | 核心入口 |
 |---|---|---|
-| R1 | 场景选择、机位、重置和资源打包，粒子改用引擎模拟与绘制 | [DemoSession](../../source/sample/CharacterSample/DemoSession.cpp)、[SceneParticlePass](../../source/engine/Render/SceneParticlePass.cpp)、[粒子 GPU 测试](../../tests/ParticleGpuTests.cpp) |
-| R2 | 统一帧请求、渲染与合成，普通窗口默认打开 `station`，六个场景可单独回归 | [SceneRenderer](../../source/engine/Render/SceneRenderer.cpp)、[FrameComposer](../../source/engine/Render/FrameComposer.cpp)、[主验收套件](../../tools/agent/verify_demo.py) |
+| R1 | 场景选择、机位、重置和资源打包，粒子改用引擎模拟与绘制 | [DemoSession](../../source/sample/CharacterSample/DemoSession.cpp)、[SceneParticlePass](../../source/engine/Render/Particles/SceneParticlePass.cpp)、[粒子 GPU 测试](../../tests/ParticleGpuTests.cpp) |
+| R2 | 统一帧请求、渲染与合成，普通窗口默认打开 `station`，六个场景可单独回归 | [SceneRenderer](../../source/engine/Render/Pipeline/SceneRenderer.cpp)、[FrameComposer](../../source/engine/Render/Pipeline/FrameComposer.cpp)、[主验收套件](../../tools/agent/verify_demo.py) |
 | R3 | ScenePlayer、FBXViewer、DigitalHuman 复用公共管线，角色控制与物理同步迁入引擎，拆出独立测试 | [SceneRuntime](../../source/engine/Scene/SceneRuntime.cpp)、[引擎独立绘制](../../tests/SceneRendererGpuTests.cpp)、[FBX 专项](../../tests/FBXViewerCoreTests.cpp) |
 
 | 入口 | 目标职责 | 何时需要运行 |
@@ -90,8 +90,8 @@ R1 用现有角色、地形、物理、P1 装配与 P2 材质搭出可玩路线�
 **静态风险，尚未复现。**
 
 - DigitalHuman 调用动态模型的 Prepare 和 DrawOpaque，但没有对应的主视图 GPU 剔除和 GPU 投影物绘制。引擎会跳过已由 GPU 批次接管的节点。需先测试两个同原型道具、显式 Instance 和投影，不能直接推定已经漏绘。
-- [PostProcess::TryDrawFxaa](../../source/engine/Render/PostProcess.cpp) 可在调用 drawScene 后才因输出失败返回 false。外层重画时可能重复阴影准备、节点计数和绘制统计。需要故障注入区分进入回调之前和之后的失败。
-- [SceneDiagnostics](../../source/engine/Render/SceneDiagnostics.cpp) 的 refresh 当前检查是否已有快照。若上一帧成功，这次因 UV 模式、空视口或绘制失败提前返回，旧快照可能被当作本次结果。应校验本次请求是否发布了新快照。
+- [PostProcess::TryDrawFxaa](../../source/engine/Render/PostProcess/PostProcess.cpp) 可在调用 drawScene 后才因输出失败返回 false。外层重画时可能重复阴影准备、节点计数和绘制统计。需要故障注入区分进入回调之前和之后的失败。
+- [SceneDiagnostics](../../source/engine/Render/Diagnostics/SceneDiagnostics.cpp) 的 refresh 当前检查是否已有快照。若上一帧成功，这次因 UV 模式、空视口或绘制失败提前返回，旧快照可能被当作本次结果。应校验本次请求是否发布了新快照。
 
 以上是迁移前基线。DigitalHuman、移动端和硬件光追上轮仅审查源码。下文的新增接口与测试均为建议。
 
@@ -119,7 +119,7 @@ R1 用现有角色、地形、物理、P1 装配与 P2 材质搭出可玩路线�
 | 迁移前的入口 | 迁移到引擎 | 样例保留与兼容条件 |
 |---|---|---|
 | OnInitApp、OnShutdownApp、RebuildEnvironment、CreateCharacterProgram，203–339、769–840 | 环境资源创建和替换、天空与 IBL 绑定、标准蒙皮 PBR 参数、设备代次失效处理 | 初始环境、地面配方、资产路径和命令行偏好 |
-| DrawFrame，1161–1199 | 统一提取、动态资源准备、地形准备和蒙皮调度。复用 [SkinnedModel](../../source/engine/Render/SkinnedModel.h) | 提供骨骼姿态和世界矩阵。保留 GroundOffsetZ 与朝向修正，不能直接换成节点原始矩阵 |
+| DrawFrame，1161–1199 | 统一提取、动态资源准备、地形准备和蒙皮调度。复用 [SkinnedModel](../../source/engine/Render/Characters/SkinnedModel.h) | 提供骨骼姿态和世界矩阵。保留 GroundOffsetZ 与朝向修正，不能直接换成节点原始矩阵 |
 | TryInitRayTracing、DrawFrame，841–926、1206–1281 | 可选光追资源、BLAS 更新、TLAS、共享 GBuffer、RTAO、RTShadow 和降级原因 | 声明角色与平地几何。当前加速结构仅含这两者。出现地形就停用该路径，光追阴影回退阴影贴图 |
 | DrawFrame，1283–1406 | 遮挡体剔除、深度预通道、Hi-Z、视锥外投影物、阴影与主视图剔除 | 提供跟随角色的阴影中心和范围。保留有无地形时 Z 方向的不同范围 |
 | DrawFrame，1408–1556 | 地面与地形互斥、HDR、雾、可视化、合成、GPU 统计与诊断 | 提供角色节点 ID 和绘制数据。兼容 `character_skinned`、角色包围盒和纹理统计 |
@@ -144,13 +144,13 @@ R1 用现有角色、地形、物理、P1 装配与 P2 材质搭出可玩路线�
 
 ### 2.3 退役 ParticleViewer，保留粒子能力与测试
 
-**不再为旧程序开发新功能或适配新渲染器。** 删除星系专用交互、独立命令行、CSV 基准入口和发布包。保留 `ParticleSystemComponent`、[GPUParticleSystem 与 ParticleRenderer](../../source/engine/Render/GPUParticleSystem.h)、相关着色器与通用 TextureGen 配方。星系参数、气体再生和轨道数值仅作为回归数据与测试逻辑，不成为主场景的业务规则。
+**不再为旧程序开发新功能或适配新渲染器。** 删除星系专用交互、独立命令行、CSV 基准入口和发布包。保留 `ParticleSystemComponent`、[GPUParticleSystem 与 ParticleRenderer](../../source/engine/Render/Particles/GPUParticleSystem.h)、相关着色器与通用 TextureGen 配方。星系参数、气体再生和轨道数值仅作为回归数据与测试逻辑，不成为主场景的业务规则。
 
 #### 引擎改动
 
 1. **模拟。** 把固定步累计、容量变化、初始化、重置与设备失效处理放在引擎。交互模式维持 1/60 秒固定步、最多 8 个子步和原余量上限。真实更新产生步请求，每个请求至多消费一次。全局暂停时只有显式 step 可以产生新步请求，组件自身暂停时禁止积分。外观变更可执行[零步长更新](../../dev/data/shader/dx11/galaxy-particles.cs.hlsl)。清除缓存 dt，禁止在截图、刷新、材质等待或 FXAA 重试时重放上次更新。
-2. **场景接入。** [提取器](../../source/engine/Render/SceneRenderExtractor.cpp)目前只取首个粒子组件。首版显式限制单系统，发现额外系统时报出限制。传递所属节点 ID、世界矩阵和可见性。`station` 使用小规模、可独立开关的局部效果。多系统和通用特效编辑器留待另案，避免新增不可见的第二个系统。
-3. **渲染。** [绘制器](../../source/engine/Render/GPUParticleSystem.cpp)原先关闭深度测试且采用 One/One 加法混合模式，[顶点着色器](../../dev/data/shader/dx11/particle-billboard.vs.hlsl)直接使用粒子中心。场景内要应用节点变换，使用当前视图的相机基向量，在 HDR 透明之后、Bloom 之前做加法绘制。开启深度测试、禁止写深度，退出后恢复状态。比较遮挡物前后和开关特效的截图，确认粒子不穿过货箱、角色和地形。
+2. **场景接入。** [提取器](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp)目前只取首个粒子组件。首版显式限制单系统，发现额外系统时报出限制。传递所属节点 ID、世界矩阵和可见性。`station` 使用小规模、可独立开关的局部效果。多系统和通用特效编辑器留待另案，避免新增不可见的第二个系统。
+3. **渲染。** [绘制器](../../source/engine/Render/Particles/GPUParticleSystem.cpp)原先关闭深度测试且采用 One/One 加法混合模式，[顶点着色器](../../dev/data/shader/dx11/particle-billboard.vs.hlsl)直接使用粒子中心。场景内要应用节点变换，使用当前视图的相机基向量，在 HDR 透明之后、Bloom 之前做加法绘制。开启深度测试、禁止写深度，退出后恢复状态。比较遮挡物前后和开关特效的截图，确认粒子不穿过货箱、角色和地形。
 4. **诊断。** 报告节点、有效数量、初始化或积分次数、模拟时间、资源代次和绘制状态。沿用 CharacterSample 已有的场景快照接口，R2 再迁入公共报告。读取统计和刷新本身不能推进粒子时钟。
 
 #### 先替换测试，再删除入口
@@ -227,19 +227,19 @@ flowchart TB
 | 代码位置 | 实例归属 | 责任与禁止事项 |
 |---|---|---|
 | `Scene/SceneRuntime` | 每个活动场景按需创建 | 协调地形数据提交、碰撞同步与 Agent 挂钩。没有角色或 Jolt 的查看器无需为绘制创建世界 |
-| `Render/SceneRenderer` | 首轮每个活动场景、设备代次一份 | 管理已有 Pass、环境和缓存。对外提供 Render、Reset 与可用能力。不可持有 Sample 类、节点路径或 ImGui |
+| `Render/Pipeline/SceneRenderer` | 首轮每个活动场景、设备代次一份 | 管理已有 Pass、环境和缓存。对外提供 Render、Reset 与可用能力。不可持有 Sample 类、节点路径或 ImGui |
 | `SceneRenderer::State` | 渲染器内部，顺序固定、阶段可选 | 解析特性、安排各阶段和错误回退。蒙皮和粒子分别由 SceneSkinnedPass、SceneParticlePass 管理 |
-| `Render/FrameComposer` | 每个渲染器一份 | 包装现有 HdrScene、PostProcess 和输出状态。接收已经准备好的绘制项，不推进模拟、烘焙、蒙皮和剔除 |
-| `Render/SceneFrame` | 一次请求的栈对象 | 持有提取结果、实际启用特性、深度引用、外部提交项及计数。禁止跨场景编辑、跨帧或跨线程保存借用指针 |
+| `Render/Pipeline/FrameComposer` | 每个渲染器一份 | 包装现有 HdrScene、PostProcess 和输出状态。接收已经准备好的绘制项，不推进模拟、烘焙、蒙皮和剔除 |
+| `Render/Pipeline/SceneFrame` | 一次请求的栈对象 | 持有提取结果、实际启用特性、深度引用、外部提交项及计数。禁止跨场景编辑、跨帧或跨线程保存借用指针 |
 | `FrameResult` 和 `SceneFrameObserver` | 值类型报告，发布时复制必要数据 | 由引擎收集实际执行情况，适配器投影到现有 SceneFrameInfo。渲染器无需 AgentServer 也能工作 |
 | `sample/CharacterSample/` 下的场景清单与会话 | 每个 Demo 会话 | 选择配方、机位、路线和重置策略。只通过公共场景、模拟与渲染接口调用引擎，验收脚本从外部驱动 |
 | `sample/*` | 跟随应用或当前模型 | 提供外部绘制项、视口布局、示例配置和业务回调。无需自行管理通用阴影、HDR、剔除或帧统计 |
 
-依赖从 Sample 指向公共接口。新增共享源文件登记在 [EngineCoreSources.cmake](../../source/cmake/EngineCoreSources.cmake)，不引用 Windows 窗口、命名管道或 FBX 预览头文件。移动端仍沿 [Android](../../source/cmake/AndroidEngine.cmake) 与 [HarmonyOS](../../source/cmake/HarmonyEngine.cmake) 的源清单构建。仅桌面可用的 ShaderPack、TextureGenerator 和硬件光追资源由能力判断及平台编译条件隔离。
+依赖从 Sample 指向公共接口。跨平台渲染源文件登记在 [RenderSources.cmake](../../source/cmake/RenderSources.cmake)，其他共享源文件登记在 [EngineCoreSources.cmake](../../source/cmake/EngineCoreSources.cmake)。共享代码不引用 Windows 窗口、命名管道或 FBX 预览头文件。移动端仍沿 [Android](../../source/cmake/AndroidEngine.cmake) 与 [HarmonyOS](../../source/cmake/HarmonyEngine.cmake) 的源清单构建。仅桌面可用的 ShaderPack、TextureGenerator 和硬件光追资源由能力判断及平台编译条件隔离。
 
 ### 3.2 最小接口与调用约定
 
-[SceneRenderer.h](../../source/engine/Render/SceneRenderer.h) 定义生命周期和每帧入口。[SceneFrame.h](../../source/engine/Render/SceneFrame.h) 定义请求、外部几何、可选观察者和返回值。静态场景只需提供场景和视图。下例省略设备创建和宿主的帧边界。
+[SceneRenderer.h](../../source/engine/Render/Pipeline/SceneRenderer.h) 定义生命周期和每帧入口。[SceneFrame.h](../../source/engine/Render/Pipeline/SceneFrame.h) 定义请求、外部几何、可选观察者和返回值。静态场景只需提供场景和视图。下例省略设备创建和宿主的帧边界。
 
 ```cpp
 // 初始化时调用一次，assets 与 scene 的生命周期覆盖 renderer。
@@ -260,7 +260,7 @@ if (result.status == Aurora::FrameStatus::Failed)
 // 设备关闭前调用 renderer.Reset()。
 ```
 
-- **角色**在载入时调用 `PrepareSkin`，绘制时传入 `SceneSkin`。动作选择由应用负责，蒙皮和条件光追由 [SceneSkinnedPass](../../source/engine/Render/SceneSkinnedPass.cpp) 管理。
+- **角色**在载入时调用 `PrepareSkin`，绘制时传入 `SceneSkin`。动作选择由应用负责，蒙皮和条件光追由 [SceneSkinnedPass](../../source/engine/Render/Characters/SceneSkinnedPass.cpp) 管理。
 - **预览与数字人**通过 `SceneDrawSource` 提交投影物和绘制回调。可选位置为 `beforeDynamic`、`afterDynamic`、`transparent`、`display`、`overlay`。所有借用数据只在本次同步调用中使用。
 - **诊断**仅在成功绘制后发布。跳帧和失败都不会推进快照序号。地形准备失败可标记为可恢复，允许宿主继续响应编辑和撤销。
 - **资源**由 `RendererConfig` 指定模块、包路径、环境构造和地形同步回调。独立播放器无需角色模型、物理世界或 Agent。
@@ -271,27 +271,27 @@ if (result.status == Aurora::FrameStatus::Failed)
 |---|---|---|
 | 0. 宿主更新 | 真实模拟步 → 角色姿态、粒子步请求、相机与节点变换 | 截图、刷新、RHI 抓帧和材质等待均不生产模拟步。显式 step 在全局暂停时仍可驱动一次真实更新 |
 | 1. 解析视图 | 帧缓冲尺寸、3D 矩形、布局、请求策略 → 有效相机与特性 | 宽高比使用视口尺寸，HDR 和 FXAA 目标用完整输出尺寸。无相机先解析回退，再做视锥提取 |
-| 2. 提取与准备 | [场景提取器](../../source/engine/Render/SceneRenderExtractor.cpp)、动态模型、地形、蒙皮、粒子、外部对象 → 本帧有效资源 | 环境变化先建候选。Prepare 回写边界与统计。图形 Pass 外完成计算，按序消费待处理的真实模拟步，同一步只积分一次 |
+| 2. 提取与准备 | [场景提取器](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp)、动态模型、地形、蒙皮、粒子、外部对象 → 本帧有效资源 | 环境变化先建候选。Prepare 回写边界与统计。图形 Pass 外完成计算，按序消费待处理的真实模拟步，同一步只积分一次 |
 | 3. 可选光追 | 蒙皮后的几何 → BLAS/TLAS → 共享 GBuffer → RTAO 和 RTShadow | 按输出分别记成功状态。AO 失败无需强制关闭已成功的阴影。光追阴影不可用时退回方向光贴图 |
 | 4. 可选预深度 | 遮挡体剔除 → 地形和大型遮挡体深度 → 结束 Pass → 构建 Hi-Z | 仅使用当帧成功的深度与金字塔。冻结主视图时沿用当前冻结语义。子视口的采样坐标未验证前保持关闭 |
-| 5. 阴影 | 包围盒、视锥外投影物、蒙皮与蒙版 → 阴影纹理 | [DirectionalShadowPass](../../source/engine/Render/DirectionalShadow.h) 的 preRenderCompute 在 Pass 前执行，extraCasters 在 Pass 内只绘制。阴影结果必须在下一次 Render 或 Reset 前消费 |
+| 5. 阴影 | 包围盒、视锥外投影物、蒙皮与蒙版 → 阴影纹理 | [DirectionalShadowPass](../../source/engine/Render/Lighting/DirectionalShadow.h) 的 preRenderCompute 在 Pass 前执行，extraCasters 在 Pass 内只绘制。阴影结果必须在下一次 Render 或 Reset 前消费 |
 | 6. 主视图剔除 | 最终相机和可用 Hi-Z → 可见流、LOD、间接绘制参数 | 阴影消费完参数后再执行主视图剔除，防止共用间接参数被覆盖。失败不得读取上一帧参数 |
 | 7. 主绘制 | 地面或地形 → BeforeDynamicOpaque → 通用模型 → AfterDynamicOpaque → Transparent → Additive | 主体、蒙版、透明和加法分别绑定确定的状态。只有有效预深度允许共用外部深度并使用匹配的 LessEqual |
-| 8. 合成与覆盖 | [HdrScene](../../source/engine/Render/HdrScene.cpp) 内完成天空、主绘制、Bloom 和 ToneMap，再绘显示色空间内容、解析 FXAA、绘 3D 覆盖 | FXAA 开启时 FxaaScene 包住 HDR 和用于显示的模型，FxaaOutput 才是最终解析。关闭 HDR 时沿用预览直绘分支 |
+| 8. 合成与覆盖 | [HdrScene](../../source/engine/Render/PostProcess/HdrScene.cpp) 内完成天空、主绘制、Bloom 和 ToneMap，再绘显示色空间内容、解析 FXAA、绘 3D 覆盖 | FXAA 开启时 FxaaScene 包住 HDR 和用于显示的模型，FxaaOutput 才是最终解析。关闭 HDR 时沿用预览直绘分支 |
 | 9. 完成 | 读取必要统计 → 成功后发布快照 → 宿主处理 GUI、读回和 Present | UI 不计入场景统计。截图是否包含 UI 由宿主决定。离线、移动与正常窗口各自沿用现有呈现规则 |
 
 ### 3.4 实现时最容易出错的六个边界
 
 1. **区分模拟步、渲染请求与资源代次。** 宿主逐次记录实际模拟步，粒子按步长累计执行子步。P4 接入时沿用同一更新源。渲染用独立 requestId，重画不分配新 ID。角色或粒子重置、检查点恢复和设备重建都要清除待消费步。不要仅靠 `SimulationControl::FrameIndex()` 去重，Windows 在绘制完成后才调用 RecordAdvancedFrame。已公开的 render_serial 仍表示成功发布序号。
-2. **P2 烘焙可以在暂停时推进。** 当前 [SceneDynamicRenderer::Prepare](../../source/engine/Render/SceneDynamicRenderer.cpp) 依次处理 SurfaceBaker::Touch、Advance、更新槽位、同步 GPU 批次和 CPU 回退流。首轮保持整个 Prepare 一次调用。后续多视图需先汇总需求再推进一次预算。每次 `texture.wait` 循环可发出新的资源请求，保留 scope、代次、超时和过期检查，不允许单次 FXAA 回退再次 Advance。
+2. **P2 烘焙可以在暂停时推进。** 当前 [SceneDynamicRenderer::Prepare](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp) 依次处理 SurfaceBaker::Touch、Advance、更新槽位、同步 GPU 批次和 CPU 回退流。首轮保持整个 Prepare 一次调用。后续多视图需先汇总需求再推进一次预算。每次 `texture.wait` 循环可发出新的资源请求，保留 scope、代次、超时和过期检查，不允许单次 FXAA 回退再次 Advance。
 3. **动态批次必须有唯一绘制路径。** 在 SyncGpuDriven 之前决定 CPU 或 GPU 归属。禁用 GPU 时要同步清除托管状态并准备 CPU 流。剔除失败时，仅允许使用已经有效的 CPU 数据或显式重建后再画，否则本帧失败。不能只跳过 ExecuteGpuCulling。保持遮挡体、阴影和主视图的计算与消费顺序。
 4. **画面重试与统计分开。** FXAA 输出失败时只重复阶段 7–8 中可重放的绘制。重置该次尝试的节点 draws 和提交标记，统计只发布最终有效结果。RHI 原始捕获保留真实重试成本。区分输出目标失败和内部对象绘制失败，后者应直接报告。显式重绑 viewport、blend、depth、rasterizer 及必要资源，不能假定输出快照会恢复所有状态。
 5. **资源必须在引用者之后释放。** 天空纹理的生命周期覆盖 HdrScene。环境重建时先构造新环境与依赖绑定，成功后一起切换，失败保留上次有效配置。若地面几何变化，检查关联 BLAS。设备代次变化时失效所有 GPU 缓存和深度导出回调。先解除诊断与回调，再释放 Pass、外部模型和依赖资源，最后由宿主销毁设备。
-6. **场景同步与绘制职责分开。** 地形编辑依次准备候选高度场、验证物理绑定、提交、通知渲染与检查点，失败沿用原回滚机制。保持 [SceneAgentHooks](../../source/engine/Scene/SceneAgentBridge.h) 的 PrepareTerrainEdit、Flush 和纯 CPU 回退。先保留既有同步时点并验证同帧高度，再按已提交的数据版本消除重复同步。渲染器不能直接改变角色位置。
+6. **场景同步与绘制职责分开。** 地形编辑依次准备候选高度场、验证物理绑定、提交、通知渲染与检查点，失败沿用原回滚机制。保持 [SceneAgentHooks](../../source/engine/Scene/Agent/SceneAgentBridge.h) 的 PrepareTerrainEdit、Flush 和纯 CPU 回退。先保留既有同步时点并验证同帧高度，再按已提交的数据版本消除重复同步。渲染器不能直接改变角色位置。
 
 ### 3.5 诊断与扩展如何接入
 
-沿用 [SceneDiagnostics::Publish](../../source/engine/Render/SceneDiagnostics.h) 的数据结构，逐步把收集逻辑从各 Sample 移出。先收集设备与管线事实，再合并专用对象事实，最后由可选的桥接适配器发布。没有 Agent 时不创建快照、不强制读回 GPU 统计。
+沿用 [SceneDiagnostics::Publish](../../source/engine/Render/Diagnostics/SceneDiagnostics.h) 的数据结构，逐步把收集逻辑从各 Sample 移出。先收集设备与管线事实，再合并专用对象事实，最后由可选的桥接适配器发布。没有 Agent 时不创建快照、不强制读回 GPU 统计。
 
 | 结果 | 由谁提供 | 验收规则 |
 |---|---|---|

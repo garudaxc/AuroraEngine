@@ -2,11 +2,11 @@
 
 #include "DigitalHumanComponents.h"
 #include "DigitalHumanModel.h"
-#include "Render/DirectionalShadow.h"
-#include "Render/LightRig.h"
-#include "Render/SceneRenderer.h"
-#include "Render/SkinSssLut.h"
-#include "Render/StudioEnvironment.h"
+#include "Render/Lighting/DirectionalShadow.h"
+#include "Render/Lighting/LightRig.h"
+#include "Render/Pipeline/SceneRenderer.h"
+#include "Render/Characters/SkinSssLut.h"
+#include "Render/Environment/StudioEnvironment.h"
 #include "Shader/ShaderAsset.h"
 #include "Shader/ShaderProgram.h"
 

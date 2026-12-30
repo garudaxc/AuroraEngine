@@ -11,11 +11,11 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "PlatformWin.h"
-#include "Render/FrameReadback.h"
-#include "Render/Gui.h"
-#include "Render/HairPass.h"
-#include "Render/SceneDiagnostics.h"
-#include "Scene/SceneAgentBridge.h"
+#include "Render/RHI/FrameReadback.h"
+#include "Render/RHI/Gui.h"
+#include "Render/Characters/HairPass.h"
+#include "Render/Diagnostics/SceneDiagnostics.h"
+#include "Scene/Agent/SceneAgentBridge.h"
 #include "Shader/ShaderPackPaths.h"
 
 #include <algorithm>

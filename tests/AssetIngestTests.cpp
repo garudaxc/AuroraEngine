@@ -4,7 +4,7 @@
 #include "SourceLoader.h"
 #include "TextureCompressor.h"
 
-#include "Render/AsyncBlockCompressor.h"
+#include "Render/Textures/AsyncBlockCompressor.h"
 #include "Render/MeshGen/GlbExporter.h"
 #include "Resource/AssetCatalog.h"
 #include "Resource/AuroraMesh.h"

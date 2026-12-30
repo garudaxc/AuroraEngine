@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Render/DeviceWindow.h"
+#include "Render/RHI/DeviceWindow.h"
 #include <windows.h>
 
 namespace Aurora

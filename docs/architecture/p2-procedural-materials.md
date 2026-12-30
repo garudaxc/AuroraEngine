@@ -61,10 +61,10 @@ Vulkan 复现时将构建后端换成 `Vulkan`，脚本后端和输出目录名�
 |---|---|
 | [ProceduralMaterial](../../source/engine/Render/MeshGen/ProceduralMaterial.cpp) | `shared_graph` 先逐通道裁图，重复输出可能覆盖。改在裁剪前统一解析和校验，单材质识别也要接受只有 `surface_graph` 的对象。 |
 | [TextureGraph](../../source/engine/Render/TextureGen/TextureGraph.cpp)、[TexturePlan](../../source/engine/Render/TextureGen/TexturePlan.h) | 当前从一个输出编译，延迟保存可变计划。复用节点类型检查和算子，但改用一次编译发布的不可变计划，禁止并发填充同一个懒缓存。 |
-| [TextureGenerator](../../source/engine/Render/TextureGen/TextureGenerator.cpp)、[Renderer](../../source/engine/Render/Renderer.h) | 单输出、临时池与三输入布局有明确假设。保留单输出调用入口，材质计划新增打包、逐级 Mip 和跨帧资源生命周期。 |
-| [SceneDynamicRenderer](../../source/engine/Render/SceneDynamicRenderer.cpp) | 原先分别生成、读回 CPU 后合并 ORM 和透明度。普通模型的几何键含库版本，装配检查最大材质版本。改为几何、绑定、纹理内容分别复用，导出与渲染共用同一解释。 |
-| [ProceduralAssetLibrary](../../source/engine/Scene/ProceduralAssetLibrary.cpp)、[SceneAgentBridge](../../source/engine/Scene/SceneAgentBridge.cpp) | 定义、反序列化、批处理、预览、撤销及重载共用候选解析和整库链接。删除改材质后对所有普通程序化模型的几何失效操作。 |
-| [P1 编译器](../../source/engine/Scene/ProceduralPrefabCompiler.cpp)、[实例分离](../../source/engine/Scene/ProceduralPrefab.cpp) | 合并前保留零件路径、材质槽、各 LOD 的 UV、切线及遮罩可用性。分离实例前保留其身份，不能按删减后的绘制下标重算外观。 |
+| [TextureGenerator](../../source/engine/Render/TextureGen/TextureGenerator.cpp)、[Renderer](../../source/engine/Render/RHI/Renderer.h) | 单输出、临时池与三输入布局有明确假设。保留单输出调用入口，材质计划新增打包、逐级 Mip 和跨帧资源生命周期。 |
+| [SceneDynamicRenderer](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp) | 原先分别生成、读回 CPU 后合并 ORM 和透明度。普通模型的几何键含库版本，装配检查最大材质版本。改为几何、绑定、纹理内容分别复用，导出与渲染共用同一解释。 |
+| [ProceduralAssetLibrary](../../source/engine/Scene/Procedural/ProceduralAssetLibrary.cpp)、[SceneAgentBridge](../../source/engine/Scene/Agent/SceneAgentBridge.cpp) | 定义、反序列化、批处理、预览、撤销及重载共用候选解析和整库链接。删除改材质后对所有普通程序化模型的几何失效操作。 |
+| [P1 编译器](../../source/engine/Scene/Procedural/ProceduralPrefabCompiler.cpp)、[实例分离](../../source/engine/Scene/Procedural/ProceduralPrefab.cpp) | 合并前保留零件路径、材质槽、各 LOD 的 UV、切线及遮罩可用性。分离实例前保留其身份，不能按删减后的绘制下标重算外观。 |
 
 ### 作者格式
 

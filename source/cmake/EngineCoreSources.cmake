@@ -1,4 +1,4 @@
-# Shared cross-platform source lists for Windows CMakeLists.txt and AndroidEngine.cmake.
+# Source lists shared by Windows, Android and HarmonyOS.
 
 get_filename_component(GAENGINE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
@@ -10,19 +10,21 @@ target_compile_features(ga_mesh_simplifier PUBLIC cxx_std_17)
 target_include_directories(ga_mesh_simplifier PUBLIC "${GAENGINE_SOURCE_DIR}/ThirdParty/meshoptimizer")
 set_target_properties(ga_mesh_simplifier PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+include("${CMAKE_CURRENT_LIST_DIR}/RenderSources.cmake")
+
 set(GA_CORE_COMMON_SOURCES
-    ${GAENGINE_SOURCE_DIR}/engine/core/Log.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/LogFormat.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/stdheader.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/Application.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/Config.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/CmdSystem.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/CVarConfig.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/EngineCVars.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/Profiler.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Log.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/LogFormat.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/stdheader.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Application.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Config.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/CmdSystem.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/CVarConfig.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/EngineCVars.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Profiler.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/FrameCapture.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/StartupProfiler.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/core/Timer.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Core/Timer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/SimulationControl.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/InspectHub.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/CheckpointRegistry.cpp
@@ -31,41 +33,45 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Core/Reflection.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/Serialization.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Core/DeterministicRandom.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/Math/MathObject.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/Scene/AABB.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/InputState.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/InputInjector.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/AudioSource.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/CGeometry.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/Transform.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ColliderComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/InputInjector.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/InputState.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/InstanceComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/LODGroupComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ParticleEffect.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/ParticleEffectComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneComponents.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ParticleEffectComponent.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ParticleEffect.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/InstanceComponent.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/SurfaceDistribution.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/LODGroupComponent.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainComponent.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ColliderComponent.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneSpatialIndex.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneNode.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/Scene.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneRuntime.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneGeneration.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneRecipe.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralBuild.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAssetLibrary.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneAgentBridge.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralAgent.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPrefab.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPrefabCompiler.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralPreview.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/ProceduralQuality.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/SurfaceBinding.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/PrefabMarkings.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/MarkingAtlas.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainPhysicsAgent.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Scene/AudioSource.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/SceneSpatialIndex.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/TangentSpace.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/TerrainComponent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Transform.cpp
+
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/PrefabMarkings.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/ProceduralAssetLibrary.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/ProceduralBuild.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/ProceduralPrefab.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/ProceduralPrefabCompiler.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/ProceduralPreview.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/ProceduralQuality.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/SceneGeneration.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/SceneRecipe.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/SurfaceBinding.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Procedural/SurfaceDistribution.cpp
+
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Agent/ProceduralAgent.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Agent/SceneAgentBridge.cpp
+    ${GAENGINE_SOURCE_DIR}/engine/Scene/Agent/TerrainPhysicsAgent.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionAgent.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionDefinition.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionDrive.cpp
@@ -73,16 +79,20 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Motion/MotionPose.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Motion/HumanoidPose.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Motion/Quadruped.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/Animation/BlendCheckpoint.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletalAnimation.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Animation/SkeletonRetarget.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/Shader/Shader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderManifest.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderProgram.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLexer.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderParser.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderPreprocessor.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Shader/ShaderSystem/AuroraShaderLoader.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/Resource/AssetCatalog.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/AuroraMesh.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileSystemCommon.cpp
@@ -94,90 +104,18 @@ set(GA_CORE_COMMON_SOURCES
     ${GAENGINE_SOURCE_DIR}/engine/Resource/FileReplacement.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/Texture.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Resource/TextureSource.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/System/Thread.cpp
     ${GAENGINE_SOURCE_DIR}/engine/System/Util.cpp
+
     ${GAENGINE_SOURCE_DIR}/engine/Physics/JoltTypeRegistry.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Physics/ColliderLoader.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Physics/PhysicsWorld.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Physics/CharacterPhysics.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Physics/CharacterController.cpp
     ${GAENGINE_SOURCE_DIR}/engine/Physics/CameraCollision.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/AsyncBlockCompressor.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/AtmosphereFog.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/BloomPass.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/CameraProjectionUtils.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/ConsoleOverlay.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/DiffuseSphericalHarmonics.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/DirectionalShadow.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/FullscreenDraw.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/GpuDrivenScene.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/GpuTextureCache.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/GPUParticleSystem.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneParticlePass.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/ParticleEffectPass.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/GizmoDraw.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/HdrScene.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/HiZPass.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/ReflectionPyramid.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/CloudBake.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/OceanRenderer.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/OceanSpectrum.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/OceanWaves.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/ClusteredLighting.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/PhysicalSky.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/InfiniteGround.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/LightRig.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/ManagedTexture.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/PostProcess.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/ProceduralMesh.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/TextureGraph.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/SurfacePlan.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/SurfaceBaker.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TextureGen/SurfaceArchive.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/SdfNoise.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Sdf2D.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Heightfield2D.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/Sdf3D.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/DualContouring.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshOps.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshTopology.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/TriangleTree.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshQuality.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshRefine.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshBevel.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshMasks.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshRetriangulate.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshSimplify.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/ProfileMesh.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/ProceduralMaterial.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/SurfaceGraph.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/SurfaceLayers.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/GlbExporter.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/MeshGen/MeshGraph.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/ProfilerOverlay.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/RenderDeviceFactory.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/RenderVisualization.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/RhiDebug.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/RtaoPass.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/RtShadowPass.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneDynamicRenderer.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneDiagnostics.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneInspectorUi.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneRenderExtractor.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneRenderer.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SceneSkinnedPass.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/FrameComposer.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/ShadowRender.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SkinSssLut.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SkinnedModel.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningPass.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SkinningRender.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/StudioEnvironment.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/SurfaceFocus.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TerrainGenerator.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TerrainFeatures.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TerrainHydrology.cpp
-    ${GAENGINE_SOURCE_DIR}/engine/Render/TerrainRenderer.cpp
+
+    ${GA_RENDER_COMMON_SOURCES}
 )
 
 set(GA_GL_COMMON_SOURCES

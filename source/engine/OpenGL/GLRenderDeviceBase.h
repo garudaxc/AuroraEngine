@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Render/Renderer.h"
+#include "Render/RHI/Renderer.h"
 #include "OpenGL/OpenGLShaderLibrary.h"
 
 namespace Aurora

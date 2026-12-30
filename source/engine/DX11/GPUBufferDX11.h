@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Render/GPUBuffer.h"
+#include "Render/RHI/GPUBuffer.h"
 
 #include <cstdint>
 #include <d3d11.h>

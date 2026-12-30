@@ -1,5 +1,5 @@
 #include "HairMotion.h"
-#include "Render/Gui.h"
+#include "Render/RHI/Gui.h"
 
 #include <algorithm>
 #include <cmath>

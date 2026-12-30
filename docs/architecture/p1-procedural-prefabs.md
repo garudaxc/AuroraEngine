@@ -4,7 +4,7 @@
 
 ## 当前实现与复现
 
-[示例箱体](../../tools/agent/examples/p1_cargo.json) 使用 4 份网格配方、3 种材质和 1 个装配定义。顶层 `prefabs` 由 Python 场景加载器转为原生 `define_prefab` 操作，定义在网格和材质之后送入引擎。场景保存装配定义和实例源数据，重新加载后由 [PrefabInstance](../../source/engine/Scene/ProceduralPrefab.cpp) 恢复可见分组及代理。不要将派生节点 ID 或进程内的 `geometry_token` 存为长期引用。
+[示例箱体](../../tools/agent/examples/p1_cargo.json) 使用 4 份网格配方、3 种材质和 1 个装配定义。顶层 `prefabs` 由 Python 场景加载器转为原生 `define_prefab` 操作，定义在网格和材质之后送入引擎。场景保存装配定义和实例源数据，重新加载后由 [PrefabInstance](../../source/engine/Scene/Procedural/ProceduralPrefab.cpp) 恢复可见分组及代理。不要将派生节点 ID 或进程内的 `geometry_token` 存为长期引用。
 
 在仓库根目录用 PowerShell 7 运行以下步骤。需要已构建的 Windows Vulkan Debug CharacterSample。校验宽度不会改变场景，下一条批处理只打开门。
 
@@ -153,7 +153,7 @@ try {
 - 子装配展开到父装配的编译结果中。静态件按可动祖先和染色绑定合并，门锁会随门运动。场景中只有父装配保存参数、角度和实例状态。派生节点名可能含点号和分组后缀，外部控制应使用配方路径。
 - `prefab dependents --kind mesh|material|prefab --asset <名称>` 返回直接和间接受影响的配方与场景根，包括未激活根。查询配方时包含它自身。依赖按定义保守追踪，包括尚未启用的条件零件。网格材质槽的命名引用也会入索引，叶子指定整体材质时由整体材质覆盖。删除仍被引用的网格或材质会失败。
 - `prefab inspect --detail full` 从实例上次成功编译的结果读取依赖、锚点在根局部空间的位置、各组零件路径及编译统计。查询本身不重新编译。计数器与几何令牌仅在运行期用于诊断，重载或回滚后可重新分配。
-- [编译器](../../source/engine/Scene/ProceduralPrefabCompiler.cpp) 按路径、定义版本、输入和种子复用局部表达式结果，后续重新计算挂接、分组与包围球。对组缓存未命中的部分，按网格版本、参数与分段比例查找局部网格。每个场景最多保留 1,024 个局部网格条目，按约 32 MiB 数据预算淘汰。命名材质内容变化由渲染器更新材质绑定，保留原几何缓冲。
+- [编译器](../../source/engine/Scene/Procedural/ProceduralPrefabCompiler.cpp) 按路径、定义版本、输入和种子复用局部表达式结果，后续重新计算挂接、分组与包围球。对组缓存未命中的部分，按网格版本、参数与分段比例查找局部网格。每个场景最多保留 1,024 个局部网格条目，按约 32 MiB 数据预算淘汰。命名材质内容变化由渲染器更新材质绑定，保留原几何缓冲。
 - 依赖索引在场景加载时从定义重建。无效的子配方、失效的锚点、超限或不合法的实例覆盖会导致场景批次回滚。当前同步编译，实例筛选仍遍历已放置的装配根。单次编辑仍会处理受影响根的变换与实例流。
 
 | 双门柜连续操作 | 重新绑定的配方实例 | 新建渲染组几何 | 网格图求值次数 |
@@ -196,9 +196,9 @@ try {
 | 已有入口 | 延伸方式 |
 |---|---|
 | [MeshGraph](../../source/engine/Render/MeshGen/MeshGraph.cpp)、[MeshOps](../../source/engine/Render/MeshGen/MeshOps.h) | 保留 SDF、轮廓挤出与旋转路径。直接网格算子输出 RawTriangleMesh，复用材质槽、UV、FinalizeMesh 和预算检查。 |
-| [ProceduralAssetLibrary](../../source/engine/Scene/ProceduralAssetLibrary.h)、[Scene](../../source/engine/Scene/Scene.cpp) | 在 procedural_assets 中增加带版本的 prefabs，支持场景保存、撤销、复制和重载。现有单网格及材质文档继续读取。 |
+| [ProceduralAssetLibrary](../../source/engine/Scene/Procedural/ProceduralAssetLibrary.h)、[Scene](../../source/engine/Scene/Scene.cpp) | 在 procedural_assets 中增加带版本的 prefabs，支持场景保存、撤销、复制和重载。现有单网格及材质文档继续读取。 |
 | [Python 场景模板](../../tools/agent/scene_templates.py) | 负责关卡级摆放与批量调用。单件内部装配、校验和种子派生由 C++ 执行，编辑预览和发布共用。 |
-| [动态渲染器](../../source/engine/Render/SceneDynamicRenderer.cpp#L1238)、[LODGroup](../../source/engine/Scene/LODGroupComponent.h) | 程序化路径目前只追加一个 GpuLodLevel。借用扫描资产的多段上传布局和 M2 阈值选择。 |
+| [动态渲染器](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp#L1238)、[LODGroup](../../source/engine/Scene/LODGroupComponent.h) | 程序化路径目前只追加一个 GpuLodLevel。借用扫描资产的多段上传布局和 M2 阈值选择。 |
 | [碰撞组件](../../source/engine/Scene/ColliderComponent.h)、[PhysicsWorld](../../source/engine/Physics/PhysicsWorld.cpp) | 首批使用可验证的基础形状。当前场景同步以静态体为主，可动碰撞由 P4 增加显式模式。 |
 
 ## 2. 作者数据与运行时对象
@@ -263,7 +263,7 @@ try {
 
 每个可动根输出 1 到 4 档。优先减少分段、降低倒角细度、剔除装饰件，最后替换远景轮廓。段数缩放只作用于声明可调的算子，LOD0 保留原始值。可动根、锚点和碰撞不随显示档位消失。各级共用透视无关的槽名表，允许某级不引用某一槽。包围盒覆盖所有档位，关节运动单独更新 BVH。
 
-将分档结果拼成连续顶点与索引范围，明确局部索引、baseVertex 与 firstIndex，只转换一次偏移。沿用 [CPU](../../source/engine/Render/SceneDynamicRenderer.cpp#L1493) 与 [GPU](../../dev/data/shader/dx11/gpu-cull.cs.hlsl#L174) 的屏占比规则。测试阈值可取 `[1, 0.30, 0.10, 0.035]`，等于阈值进入较粗档。强制档、偏置、主相机与阴影均验证。磁盘格式容纳 8 档，首期生产器限制为 4 档，越界明确报错。
+将分档结果拼成连续顶点与索引范围，明确局部索引、baseVertex 与 firstIndex，只转换一次偏移。沿用 [CPU](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp#L1493) 与 [GPU](../../dev/data/shader/dx11/gpu-cull.cs.hlsl#L174) 的屏占比规则。测试阈值可取 `[1, 0.30, 0.10, 0.035]`，等于阈值进入较粗档。强制档、偏置、主相机与阴影均验证。磁盘格式容纳 8 档，首期生产器限制为 4 档，越界明确报错。
 
 通用简化可复用 [AssetIngest 的属性保留简化](../../source/tools/AssetIngest/GeometryProcessor.cpp#L295)。按槽保护 UV 缝、开口与关节连接边，达不到目标时报告实际比例，不自动使用破坏轮廓的降级。碰撞按装配提供盒、球、胶囊，凸包需验证现有加载路径，薄壁箱体按多盒组合，禁止整箱一个实心体封住入口。
 

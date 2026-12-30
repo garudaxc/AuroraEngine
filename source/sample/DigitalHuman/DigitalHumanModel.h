@@ -1,10 +1,10 @@
 #pragma once
 
 #include "DigitalHumanProfile.h"
-#include "Render/Renderer.h"
-#include "Render/SurfaceFocus.h"
-#include "Render/ShadowRender.h"
-#include "Render/SkinningPass.h"
+#include "Render/RHI/Renderer.h"
+#include "Render/PostProcess/SurfaceFocus.h"
+#include "Render/Lighting/ShadowRender.h"
+#include "Render/Characters/SkinningPass.h"
 #include "Resource/GltfStaticScene.h"
 #include "Resource/Texture.h"
 #include "Scene/AABB.h"

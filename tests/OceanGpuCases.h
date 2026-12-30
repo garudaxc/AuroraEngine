@@ -1,9 +1,9 @@
 #pragma once
 
-#include "Render/OceanSpectrum.h"
-#include "Render/OceanWaves.h"
-#include "Render/Renderer.h"
-#include "Render/RhiDebug.h"
+#include "Render/Ocean/OceanSpectrum.h"
+#include "Render/Ocean/OceanWaves.h"
+#include "Render/RHI/Renderer.h"
+#include "Render/RHI/RhiDebug.h"
 #include "Scene/SceneComponents.h"
 
 #include <array>

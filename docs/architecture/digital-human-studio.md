@@ -27,7 +27,7 @@ $exe = ".\Binaries\DigitalHuman-vk-release\DigitalHumanSample.exe"
 | H、面板右上角箭头 | 隐藏或显示面板，或将面板收为快切栏。小窗口默认显示快切栏，点击 Shot 可展开。 |
 | Material controls | 调整皮肤、角膜、瞳孔和头发，检查材质通道。 |
 
-[SurfaceFocus](../../source/engine/Render/SurfaceFocus.cpp) 为静态主体建立局部空间三角形 BVH。样例复用已加载的人像网格，加入衣甲几何，排除棚景、发片、眉睫和透明泪线。对焦使用相机前向深度。中心射线落空时向周围搜索，完全离开主体时保留上一次命中的局部点，尚无命中时使用轨道目标距离。相机姿态、视角、宽高比或根变换变化时重新探测。移动时平滑跟踪并限制焦点延迟，近距离适当压缩过渡区。切镜和复位清除跟踪历史，无操作时保留原配置。此实现面向刚性主体，独立运动的衣甲和变形网格需要更新加速结构。
+[SurfaceFocus](../../source/engine/Render/PostProcess/SurfaceFocus.cpp) 为静态主体建立局部空间三角形 BVH。样例复用已加载的人像网格，加入衣甲几何，排除棚景、发片、眉睫和透明泪线。对焦使用相机前向深度。中心射线落空时向周围搜索，完全离开主体时保留上一次命中的局部点，尚无命中时使用轨道目标距离。相机姿态、视角、宽高比或根变换变化时重新探测。移动时平滑跟踪并限制焦点延迟，近距离适当压缩过渡区。切镜和复位清除跟踪历史，无操作时保留原配置。此实现面向刚性主体，独立运动的衣甲和变形网格需要更新加速结构。
 
 Agent 用 `/PortraitSubject` 的 `DigitalHumanMaterial` 控制 `auto_focus`、`focus_distance`、`focus_offset`、`blur_scale`、`exposure_offset`。距离和偏移以米表示。自动模式每次渲染将结果写入 `focus_distance`，只读的 `tracking` 表示当前是否在跟踪。界面和 Agent 的调整只改变本次运行的状态。
 

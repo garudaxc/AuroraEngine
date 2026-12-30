@@ -1,9 +1,9 @@
 #include "Core/stdheader.h"
 #include "Scene/SceneRuntime.h"
 #include "Core/Log.h"
-#include "Render/SceneRenderer.h"
-#include "Render/TerrainRenderer.h"
-#include "Scene/SceneAgentBridge.h"
+#include "Render/Pipeline/SceneRenderer.h"
+#include "Render/Terrain/TerrainRenderer.h"
+#include "Scene/Agent/SceneAgentBridge.h"
 
 namespace Aurora
 {

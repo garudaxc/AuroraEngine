@@ -1,13 +1,13 @@
 #pragma once
 
-#include "Render/AtmosphereFog.h"
-#include "Render/BloomPass.h"
-#include "Render/InfiniteGround.h"
-#include "Render/LightRig.h"
-#include "Render/RenderVisualization.h"
-#include "Render/RtaoPass.h"
-#include "Render/RtShadowPass.h"
-#include "Render/StudioEnvironment.h"
+#include "Render/Environment/AtmosphereFog.h"
+#include "Render/PostProcess/BloomPass.h"
+#include "Render/Environment/InfiniteGround.h"
+#include "Render/Lighting/LightRig.h"
+#include "Render/Diagnostics/RenderVisualization.h"
+#include "Render/Lighting/RtaoPass.h"
+#include "Render/Lighting/RtShadowPass.h"
+#include "Render/Environment/StudioEnvironment.h"
 #include "Scene/AABB.h"
 #include "Scene/SceneComponent.h"
 

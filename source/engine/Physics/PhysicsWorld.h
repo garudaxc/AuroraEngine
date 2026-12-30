@@ -2,7 +2,7 @@
 
 #include "Physics/ColliderLoader.h"
 #include "Physics/PhysicsTypes.h"
-#include "Render/TerrainGenerator.h"
+#include "Render/Terrain/TerrainGenerator.h"
 #include "Scene/Scene.h"
 
 #include <Jolt/Jolt.h>

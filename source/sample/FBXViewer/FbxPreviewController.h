@@ -6,11 +6,11 @@
 #include "FbxPreviewUi.h"
 
 #include "Core/CmdSystem.h"
-#include "Render/ConsoleOverlay.h"
-#include "Render/ProfilerOverlay.h"
-#include "Render/SceneInspectorUi.h"
+#include "Render/Diagnostics/ConsoleOverlay.h"
+#include "Render/Diagnostics/ProfilerOverlay.h"
+#include "Render/Diagnostics/SceneInspectorUi.h"
 #include "Scene/Scene.h"
-#include "Scene/SceneAgentBridge.h"
+#include "Scene/Agent/SceneAgentBridge.h"
 
 #include <cstddef>
 #include <filesystem>

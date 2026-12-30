@@ -290,4 +290,4 @@ python .\tools\agent\aurora_cli.py verify --suite demo --renderer vulkan --chara
 python .\tools\agent\aurora_cli.py verify --suite demo --renderer dx11 --character-sample .\Binaries\Character-dx11-release\CharacterSample.exe --scenario ridge --out-dir .\tools\out\demo_dx11_ridge
 ```
 
-`demo` 默认依次验收 baseline、station、particles。用 `--scenario` 指定任一场景单跑。输出含 `report.json`、固定机位截图和运行日志。实景修改仍须按[分层验证指南](docs/agent/skills/build-and-test.md)补充 CPU、GPU 和相关专项。FBXViewer 保留模型预览工具，DigitalHuman 负责数字人材质，ScenePlayer 用于关闭 Agent 的独立场景发布。公共渲染入口见 [SceneRenderer](source/engine/Render/SceneRenderer.h)。
+`demo` 默认依次验收 baseline、station、particles。用 `--scenario` 指定任一场景单跑。输出含 `report.json`、固定机位截图和运行日志。实景修改仍须按[分层验证指南](docs/agent/skills/build-and-test.md)补充 CPU、GPU 和相关专项。FBXViewer 保留模型预览工具，DigitalHuman 负责数字人材质，ScenePlayer 用于关闭 Agent 的独立场景发布。公共渲染入口见 [SceneRenderer](source/engine/Render/Pipeline/SceneRenderer.h)。

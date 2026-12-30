@@ -27,7 +27,7 @@ M1 的核心目标是打破 `CharacterSample` 长期硬编码 `z = 0` 平面的�
    - [ShaderProgram.cpp](../../source/engine/Shader/ShaderProgram.cpp) 已自动将 VS 与 PS 同名纹理/采样器归并为统一 `Material` 参数并在绘制时绑定至对应阶段；
    - `InstanceComponent`（[InstanceComponent.h](../../source/engine/Scene/InstanceComponent.h)）已验证双后端双流硬件实例化（Slot 0 几何 + Slot 1 每实例缓冲），CDLOD 实例化 Patch 可直接复用同一 RHI 路径。
 2. **RHI 与 Shader 反射的两项硬缺口与命名约束**：
-   - [Texture.h](../../source/engine/Resource/Texture.h) 尚无 `Surface::FMT_R16_UNORM`（16 位线性可双线性滤波高度图格式）与 `Texture::TP_2D_ARRAY`，[Renderer.h](../../source/engine/Render/Renderer.h) 尚无 `CreateTexture2DArray`；
+   - [Texture.h](../../source/engine/Resource/Texture.h) 尚无 `Surface::FMT_R16_UNORM`（16 位线性可双线性滤波高度图格式）与 `Texture::TP_2D_ARRAY`，[Renderer.h](../../source/engine/Render/RHI/Renderer.h) 尚无 `CreateTexture2DArray`；
    - [ShaderAssetsDX11.cpp](../../source/engine/DX11/ShaderAssetsDX11.cpp)、[VulkanShaderAssets.cpp](../../source/engine/vulkan/VulkanShaderAssets.cpp)、[VulkanPipelines.cpp](../../source/engine/vulkan/VulkanPipelines.cpp)、[ShaderAsset.h](../../source/engine/Shader/ShaderAsset.h) 与 [ShaderValue.h](../../source/engine/Shader/ShaderValue.h) 目前仅识别 `Texture2D` 与 `TextureCube`，需扩展支持 `Texture2DArray`；
    - [ShaderAssetsDX11.cpp](../../source/engine/DX11/ShaderAssetsDX11.cpp) 中 `BufferScope()` 严格限定图形常量缓冲命名必须为 `ViewParams` / `ViewParams_*`（`View` 作用域）、`MaterialParams`（`Material` 作用域）与 `DrawParams`（`Draw` 作用域），且字段仅允许 `float`/`float2`/`float3`/`float4`/`float4x4`（不含 `uint`/`int` 或定长数组）。所有新增地形 Shader 必须严格遵守该反射契约。
 3. **与 M0 资产产物的零改造衔接**：
@@ -51,7 +51,7 @@ M1 的核心目标是打破 `CharacterSample` 长期硬编码 `z = 0` 平面的�
 
 ## 3. RHI 双后端扩展：`FMT_R16_UNORM` 与 `Texture2DArray`
 
-涉及文件：[Texture.h](../../source/engine/Resource/Texture.h)、[Texture.cpp](../../source/engine/Resource/Texture.cpp)、[Renderer.h](../../source/engine/Render/Renderer.h)、[FormatDX11.cpp](../../source/engine/DX11/FormatDX11.cpp)、[TextureDX11.cpp](../../source/engine/DX11/TextureDX11.cpp)、[ShaderAssetsDX11.cpp](../../source/engine/DX11/ShaderAssetsDX11.cpp)、[VulkanInternal.h](../../source/engine/vulkan/VulkanInternal.h)、[VulkanResources.cpp](../../source/engine/vulkan/VulkanResources.cpp)、[VulkanPipelines.cpp](../../source/engine/vulkan/VulkanPipelines.cpp)、[VulkanShaderAssets.cpp](../../source/engine/vulkan/VulkanShaderAssets.cpp)、[ShaderValue.h](../../source/engine/Shader/ShaderValue.h)、[ShaderAsset.h](../../source/engine/Shader/ShaderAsset.h)、[ShaderProgram.cpp](../../source/engine/Shader/ShaderProgram.cpp)。
+涉及文件：[Texture.h](../../source/engine/Resource/Texture.h)、[Texture.cpp](../../source/engine/Resource/Texture.cpp)、[Renderer.h](../../source/engine/Render/RHI/Renderer.h)、[FormatDX11.cpp](../../source/engine/DX11/FormatDX11.cpp)、[TextureDX11.cpp](../../source/engine/DX11/TextureDX11.cpp)、[ShaderAssetsDX11.cpp](../../source/engine/DX11/ShaderAssetsDX11.cpp)、[VulkanInternal.h](../../source/engine/vulkan/VulkanInternal.h)、[VulkanResources.cpp](../../source/engine/vulkan/VulkanResources.cpp)、[VulkanPipelines.cpp](../../source/engine/vulkan/VulkanPipelines.cpp)、[VulkanShaderAssets.cpp](../../source/engine/vulkan/VulkanShaderAssets.cpp)、[ShaderValue.h](../../source/engine/Shader/ShaderValue.h)、[ShaderAsset.h](../../source/engine/Shader/ShaderAsset.h)、[ShaderProgram.cpp](../../source/engine/Shader/ShaderProgram.cpp)。
 
 ### 3.1 `Surface::Format` 与 `Texture::Type` 扩展
 
@@ -64,7 +64,7 @@ M1 的核心目标是打破 `CharacterSample` 长期硬编码 `z = 0` 平面的�
 
 ### 3.2 `IRenderDevice` 新增接口与双后端实现
 
-在 [Renderer.h](../../source/engine/Render/Renderer.h) 增加两个向后兼容的虚接口（带默认安全空实现）：
+在 [Renderer.h](../../source/engine/Render/RHI/Renderer.h) 增加两个向后兼容的虚接口（带默认安全空实现）：
 
 ```cpp
 // Uploads an immutable 2D texture array.
@@ -105,7 +105,7 @@ virtual bool UpdateTexture2D(Texture& texture, uint mipLevel, const Texture::Ini
 
 为避免地形（及后续其他子系统）针对“外部贴图文件 / M0 扫描 `.ktx2` / 运行时程序化生成”写死大量分支，在引擎资源与渲染层之间建立一层**来源无关的统一纹理抽象**：
 
-- 新增文件：`source/engine/Resource/TextureSource.h/.cpp`（纯 CPU 描述、载荷与源适配器）、`source/engine/Render/ManagedTexture.h/.cpp`（GPU 托管对象与异步生命周期）、`source/engine/Render/AsyncBlockCompressor.h/.cpp`（后台 Worker 线程池与并行块压缩）。
+- 新增文件：`source/engine/Resource/TextureSource.h/.cpp`（纯 CPU 描述、载荷与源适配器）、`source/engine/Render/Textures/ManagedTexture.h/.cpp`（GPU 托管对象与异步生命周期）、`source/engine/Render/Textures/AsyncBlockCompressor.h/.cpp`（后台 Worker 线程池与并行块压缩）。
 
 #### 1. 统一内存载荷与多态源接口（`TextureMipPayload` & `ITextureSource`）
 
@@ -273,7 +273,7 @@ public:
 
 ### 4.3 确定性高度场与 4 层自动权重生成
 
-新增 `source/engine/Render/TerrainGenerator.h/.cpp`（纯 CPU 确定性实现，可直接在后台 Worker 线程并行执行，也可被 `GaUnitTests` 直接单测）：
+新增 `source/engine/Render/Terrain/TerrainGenerator.h/.cpp`（纯 CPU 确定性实现，可直接在后台 Worker 线程并行执行，也可被 `GaUnitTests` 直接单测）：
 
 1. **高度图生成（`N × N`，`N ∈ {256, 512, 1024, 2048}`）**：
    - 若 `height_source` 为外部文件则先加载/重采样基座高度，否则按 `preset` + `seed` 复用 [Heightfield2D.h](../../source/engine/Render/MeshGen/Heightfield2D.h) 与 [DeterministicRandom.h](../../source/engine/Core/DeterministicRandom.h) 确定性求值，再按序施加 `height_ops`；
@@ -286,7 +286,7 @@ public:
 
 ### 4.4 后台异步 Worker 线程块压缩与主线程分帧上传（`AsyncBlockCompressor`）
 
-新增 `source/engine/Render/AsyncBlockCompressor.h/.cpp`，将 M0 已有轻量纯 C++ 编码库 `ga_bc7enc`（[source/ThirdParty/bc7enc_rdo/](../../source/ThirdParty/bc7enc_rdo/) 中的 `bc7enc.cpp` + `rgbcx.cpp`，采用 `rgbcx_table4_small.h` 小查表，Release `/O1 /LTCG` 增量仅 `~80~150 KB`）封装为**后台异步 Worker 线程池服务**：
+新增 `source/engine/Render/Textures/AsyncBlockCompressor.h/.cpp`，将 M0 已有轻量纯 C++ 编码库 `ga_bc7enc`（[source/ThirdParty/bc7enc_rdo/](../../source/ThirdParty/bc7enc_rdo/) 中的 `bc7enc.cpp` + `rgbcx.cpp`，采用 `rgbcx_table4_small.h` 小查表，Release `/O1 /LTCG` 增量仅 `~80~150 KB`）封装为**后台异步 Worker 线程池服务**：
 
 ```mermaid
 flowchart LR
@@ -333,7 +333,7 @@ flowchart LR
 
 ## 5. 四叉树 CDLOD 地形渲染管线
 
-新增 `source/engine/Render/TerrainRenderer.h/.cpp` 及对应 Shader 资产（放入 `dev/data/shader/dx11/`，自动被 DX11 `ShaderPackDX11` 与 Vulkan `FbxViewerVulkanShaders.cmake` 双端打包）。
+新增 `source/engine/Render/Terrain/TerrainRenderer.h/.cpp` 及对应 Shader 资产（放入 `dev/data/shader/dx11/`，自动被 DX11 `ShaderPackDX11` 与 Vulkan `FbxViewerVulkanShaders.cmake` 双端打包）。
 
 ### 5.1 共享 Patch 几何、实例化缓冲与连续顶点 Morph
 
@@ -426,9 +426,9 @@ flowchart LR
 - **Vulkan RTAO / RTShadow 兼容**：
   - `TerrainRenderer` 提供 `DrawGBuffer(...)` 写入 `rtaoPass_` 深度/法线目标，确保地形正确接收屏幕空间 RTAO 与 RT 阴影；
   - 可选为地形生成一份低精静态代理网格（如 `128×128` 顶点，`32K` 三角形）上传为 `RayTracingBLAS` 替换 `groundBlas_` 挂入 `sceneTlas_`，使角色与地形在 Vulkan 光追模式下互投精确 RT 阴影与环境遮蔽（无光追或非 Vulkan 路径零额外开销）；
-- **诊断统计回接（[SceneDiagnostics.h](../../source/engine/Render/SceneDiagnostics.h)）**：
+- **诊断统计回接（[SceneDiagnostics.h](../../source/engine/Render/Diagnostics/SceneDiagnostics.h)）**：
   - `render stats` 新增地形指标：`terrain_visible_patches`、`terrain_triangles`、`terrain_vram_bytes`、`terrain_uncompressed_equivalent_bytes`、`terrain_build_state`、`terrain_build_progress`；
-  - [RenderVisualization.h](../../source/engine/Render/RenderVisualization.h) 扩展两个室外专用诊断模式：`WalkableSlope`（绿色 `<= maxSlope`、黄色临界过渡、红色不可通行陡坡）与 `TerrainLod`（按 CDLOD 级别着色，直观核查四叉树细分与剔除效果）。
+  - [RenderVisualization.h](../../source/engine/Render/Diagnostics/RenderVisualization.h) 扩展两个室外专用诊断模式：`WalkableSlope`（绿色 `<= maxSlope`、黄色临界过渡、红色不可通行陡坡）与 `TerrainLod`（按 CDLOD 级别着色，直观核查四叉树细分与剔除效果）。
 
 ---
 
@@ -540,7 +540,7 @@ Jolt Physics 的 `HeightFieldShape`、`CapsuleShape` 与 `CharacterVirtual` 均�
 
 ## 7. 面向 AI Agent 的 `terrain.*` 与 `physics.*` 控制平面协议
 
-在 [SceneAgentBridge.cpp](../../source/engine/Scene/SceneAgentBridge.cpp) 新增 `RegisterTerrainAndPhysicsCommands(AgentServer&)`，严格遵守 `ReadOnly` / `Dev` 权限隔离、上下文摘要分页与 `--expected-revision` 乐观并发保护。
+在 [SceneAgentBridge.cpp](../../source/engine/Scene/Agent/SceneAgentBridge.cpp) 新增 `RegisterTerrainAndPhysicsCommands(AgentServer&)`，严格遵守 `ReadOnly` / `Dev` 权限隔离、上下文摘要分页与 `--expected-revision` 乐观并发保护。
 
 ### 7.1 新增 Agent 命令清单
 

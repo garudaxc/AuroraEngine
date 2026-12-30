@@ -1,7 +1,7 @@
 #include "Core/stdheader.h"
 #include "Resource/Ktx2Loader.h"
 #include "Resource/TextureSource.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/Renderer.h"
 
 #include <algorithm>
 #include <cstring>

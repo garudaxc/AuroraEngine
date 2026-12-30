@@ -1,5 +1,5 @@
 if(WIN32 AND USE_VULKAN AND TARGET ga_digitalhuman_core)
-    target_sources(ga_core_common PRIVATE engine/Render/HairPass.cpp)
+    target_sources(ga_core_common PRIVATE engine/Render/Characters/HairPass.cpp)
     add_executable(HairSample WIN32
         sample/HairSample/HairMain.cpp
         sample/HairSample/HairMotion.cpp

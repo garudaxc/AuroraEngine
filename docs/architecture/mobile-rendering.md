@@ -1,6 +1,6 @@
 # CharacterSample 移动渲染参数
 
-[Android 配置](../../dev/data/sample/character/mobile.cfg) · [性能档真机验收](android-character-performance.md) · [移植首轮数据](android-character-validation.md) · [场景渲染器](../../source/engine/Render/SceneRenderer.cpp) · [场景诊断](../agent/skills/scene-diagnostics.md)
+[Android 配置](../../dev/data/sample/character/mobile.cfg) · [性能档真机验收](android-character-performance.md) · [移植首轮数据](android-character-validation.md) · [场景渲染器](../../source/engine/Render/Pipeline/SceneRenderer.cpp) · [场景诊断](../agent/skills/scene-diagnostics.md)
 
 Android 在首次创建设备前读取 `mobile.cfg` 的 `[ConsoleVariables]`。打包后检查启动日志中的已应用项数和跳过行。开发会话可用 `cvar.describe` 检查值和来源，用 `cvar.set` 临时调整，再执行 `render refresh` 和 `render stats --detail full`。以下参数在下一次相关绘制生效，单图的 `MapSize` 在创建阴影通道时读取。换场景后仍由场景组件决定请求哪些效果。
 
@@ -33,7 +33,7 @@ CharacterSample 按 SurfaceView 实际宽高比请求短边 1080 的渲染缓冲
 
 在移动端，入表局部灯只有点光或聚光、没有局部阴影图时，优先在 CPU 上传前准备视空间边界和方向。使用紧凑索引时 PBR 直接遍历紧凑灯槽，四次 PCF 可额外使用专用 PS，其他 PCF 设置保留通用阴影算法。该路径保留接收层过滤、主光阴影与大气透射。其他视图走共享灯光迭代器，可用 `projectors` 验证投影灯、分层和局部阴影。
 
-[选灯代码](../../source/engine/Render/ClusteredLighting.cpp)先按优先级、相机距离整米分组和节点 ID 排出视图灯表。移动端将对数深度范围拟合至入表局部光的影响范围。每帧仍更新相机、灯光和材质。灯表内容、数量、投影、相机基向量、网格或预算发生变化会重新构簇。空表、资源重建和构建失败后也不能直接复用。场景颜色和深度每帧正常绘制。
+[选灯代码](../../source/engine/Render/Lighting/ClusteredLighting.cpp)先按优先级、相机距离整米分组和节点 ID 排出视图灯表。移动端将对数深度范围拟合至入表局部光的影响范围。每帧仍更新相机、灯光和材质。灯表内容、数量、投影、相机基向量、网格或预算发生变化会重新构簇。空表、资源重建和构建失败后也不能直接复用。场景颜色和深度每帧正常绘制。
 
 [构簇着色器](../../dev/data/shader/dx11/cluster-build.cs.hlsl)先做球体相交和聚光锥排除。移动端每簇预算 1–8 盏时，超额候选按优先级、估算辐射度和槽位筛选。超过 8 盏的预算和桌面沿用视图顺序。估计值不包含表面法线、材质和视线，跨簇时仍可能跳变。128 盏入表和 128 盏实际可见需分别验证。
 

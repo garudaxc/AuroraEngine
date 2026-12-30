@@ -1,10 +1,10 @@
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
 #include "PlatformWin.h"
-#include "Render/FrameReadback.h"
-#include "Render/HdrScene.h"
-#include "Render/SceneParticlePass.h"
-#include "Render/SceneRenderExtractor.h"
+#include "Render/RHI/FrameReadback.h"
+#include "Render/PostProcess/HdrScene.h"
+#include "Render/Particles/SceneParticlePass.h"
+#include "Render/Pipeline/SceneRenderExtractor.h"
 #include "System/Platform.h"
 #include <array>
 #include <cmath>

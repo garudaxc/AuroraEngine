@@ -21,19 +21,19 @@
 
 ### 2.1 已有优势底座
 
-- **Agent 控制平面与事务回滚**：已具备 [AgentServer.h](../../source/engine/Core/AgentServer.h)、[SceneAgentBridge.h](../../source/engine/Scene/SceneAgentBridge.h) 与零依赖 Python CLI/SDK（[aurora_cli.py](../../tools/agent/aurora_cli.py)），支持权限隔离、摘要分页、版本校验与批次撤销。
-- **实帧渲染快照与 RHI 抓帧诊断**：已具备 [SceneDiagnostics.h](../../source/engine/Render/SceneDiagnostics.h)（`render.*`、`camera.*`）与 [RhiDebug.h](../../source/engine/Render/RhiDebug.h)（Pass 清单、Draw/Dispatch 检视、中间 RenderTarget 导出与像素拾取）。
-- **双后端 RHI 与光追基础**：DX11 与 Vulkan 解耦构建，[Renderer.h](../../source/engine/Render/Renderer.h) 已支持 Compute Dispatch，Vulkan 端已具备硬件光追底座（[RtaoPass.h](../../source/engine/Render/RtaoPass.h)、[RtShadowPass.h](../../source/engine/Render/RtShadowPass.h)）。
+- **Agent 控制平面与事务回滚**：已具备 [AgentServer.h](../../source/engine/Core/AgentServer.h)、[SceneAgentBridge.h](../../source/engine/Scene/Agent/SceneAgentBridge.h) 与零依赖 Python CLI/SDK（[aurora_cli.py](../../tools/agent/aurora_cli.py)），支持权限隔离、摘要分页、版本校验与批次撤销。
+- **实帧渲染快照与 RHI 抓帧诊断**：已具备 [SceneDiagnostics.h](../../source/engine/Render/Diagnostics/SceneDiagnostics.h)（`render.*`、`camera.*`）与 [RhiDebug.h](../../source/engine/Render/RHI/RhiDebug.h)（Pass 清单、Draw/Dispatch 检视、中间 RenderTarget 导出与像素拾取）。
+- **双后端 RHI 与光追基础**：DX11 与 Vulkan 解耦构建，[Renderer.h](../../source/engine/Render/RHI/Renderer.h) 已支持 Compute Dispatch，Vulkan 端已具备硬件光追底座（[RtaoPass.h](../../source/engine/Render/Lighting/RtaoPass.h)、[RtShadowPass.h](../../source/engine/Render/Lighting/RtShadowPass.h)）。
 - **确定性程序化几何与纹理底座**：已具备 [MeshGraph.h](../../source/engine/Render/MeshGen/MeshGraph.h)、[TextureGraph.h](../../source/engine/Render/TextureGen/TextureGraph.h) 与 GPU 实例化组件 [InstanceComponent.h](../../source/engine/Scene/InstanceComponent.h)。
 
 ### 2.2 面向公里级室外与扫描资源的 6 大现状瓶颈
 
-1. **无真实地形组件与物理碰撞系统**：[CharacterController.cpp](../../source/sample/CharacterSample/CharacterController.cpp) 目前硬编码 `z = 0` 平面落地；现有地面能力仅限于 [InfiniteGround.h](../../source/engine/Render/InfiniteGround.h) 无限平面或 `MeshGen` 静态高度场网格（单轴上限 `512`），缺少 CDLOD、多图层混合与真实碰撞查询。
-2. **全树遍历提取且无 GPU Driven 剔除**：[Scene.h](../../source/engine/Scene/Scene.h) 与 [SceneRenderExtractor.h](../../source/engine/Render/SceneRenderExtractor.h) 每帧 `VisitPreOrder` 线性遍历全场景；[InstanceComponent.h](../../source/engine/Scene/InstanceComponent.h) 虽支持 10 万实例，但缺少分簇视锥/遮挡剔除与多级 LOD；[GPUBuffer.h](../../source/engine/Render/GPUBuffer.h) 与 [Renderer.h](../../source/engine/Render/Renderer.h) 尚缺 Indirect Args 缓冲标志与间接绘制接口。
-3. **扫描资源贴图未走块压缩与多级 LOD 管线**：DX11 后端（[TextureDX11.cpp](../../source/engine/DX11/TextureDX11.cpp)）尚未实现 `SupportsTextureFormat` 与 `CreateTexture2DMips`；[SceneDynamicRenderer.cpp](../../source/engine/Render/SceneDynamicRenderer.cpp) 当前将 glTF 贴图解码为无 Mip 的未压缩 `RGBA8`，法线展开为 `RGBA16F` 并拆分 ORM/Opacity 为多张冗余贴图，高规格扫描资产显存开销放大 6~9 倍；[Ktx2Loader.h](../../source/engine/Resource/Ktx2Loader.h) 尚未与静态场景加载及多级 `LODGroup` 打通。
-4. **单级小范围阴影**：[DirectionalShadow.h](../../source/engine/Render/DirectionalShadow.h) 与 [SceneComponents.h](../../source/engine/Scene/SceneComponents.h) 默认仅单张 `1024×1024`、`shadowBoundsRadius_ = 4.5m` 的正交阴影图，无法覆盖百米至公里级视距。
-5. **光源数量硬上限**：[LightRig.h](../../source/engine/Render/LightRig.h) 硬编码 `MaxLights = 4`，超出按优先级直接丢弃，难以支撑室外营地、聚落与林间多光源照明。
-6. **单一全局静态环境光**：[StudioEnvironment.h](../../source/engine/Render/StudioEnvironment.h) 仅包含单个全局 Cubemap 与单组 Diffuse SH，缺少局部环境遮蔽、水面/湿地实时反射与物理动态大气。
+1. **无真实地形组件与物理碰撞系统**：[CharacterController.cpp](../../source/sample/CharacterSample/CharacterController.cpp) 目前硬编码 `z = 0` 平面落地；现有地面能力仅限于 [InfiniteGround.h](../../source/engine/Render/Environment/InfiniteGround.h) 无限平面或 `MeshGen` 静态高度场网格（单轴上限 `512`），缺少 CDLOD、多图层混合与真实碰撞查询。
+2. **全树遍历提取且无 GPU Driven 剔除**：[Scene.h](../../source/engine/Scene/Scene.h) 与 [SceneRenderExtractor.h](../../source/engine/Render/Pipeline/SceneRenderExtractor.h) 每帧 `VisitPreOrder` 线性遍历全场景；[InstanceComponent.h](../../source/engine/Scene/InstanceComponent.h) 虽支持 10 万实例，但缺少分簇视锥/遮挡剔除与多级 LOD；[GPUBuffer.h](../../source/engine/Render/RHI/GPUBuffer.h) 与 [Renderer.h](../../source/engine/Render/RHI/Renderer.h) 尚缺 Indirect Args 缓冲标志与间接绘制接口。
+3. **扫描资源贴图未走块压缩与多级 LOD 管线**：DX11 后端（[TextureDX11.cpp](../../source/engine/DX11/TextureDX11.cpp)）尚未实现 `SupportsTextureFormat` 与 `CreateTexture2DMips`；[SceneDynamicRenderer.cpp](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp) 当前将 glTF 贴图解码为无 Mip 的未压缩 `RGBA8`，法线展开为 `RGBA16F` 并拆分 ORM/Opacity 为多张冗余贴图，高规格扫描资产显存开销放大 6~9 倍；[Ktx2Loader.h](../../source/engine/Resource/Ktx2Loader.h) 尚未与静态场景加载及多级 `LODGroup` 打通。
+4. **单级小范围阴影**：[DirectionalShadow.h](../../source/engine/Render/Lighting/DirectionalShadow.h) 与 [SceneComponents.h](../../source/engine/Scene/SceneComponents.h) 默认仅单张 `1024×1024`、`shadowBoundsRadius_ = 4.5m` 的正交阴影图，无法覆盖百米至公里级视距。
+5. **光源数量硬上限**：[LightRig.h](../../source/engine/Render/Lighting/LightRig.h) 硬编码 `MaxLights = 4`，超出按优先级直接丢弃，难以支撑室外营地、聚落与林间多光源照明。
+6. **单一全局静态环境光**：[StudioEnvironment.h](../../source/engine/Render/Environment/StudioEnvironment.h) 仅包含单个全局 Cubemap 与单组 Diffuse SH，缺少局部环境遮蔽、水面/湿地实时反射与物理动态大气。
 
 ---
 
@@ -83,21 +83,21 @@
   - 为 [Scene.h](../../source/engine/Scene/Scene.h) 引入增量维护的 **Dynamic AABB Tree（动态 BVH，Fat AABB 15% 松弛边界 + SAH 最小增量插入 + 延迟脏队列）**与轻量组件类型注册表，替代每帧全场景树遍历，加速主视锥/阴影 AABB 提取、`scene.overlaps`（$O(N \log N + K)$）与 `scene.query_spatial`；
   - 新增 `LODGroupComponent` 统一管理屏幕占比阈值、`lodBias`、`cullDistanceM`、`minScreenSize`、`occluderRole` 与跨资产 LOD 槽位（零配置自动继承 M0 `.mesh` 内置 LOD）。
 - **RHI 现代接口整理与双后端间接绘制（DX11 / Vulkan 同构）**：
-  - 对 [Renderer.h](../../source/engine/Render/Renderer.h) 执行渐进式高杠杆重构（不做大爆炸式 CommandList/Explicit PSO 推倒重写）：引入 `RenderDeviceCaps` 聚合能力查询、统一 `TextureView`（含 `mipLevel` / `arraySlice`）与显式槽位 `ComputeDispatchDesc`、独立 `IndirectDrawDesc` + `ExecuteShaderDrawIndirect` + `ShaderProgram::DrawIndirect`，并将 Legacy 兼容虚函数分区隔离；
-  - 在 [GPUBuffer.h](../../source/engine/Render/GPUBuffer.h) 中增加 `GPU_BUFFER_BIND_INDIRECT_ARGS`（DX11 配合 `Raw` 视图，Vulkan 同步启用 `drawIndirectFirstInstance` 与 `DRAW_INDIRECT` 屏障）；补齐 DX11 `DispatchCompute` 纹理/采样器绑定与双后端多级 Mip `CreateComputeTexture`（含 `FMT_R32F`），并扩展 `HdrScene` 共享可读 `FMT_D32F` 深度缓冲（提前为 M3 铺路）；
+  - 对 [Renderer.h](../../source/engine/Render/RHI/Renderer.h) 执行渐进式高杠杆重构（不做大爆炸式 CommandList/Explicit PSO 推倒重写）：引入 `RenderDeviceCaps` 聚合能力查询、统一 `TextureView`（含 `mipLevel` / `arraySlice`）与显式槽位 `ComputeDispatchDesc`、独立 `IndirectDrawDesc` + `ExecuteShaderDrawIndirect` + `ShaderProgram::DrawIndirect`，并将 Legacy 兼容虚函数分区隔离；
+  - 在 [GPUBuffer.h](../../source/engine/Render/RHI/GPUBuffer.h) 中增加 `GPU_BUFFER_BIND_INDIRECT_ARGS`（DX11 配合 `Raw` 视图，Vulkan 同步启用 `drawIndirectFirstInstance` 与 `DRAW_INDIRECT` 屏障）；补齐 DX11 `DispatchCompute` 纹理/采样器绑定与双后端多级 Mip `CreateComputeTexture`（含 `FMT_R32F`），并扩展 `HdrScene` 共享可读 `FMT_D32F` 深度缓冲（提前为 M3 铺路）；
   - 双后端统一采用 **Material-Batched GPU Driven Indirect Draw + 双流可见实例压实**，100% 复用现有 `vs_4_0 / ps_4_0` 实例化管线与 4 槽 PBR，不引入 Vulkan-only Bindless 分裂架构。
 - **百万级空间分簇与单帧确定性 Hi-Z 剔除管线**：
   - `InstanceComponent` 上限提升至 `1,000,000`，按 **30-bit Morton 空间码切分为 64 实例空间簇**并支持跨节点同原型合批；
   - 采用**同帧 Occluder Depth Pre-pass（地形 + 角色/大静态体 + 可选大巨石簇）+ 同帧保守奇边 3×3 `max` Hi-Z Depth Pyramid**（零跨帧历史状态、100% 单帧确定）；
   - **Compute Culling Pass（`[numthreads(64,1,1)]`）** 执行 Workgroup-Level Cluster 早退、视锥/距离剔除、屏幕占比 LOD 选择、4-tap Hi-Z 遮挡剔除与 LDS 聚合压实输出 Indirect 参数。
 - **诊断回接**：
-  - 采用实时异步环形 + 诊断同步双模式回读 `GpuCullStats`，将 GPU 剔除率、Cluster 早退率与各级 LOD 分布回接至 [SceneDiagnostics.h](../../source/engine/Render/SceneDiagnostics.h)（`render.stats`、`render.culling`、`LodHeatmap` 与 Hi-Z Mip 导出）。
+  - 采用实时异步环形 + 诊断同步双模式回读 `GpuCullStats`，将 GPU 剔除率、Cluster 早退率与各级 LOD 分布回接至 [SceneDiagnostics.h](../../source/engine/Render/Diagnostics/SceneDiagnostics.h)（`render.stats`、`render.culling`、`LodHeatmap` 与 Hi-Z Mip 导出）。
 
 ### 3.4 双轨植被与生态系统（Foliage & Biome System）
 
 - **乔木、灌木与中大型地表物**：
   - 采用 `LOD0 ~ LOD2` 3D 网格 + `LOD3` 八面体 Impostor / Cross-Billboard；LOD 切换使用有序抖动（Ordered Bayer Dither）配合可选 Alpha-to-Coverage 平滑过渡。
-  - 在 [SceneDynamicRenderer.h](../../source/engine/Render/SceneDynamicRenderer.h) 着色管线中补充 **树叶双面背光透射（Subsurface Transmission）** 与 **Mipmap Alpha Coverage Preserving**（防止远距离叶片因 Mip 降采样变稀疏）。
+  - 在 [SceneDynamicRenderer.h](../../source/engine/Render/Pipeline/SceneDynamicRenderer.h) 着色管线中补充 **树叶双面背光透射（Subsurface Transmission）** 与 **Mipmap Alpha Coverage Preserving**（防止远距离叶片因 Mip 降采样变稀疏）。
   - 增加全局层次风场（主干低频弯曲 + 枝叶高频摆动）及角色近身草木交互偏移。
 - **高密度草丛与微碎石（GPU Procedural Clutter）**：
   - 不将百万级草叶写入场景 JSON，而是由 Compute Shader 围绕相机按环形网格实时采样地形 Heightmap、SplatMap 权重与道路排斥遮罩，动态生成实例并直接交由 Indirect 绘制。
@@ -107,11 +107,11 @@
 > **M3 首版范围以[室外光照详细设计](m3-outdoor-lighting.md)为准。** 以下 3.5 至 3.7 节保留长期备选方向。首版使用太阳级联图集，局部光无阴影，手动控日并同步重算环境光。B2 静态体积云只影响天空背景，太阳或云参数变化时当帧重算云图。地表云影、SSR、反射探针和水体等未列入本阶段。
 
 - **Cascaded Shadow Maps（CSM）**：
-  - 重构 [DirectionalShadow.h](../../source/engine/Render/DirectionalShadow.h) 为 3~4 级 `Texture2DArray` 级联阴影，支持对数-线性混合视锥切分、**逐级联纹素对齐（Texel Snapping，抑制镜头移动时的阴影边缘跳动）**、级联边界平滑混合，以及远级联小物件过滤与隔帧缓存更新。
+  - 重构 [DirectionalShadow.h](../../source/engine/Render/Lighting/DirectionalShadow.h) 为 3~4 级 `Texture2DArray` 级联阴影，支持对数-线性混合视锥切分、**逐级联纹素对齐（Texel Snapping，抑制镜头移动时的阴影边缘跳动）**、级联边界平滑混合，以及远级联小物件过滤与隔帧缓存更新。
 - **近端与超远端补齐**：
   - **近端**：引入 **Screen-Space Contact Shadows**，弥补草根与扫描小碎石底部因 CSM Bias 造成的浮空漏光；
   - **超远端**：利用地形 Heightmap 实现低成本 **Heightfield Raymarch 远山大阴影**与云影贴图；
-  - **混合路径**：Vulkan 光追模式下可与现有 [RtShadowPass.h](../../source/engine/Render/RtShadowPass.h) 协同工作（近距离 RT 阴影 + 远距离 CSM）。
+  - **混合路径**：Vulkan 光追模式下可与现有 [RtShadowPass.h](../../source/engine/Render/Lighting/RtShadowPass.h) 协同工作（近距离 RT 阴影 + 远距离 CSM）。
 
 ### 3.6 Forward+ 多光源管线（Clustered Forward+）
 
@@ -122,10 +122,10 @@
 ### 3.7 实时反射、物理天空大气与水体系统
 
 - **物理大气与昼夜联动（Time-of-Day）**：
-  - 升级 [AtmosphereFog.h](../../source/engine/Render/AtmosphereFog.h)，引入物理大气散射（Sky-View / Aerial Perspective LUT）与 Froxel 体积雾；支持太阳角度驱动天空色、GPU 分帧重卷积全局 IBL 与雾色联动，降低 Agent 手动协调多组颜色参数的负担。
+  - 升级 [AtmosphereFog.h](../../source/engine/Render/Environment/AtmosphereFog.h)，引入物理大气散射（Sky-View / Aerial Perspective LUT）与 Froxel 体积雾；支持太阳角度驱动天空色、GPU 分帧重卷积全局 IBL 与雾色联动，降低 Agent 手动协调多组颜色参数的负担。
 - **分级混合反射**：
   - **Hi-Z Screen-Space Reflections（SSR）**：针对水面、湿地与光滑岩石提供高频实时反射，配合**空间域双边滤波（Spatial Bilateral Filtering）**降噪；
-  - **局部视差校正反射探针与天空遮蔽（Parallax-Corrected Reflection Probes / Sky Occlusion）**：弥补 [StudioEnvironment.h](../../source/engine/Render/StudioEnvironment.h) 单一全局 IBL 的局限，解决密林、峡谷与屋檐下暗部漏环境光问题，并作为 SSR 屏幕外区域的回退；
+  - **局部视差校正反射探针与天空遮蔽（Parallax-Corrected Reflection Probes / Sky Occlusion）**：弥补 [StudioEnvironment.h](../../source/engine/Render/Environment/StudioEnvironment.h) 单一全局 IBL 的局限，解决密林、峡谷与屋檐下暗部漏环境光问题，并作为 SSR 屏幕外区域的回退；
   - **Vulkan 可选 RT Reflections**：后续可在支持光追的设备上扩展现有 `RayTracingTLAS` 实现更高品质反射。
 - **基础室外水体组件**：
   - 支持湖泊与溪流的水深吸收着色（Beer-Lambert）、岸边接触泡沫、沿河道样条生成的 FlowMap 流动波纹，以及与 SSR / 探针反射和地形水下折射的衔接。
@@ -146,7 +146,7 @@
 ### 4.2 无历史帧的高频画质稳定与后处理补齐
 
 - **Specular Anti-Aliasing + Alpha-to-Coverage + FXAA**：通过法线方差自动补偿高光粗糙度（Specular AA），结合植被 Mipmap Alpha 覆盖度保护与 FXAA（或可选 MSAA + Alpha-to-Coverage），在保持**单帧渲染 100% 确定性**（`render refresh` 单帧即所得、无历史拖影与跨帧收敛依赖）的同时有效抑制高频闪烁。
-- **GTAO（空间域双边滤波）**：为 DX11 及非光追路径补齐接缝与植被根部的屏幕空间环境光遮蔽（与 Vulkan [RtaoPass.h](../../source/engine/Render/RtaoPass.h) 互补）。
+- **GTAO（空间域双边滤波）**：为 DX11 及非光追路径补齐接缝与植被根部的屏幕空间环境光遮蔽（与 Vulkan [RtaoPass.h](../../source/engine/Render/Lighting/RtaoPass.h) 互补）。
 - **GPU 亮度直方图自动曝光与色调映射升级**：适应强日照开阔地与密林阴影之间的高动态范围切换。
 
 ### 4.3 面向 AI Agent 的高层空间搭景原语

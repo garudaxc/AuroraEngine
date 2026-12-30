@@ -1,6 +1,6 @@
 # 视图的 HDR 调色、景深与超采样
 
-[SceneViewRequest](../../source/engine/Render/SceneFrame.h) 的 `image` 为每次提交单独指定 [ImageSettings](../../source/engine/Render/ImageSettings.h)。默认保留原有的线性 HDR、ACES 拟合和显示编码。曝光、Bloom 与 FXAA 继续读取场景的 `PostProcessComponent` 或请求的 `postOverride`。应用可按机位保存 `image`，引擎不在场景序列化时保存本帧请求。
+[SceneViewRequest](../../source/engine/Render/Pipeline/SceneFrame.h) 的 `image` 为每次提交单独指定 [ImageSettings](../../source/engine/Render/PostProcess/ImageSettings.h)。默认保留原有的线性 HDR、ACES 拟合和显示编码。曝光、Bloom 与 FXAA 继续读取场景的 `PostProcessComponent` 或请求的 `postOverride`。应用可按机位保存 `image`，引擎不在场景序列化时保存本帧请求。
 
 ## 使用示例
 
@@ -35,9 +35,9 @@ auto result = renderer.Render(scene, view);
 
 ## 绘制顺序与限制
 
-1. [HdrScene](../../source/engine/Render/HdrScene.cpp) 将天空、外部几何、通用模型、透明物件和粒子画进同一线性场景。需要可读深度时复用预深度或使用独立的 D32F。主颜色阶段写深度的物件都会参与，包括裁剪后的发片核心。关闭深度写入的半透明边缘沿用下方表面的深度。
+1. [HdrScene](../../source/engine/Render/PostProcess/HdrScene.cpp) 将天空、外部几何、通用模型、透明物件和粒子画进同一线性场景。需要可读深度时复用预深度或使用独立的 D32F。主颜色阶段写深度的物件都会参与，包括裁剪后的发片核心。关闭深度写入的半透明边缘沿用下方表面的深度。
 2. [ImageResolve](../../dev/data/shader/dx11/image-resolve.ps.hlsl) 使用实际投影矩阵系数还原轴向距离，兼容透视和正交相机。先按像素覆盖面积计算清晰颜色，再用固定的 40 点圆盘对虚焦像素采样，排除焦内和焦平面另一侧的样本。此近似不会恢复被前景挡住的背景，也不会模拟真实光圈形状。切换机位时没有历史帧累积。
-3. [Bloom](../../source/engine/Render/BloomPass.cpp) 从输出分辨率的线性颜色中提取亮部。[ToneMap](../../dev/data/shader/dx11/tonemap.ps.hlsl) 叠加曝光后的场景与 Bloom，再执行对比度、饱和度、暗角、可选 ACES 和 sRGB 编码。曝光以 EV 增益表示，0 代表不变，每增加 1 倍增亮度。原来的显示空间绘制和 FXAA 在后面执行，UI 保持输出尺寸。
+3. [Bloom](../../source/engine/Render/PostProcess/BloomPass.cpp) 从输出分辨率的线性颜色中提取亮部。[ToneMap](../../dev/data/shader/dx11/tonemap.ps.hlsl) 叠加曝光后的场景与 Bloom，再执行对比度、饱和度、暗角、可选 ACES 和 sRGB 编码。曝光以 EV 增益表示，0 代表不变，每增加 1 倍增亮度。原来的显示空间绘制和 FXAA 在后面执行，UI 保持输出尺寸。
 4. 按内部像素数估算，RGBA16F 场景颜色每像素 8 字节，可读 D32F 每像素 4 字节。启用 `ImageResolve` 还需每输出像素 8 字节的中间目标。尺寸不变时复用已分配目标。总显存还包括 Bloom、FXAA、后端缓存和其他渲染资源。
 
 ## 验证

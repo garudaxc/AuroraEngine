@@ -2,9 +2,9 @@
 
 #include "Core/Profiler.h"
 #include "Core/StartupProfiler.h"
-#include "Render/GizmoDraw.h"
-#include "Render/SceneDiagnostics.h"
-#include "Render/Renderer.h"
+#include "Render/Diagnostics/GizmoDraw.h"
+#include "Render/Diagnostics/SceneDiagnostics.h"
+#include "Render/RHI/Renderer.h"
 #include "Scene/SceneComponents.h"
 #include "imgui.h"
 #include "imgui/imgui_internal.h"

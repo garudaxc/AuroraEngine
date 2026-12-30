@@ -31,7 +31,7 @@
 
 ## 海况与场景参数
 
-在自定义场景的普通节点上添加 [OceanComponent](../../source/engine/Scene/SceneComponents.cpp)。[场景提取](../../source/engine/Render/SceneRenderExtractor.cpp)按注册顺序选取第一个层级激活且启用的 Ocean。海拔取 `Environment.atmosphere.sea_level_m`，缺少环境时取 0 m。节点的平移、旋转和缩放不影响海面。选择 `physical_sky` 并指定太阳方向光可启用物理天空，示例中的 `/SunLight` 控制阳光位置和能量。
+在自定义场景的普通节点上添加 [OceanComponent](../../source/engine/Scene/SceneComponents.cpp)。[场景提取](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp)按注册顺序选取第一个层级激活且启用的 Ocean。海拔取 `Environment.atmosphere.sea_level_m`，缺少环境时取 0 m。节点的平移、旋转和缩放不影响海面。选择 `physical_sky` 并指定太阳方向光可启用物理天空，示例中的 `/SunLight` 控制阳光位置和能量。
 
 ```json
 {
@@ -47,7 +47,7 @@
 }
 ```
 
-[预设](../../source/engine/Render/OceanSpectrum.cpp)定义两组独立波系。下表的 Hs 是谱有效波高，Tp 是谱峰周期，夹角为涌浪相对风浪的传播方向。数值用于构造场景。
+[预设](../../source/engine/Render/Ocean/OceanSpectrum.cpp)定义两组独立波系。下表的 Hs 是谱有效波高，Tp 是谱峰周期，夹角为涌浪相对风浪的传播方向。数值用于构造场景。
 
 | `preset` | 风浪 Hs / Tp | 涌浪 Hs / Tp | 夹角 | 观察重点 |
 | --- | --- | --- | --- | --- |
@@ -107,11 +107,11 @@ assert session.exit_code == 0 and all("Validation Error" not in log for log in s
 
 ### 波谱和模拟时钟
 
-[OceanSpectrum](../../source/engine/Render/OceanSpectrum.cpp)在 CPU 上分别生成风浪和涌浪的方向性 JONSWAP 谱，以 `ω² = g|k|` 演化。频率和方向积分转换到二维波数格后，按相邻频带窗口分配功率。随机相位由种子、频带和带符号的频格坐标确定。直流与 Nyquist 行列清零。两个波系分别归一化，叠加后校正有限样本的交叉项。
+[OceanSpectrum](../../source/engine/Render/Ocean/OceanSpectrum.cpp)在 CPU 上分别生成风浪和涌浪的方向性 JONSWAP 谱，以 `ω² = g|k|` 演化。频率和方向积分转换到二维波数格后，按相邻频带窗口分配功率。随机相位由种子、频带和带符号的频格坐标确定。直流与 Nyquist 行列清零。两个波系分别归一化，叠加后校正有限样本的交叉项。
 
 合成目标为 `Hm0 = 4√m₀ = amplitude × √(Hs_wind² + Hs_swell²)`。这里的 `m₀` 是高度方差。单个浪峰的高度、某帧屏幕区域内的起伏以及斜率方差是不同的量。
 
-[OceanWaves](../../source/engine/Render/OceanWaves.cpp)接收以秒计的双精度模拟时刻。`SceneViewRequest.oceanTime` 未设置时使用全局模拟时间。CharacterSample 在加载场景时重置海浪起始时间，将相对时刻写入检查点。每 256 s 在 CPU 重设相位基准，GPU 使用相对基准的短时间求值。
+[OceanWaves](../../source/engine/Render/Ocean/OceanWaves.cpp)接收以秒计的双精度模拟时刻。`SceneViewRequest.oceanTime` 未设置时使用全局模拟时间。CharacterSample 在加载场景时重置海浪起始时间，将相对时刻写入检查点。每 256 s 在 CPU 重设相位基准，GPU 使用相对基准的短时间求值。
 
 - 同一时刻且影响波场的参数未变时直接复用结果。暂停刷新、多机位重绘和 FXAA 失败重画不额外推进历史。
 - 同种子、连续向前且单次增量不超过 0.5 s 时，改变波谱可在 1.5 s 内混合新旧频谱。混合增益依据每带方差和协方差校正。切换时跨越相位基准、暂停改参数或修改种子时直接更新。
@@ -120,7 +120,7 @@ assert session.exit_code == 0 and all("Validation Error" not in log for log in s
 
 ### 计算顺序和资源
 
-[SceneRenderer](../../source/engine/Render/SceneRenderer.cpp)在渲染通道外录制海浪计算。各频带顺序复用行列缓冲，读写纹理分开绑定。稳态每带两次逆变换、一次表面求值和两次 mip 归约。跨频带的白冠和残沫共用一次计算和两次 mip 归约。稳态完整版共 18 次派发，性能版 13 次。暂停复用时派发数为零，只有相机跨过 16 m 对齐窗口边界时需要 3 次派发来重投影泡沫。
+[SceneRenderer](../../source/engine/Render/Pipeline/SceneRenderer.cpp)在渲染通道外录制海浪计算。各频带顺序复用行列缓冲，读写纹理分开绑定。稳态每带两次逆变换、一次表面求值和两次 mip 归约。跨频带的白冠和残沫共用一次计算和两次 mip 归约。稳态完整版共 18 次派发，性能版 13 次。暂停复用时派发数为零，只有相机跨过 16 m 对齐窗口边界时需要 3 次派发来重投影泡沫。
 
 | 资源 | 格式与通道 |
 | --- | --- |
@@ -138,7 +138,7 @@ assert session.exit_code == 0 and all("Validation Error" not in log for log in s
 
 ### 网格、地平线和光照
 
-[OceanRenderer](../../source/engine/Render/OceanRenderer.cpp)用共用的[规则网格](../../source/engine/Render/GridPatch.h)实例化相机周围的同心方环。中心为 4×4 块，外环每级最多 12 块，边长逐级翻倍。[顶点着色器](../../dev/data/shader/dx11/ocean-surface.vs.hlsl)将奇数顶点向父格收拢，按格距逐步移除短波几何位移。周期域以 `世界 XY / 域长 + 0.5 / 分辨率` 取样，投影使用相机相对坐标。
+[OceanRenderer](../../source/engine/Render/Ocean/OceanRenderer.cpp)用共用的[规则网格](../../source/engine/Render/Common/GridPatch.h)实例化相机周围的同心方环。中心为 4×4 块，外环每级最多 12 块，边长逐级翻倍。[顶点着色器](../../dev/data/shader/dx11/ocean-surface.vs.hlsl)将奇数顶点向父格收拢，按格距逐步移除短波几何位移。周期域以 `世界 XY / 域长 + 0.5 / 分辨率` 取样，投影使用相机相对坐标。
 
 外圈在 720 到 2200 m 范围内逐渐减小几何位移。地平线沿用物理天空的 6360 km 半径，以曲面近似下沉到切线附近。超过远裁范围时仅压缩投影距离，空气透视仍使用视线和海面的交点距离。超出空气透视 LUT 最后一层的额外路径按分色消光近似，向地平线附近的天空辐亮度收敛。远海写入的深度经压缩，不能用它精确反推海面距离。
 

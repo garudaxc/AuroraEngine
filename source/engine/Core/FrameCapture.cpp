@@ -2,7 +2,7 @@
 #include "Core/AgentServer.h"
 #include "Core/Profiler.h"
 #include "Core/SimulationControl.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/Renderer.h"
 
 #include <algorithm>
 #include <array>

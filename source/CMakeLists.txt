@@ -200,8 +200,8 @@ endif()
 
 # Umbrella runtime engine static library (preserves downstream link contract)
 set(GA_ENGINE_RUNTIME_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/core/Console.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/core/engine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/Console.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/Core/engine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/dirent.c
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/Platform.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/System/umconverter.cpp

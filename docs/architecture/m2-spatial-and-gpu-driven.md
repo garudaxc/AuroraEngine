@@ -11,7 +11,7 @@ M2 的核心目标是消除每帧全场景树线性遍历与 $O(N^2)$ 空间重�
 
 | 决策项 | 已定案方案 | 关键理由与边界 |
 | :--- | :--- | :--- |
-| **`IRenderDevice` 接口重构尺度** | **渐进式高杠杆重构（做 5 项精准重构，不做 CommandList/Explicit PSO 大爆炸推倒）**：① 统一 `RenderDeviceCaps` 聚合能力查询；② 引入 `TextureView`（含 `mipLevel` / `arraySlice`）与显式槽位 `ComputeDispatchDesc`（一次性迁移全库仅 5 个调用文件）；③ 独立 `IndirectDrawDesc` + `ExecuteShaderDrawIndirect` + `ShaderProgram::DrawIndirect`；④ 明确 `RenderPassDesc` 外部深度复用语义；⑤ 在 [Renderer.h](../../source/engine/Render/Renderer.h) 中将 Modern RHI Core 与 Legacy 兼容虚函数清晰分区隔离 | 直击现有 `IRenderDevice` 56 个虚函数的三大债务（`Supports*` 碎片膨胀、Compute 平行裸指针稀疏数组、`RenderOperator` 混杂废弃材质字段），同时为 M2 Hi-Z、M3 CSM `Texture2DArray` / Clustered Forward+ / SSR / GTAO 与 M4 GPU 草丛一次铺平接口；保持 DX11/Vulkan/OpenGL 与全部既有 Sample 零破坏，避免陷入脱离主线的重型 RHI 重写泥潭 |
+| **`IRenderDevice` 接口重构尺度** | **渐进式高杠杆重构（做 5 项精准重构，不做 CommandList/Explicit PSO 大爆炸推倒）**：① 统一 `RenderDeviceCaps` 聚合能力查询；② 引入 `TextureView`（含 `mipLevel` / `arraySlice`）与显式槽位 `ComputeDispatchDesc`（一次性迁移全库仅 5 个调用文件）；③ 独立 `IndirectDrawDesc` + `ExecuteShaderDrawIndirect` + `ShaderProgram::DrawIndirect`；④ 明确 `RenderPassDesc` 外部深度复用语义；⑤ 在 [Renderer.h](../../source/engine/Render/RHI/Renderer.h) 中将 Modern RHI Core 与 Legacy 兼容虚函数清晰分区隔离 | 直击现有 `IRenderDevice` 56 个虚函数的三大债务（`Supports*` 碎片膨胀、Compute 平行裸指针稀疏数组、`RenderOperator` 混杂废弃材质字段），同时为 M2 Hi-Z、M3 CSM `Texture2DArray` / Clustered Forward+ / SSR / GTAO 与 M4 GPU 草丛一次铺平接口；保持 DX11/Vulkan/OpenGL 与全部既有 Sample 零破坏，避免陷入脱离主线的重型 RHI 重写泥潭 |
 | **CPU 空间索引层** | 增量维护的 **Dynamic AABB Tree（动态 BVH）**（Fat AABB 15% 松弛扩展 + SAH 最小增量插入 + 局部树旋转 + 延迟脏队列 `FlushDirty`）配合轻量组件类型注册表 | 天然适应室外多尺度 3D 对象共存（`0.2m` 碎石、`30m` 乔木、`512m` 地形、空中光源），不退化；一树同时加速主相机视锥提取、阴影 AABB 提取、`scene.overlaps`（$O(N^2) \to O(N \log N + K)$）与 `scene.query_spatial` |
 | **DX11 / Vulkan 批处理与着色器路线（路线图议题 1 定案）** | **统一 Material-Batched GPU Driven Indirect Draw + 双流可见实例压实（Compacted Vertex Stream）**；**本阶段不引入 Vulkan-only Bindless Descriptor Indexing** | 室外百万级实例通常仅对应 `20 ~ 150` 个独立原型×材质批次；Compute Culling 将可见实例的 64 字节 `GpuInstanceData` 直接压实写入兼具 `VERTEX \| UAV(Raw)` 的实例顶点流，绘制阶段 **100% 复用现有 `vs_4_0 / ps_4_0` 双流实例化管线与 4 槽 PBR 规范**；双后端零着色器架构分裂，百万实例下 CPU 提交开销恒定 `O(唯一原型材质 × LOD)`；Vulkan 端同步探测启用 `drawIndirectFirstInstance` / `multiDrawIndirect` 并透明上报 |
 | **Hi-Z 遮挡剔除策略（路线图议题 2 定案）** | **同帧 Occluder Depth Pre-pass + 同帧保守 Hi-Z Depth Pyramid（奇边 3×3 `max` 规约）+ Compute Workgroup-Cluster 早退剔除** | **100% 无跨帧历史状态、严格单帧确定性**（彻底满足路线图 Guardrail #1：相机瞬移、首帧、`render.refresh`、`screenshot`、`rhi.capture_frame` 零闪烁、零错剔）；共享 `FMT_D32F` 深度图同步让主 Opaque Pass 获得 Early-Z 红利，并为 M3 Clustered Forward+ / GTAO / SSR 一次性打好底座 |
@@ -28,9 +28,9 @@ M2 的核心目标是消除每帧全场景树线性遍历与 $O(N^2)$ 空间重�
 深度核查 M1 完成后代码主干，识别出 7 项必须由 M2 正面解决的真实底层缺口与约束：
 
 1. **`IRenderDevice` 已有 56 个虚函数，存在三项迫切需要理顺的结构性债务**：
-   - **能力查询碎片化**：[Renderer.h](../../source/engine/Render/Renderer.h) 目前散落 `SupportsCompute()`、`SupportsRayTracing()`、`SupportsTextureFormat(...)`，若 M2/M3 继续按老路新增 `SupportsDrawIndirect()`、`SupportsDrawIndirectFirstInstance()`、`SupportsMultiDrawIndirect()` 等，虚表会持续膨胀；
-   - **`ComputeDispatchDesc` 平行裸指针数组易错且不利于槽位复用**：现有 14 个平行指针+计数字段强假设资源按 `0..N-1` 连续排布；然而在 HLSL / DX11 中，Compute 的 `t` 槽位（`StructuredBuffer` 与 `Texture2D`）及 `u` 槽位（`RWByteAddressBuffer` 与 `RWTexture2D`）共享同一编号空间——若将 `HiZPyramid` 绑在 `t3` 而 `t0..t2` 为 Buffer，分离数组迫使调用方构造 `{nullptr, nullptr, nullptr, hiZ}` 稀疏数组，再加上 Mip 选择指针数组后可读性与安全性急剧恶化；且全仓库 `DispatchCompute` 调用方仅 5 个文件（[GPUParticleSystem.cpp](../../source/engine/Render/GPUParticleSystem.cpp)、[SkinningPass.cpp](../../source/engine/Render/SkinningPass.cpp)、[RtaoPass.cpp](../../source/engine/Render/RtaoPass.cpp)、[RtShadowPass.cpp](../../source/engine/Render/RtShadowPass.cpp)、[FbxPreviewSwitchTest.cpp](../../source/sample/FBXViewer/FbxPreviewSwitchTest.cpp)），共 8 处调用，重构迁移成本极低；
-   - **`RenderOperator` 混杂历史遗留与不适配间接绘制的计数语义**：`RenderOperator` 仍带废弃的 `pMaterial` / `pMtlInst` 字段，且 [RhiDebug.cpp](../../source/engine/Render/RhiDebug.cpp) 的 `OnDraw` 假设 CPU 端已知 `IndexCount × InstanceCount`；若硬把 Indirect 参数塞进 `RenderOperator`，既臃肿又会污染 RHI 抓帧和三角形计数；
+   - **能力查询碎片化**：[Renderer.h](../../source/engine/Render/RHI/Renderer.h) 目前散落 `SupportsCompute()`、`SupportsRayTracing()`、`SupportsTextureFormat(...)`，若 M2/M3 继续按老路新增 `SupportsDrawIndirect()`、`SupportsDrawIndirectFirstInstance()`、`SupportsMultiDrawIndirect()` 等，虚表会持续膨胀；
+   - **`ComputeDispatchDesc` 平行裸指针数组易错且不利于槽位复用**：现有 14 个平行指针+计数字段强假设资源按 `0..N-1` 连续排布；然而在 HLSL / DX11 中，Compute 的 `t` 槽位（`StructuredBuffer` 与 `Texture2D`）及 `u` 槽位（`RWByteAddressBuffer` 与 `RWTexture2D`）共享同一编号空间——若将 `HiZPyramid` 绑在 `t3` 而 `t0..t2` 为 Buffer，分离数组迫使调用方构造 `{nullptr, nullptr, nullptr, hiZ}` 稀疏数组，再加上 Mip 选择指针数组后可读性与安全性急剧恶化；且全仓库 `DispatchCompute` 调用方仅 5 个文件（[GPUParticleSystem.cpp](../../source/engine/Render/Particles/GPUParticleSystem.cpp)、[SkinningPass.cpp](../../source/engine/Render/Characters/SkinningPass.cpp)、[RtaoPass.cpp](../../source/engine/Render/Lighting/RtaoPass.cpp)、[RtShadowPass.cpp](../../source/engine/Render/Lighting/RtShadowPass.cpp)、[FbxPreviewSwitchTest.cpp](../../source/sample/FBXViewer/FbxPreviewSwitchTest.cpp)），共 8 处调用，重构迁移成本极低；
+   - **`RenderOperator` 混杂历史遗留与不适配间接绘制的计数语义**：`RenderOperator` 仍带废弃的 `pMaterial` / `pMtlInst` 字段，且 [RhiDebug.cpp](../../source/engine/Render/RHI/RhiDebug.cpp) 的 `OnDraw` 假设 CPU 端已知 `IndexCount × InstanceCount`；若硬把 Indirect 参数塞进 `RenderOperator`，既臃肿又会污染 RHI 抓帧和三角形计数；
    - **同时明确重构边界**：`OpenGL` 后端（[GLRenderDeviceBase.h](../../source/engine/OpenGL/GLRenderDeviceBase.h)）与旧式 `BaseShader` 仍继承 `IRenderDevice`，因此本阶段应将旧式接口分区隔离而非一刀切删除，也不引入全量 CommandList / Explicit PSO 重写，保持稳健演进。
 2. **DX11 `DispatchCompute` 缺失纹理与采样器绑定**：
    - Vulkan 后端（[VulkanPipelines.cpp](../../source/engine/vulkan/VulkanPipelines.cpp)）的 `DispatchCompute` 已完整支持纹理、采样器与 `recordInFrame`；
@@ -51,8 +51,8 @@ M2 的核心目标是消除每帧全场景树线性遍历与 $O(N^2)$ 空间重�
 7. **`FbxViewerVulkanShaders.cmake` 普通 Compute 编译参数缺漏**：
    - [FbxViewerVulkanShaders.cmake](../../source/cmake/FbxViewerVulkanShaders.cmake) 第 60 行编译普通（非 `vulkan_rt/`）Compute Shader 时缺少 `-I "${shader_root}"` 与 `-fvk-s-shift 192 0`（而 [VulkanShaderAssets.cpp](../../source/engine/vulkan/VulkanShaderAssets.cpp) 第 325 行反射端早已按 `compute ? 192 : 160` 映射），需在 M2.1 顺手补齐。
 8. **`Scene` 遍历与 `scene.overlaps` 线性/平方瓶颈**：
-   - [SceneRenderExtractor.cpp](../../source/engine/Render/SceneRenderExtractor.cpp) 每帧 `VisitPreOrder` 扫描全树并重复做 8 角点 `WorldBounds` 矩阵变换；
-   - [SceneAgentBridge.cpp](../../source/engine/Scene/SceneAgentBridge.cpp) 的 `QueryOverlaps` 采用 $O(N^2)$ 双重嵌套循环；
+   - [SceneRenderExtractor.cpp](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp) 每帧 `VisitPreOrder` 扫描全树并重复做 8 角点 `WorldBounds` 矩阵变换；
+   - [SceneAgentBridge.cpp](../../source/engine/Scene/Agent/SceneAgentBridge.cpp) 的 `QueryOverlaps` 采用 $O(N^2)$ 双重嵌套循环；
    - 现有无 PS 深度着色器（[terrain-shadow-caster.vs.hlsl](../../dev/data/shader/dx11/terrain-shadow-caster.vs.hlsl)、[shadow-caster.vs.hlsl](../../dev/data/shader/dx11/shadow-caster.vs.hlsl)、[shadow-caster-instanced.vs.hlsl](../../dev/data/shader/dx11/shadow-caster-instanced.vs.hlsl)）的顶点变换顺序与主 PBR 通道逐操作一致，可直接复用于 Occluder Depth Pre-pass，实现 Early-Z 深度零误差且零额外图形 Shader 膨胀。
 
 ### 2.2 反向同步回整体路线图的调整
@@ -68,12 +68,12 @@ M2 的核心目标是消除每帧全场景树线性遍历与 $O(N^2)$ 空间重�
 
 ## 3. `IRenderDevice` 现代接口重构与双后端 RHI 扩展
 
-涉及文件：[GPUBuffer.h](../../source/engine/Render/GPUBuffer.h)、[Renderer.h](../../source/engine/Render/Renderer.h)、[ShaderProgram.h](../../source/engine/Shader/ShaderProgram.h)、[ShaderProgram.cpp](../../source/engine/Shader/ShaderProgram.cpp)、[BufferDX11.cpp](../../source/engine/DX11/BufferDX11.cpp)、[ShaderDX11.cpp](../../source/engine/DX11/ShaderDX11.cpp)、[TextureDX11.cpp](../../source/engine/DX11/TextureDX11.cpp)、[RendererDX11.cpp](../../source/engine/DX11/RendererDX11.cpp)、[VulkanInternal.h](../../source/engine/vulkan/VulkanInternal.h)、[RendererVulkan.cpp](../../source/engine/vulkan/RendererVulkan.cpp)、[VulkanResources.cpp](../../source/engine/vulkan/VulkanResources.cpp)、[VulkanPipelines.cpp](../../source/engine/vulkan/VulkanPipelines.cpp)、[HdrScene.h](../../source/engine/Render/HdrScene.h)、[HdrScene.cpp](../../source/engine/Render/HdrScene.cpp)、[RhiDebug.h](../../source/engine/Render/RhiDebug.h)、[RhiDebug.cpp](../../source/engine/Render/RhiDebug.cpp)、[FbxViewerVulkanShaders.cmake](../../source/cmake/FbxViewerVulkanShaders.cmake)，以及迁移的 5 个既有 `DispatchCompute` 调用方（[GPUParticleSystem.cpp](../../source/engine/Render/GPUParticleSystem.cpp)、[SkinningPass.cpp](../../source/engine/Render/SkinningPass.cpp)、[RtaoPass.cpp](../../source/engine/Render/RtaoPass.cpp)、[RtShadowPass.cpp](../../source/engine/Render/RtShadowPass.cpp)、[FbxPreviewSwitchTest.cpp](../../source/sample/FBXViewer/FbxPreviewSwitchTest.cpp)）。
+涉及文件：[GPUBuffer.h](../../source/engine/Render/RHI/GPUBuffer.h)、[Renderer.h](../../source/engine/Render/RHI/Renderer.h)、[ShaderProgram.h](../../source/engine/Shader/ShaderProgram.h)、[ShaderProgram.cpp](../../source/engine/Shader/ShaderProgram.cpp)、[BufferDX11.cpp](../../source/engine/DX11/BufferDX11.cpp)、[ShaderDX11.cpp](../../source/engine/DX11/ShaderDX11.cpp)、[TextureDX11.cpp](../../source/engine/DX11/TextureDX11.cpp)、[RendererDX11.cpp](../../source/engine/DX11/RendererDX11.cpp)、[VulkanInternal.h](../../source/engine/vulkan/VulkanInternal.h)、[RendererVulkan.cpp](../../source/engine/vulkan/RendererVulkan.cpp)、[VulkanResources.cpp](../../source/engine/vulkan/VulkanResources.cpp)、[VulkanPipelines.cpp](../../source/engine/vulkan/VulkanPipelines.cpp)、[HdrScene.h](../../source/engine/Render/PostProcess/HdrScene.h)、[HdrScene.cpp](../../source/engine/Render/PostProcess/HdrScene.cpp)、[RhiDebug.h](../../source/engine/Render/RHI/RhiDebug.h)、[RhiDebug.cpp](../../source/engine/Render/RHI/RhiDebug.cpp)、[FbxViewerVulkanShaders.cmake](../../source/cmake/FbxViewerVulkanShaders.cmake)，以及迁移的 5 个既有 `DispatchCompute` 调用方（[GPUParticleSystem.cpp](../../source/engine/Render/Particles/GPUParticleSystem.cpp)、[SkinningPass.cpp](../../source/engine/Render/Characters/SkinningPass.cpp)、[RtaoPass.cpp](../../source/engine/Render/Lighting/RtaoPass.cpp)、[RtShadowPass.cpp](../../source/engine/Render/Lighting/RtShadowPass.cpp)、[FbxPreviewSwitchTest.cpp](../../source/sample/FBXViewer/FbxPreviewSwitchTest.cpp)）。
 
 ### 3.1 `IRenderDevice` 渐进式重构边界与 `RenderDeviceCaps`
 
 - **重构原则**：**理顺现代核心面、隔离历史遗留面、不做大爆炸重写**。
-  - **在 [Renderer.h](../../source/engine/Render/Renderer.h) 中明确分区**：
+  - **在 [Renderer.h](../../source/engine/Render/RHI/Renderer.h) 中明确分区**：
     1. **Modern RHI Core**：设备能力查询（`GetCapabilities`）、现代资源创建（`CreateBuffer` / `CreateGeometryBuffer(desc)` / `CreateTexture2D*` / `CreateTextureCube` / `CreateTexture2DArray` / `CreateComputeTexture` / `CreateColorTarget` / `CreateDepthTarget` / `CreateShaderStage`）、RenderPass（`BeginRenderPass` / `EndRenderPass`）、状态与绑定（`SetRasterizerState` / `SetDepthStencilState` / `SetBlendState` / `BindConstantBuffer` / `BindShaderTexture` / `SetShaderSampler`）、绘制与计算（`ExecuteShaderDraw` / `ExecuteShaderDrawIndirect` / `DispatchCompute` / `DispatchTextures`）、光追与帧读回；
     2. **Legacy Compatibility（隔离注释区）**：`CreateGPUShaderObject`、`CreateTexture(File*)`、`CreateRenderTarget`、`SetRenderTarget`、`CreateShaderParameterBuffer`、`CreateShaderTextureBinding`、`CreateBlendState` / `CreateRasterizerState`、`ExecuteOperator`、`BindGraphicsProgram` / `BindMaterial` 保留现状供 OpenGL 与旧测试编译通过，新代码一律禁止调用。
   - **不引入的过度设计**：不在 M2 将 `IRenderDevice` 推倒改为 DX12/Vulkan 风格显式 `CommandList` / `PipelineStateObject` / `RenderGraph`（当前 DX11 ImmediateContext + Vulkan 自动缓存 Pipeline 稳定高效，推倒重做会波及三端平台与全部既有 Sample，投入产出比低）。
@@ -139,13 +139,13 @@ M2 的核心目标是消除每帧全场景树线性遍历与 $O(N^2)$ 空间重�
        const char* debugName = nullptr;
    };
    ```
-   - 一次性迁移全部 5 个既有调用文件（8 处调用）及 [RhiDebug.cpp](../../source/engine/Render/RhiDebug.cpp) 的 `OnDispatchCompute`；
+   - 一次性迁移全部 5 个既有调用文件（8 处调用）及 [RhiDebug.cpp](../../source/engine/Render/RHI/RhiDebug.cpp) 的 `OnDispatchCompute`；
    - **DX11（[ShaderDX11.cpp](../../source/engine/DX11/ShaderDX11.cpp)）**：按显式 `slot` 构造合并的 `ID3D11ShaderResourceView*`（Buffer SRV + Texture SRV）与 `ID3D11UnorderedAccessView*`（Buffer UAV + Texture UAV）绑定表，若同一 `t`/`u` 槽位重复绑定则直接校验失败返回 `false`；同时绑定 `samplers`、`constantBuffers`，Dispatch 后清空全部绑定槽防 D3D11 读写冲突警告；
    - **Vulkan（[VulkanPipelines.cpp](../../source/engine/vulkan/VulkanPipelines.cpp)）**：在反射循环中按 `binding.slot` 直接查找对应的显式槽位条目（零稀疏占位），依据 `mipLevel` 选择整链 `img->view` 或单级 `img->mipViews[mip]`，并在 Compute 结束后的内存屏障中补上 `VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT` 与 `VK_ACCESS_INDIRECT_COMMAND_READ_BIT`。
 
 ### 3.3 Indirect Args 缓冲与独立间接绘制接口（`IndirectDrawDesc`）
 
-1. **在 [GPUBuffer.h](../../source/engine/Render/GPUBuffer.h) 扩展**：
+1. **在 [GPUBuffer.h](../../source/engine/Render/RHI/GPUBuffer.h) 扩展**：
    ```cpp
    enum GPUBufferBindFlags : std::uint32_t
    {
@@ -190,7 +190,7 @@ M2 的核心目标是消除每帧全场景树线性遍历与 $O(N^2)$ 空间重�
    - **双后端执行**：
      - DX11（[RendererDX11.cpp](../../source/engine/DX11/RendererDX11.cpp)）：绑定 Slot 0（偏移 0）、Slot 1（偏移 `instanceBufferByteOffset`）、IndexBuffer 与 InputLayout，执行 `ImmediateContext->DrawIndexedInstancedIndirect(indirect->Buffer(), desc.indirectArgsOffset)`；
      - Vulkan（[VulkanPipelines.cpp](../../source/engine/vulkan/VulkanPipelines.cpp)）：同上并执行 `vkCmdDrawIndexedIndirect(frame_, indirect->storage->buffer, desc.indirectArgsOffset, 1, sizeof(DrawIndexedIndirectArgs))`；当 `GetCapabilities().drawIndirectFirstInstance == false` 时，`GpuDrivenScene` 自动把 `startInstanceLocation` 设为 `0` 并通过 `instanceBufferByteOffset = lodVisibleOffset * 64` 完成零失效回退；
-   - **统计与 RHI 抓帧**：`Profiler` 新增 `RecordIndirectDrawCall()`，[RhiDebugTracker](../../source/engine/Render/RhiDebug.h) 新增 `OnDrawIndirect(const IndirectDrawDesc&)`（记录 `type = "draw_indirect"` 与 `indirectArgsOffset`，避免将 GPU 未知的间接实例数误算成 `0` 污染普通三角形统计）。
+   - **统计与 RHI 抓帧**：`Profiler` 新增 `RecordIndirectDrawCall()`，[RhiDebugTracker](../../source/engine/Render/RHI/RhiDebug.h) 新增 `OnDrawIndirect(const IndirectDrawDesc&)`（记录 `type = "draw_indirect"` 与 `indirectArgsOffset`，避免将 GPU 未知的间接实例数误算成 `0` 污染普通三角形统计）。
 
 ### 3.4 多级 Compute Mip、`HdrScene` 外部深度共享与 Vulkan Compute 编译修正
 
@@ -198,7 +198,7 @@ M2 的核心目标是消除每帧全场景树线性遍历与 $O(N^2)$ 空间重�
    - 允许 `desc.nMipLevels >= 1`（`0` 自动推导完整 Mip 链，上限 `<= 16`），DX11 同步放开 **`Surface::FMT_R32F`**；
    - **DX11（[TextureDX11.cpp](../../source/engine/DX11/TextureDX11.cpp)）**：`SampledTextureDx11` 保留完整 Mip 链默认 SRV（`HALHandle`），并逐级缓存 `mipSrvs[m]`（`MostDetailedMip = m, MipLevels = 1`）与 `mipUavs[m]`（`MipSlice = m`）；
    - **Vulkan（[VulkanInternal.h](../../source/engine/vulkan/VulkanInternal.h) / [VulkanResources.cpp](../../source/engine/vulkan/VulkanResources.cpp)）**：`ImageStorage` 缓存逐级 `mipViews[m]` 并引入 `std::vector<VkImageLayout> mipLayouts` 独立追踪每级 Mip 布局，新增 `TransitionImageMip` / `TransitionAllMips` 发出精确子资源 `VkImageMemoryBarrier`，保证 Hi-Z 逐级读写与全链采样在 Vulkan Validation Layer 下零 Error / 零 Warning。
-2. **`HdrScene` 外部可读深度共享（[HdrScene.h](../../source/engine/Render/HdrScene.h) / [.cpp](../../source/engine/Render/HdrScene.cpp)）**：
+2. **`HdrScene` 外部可读深度共享（[HdrScene.h](../../source/engine/Render/PostProcess/HdrScene.h) / [.cpp](../../source/engine/Render/PostProcess/HdrScene.cpp)）**：
    - 新增向后兼容重载接收可选 `RenderTarget* externalDepth = nullptr`；当非空时，`HdrOpaque` Pass 配置 `opaquePass.depthTarget = externalDepth; opaquePass.useActiveDepth = false; opaquePass.clearDepth = false;` 直接复用顶层 Depth Pre-pass 写好的深度；`FBXViewer` 继续传 `nullptr` 保持原有行为与后续线框叠加零回归。
 3. **修正 [FbxViewerVulkanShaders.cmake](../../source/cmake/FbxViewerVulkanShaders.cmake)**：
    - 为非 RT 的 `Compute` Shader 编译命令补齐 `-I "${shader_root}"` 与 `-fvk-s-shift 192 0`，与 [VulkanShaderAssets.cpp](../../source/engine/vulkan/VulkanShaderAssets.cpp) 反射偏移保持一致。
@@ -274,7 +274,7 @@ public:
 
 ### 4.2 `SceneRenderExtractor` 视锥与阴影定向提取升级
 
-升级 [SceneRenderExtractor.h](../../source/engine/Render/SceneRenderExtractor.h) / [.cpp](../../source/engine/Render/SceneRenderExtractor.cpp)：
+升级 [SceneRenderExtractor.h](../../source/engine/Render/Pipeline/SceneRenderExtractor.h) / [.cpp](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp)：
 
 ```cpp
 struct ExtractRenderOptions
@@ -342,8 +342,8 @@ public:
 ## 5. GPU Driven 场景管理、空间分簇与同帧 Hi-Z 剔除管线
 
 新增核心渲染模块：
-- `source/engine/Render/HiZPass.h/.cpp`（共享可读 `sceneDepthTarget_` 管理 + 保守 Hi-Z Depth Pyramid Compute 构建 + 调试读回/导出）；
-- `source/engine/Render/GpuDrivenScene.h/.cpp`（百万级实例注册、Morton 3D 空间分簇、Material-Batched 合批、Compute Culling 调度、Indirect Draw 发射与环形/同步统计回读）。
+- `source/engine/Render/Visibility/HiZPass.h/.cpp`（共享可读 `sceneDepthTarget_` 管理 + 保守 Hi-Z Depth Pyramid Compute 构建 + 调试读回/导出）；
+- `source/engine/Render/Visibility/GpuDrivenScene.h/.cpp`（百万级实例注册、Morton 3D 空间分簇、Material-Batched 合批、Compute Culling 调度、Indirect Draw 发射与环形/同步统计回读）。
 
 ### 5.1 单帧确定性渲染主流程（严格适配 DX11 / Vulkan）
 
@@ -590,7 +590,7 @@ static_assert(sizeof(GpuCullStats) == 64);
    - `r.GpuDriven.LodBias`（`float`, 默认 `1.0`）：全局 LOD 屏幕占比乘子；
    - `r.GpuDriven.OccluderInstances`（`bool`, 默认 `true`）与 `r.GpuDriven.OccluderMinRadius`（`float`, 默认 `2.5`）；
    - `r.GpuDriven.ReadbackMode`（`auto | async | sync`，默认 `auto`：实时交互用 2 帧环形异步零阻塞回读，Headless / `render.refresh` / `screenshot` 自动强制同步精确回读）。
-2. **`SceneFrameInfo` 与 `render.capabilities` / `render.stats` 回接（[SceneDiagnostics.h](../../source/engine/Render/SceneDiagnostics.h) / [.cpp](../../source/engine/Render/SceneDiagnostics.cpp)）**：
+2. **`SceneFrameInfo` 与 `render.capabilities` / `render.stats` 回接（[SceneDiagnostics.h](../../source/engine/Render/Diagnostics/SceneDiagnostics.h) / [.cpp](../../source/engine/Render/Diagnostics/SceneDiagnostics.cpp)）**：
    - `render.capabilities` 新增字段：
      - `gpu_driven_culling`: `bool`
      - `hiz_occlusion_culling`: `bool`
@@ -624,11 +624,11 @@ static_assert(sizeof(GpuCullStats) == 64);
        "frustum_passed": 241
      }
      ```
-   - `RenderVisualizationMode`（[RenderVisualization.h](../../source/engine/Render/RenderVisualization.h)）新增 `LodHeatmap = 14`（字符串 `"lod_heatmap"` / `"lod-heatmap"`）。
+   - `RenderVisualizationMode`（[RenderVisualization.h](../../source/engine/Render/Diagnostics/RenderVisualization.h)）新增 `LodHeatmap = 14`（字符串 `"lod_heatmap"` / `"lod-heatmap"`）。
 
 ### 7.2 新增与增强 Agent 命令清单
 
-在 [SceneDiagnostics.cpp](../../source/engine/Render/SceneDiagnostics.cpp) 与 [SceneAgentBridge.cpp](../../source/engine/Scene/SceneAgentBridge.cpp) 注册/增强：
+在 [SceneDiagnostics.cpp](../../source/engine/Render/Diagnostics/SceneDiagnostics.cpp) 与 [SceneAgentBridge.cpp](../../source/engine/Scene/Agent/SceneAgentBridge.cpp) 注册/增强：
 
 | 命令 | 权限 | 主要参数 | 返回要点（默认 `detail="summary"`） |
 | :--- | :--- | :--- | :--- |

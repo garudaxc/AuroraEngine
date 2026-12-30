@@ -8,7 +8,7 @@
 #include "Core/Profiler.h"
 #include "DX11/FrameReadbackDX11.h"
 #include "PlatformWin.h"
-#include "Render/RhiDebug.h"
+#include "Render/RHI/RhiDebug.h"
 
 #pragma comment (lib, "d3d11.lib")
 #pragma comment (lib, "DXGI.lib")

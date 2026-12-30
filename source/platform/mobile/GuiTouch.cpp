@@ -1,6 +1,6 @@
 #include "GuiTouch.h"
-#include "Render/Gui.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/Gui.h"
+#include "Render/RHI/Renderer.h"
 #include "imgui.h"
 
 #if defined(USE_VULKAN)

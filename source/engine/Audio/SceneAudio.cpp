@@ -1,6 +1,6 @@
 #include "Audio/SceneAudio.h"
 #include "Scene/AudioSource.h"
-#include "Scene/ProceduralPrefab.h"
+#include "Scene/Procedural/ProceduralPrefab.h"
 #include "Physics/PhysicsWorld.h"
 #include <algorithm>
 #include <set>

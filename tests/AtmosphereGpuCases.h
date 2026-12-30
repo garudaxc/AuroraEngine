@@ -1,12 +1,12 @@
 #pragma once
 
 #include "Core/CmdSystem.h"
-#include "Render/AtmosphereLayout.h"
-#include "Render/CloudBake.h"
-#include "Render/DiffuseSphericalHarmonics.h"
-#include "Render/PhysicalSky.h"
-#include "Render/RhiDebug.h"
-#include "Render/SceneRenderExtractor.h"
+#include "Render/Environment/AtmosphereLayout.h"
+#include "Render/Environment/CloudBake.h"
+#include "Render/Lighting/DiffuseSphericalHarmonics.h"
+#include "Render/Environment/PhysicalSky.h"
+#include "Render/RHI/RhiDebug.h"
+#include "Render/Pipeline/SceneRenderExtractor.h"
 
 #include <cmath>
 #include <iostream>

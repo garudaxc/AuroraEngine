@@ -1,5 +1,5 @@
 #include "Core/CmdSystem.h"
-#include "Render/SceneRenderExtractor.h"
+#include "Render/Pipeline/SceneRenderExtractor.h"
 #include <cmath>
 #include <cstdio>
 

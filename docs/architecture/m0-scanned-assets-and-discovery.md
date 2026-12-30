@@ -28,7 +28,7 @@ M0 的核心目标是让 `AuroraEngine` **高效地加载、存储与渲染高�
    - DX11 后端（[TextureDX11.cpp](../../source/engine/DX11/TextureDX11.cpp)）尚未 override 这两个虚函数（走基类默认失败路径），尽管 [FormatDX11.cpp](../../source/engine/DX11/FormatDX11.cpp) 已有 `BC7` 映射；
    - [Texture.cpp](../../source/engine/Resource/Texture.cpp) 中 `Surface::GetBlockBytes` 当前写死 `IsCompressed(fmt) ? 16u : GetStride(fmt)`，未区分 `BC1`/`BC4`（8 字节/块）与 `BC5`/`BC7`/`ASTC`（16 字节/块）。
 2. **当前 PBR 加载与 Shader 显存放大达 6~9 倍**：
-   - [SceneDynamicRenderer.cpp](../../source/engine/Render/SceneDynamicRenderer.cpp) 当前加载 glTF 时：
+   - [SceneDynamicRenderer.cpp](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp) 当前加载 glTF 时：
      - 将切线法线在 CPU 上展开为有符号 **`RGBA16F`（8 B/px）**，[pbr-pixel-common.hlsli](../../dev/data/shader/dx11/pbr-pixel-common.hlsli) 直接读取 `.xyz`（未走 `[0,1]` 解码与 Z 重建）；
      - 将 `metallicRoughnessImage` 拆成**两张独立的 4 通道 `RGBA8`**（共 8 B/px）；
      - `alphaMode == Mask` 时再额外复制一张 `RGBA8` `OpacityMap`；
@@ -128,7 +128,7 @@ cbuffer MaterialParams : register(b2)
 
 #### 3. 同步迁移的上游模块（一次性切换）
 
-1. **`SceneDynamicRenderer`**（[SceneDynamicRenderer.h](../../source/engine/Render/SceneDynamicRenderer.h) / [.cpp](../../source/engine/Render/SceneDynamicRenderer.cpp)）：
+1. **`SceneDynamicRenderer`**（[SceneDynamicRenderer.h](../../source/engine/Render/Pipeline/SceneDynamicRenderer.h) / [.cpp](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp)）：
    - 删除 `UploadNormalHalf` 与 glTF `metallicRoughnessImage` 拆两张 `RGBA8`、复制 `OpacityMap` 的旧逻辑；
    - 裸 `.glb`/`.gltf` 加载也统一打包为 `OrmMap`（`R=AO, G=Roughness, B=Metallic`）、保持 `[0,1]` UNORM 法线并调用 GPU 自动 Mipmap 生成（`CreateTexture2DMips(..., generateMips = true)`）；
    - `.ktx2` 直接零拷贝上传全部预烘焙 Mip 链。
@@ -143,7 +143,7 @@ cbuffer MaterialParams : register(b2)
 在引擎渲染资源层新增 `GpuTextureCache`：
 - 按规范化文件路径 + 色彩空间（sRGB / Linear）缓存 `std::shared_ptr<Texture>`，多资产或变体引用同一 `.ktx2` 时只上传一次 GPU；
 - 提供 `EstimateTextureBytes(const Texture::Desc&)`，按各级 Mip 实际块大小精确累计显存；
-- 在 [SceneDiagnostics.h](../../source/engine/Render/SceneDiagnostics.h) 的 `render stats` 与 `render material-status` 中上报 `texture_vram_bytes` 与 `compressed_texture_count`，方便 Agent 验证压缩效果与显存预算。
+- 在 [SceneDiagnostics.h](../../source/engine/Render/Diagnostics/SceneDiagnostics.h) 的 `render stats` 与 `render material-status` 中上报 `texture_vram_bytes` 与 `compressed_texture_count`，方便 Agent 验证压缩效果与显存预算。
 
 ---
 
@@ -334,7 +334,7 @@ flowchart LR
    - 调用内置 `bc7enc` / `rgbcx`（或 `--encoder external` 调用外部 `toktx`/`texconv`）输出无超压缩 `KTX2`：Albedo（`BC7_SRGB` 或无 Alpha 可选 `BC1_SRGB`）、Normal（`BC5_UNORM`）、ORM（`BC7_UNORM` 或 `BC1_UNORM`）、Height（`BC4_UNORM`）。
 6. **缩略图烘焙（`preview_sheet.png`）与增量目录更新**：
    - 生成 `512×512` 的 4 宫格缩略图（前 / 侧 / 顶 / 45° 等轴测，左下角附 `1.0m` 比例尺与尺寸标注）；
-   - 优先使用引擎 Headless PBR 离屏渲染输出真实带贴图缩略图；无 GPU/CI 环境自动回退 CPU 软渲染预览（复用 [ProceduralPreview.cpp](../../source/engine/Scene/ProceduralPreview.cpp) 的正交光栅思路），确保离线流水线始终可验证；
+   - 优先使用引擎 Headless PBR 离屏渲染输出真实带贴图缩略图；无 GPU/CI 环境自动回退 CPU 软渲染预览（复用 [ProceduralPreview.cpp](../../source/engine/Scene/Procedural/ProceduralPreview.cpp) 的正交光栅思路），确保离线流水线始终可验证；
    - 原子写入 `<library_root>/catalog.json`，基于 `source_hash` 自动跳过未变更资产。
 
 ---

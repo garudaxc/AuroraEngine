@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Scene/ProceduralAssetLibrary.h"
+#include "Scene/Procedural/ProceduralAssetLibrary.h"
 #include "Scene/SceneNode.h"
 #include "Scene/SceneSpatialIndex.h"
 #include "Scene/SceneTypes.h"

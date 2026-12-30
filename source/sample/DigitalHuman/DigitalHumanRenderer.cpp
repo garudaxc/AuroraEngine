@@ -1,7 +1,7 @@
 #include "DigitalHumanRenderer.h"
 #include "Core/Log.h"
 #include "Core/Profiler.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/Renderer.h"
 #include "Shader/ShaderPackPaths.h"
 #include "System/Platform.h"
 

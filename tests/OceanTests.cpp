@@ -1,4 +1,4 @@
-#include "Render/OceanSpectrum.h"
+#include "Render/Ocean/OceanSpectrum.h"
 
 #include <algorithm>
 #include <array>

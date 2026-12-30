@@ -2,7 +2,7 @@
 
 #include "Animation/SkeletalAnimation.h"
 #include "Animation/SkeletonRetarget.h"
-#include "Render/SkinningRender.h"
+#include "Render/Characters/SkinningRender.h"
 #include "Resource/FbxAnimationLoader.h"
 #include "Scene/AABB.h"
 

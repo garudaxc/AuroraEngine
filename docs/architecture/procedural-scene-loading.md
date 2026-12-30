@@ -50,8 +50,8 @@ Windows Release、1280 × 720、阴影贴图、关闭 RTAO。用 [verify_generat
 
 | 资源 | 定稿时保留 | 加载时重建 |
 |---|---|---|
-| 网格、装配与材质 | 复用[资源库](../../source/engine/Scene/ProceduralAssetLibrary.cpp#L359)中的图、槽、装配定义和[实例覆盖](../../source/engine/Scene/ProceduralPrefab.cpp#L36)。同时保存引用配方、分辨率、平铺、种子、变体和输入依赖 | 原始网格、各级 LOD、标识、材质通道、Mip、派生节点及代理 |
-| 分布与贴地散布 | 保留现有规则模式和显式实例。为[贴面散布](../../source/engine/Scene/ProceduralAgent.cpp#L334)增加可选规则模式，记录源对象、采样图节点、空间变换、算法版本、种子、数量、坡度、间距、朝向、缩放和偏移 | 从同一版本的目标表面计算落点，再按稳定标识应用删除、移动和新增记录 |
+| 网格、装配与材质 | 复用[资源库](../../source/engine/Scene/Procedural/ProceduralAssetLibrary.cpp#L359)中的图、槽、装配定义和[实例覆盖](../../source/engine/Scene/Procedural/ProceduralPrefab.cpp#L36)。同时保存引用配方、分辨率、平铺、种子、变体和输入依赖 | 原始网格、各级 LOD、标识、材质通道、Mip、派生节点及代理 |
+| 分布与贴地散布 | 保留现有规则模式和显式实例。为[贴面散布](../../source/engine/Scene/Agent/ProceduralAgent.cpp#L334)增加可选规则模式，记录源对象、采样图节点、空间变换、算法版本、种子、数量、坡度、间距、朝向、缩放和偏移 | 从同一版本的目标表面计算落点，再按稳定标识应用删除、移动和新增记录 |
 | 地形、天空与海洋 | 地形源、图层、雕刻和涂抹操作，大气、云和海况参数。显式登记 HDRI、海面细节等工程输入 | 高度场、权重、地表纹理和碰撞，天空查找表、波谱等。海面细节若改用配方，需一并重现[通道合成和 Mip 处理](../../tools/agent/bake_ocean_detail.py#L39) |
 | 粒子、动作与声音 | 初始状态、密度图、动作绑定、音频目录、固定步长与预滚步数 | 资源就绪后再初始化或按固定步预滚。运行中途恢复沿用检查点，加载耗时不推进模拟 |
 
@@ -90,15 +90,15 @@ flowchart TD
 ### CPU 任务
 
 - **读入和规划。** 后台读文件、解析 JSON、解析参数和依赖。入口快速返回任务标识。活动 Scene、节点、可变资源库、Jolt 世界和渲染设备由所属线程管理。任务持有只读输入及私有输出，禁止捕获活动节点指针。
-- **网格只算一次。** [材质输入校验](../../source/engine/Scene/SurfaceBinding.cpp#L128)、[首次绘制](../../source/engine/Render/SceneDynamicRenderer.cpp#L1498)和[部分碰撞形状](../../source/engine/Physics/PhysicsWorld.cpp#L478)可能分别求值。用图内容、规范化参数、输出节点、种子、算法版本与 LOD 标识几何任务。同一键的请求合并，校验与散布共享原始网格，渲染与碰撞按需复用最终几何。材质改色不使几何失效。
-- **装配与实例。** 将[装配编译](../../source/engine/Scene/ProceduralPrefabCompiler.cpp#L279)拆为可并行的零件和 LOD 计算，以及稳定有序的结果合并。现有可变缓存由单一所有者管理。节点、标识和碰撞代理在候选场景应用。同步检查[场景提取](../../source/engine/Render/SceneRenderExtractor.cpp#L295)及包围盒查询，防止等待期间再次触发同步生成。
+- **网格只算一次。** [材质输入校验](../../source/engine/Scene/Procedural/SurfaceBinding.cpp#L128)、[首次绘制](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp#L1498)和[部分碰撞形状](../../source/engine/Physics/PhysicsWorld.cpp#L478)可能分别求值。用图内容、规范化参数、输出节点、种子、算法版本与 LOD 标识几何任务。同一键的请求合并，校验与散布共享原始网格，渲染与碰撞按需复用最终几何。材质改色不使几何失效。
+- **装配与实例。** 将[装配编译](../../source/engine/Scene/Procedural/ProceduralPrefabCompiler.cpp#L279)拆为可并行的零件和 LOD 计算，以及稳定有序的结果合并。现有可变缓存由单一所有者管理。节点、标识和碰撞代理在候选场景应用。同步检查[场景提取](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp#L295)及包围盒查询，防止等待期间再次触发同步生成。
 - **确定性。** 不同原型和散布组并行。同一组存在最小间距约束时，首版保持原采样顺序。后续才考虑并行生成候选点并按原序筛选。随机流与工作线程编号、完成顺序无关。模板展开、实例编号和装配顺序保持稳定。
 
 ### 地形、纹理与渲染
 
-- 复用 [AsyncBlockCompressor](../../source/engine/Render/AsyncBlockCompressor.h#L92) 的纹理专用工作池、[ManagedTexture](../../source/engine/Render/ManagedTexture.cpp#L77) 的取消与上传，以及[地形的私有高度场](../../source/engine/Render/TerrainRenderer.cpp#L734)。对必须在主线程生产的源单独调度。地形编辑现有 [PrepareEdit](../../source/engine/Render/TerrainRenderer.cpp#L1106) 会阻塞等待，[sync=false](../../source/engine/Scene/TerrainPhysicsAgent.cpp#L481) 会先修改活动组件。定稿加载单独暂存地形、图层和物理数据，全部通过后切换。
+- 复用 [AsyncBlockCompressor](../../source/engine/Render/Textures/AsyncBlockCompressor.h#L92) 的纹理专用工作池、[ManagedTexture](../../source/engine/Render/Textures/ManagedTexture.cpp#L77) 的取消与上传，以及[地形的私有高度场](../../source/engine/Render/Terrain/TerrainRenderer.cpp#L734)。对必须在主线程生产的源单独调度。地形编辑现有 [PrepareEdit](../../source/engine/Render/Terrain/TerrainRenderer.cpp#L1106) 会阻塞等待，[sync=false](../../source/engine/Scene/Agent/TerrainPhysicsAgent.cpp#L481) 会先修改活动组件。定稿加载单独暂存地形、图层和物理数据，全部通过后切换。
 - 新增有界的通用 CPU 作业队列，按整机总并发给几何、地形及纹理分配额度。工作线程不阻塞等待下游任务，不为每个物件创建线程。先做跨资源并行，分析关键路径后再拆分单个超大网格或高度场。
-- 渲染线程负责创建 GPU 资源、上传和调度 Compute。沿用 [SurfaceBaker](../../source/engine/Render/TextureGen/SurfaceBaker.h#L62) 按目标复用、分帧调度和完整材质替换。参考 [texture.wait 的全场景准备](../../source/engine/Render/SceneDiagnostics.cpp#L959)，为候选场景和当前场景每帧统一登记仍需处理的材质，持续调用 `Touch` 保留视锥外的生成任务，每帧只调用一次 [Advance](../../source/engine/Render/SceneDynamicRenderer.cpp#L2035)。CPU 可同时准备后续任务，首版不依赖 Vulkan 独立计算队列。
+- 渲染线程负责创建 GPU 资源、上传和调度 Compute。沿用 [SurfaceBaker](../../source/engine/Render/TextureGen/SurfaceBaker.h#L62) 按目标复用、分帧调度和完整材质替换。参考 [texture.wait 的全场景准备](../../source/engine/Render/Diagnostics/SceneDiagnostics.cpp#L959)，为候选场景和当前场景每帧统一登记仍需处理的材质，持续调用 `Touch` 保留视锥外的生成任务，每帧只调用一次 [Advance](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp#L2035)。CPU 可同时准备后续任务，首版不依赖 Vulkan 独立计算队列。
 - 同时限制在途 CPU 字节、排队上传字节、每帧主线程耗时、GPU 调度量及显存。现有材质预算是局部预算，地形上传限制也是按单个地形计算。整场景需统一记账，计入旧场景和候选场景同时驻留的开销。预算紧张时先停止派发、回收不用的中间数据或分块生成，单项仍超限则定位并报告。加载界面可采用更高吞吐，交互编辑优先保证帧时间。数值由实测决定。
 
 ## 4. 何时可以切换场景
@@ -112,7 +112,7 @@ flowchart TD
 
 每次加载建立新的场景代次。应用结果前核对代次、请求版本、资源键和设备有效性。新加载、撤销、重做、恢复检查点与关闭场景时撤销旧请求，仍有消费者的共享计算可继续。已提交的 GPU 资源等安全完成后释放。异步加载期间发生冲突编辑时，旧请求不得覆盖新修改。
 
-保留现有 [scene.load](../../source/engine/Scene/SceneAgentBridge.cpp#L2653) 的同步返回及撤销语义。拟增加异步提交、只读查询和取消三个入口，SDK 在客户端轮询等待。提交后返回任务 ID，查询给出阶段、完成量、剩余依赖、耗时、内存、错误和是否已提交。使用 Agent 顶层 revision 保护提交，内部任务代次独立管理。候选场景任务不得提前触发动作、音效或修改活动场景。保留撤销时避免在异步入口同步遍历大规模显式实例，按场景版本复用不可变源快照或分帧准备。
+保留现有 [scene.load](../../source/engine/Scene/Agent/SceneAgentBridge.cpp#L2653) 的同步返回及撤销语义。拟增加异步提交、只读查询和取消三个入口，SDK 在客户端轮询等待。提交后返回任务 ID，查询给出阶段、完成量、剩余依赖、耗时、内存、错误和是否已提交。使用 Agent 顶层 revision 保护提交，内部任务代次独立管理。候选场景任务不得提前触发动作、音效或修改活动场景。保留撤销时避免在异步入口同步遍历大规模显式实例，按场景版本复用不可变源快照或分帧准备。
 
 ## 5. 实施与验收顺序
 

@@ -1,5 +1,5 @@
-#include "Render/Gui.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/Gui.h"
+#include "Render/RHI/Renderer.h"
 #if defined(USE_DX11)
 #include "DX11/GuiDX11.h"
 #endif

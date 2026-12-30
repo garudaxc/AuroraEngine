@@ -86,7 +86,7 @@ public:
 
 `Bind` 在编辑提交边界校验并持有不可变版本或自有副本。失败保留旧绑定。`Advance` 是唯一推进入口，返回实际完成的 tick 区间、积压、失败阶段和事件水位。宿主在每个子步提供物理查询、一次根推进和基础动画采样。不要在外层再调用旧角色步进。`LatestPose` 只借用至下一次提交，跨线程使用时复制所需数值。`Unbind` 使旧代次立即失效，资源由最后一个使用者释放。
 
-共享文件优先约定 [装配编译](../../source/engine/Scene/ProceduralPrefabCompiler.cpp)、[实例重建](../../source/engine/Scene/ProceduralPrefab.cpp)、[场景命令入口](../../source/engine/Scene/SceneAgentBridge.cpp) 和 [构建清单](../../source/cmake/EngineCoreSources.cmake) 的改动顺序。P2 继续维护标识生成和着色器，P4 只消费标识所属关节与局部矩阵。
+共享文件优先约定 [装配编译](../../source/engine/Scene/Procedural/ProceduralPrefabCompiler.cpp)、[实例重建](../../source/engine/Scene/Procedural/ProceduralPrefab.cpp)、[场景命令入口](../../source/engine/Scene/Agent/SceneAgentBridge.cpp) 和 [构建清单](../../source/cmake/EngineCoreSources.cmake) 的改动顺序。P2 继续维护标识生成和着色器，P4 只消费标识所属关节与局部矩阵。
 
 ## 3. 公共运行时
 
@@ -102,7 +102,7 @@ public:
 
 **作者数据。** 新增场景库 `motions`，独立的 `schema_version:1`。沿用声明式 JSON、已有场景加载与依赖链接方式。Python 只编排。整库候选先解析再链接，检查名称、类型、单位、有限数、范围、有向环、重复路径、越界和写冲突。缺必选目标整份失败，缺可选目标列明禁用原因。错误返回资产、节点和字段路径。编译前估算关节数、约束数、代理数、事件和临时内存。
 
-**P1 提供的最小接口。** 在 [Attach](../../source/engine/Scene/ProceduralPrefabCompiler.cpp#L688) 仍握有层次信息时保留下表。当前 `joints` 主要保存角度和定义，`anchors` 只导出位置和归属，代理变换已经合成，无法据此无损重建多节关节。无需重排场景树。
+**P1 提供的最小接口。** 在 [Attach](../../source/engine/Scene/Procedural/ProceduralPrefabCompiler.cpp#L688) 仍握有层次信息时保留下表。当前 `joints` 主要保存角度和定义，`anchors` 只导出位置和归属，代理变换已经合成，无法据此无损重建多节关节。无需重排场景树。
 
 | 表 | 每条至少包含 |
 |---|---|
@@ -111,9 +111,9 @@ public:
 | 输出 | 所属关节、目标种类、目标绑定槽、局部偏移和边界。包括所有材质分组、编号块、代理和子装配 |
 | 实例绑定 | 持久 ID、当前根节点和代次、绑定版本、可写槽。编译计划不保存跨场景指针、GPU 令牌或 BodyID |
 
-- **身份。** 有明确且唯一的 `source_id + placement_id` 时继承二元组。无外观数据可能[跳过分配](../../source/engine/Scene/PrefabMarkings.cpp#L128)，缺省 ID 还可能按种子和下标生成。对无稳定身份的交互对象，在首次绑定或抽离事务中生成并保存 ID。重排前物化身份或拒绝歧义操作。复制分配新 ID，改名和抽离保留身份。运行代次只在重绑、删除重建、回滚时更新。
+- **身份。** 有明确且唯一的 `source_id + placement_id` 时继承二元组。无外观数据可能[跳过分配](../../source/engine/Scene/Procedural/PrefabMarkings.cpp#L128)，缺省 ID 还可能按种子和下标生成。对无稳定身份的交互对象，在首次绑定或抽离事务中生成并保存 ID。重排前物化身份或拒绝歧义操作。复制分配新 ID，改名和抽离保留身份。运行代次只在重绑、删除重建、回滚时更新。
 - **变换。** 右手、Z 向上、米制。作者角度用度，内部用弧度。按引擎行向量约定，关节在装配空间为 `drive × rest_local × parent`，输出为 `binding_local × joint × placement × root_world`。编译器独立留出零位，防止初始角、网格偏移和摆放矩阵重复相乘。正均匀缩放允许相对误差，受约束链遇镜像、剪切、奇异矩阵或非均匀缩放提前报路径。
-- **更新。** [现有角度编辑](../../source/engine/Scene/SceneAgentBridge.cpp#L1418)会调用 Rebuild，保留给未绑定关节。被驱动关节禁止同时直接写 `angles`，可先解绑并明确是否烘入当前姿态。连续动作走内部批量提交，标记世界变换、BVH、实例变换、剔除与阴影失效。避免逐帧调用[普通编辑 setter](../../source/engine/Scene/SceneNode.cpp#L142)、重编配方或生成撤销记录。单独发布 `pose_serial`，不假设其他系统不会提高场景修订号。
+- **更新。** [现有角度编辑](../../source/engine/Scene/Agent/SceneAgentBridge.cpp#L1418)会调用 Rebuild，保留给未绑定关节。被驱动关节禁止同时直接写 `angles`，可先解绑并明确是否烘入当前姿态。连续动作走内部批量提交，标记世界变换、BVH、实例变换、剔除与阴影失效。避免逐帧调用[普通编辑 setter](../../source/engine/Scene/SceneNode.cpp#L142)、重编配方或生成撤销记录。单独发布 `pose_serial`，不假设其他系统不会提高场景修订号。
 - **重编。** 材质、标号、LOD 改变时只更新输出绑定。形状改变后验证候选关节、重算臂长与代理，按相同路径、类型迁移合法状态，重新探测支撑。轴或拓扑不兼容时显式重置受影响的链并抑制首步事件。候选缺必选绑定则保留旧版本。
 
 ### 3.2 一次模拟步
@@ -168,7 +168,7 @@ public:
 
 ### 4.3 单件、标识与选档
 
-[抽离](../../source/engine/Scene/ProceduralPrefab.cpp#L234)后仍可能有一条 `explicit_instances`，其摆放已移到新根。按是否为独立可写的单件绑定，勿用 `instances.is_null()` 判定。将单件实例中预乘的关节变换移到可动输出，保留剩余摆放与 tint。批量标识已按格子合并，先抽离再绑定。移动时只写该件涉及的分组、编号块与代理，沿用现有几何和图集。
+[抽离](../../source/engine/Scene/Procedural/ProceduralPrefab.cpp#L234)后仍可能有一条 `explicit_instances`，其摆放已移到新根。按是否为独立可写的单件绑定，勿用 `instances.is_null()` 判定。将单件实例中预乘的关节变换移到可动输出，保留剩余摆放与 tint。批量标识已按格子合并，先抽离再绑定。移动时只写该件涉及的分组、编号块与代理，沿用现有几何和图集。
 
 优先给同一装配使用覆盖全行程的保守选档球，按最新关节逆矩阵回算各组局部球。BVH 用当前变换下的外包盒。门打开到远端、被相机裁切、强制 LOD 和投影物处于视锥外时检查主视图及阴影。标识按 [P2 箱体](../../tools/agent/examples/p2_cargo.json) 的可见档显示，不能因分组后缀或外观分区走失。
 
@@ -186,7 +186,7 @@ public:
 1. 在 [CharacterLocomotion](../../source/sample/CharacterSample/CharacterLocomotion.h) 更新后复制 `Blender().LocalPose()`。首个骨骼映射为 Xbot 右上臂、前臂、手和左大腿、小腿、脚。通过配置映射骨骼，按完整层次消歧。机械与人形共用求解器，角色状态机和重定向继续由原路径维护。
 2. 用 [CharacterWorldMatrix](../../source/sample/CharacterSample/CharacterSample.cpp#L1143) 的逆变换处理世界目标，包含脚底偏移与朝向修正。仓内 Xbot 的 Armature 缩放约 0.01，髋部部分分量约 0.99999994。用累计姿态测骨长，避免直接把原始关节位移当米。世界点、方向和法线分别变换。
 3. 右手跟随手柄锚点或 Agent 目标，可调权重，无需开门动画反向推动门。左脚以静态地面探测修正支撑位置和脚面法线，跳跃离地渐出，落地后渐入。控制器仍独占根运动。测试在行走转跑、跳跃、落地及切换控制对象时权重变化的连续性。
-4. 加权后调用 [LocalToSkeleton](../../source/engine/Animation/SkeletalAnimation.cpp#L181)，将 `jointToSkeleton` 提供给 [SkinnedModel](../../source/engine/Render/SkinnedModel.cpp#L344)，沿用既有反绑定矩阵和 GPU 蒙皮。全部禁用或权重为零时直接提供原矩阵。对照同一步序的角色根、镜头和关节矩阵，覆盖主视图与阴影。
+4. 加权后调用 [LocalToSkeleton](../../source/engine/Animation/SkeletalAnimation.cpp#L181)，将 `jointToSkeleton` 提供给 [SkinnedModel](../../source/engine/Render/Characters/SkinnedModel.cpp#L344)，沿用既有反绑定矩阵和 GPU 蒙皮。全部禁用或权重为零时直接提供原矩阵。对照同一步序的角色根、镜头和关节矩阵，覆盖主视图与阴影。
 
 ## 6. P4.3 可操控四足巡检机
 
@@ -277,7 +277,7 @@ CharacterSample 的巡检场景使用 Tab 切换人形和巡检机，E 操作 3.
 | 足部稳定触地 | 用足底接触前法向速度控制强弱。按金属、石面、default 选择 Cue 和受限变体 | 摆动贴边、姿态重置、接触抖动不重复触发 |
 | 非动作场景声音 | 场景进入时启动环境流，脚本化控制通过原生接口或外部 Agent 播放本地对白和音乐文件 | 无动作实例也可播放。场景退出和切换不能留下无主循环 |
 
-**物理表面。** 给碰撞体和 P1 代理字段白名单增加可选 `surface_id`。优先使用实际命中代理的标签，地形命中用同版本 [TerrainCpuField::SampleAll](../../source/engine/Render/TerrainGenerator.h) 的主层映射，其余取 default。触地时复制结果，不能从 P2 漆色、材质名或未来异步纹理猜测声音。
+**物理表面。** 给碰撞体和 P1 代理字段白名单增加可选 `surface_id`。优先使用实际命中代理的标签，地形命中用同版本 [TerrainCpuField::SampleAll](../../source/engine/Render/Terrain/TerrainGenerator.h) 的主层映射，其余取 default。触地时复制结果，不能从 P2 漆色、材质名或未来异步纹理猜测声音。
 
 **AudioGen。** 受限 DAG 支持带限振荡器、确定性噪声、包络、滤波、变调、混合、增益和有界延迟。拒绝外部反馈环、非有限参数及超出时长或资源预算的图。门锁用短冲击和金属余振，伺服用连续相位和转速调制，脚步用冲击与不同衰减。短声按配方版本、参数、变体种子和输出规格预合成，长声分块生成。离线和运行时共享编译计划。重建持续声需保存相位、滤波器历史、延迟线和随机流状态，或从有界锚点预滚。
 
@@ -333,7 +333,7 @@ CharacterSample 的巡检场景使用 Tab 切换人形和巡检机，E 操作 3.
 | 操控与播放 | `motion.input`、`motion.release`、`audio.play/pause/resume/stop/seek/crossfade`、`audio.set_bus`、`audio.audition` | runtime_mutate。控制以 tick、输入序号、持久 ID 和代次校验。播放用代次句柄，过期拒绝。高频输入不生成编辑历史。 |
 | 重载与导出 | `audio.reload`、`audio.export`，外部 `audio ingest` | 重载为 runtime_mutate，导出为 asset_persist。已挂载资源通过 ID 选择，离线摄入走本地文件，不把 PCM 塞入 4 MiB 场景请求。 |
 
-[scene.batch](../../source/engine/Scene/SceneAgentBridge.cpp#L2400)可能在执行前缀后回滚，[场景重载](../../source/engine/Scene/Scene.cpp#L1026)失败回滚也会触发恢复回调。暂存绑定、输入和播放副作用直到事务成功，不能在反序列化回调里触发音效。后续截图失败若 `committed=true`，仅重试失败阶段。调试叠加显示轴和限位、扫掠盒、阻塞物、胶囊、足锁、落点、残差、方向锥和遮挡射线。
+[scene.batch](../../source/engine/Scene/Agent/SceneAgentBridge.cpp#L2400)可能在执行前缀后回滚，[场景重载](../../source/engine/Scene/Scene.cpp#L1026)失败回滚也会触发恢复回调。暂存绑定、输入和播放副作用直到事务成功，不能在反序列化回调里触发音效。后续截图失败若 `committed=true`，仅重试失败阶段。调试叠加显示轴和限位、扫掠盒、阻塞物、胶囊、足锁、落点、残差、方向锥和遮挡射线。
 
 ### 8.3 可复现的首个请求
 

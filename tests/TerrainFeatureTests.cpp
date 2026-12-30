@@ -1,4 +1,4 @@
-#include "Render/TerrainGenerator.h"
+#include "Render/Terrain/TerrainGenerator.h"
 
 #include <algorithm>
 #include <cmath>

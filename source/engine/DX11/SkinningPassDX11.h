@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DX11/ShaderAssetsDX11.h"
-#include "Render/SkinningPass.h"
+#include "Render/Characters/SkinningPass.h"
 
 namespace Aurora
 {

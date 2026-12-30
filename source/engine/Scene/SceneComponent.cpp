@@ -2,7 +2,7 @@
 #include "Motion/Motion.h"
 #include "Scene/AudioSource.h"
 #include "Scene/ColliderComponent.h"
-#include "Scene/ProceduralPrefab.h"
+#include "Scene/Procedural/ProceduralPrefab.h"
 #include "Scene/InstanceComponent.h"
 #include "Scene/LODGroupComponent.h"
 #include "Scene/Scene.h"

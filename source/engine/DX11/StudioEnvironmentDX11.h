@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Render/StudioEnvironment.h"
+#include "Render/Environment/StudioEnvironment.h"
 
 namespace Aurora
 {

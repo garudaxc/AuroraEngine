@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DigitalHumanComponents.h"
-#include "Render/ImageSettings.h"
+#include "Render/PostProcess/ImageSettings.h"
 #include <filesystem>
 #include <vector>
 

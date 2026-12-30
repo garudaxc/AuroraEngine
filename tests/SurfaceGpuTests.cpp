@@ -1,6 +1,6 @@
 #include "Render/TextureGen/SurfaceBaker.h"
 #include "Render/MeshGen/SurfaceGraph.h"
-#include "Render/SceneDynamicRenderer.h"
+#include "Render/Pipeline/SceneDynamicRenderer.h"
 #include <cmath>
 #include <fstream>
 

@@ -3,7 +3,7 @@
 #include "FbxPreview.h"
 #include "FbxPreviewRenderer.h"
 #include "FbxPreviewSession.h"
-#include "Render/GizmoDraw.h"
+#include "Render/Diagnostics/GizmoDraw.h"
 #include "imgui.h"
 
 #include <array>

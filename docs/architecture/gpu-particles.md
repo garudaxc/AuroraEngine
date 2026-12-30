@@ -23,7 +23,7 @@
 
 ## 2　资产与表达范围
 
-沿用 [ProceduralAssetLibrary](../../source/engine/Scene/ProceduralAssetLibrary.h) 的定义与实例分离方式。独立源文件可供项目复用，场景通过 `procedural_assets.effects` 保存规范定义，`ParticleEffect` 组件引用其 ID，另存 seed、播放方式、整体缩放、色调等少量覆盖。一个场景支持多个节点，一个效果含多个命名层。层是最小编辑、预算和诊断单位。每层的发射器、运动、寿命曲线和绘制方式一起读取。
+沿用 [ProceduralAssetLibrary](../../source/engine/Scene/Procedural/ProceduralAssetLibrary.h) 的定义与实例分离方式。独立源文件可供项目复用，场景通过 `procedural_assets.effects` 保存规范定义，`ParticleEffect` 组件引用其 ID，另存 seed、播放方式、整体缩放、色调等少量覆盖。一个场景支持多个节点，一个效果含多个命名层。层是最小编辑、预算和诊断单位。每层的发射器、运动、寿命曲线和绘制方式一起读取。
 
 示例只展示一个冲击环层。未写出的属性取 schema 默认值。尺寸是完整直径，曲线横轴为归一化年龄，时间用秒，距离用米，方向采用引擎 Z 向上约定。
 
@@ -68,10 +68,10 @@
 
 | 项目已有依据 | 新系统的接入方式 |
 |---|---|
-| [旧组件固定为银河参数](../../source/engine/Scene/SceneComponents.cpp#L1003)，[提取器仅取首个启用节点](../../source/engine/Render/SceneRenderExtractor.cpp#L182) | 保留旧语义和回归测试。额外收集全部启用的 ParticleEffect 实例，以稳定 ID、资产版本和设备代次管理资源 |
-| [旧 GPU 模拟有两份状态和 32 B 实例](../../source/engine/Render/GPUParticleSystem.cpp#L26)，[像素着色器固定圆形衰减](../../dev/data/shader/dx11/particle-billboard.ps.hlsl#L13) | 复用 RHI 的计算写入、实例读取和状态恢复。新着色器直接输出临时实例，不给每层复制银河双缓冲 |
-| [计算准备](../../source/engine/Render/SceneRenderer.cpp#L361) 与 [透明绘制](../../source/engine/Render/SceneRenderer.cpp#L794) 已分离 | 同一宿主管理启停、重建和多视角，更新仅新效果在场时的线性渲染和大气判断 |
-| [旧预览首帧初始化](../../tools/agent/verify_demo.py#L63) 与 [场景恢复时清理旧资源](../../source/engine/Scene/SceneAgentBridge.cpp#L36) | 新样例单独定义触发时刻和恢复规则，验证直达某帧与从零播放到该帧的一致性 |
+| [旧组件固定为银河参数](../../source/engine/Scene/SceneComponents.cpp#L1003)，[提取器仅取首个启用节点](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp#L182) | 保留旧语义和回归测试。额外收集全部启用的 ParticleEffect 实例，以稳定 ID、资产版本和设备代次管理资源 |
+| [旧 GPU 模拟有两份状态和 32 B 实例](../../source/engine/Render/Particles/GPUParticleSystem.cpp#L26)，[像素着色器固定圆形衰减](../../dev/data/shader/dx11/particle-billboard.ps.hlsl#L13) | 复用 RHI 的计算写入、实例读取和状态恢复。新着色器直接输出临时实例，不给每层复制银河双缓冲 |
+| [计算准备](../../source/engine/Render/Pipeline/SceneRenderer.cpp#L361) 与 [透明绘制](../../source/engine/Render/Pipeline/SceneRenderer.cpp#L794) 已分离 | 同一宿主管理启停、重建和多视角，更新仅新效果在场时的线性渲染和大气判断 |
+| [旧预览首帧初始化](../../tools/agent/verify_demo.py#L63) 与 [场景恢复时清理旧资源](../../source/engine/Scene/Agent/SceneAgentBridge.cpp#L36) | 新样例单独定义触发时刻和恢复规则，验证直达某帧与从零播放到该帧的一致性 |
 | [当前样例打包](../../source/cmake/CharacterSample.cmake#L17) 显式带 clouds 配方 | 按效果可达依赖收集着色器、纹理图与贴图，脱离仓库运行。移动端可预烘同源遮罩，纹理选择不随每次播放种子改变 |
 
 限制按两级处理。单个定义最多 64 层、每条曲线 8 个键、64 个重叠周期，按各层峰值之和保守估算的候选数上限为 65,536。超过时拒绝定义。运行时同屏候选保护上限为 1,048,576，超过时整层跳过并报告 `budget_exceeded`。这些上限只用于保护资源，实际开销还取决于派发次数和透明像素覆盖。拉伸只表示直线方向，不保留运动轨迹。

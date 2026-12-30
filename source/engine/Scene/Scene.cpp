@@ -1,9 +1,9 @@
 #include "Scene/Scene.h"
 #include "Scene/InstanceComponent.h"
-#include "Scene/ProceduralBuild.h"
-#include "Scene/SceneGeneration.h"
+#include "Scene/Procedural/ProceduralBuild.h"
+#include "Scene/Procedural/SceneGeneration.h"
 #include "Motion/Motion.h"
-#include "Scene/ProceduralPrefab.h"
+#include "Scene/Procedural/ProceduralPrefab.h"
 #include "Scene/SceneComponents.h"
 
 #include <algorithm>

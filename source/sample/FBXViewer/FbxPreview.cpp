@@ -6,9 +6,9 @@
 #include "Core/Application.h"
 #include "Core/CmdSystem.h"
 #include "PlatformWin.h"
-#include "Render/FrameReadback.h"
-#include "Render/Gui.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/FrameReadback.h"
+#include "Render/RHI/Gui.h"
+#include "Render/RHI/Renderer.h"
 #include "Scene/Input.h"
 #include "imgui.h"
 

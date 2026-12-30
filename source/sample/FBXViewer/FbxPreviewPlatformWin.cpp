@@ -1,5 +1,5 @@
 #include "FbxPreview.h"
-#include "Render/FrameReadback.h"
+#include "Render/RHI/FrameReadback.h"
 #include "System/Platform.h"
 
 namespace FbxViewer

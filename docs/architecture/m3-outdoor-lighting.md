@@ -2,7 +2,7 @@
 
 **M3 实施方案 · 基线 `995a907` · Windows DX11 / Vulkan**
 
-实现入口为 [SceneRenderer](../../source/engine/Render/SceneRenderer.cpp)，验收场景为 [outdoor-lighting](../../dev/data/sample/character/demos/outdoor-lighting.json)。[实机验收记录](m3-validation.md)列出实际运行环境、测量口径和已知限制。下表区分产品范围与需要校准的预算。
+实现入口为 [SceneRenderer](../../source/engine/Render/Pipeline/SceneRenderer.cpp)，验收场景为 [outdoor-lighting](../../dev/data/sample/character/demos/outdoor-lighting.json)。[实机验收记录](m3-validation.md)列出实际运行环境、测量口径和已知限制。下表区分产品范围与需要校准的预算。
 
 以工业货场为综合验收场景。正午跟随角色穿过吊机阴影，拉远相机检查山脊和级联交界。手动把太阳调到低仰角，观察天空、远山、箱体背光和金属表面的天空高光是否同帧变化。保持太阳不动，提高云量让厚云遮住太阳盘，检查地面和金属球受光保持不变。再降低太阳并点亮工作灯，逐一关闭局部灯检查受光范围。整个过程无需等待多帧收敛。
 
@@ -34,12 +34,12 @@
 
 | 已核对的入口 | 基线约束 | M3 处理 |
 | --- | --- | --- |
-| [SceneRenderer](../../source/engine/Render/SceneRenderer.cpp#L647) · [SceneFrame](../../source/engine/Render/SceneFrame.h) | 同步执行 Prepare、Depth、Shadows、Cull、Compose。阴影和主视图复用间接绘制参数 | 新能力由引擎按视图调度。样例只提供配置、机位和输入。阴影每级剔除紧接绘制，最后重建主视图可见集 |
-| [SceneRenderExtractor](../../source/engine/Render/SceneRenderExtractor.cpp#L107) · [LightRig](../../source/engine/Render/LightRig.h#L43) | 优先级先于灯型，第一盏可能是点光，当前只把前四盏写入灯常量 | 在截断前得到方向光和局部光的完整快照，单独解析太阳，保留旧四灯路径 |
-| [HiZPass](../../source/engine/Render/HiZPass.cpp#L152) · [预深度](../../source/engine/Render/SceneRenderer.cpp#L289) | 只有地形和遮挡体。常规深度，远平面为 1。半分辨率起始的 max 金字塔服务于剔除 | 分簇不依赖遮挡体深度，空气透视使用已有世界位置 |
-| [HdrScene](../../source/engine/Render/HdrScene.cpp#L198) · [合成](../../source/engine/Render/SceneRenderer.cpp#L449) | 透明和粒子仍在 objects 回调内。FXAA 可能触发重绘。Vulkan 嵌套输出时[拒绝计算派发](../../source/engine/vulkan/VulkanPipelines.cpp#L202) | 全部计算工作在输出栈外完成。保留当前单颜色目标和回调顺序，在材质内应用空气透视 |
-| [HdrSky](../../source/engine/Render/HdrScene.cpp#L167) · [背景着色器](../../dev/data/shader/dx11/studio-sky.ps.hlsl) | 当前按视线采环境 Cube 的 mip 0。[样例的 clouds.json](../../source/sample/CharacterSample/CharacterSample.cpp#L219) 用于[粒子密度](../../source/engine/Render/SceneParticlePass.cpp#L119) | 物理天空单独绑定 B2 半球图，保留旧背景和粒子路径。云图不写入环境 Cube |
-| [环境重建](../../source/engine/Render/SceneRenderer.cpp#L138) · [StudioEnvironment](../../source/engine/Render/StudioEnvironment.cpp) | 既有环境失效会连带重建 HDR、地面、蒙皮。单改灯光也未必触发环境重建 | 静态环境保持原流程。物理天光按输入版本更新资源和绑定，避免逐帧重建整个 SceneLighting |
+| [SceneRenderer](../../source/engine/Render/Pipeline/SceneRenderer.cpp#L647) · [SceneFrame](../../source/engine/Render/Pipeline/SceneFrame.h) | 同步执行 Prepare、Depth、Shadows、Cull、Compose。阴影和主视图复用间接绘制参数 | 新能力由引擎按视图调度。样例只提供配置、机位和输入。阴影每级剔除紧接绘制，最后重建主视图可见集 |
+| [SceneRenderExtractor](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp#L107) · [LightRig](../../source/engine/Render/Lighting/LightRig.h#L43) | 优先级先于灯型，第一盏可能是点光，当前只把前四盏写入灯常量 | 在截断前得到方向光和局部光的完整快照，单独解析太阳，保留旧四灯路径 |
+| [HiZPass](../../source/engine/Render/Visibility/HiZPass.cpp#L152) · [预深度](../../source/engine/Render/Pipeline/SceneRenderer.cpp#L289) | 只有地形和遮挡体。常规深度，远平面为 1。半分辨率起始的 max 金字塔服务于剔除 | 分簇不依赖遮挡体深度，空气透视使用已有世界位置 |
+| [HdrScene](../../source/engine/Render/PostProcess/HdrScene.cpp#L198) · [合成](../../source/engine/Render/Pipeline/SceneRenderer.cpp#L449) | 透明和粒子仍在 objects 回调内。FXAA 可能触发重绘。Vulkan 嵌套输出时[拒绝计算派发](../../source/engine/vulkan/VulkanPipelines.cpp#L202) | 全部计算工作在输出栈外完成。保留当前单颜色目标和回调顺序，在材质内应用空气透视 |
+| [HdrSky](../../source/engine/Render/PostProcess/HdrScene.cpp#L167) · [背景着色器](../../dev/data/shader/dx11/studio-sky.ps.hlsl) | 当前按视线采环境 Cube 的 mip 0。[样例的 clouds.json](../../source/sample/CharacterSample/CharacterSample.cpp#L219) 用于[粒子密度](../../source/engine/Render/Particles/SceneParticlePass.cpp#L119) | 物理天空单独绑定 B2 半球图，保留旧背景和粒子路径。云图不写入环境 Cube |
+| [环境重建](../../source/engine/Render/Pipeline/SceneRenderer.cpp#L138) · [StudioEnvironment](../../source/engine/Render/Environment/StudioEnvironment.cpp) | 既有环境失效会连带重建 HDR、地面、蒙皮。单改灯光也未必触发环境重建 | 静态环境保持原流程。物理天光按输入版本更新资源和绑定，避免逐帧重建整个 SceneLighting |
 | [DX11 着色器反射](../../source/engine/DX11/ShaderAssetsDX11.cpp#L177) · [Vulkan 着色器反射](../../source/engine/vulkan/VulkanShaderAssets.cpp#L283) | DX11 图形着色器是 SM4，结构化缓冲读取仅在计算路径可用。常量反射限制数组 | 图形阶段用纹理 Load 和具名常量。计算阶段用 SM5 与对应 SPIR-V。打包工具同时校验两端布局 |
 
 ### 2.1 每帧数据与执行顺序
@@ -63,11 +63,11 @@
 
 ### 3.1 级联划分和稳定性
 
-建议基于 [Microsoft CSM 技术说明](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) 与现有 [ShadowRender](../../source/engine/Render/ShadowRender.cpp) 扩展。保留原单张阴影，新增 `DirectionalShadowFrame` 的多级数据。每级记录矩阵、有效起止深度、过渡区、世界纹素大小、深度跨度和 UV 变换。
+建议基于 [Microsoft CSM 技术说明](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) 与现有 [ShadowRender](../../source/engine/Render/Lighting/ShadowRender.cpp) 扩展。保留原单张阴影，新增 `DirectionalShadowFrame` 的多级数据。每级记录矩阵、有效起止深度、过渡区、世界纹素大小、深度跨度和 UV 变换。
 
 1. 设 `n=cameraNear`，`f=min(cameraFar,shadowDistance)`。若 `f≤n` 则禁用并报告。分割端点 `dᵢ=lerp(n+(f−n)u, n(f/n)^u, λ)`，`u=i/N`，λ 初值 0.75。以正向视深选级，最后 10% 区间采相邻级再做 smoothstep 混合。下一级拟合时向前包含整个重叠区，末级平滑淡至全亮。
 2. 从真实投影逆推每段视锥角点。按包围球固定光空间 XY 半径，保留 PCF 与取整保护边，中心以世界纹素为单位舍入。平移不改变半径。用太阳方位定义稳定的光空间坐标系，靠近天顶时用有界备用轴，检查绕天顶连续性。Z 只覆盖受光区和相关投影物，留出 bias 安全量。
-3. 向太阳方向拉伸接收体形成候选区，长度按场景投影范围或显式上限约束。通过 [ExtractShadowOnlyModels](../../source/engine/Render/SceneRenderExtractor.cpp#L351) 和空间 BVH 查询屏外投影者，合并去重。不要用相机可见模型替代投影集合。场站吊机驶出镜头后地面阴影仍须存在。保留蒙皮、遮罩裁剪、普通实例、间接绘制与地形，远级联先不丢小物件。
+3. 向太阳方向拉伸接收体形成候选区，长度按场景投影范围或显式上限约束。通过 [ExtractShadowOnlyModels](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp#L351) 和空间 BVH 查询屏外投影者，合并去重。不要用相机可见模型替代投影集合。场站吊机驶出镜头后地面阴影仍须存在。保留蒙皮、遮罩裁剪、普通实例、间接绘制与地形，远级联先不丢小物件。
 4. 每级的世界纹素尺度独立驱动法线偏移，常量和斜率 bias 随深度跨度换算，保留原单图 bias 语义。调试视图分别显示级联编号、重叠区和最终可见度，避免用统一增大 bias 掩盖漏光。
 
 ### 3.2 阴影资源和执行
@@ -76,8 +76,8 @@
 
 首次开启深度通道时清整图为 1，此后各级保留先前内容，Vulkan 沿用 [LOAD/STORE](../../source/engine/vulkan/RendererVulkan.cpp#L508) 并确保深度写入依赖与布局转换正确。为每级设置 tile 视口及裁剪范围。投影留至少 3 纹素保护边，按 tile 原点与宽高换算 UV，5×5 PCF 的每个 tap 限制在本级内。低档降为 2×1024²，使用 2048² 图集，缩短至 100 m，降为 3×3 PCF。
 
-- [DirectionalShadowPass](../../source/engine/Render/DirectionalShadow.cpp#L202) 每级先在输出栈外运行 `ShadowPass` Compute，随后开启本级深度通道并立即消费间接参数，关闭通道后才能开始下一级。检查上一轮间接读到下一轮 UAV 写的同步。完成全部级联再执行 MainView 剔除，禁用相机 Hi-Z 对投影者的裁剪。 [FreezeCulling](../../source/engine/Render/GpuDrivenScene.cpp#L1103) 会跳过阴影剔除。冻结时保留主视图参数快照，阴影用独立的剔除缓冲或绘制后从快照恢复，不得把主视图的可见集当成任一级阴影候选。
-- [TerrainRenderer](../../source/engine/Render/TerrainRenderer.cpp#L1417) 现在复用一个地形投影实例缓冲。改为每级独立缓冲或不可变分段，覆盖 GPU 仍在读的在途帧。Vulkan 录制后不得覆盖已引用数据。按级联世界纹素选择地形 LOD，与近处可见地形核对接地误差。
+- [DirectionalShadowPass](../../source/engine/Render/Lighting/DirectionalShadow.cpp#L202) 每级先在输出栈外运行 `ShadowPass` Compute，随后开启本级深度通道并立即消费间接参数，关闭通道后才能开始下一级。检查上一轮间接读到下一轮 UAV 写的同步。完成全部级联再执行 MainView 剔除，禁用相机 Hi-Z 对投影者的裁剪。 [FreezeCulling](../../source/engine/Render/Visibility/GpuDrivenScene.cpp#L1103) 会跳过阴影剔除。冻结时保留主视图参数快照，阴影用独立的剔除缓冲或绘制后从快照恢复，不得把主视图的可见集当成任一级阴影候选。
+- [TerrainRenderer](../../source/engine/Render/Terrain/TerrainRenderer.cpp#L1417) 现在复用一个地形投影实例缓冲。改为每级独立缓冲或不可变分段，覆盖 GPU 仍在读的在途帧。Vulkan 录制后不得覆盖已引用数据。按级联世界纹素选择地形 LOD，与近处可见地形核对接地误差。
 - [接收端](../../dev/data/shader/dx11/directional-shadow.hlsli) 保留 b3/t4 语义，矩阵具名 `ShadowWorldToClip0…3`，分割值、偏移和尺度打包为 float4，防止常量反射拒绝数组。普通与遮罩投影、GPU 实例和接收者使用相同光空间基准。
 - 显式 `shadow_mode=off` 或主太阳未开启 `cast_shadows` 时不绘制。兼容平地既有 `shadow_mode=rt` 且实际可用时不额外计算 CSM。地形等不支持 RT 的场景按请求回落 CSM → 原单图 → 关闭，报告原因。申请失败时整套降级，禁止混用跨帧级联。
 
@@ -122,10 +122,10 @@
 
 ### 5.2 间接光的数值契约
 
-- 漫反射 SH 和镜面 IBL 只采样无云、无太阳盘的晴空，地平线以下按地表反照率和半球辐照近似。输入是各向环境方向场，不能直接拿当前相机截图卷积。以 [StudioEnvironment](../../source/engine/Render/StudioEnvironment.cpp#L73) 的 +X、−X、+Y、−Y、+Z、−Z 和向下行序生成 64²×6，使用固定采样序列。
-- 对照 [DiffuseSphericalHarmonics](../../source/engine/Render/DiffuseSphericalHarmonics.cpp) 做立体角加权、FP32 分组归约。实 SH 基顺序为 1、y、z、x、xy、yz、3z²−1、xz、x²−y²，各带缩放 1、2/3、1/4。已含 Lambert 卷积与除 π。动态九系数用光照表前九个 texel 供 PS Load，旧 b4 保留。恒定辐亮度的全天空输入在任意法线下应还原原色。
+- 漫反射 SH 和镜面 IBL 只采样无云、无太阳盘的晴空，地平线以下按地表反照率和半球辐照近似。输入是各向环境方向场，不能直接拿当前相机截图卷积。以 [StudioEnvironment](../../source/engine/Render/Environment/StudioEnvironment.cpp#L73) 的 +X、−X、+Y、−Y、+Z、−Z 和向下行序生成 64²×6，使用固定采样序列。
+- 对照 [DiffuseSphericalHarmonics](../../source/engine/Render/Lighting/DiffuseSphericalHarmonics.cpp) 做立体角加权、FP32 分组归约。实 SH 基顺序为 1、y、z、x、xy、yz、3z²−1、xz、x²−y²，各带缩放 1、2/3、1/4。已含 Lambert 卷积与除 π。动态九系数用光照表前九个 texel 供 PS Load，旧 b4 保留。恒定辐亮度的全天空输入在任意法线下应还原原色。
 - 旧环境沿用 [environment.hlsli](../../dev/data/shader/dx11/environment.hlsli) 的 t6/s1 立方体。物理天空在独立 RGBA16F 图集中按六面和粗糙度存放 GGX 预滤结果。标准档 7 级，mip0 为原辐射，mip 1–6 采用 128 样本、V=N、`r=mip/(mipCount−1)`、`α=r²`、N·L 归一。用相邻两级线性插值。
-- [AtmosphereLayout](../../source/engine/Render/AtmosphereLayout.h) 把 6 个面横排，按级别纵向堆叠，每面留 1 纹素保护边。标准档 396×142，低档 204×76。首行保留给 SH 和太阳透射。这样 [计算着色器](../../dev/data/shader/dx11/atmosphere-lighting.cs.hlsl) 可直接写入双后端支持的单层 `RWTexture2D`，无需改变逐面 UAV 语义。照明使用场景参考高度的晴空作为源，与写入图集分离。
+- [AtmosphereLayout](../../source/engine/Render/Environment/AtmosphereLayout.h) 把 6 个面横排，按级别纵向堆叠，每面留 1 纹素保护边。标准档 396×142，低档 204×76。首行保留给 SH 和太阳透射。这样 [计算着色器](../../dev/data/shader/dx11/atmosphere-lighting.cs.hlsl) 可直接写入双后端支持的单层 `RWTexture2D`，无需改变逐面 UAV 语义。照明使用场景参考高度的晴空作为源，与写入图集分离。
 
 ### 5.3 手动控日与同帧同步更新
 
@@ -138,7 +138,7 @@
 
 1. 物理模式的 t14 光照图集首行前 10 个纹素组成光照表，0–8 为 SH，最后一项为地面太阳 RGB 透射与可见度。PBR 对太阳只乘一次该项，其余方向光和局部灯不乘。天空背景单独采 SkyView 和可选云图。光照表和环境 镜面图集 以同一方向和光色求值。
 2. 按视图和设备代次管理候选资源，提前完成内存、Shader 和绑定检查。DX11 在计算写入前解绑冲突 SRV，绘制前解绑 UAV。Vulkan 校验目标格式支持 sampled/storage，写入后逐子资源同步到计算和像素读取。检查所有面的所有 mip 已完成。
-3. 统一更新 [HDR 天空](../../source/engine/Render/HdrScene.cpp#L92)、[无限地面](../../source/engine/Render/InfiniteGround.cpp)、[蒙皮](../../source/engine/Render/SceneSkinnedPass.cpp)、[动态模型](../../source/engine/Render/SceneDynamicRenderer.cpp) 与地形。延迟释放仍在使用的旧资源。失败则报告 `lighting_update_failed`，没有新版本的成功截图，可保留上一完整画面并明确标记 stale。首次初始化能力不足时，整套回退到旧静态环境与雾。
+3. 统一更新 [HDR 天空](../../source/engine/Render/PostProcess/HdrScene.cpp#L92)、[无限地面](../../source/engine/Render/Environment/InfiniteGround.cpp)、[蒙皮](../../source/engine/Render/Characters/SceneSkinnedPass.cpp)、[动态模型](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp) 与地形。延迟释放仍在使用的旧资源。失败则报告 `lighting_update_failed`，没有新版本的成功截图，可保留上一完整画面并明确标记 stale。首次初始化能力不足时，整套回退到旧静态环境与雾。
 4. 检查点保存灯光、环境及云参数和种子，不保存 GPU 句柄。切场、恢复和设备重建时废弃旧身份的资源键，在恢复后的第一帧重建匹配光照。显式报告 `input_revision`、`published_revision` 与 `environment_rebuilt`，便于核对暂停状态。
 
 ### 5.5 B2 静态体积云预计算
@@ -163,7 +163,7 @@ C_clear      = SkyView + 经过大气衰减的太阳盘
 C_sky        = CloudMap.rgb + CloudMap.a × C_clear
 ```
 
-`CloudMap` 使用线性 RGBA16F。A 为透射率，空云为 `(0,0,0,1)`。RGB 已含云遮挡权重，不再乘一次不透明度。`HdrSky` 在 Bloom 和色调映射之前合成，输出 alpha 保持 1。遵循[视图覆盖与 show_sky](../../source/engine/Render/SceneRenderer.cpp#L263) 和 [Lit 限制](../../source/engine/Render/RenderVisualization.cpp#L214)，隐藏天空时太阳盘和云一并隐藏，环境受光保留。
+`CloudMap` 使用线性 RGBA16F。A 为透射率，空云为 `(0,0,0,1)`。RGB 已含云遮挡权重，不再乘一次不透明度。`HdrSky` 在 Bloom 和色调映射之前合成，输出 alpha 保持 1。遵循[视图覆盖与 show_sky](../../source/engine/Render/Pipeline/SceneRenderer.cpp#L263) 和 [Lit 限制](../../source/engine/Render/Diagnostics/RenderVisualization.cpp#L214)，隐藏天空时太阳盘和云一并隐藏，环境受光保留。
 
 **云只影响可见天空。** 即便厚云遮住画面中的太阳盘，地面仍有阳光和物体阴影，金属表面仍反射晴空。云图只供背景读取，不调制太阳直射、不产生地表云影，不进入 CSM、局部照明、SH、镜面 IBL、场景空气透视或旧雾。
 
@@ -207,7 +207,7 @@ C_sky        = CloudMap.rgb + CloudMap.a × C_clear
 - `r.Shadow.CSM.Quality` 和 `r.Clouds.Quality` 的 0、1、2 分别为关闭、低档、标准档。`r.ForwardPlus.Enabled`、`r.ForwardPlus.Low` 切换局部光路径与容量。`r.Atmosphere.Enabled`、`r.Atmosphere.Quality` 控制物理天空，质量 0 为低档，1 为标准档。质量覆盖不写回场景。
 - 分配 b10 给簇参数、b11 给大气，t12 灯表、t13 掩码、t14 光照表、t15 空气散射和透射。由公共光照着色器声明，天空背景有独立的绑定布局，新增 `CloudMap` 及 U 循环、V 钳制的线性采样器。保留 t4 阴影、t6 天空、t9/t10 RT、t11 BRDF。DigitalHuman 有专用资源，不注入 M3 include。以着色器反射结果统计实际的采样纹理、采样器和常量数量并检查上限，不能以最大槽编号代替计数。
 - HLSL 和 .shader 清单放在 `dev/data/shader/dx11`，两端沿用同一源。保留旧版，M3 共用一套光照 include，按功能位和有效占位纹理处理可选资源，避免变体数量随开关组合增长。验证 ShaderPack、独立运行目录和着色器缺失时的回退。无界面、关闭 Agent 时不依赖 Python 运行时。
-- [SceneFrameInfo](../../source/engine/Render/SceneFrame.h) 和 [SceneDiagnostics](../../source/engine/Render/SceneDiagnostics.cpp#L598) 从实际提交结果发布。保留旧 `max_lights` 的四槽语义并增加 `lighting_path`、方向/局部容量与当前数量。更新 `render.lights` 的选中、分组、排除原因和阴影状态，不能再把第 5 盏起统一显示为未选中。所有结果附 `render_serial`、`stale`，逐灯与逐级数据优先在 full 或分页中查看。
+- [SceneFrameInfo](../../source/engine/Render/Pipeline/SceneFrame.h) 和 [SceneDiagnostics](../../source/engine/Render/Diagnostics/SceneDiagnostics.cpp#L598) 从实际提交结果发布。保留旧 `max_lights` 的四槽语义并增加 `lighting_path`、方向/局部容量与当前数量。更新 `render.lights` 的选中、分组、排除原因和阴影状态，不能再把第 5 盏起统一显示为未选中。所有结果附 `render_serial`、`stale`，逐灯与逐级数据优先在 full 或分页中查看。
 
 | 诊断入口 | 可复验的关键信息 |
 | --- | --- |
@@ -237,7 +237,7 @@ C_sky        = CloudMap.rgb + CloudMap.a × C_clear
 
 云图按单层无 mip、每像素 8 字节计算。低档 1024×256 为 2 MiB，标准档 2048×512 为 8 MiB。若逆光边缘清晰度不足，可对照 4096×1024 的 32 MiB 版本。标准档新旧云图同时驻留时额外占 8 MiB，64³ 格点噪声使用 528² RGBA16F 切片图集，另占约 2.13 MiB。临时资源与在途副本另测。稳定帧不派发 `CloudBake`，其重算耗时单列到编辑帧。
 
-- **稳定帧采样**使用固定驱动、后端、Release、分辨率、种子、光照和相机路线，覆盖静置、水平移动、旋转和上下坡。关闭垂直同步、捕获、精确读回与验证层，预热后各测 600 帧，重复 5 次，分别报告 CPU/GPU 中位数和 P95、整帧 P95、峰值显存。建议两端常规路线各自整帧 P95 ≤16.67 ms。与相机有关的空气透视刷新包含在此预算。复用 [BeginGpuInterval / TryGpuInterval](../../source/engine/Render/Renderer.h#L378)，延迟查询，计时无效报告 unavailable。
+- **稳定帧采样**使用固定驱动、后端、Release、分辨率、种子、光照和相机路线，覆盖静置、水平移动、旋转和上下坡。关闭垂直同步、捕获、精确读回与验证层，预热后各测 600 帧，重复 5 次，分别报告 CPU/GPU 中位数和 P95、整帧 P95、峰值显存。建议两端常规路线各自整帧 P95 ≤16.67 ms。与相机有关的空气透视刷新包含在此预算。复用 [BeginGpuInterval / TryGpuInterval](../../source/engine/Render/RHI/Renderer.h#L378)，延迟查询，计时无效报告 unavailable。
 - **编辑帧采样**以固定相机分别改太阳方向、颜色、强度、气溶胶密度、地表反照率、云量、层高和种子，另测一次批量同时改太阳和云。每类重复 20 次，分开记录首次初始化、提交到首次匹配画面的延迟中位数、P95、最大值、卷积及 `CloudBake` 的 GPU 耗时和峰值显存。允许编辑帧超过 16.67 ms，必须在首次成功绘制时满足 `input_revision == published_revision`。拖动连续产生输入时按每帧最终值重算，不能延迟到松手。未编辑的下一帧不再重复卷积或生成云图。
 
 ### 7.2 建议交付顺序

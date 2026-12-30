@@ -3,7 +3,7 @@
 #include "Core/Log.h"
 #include "Core/Profiler.h"
 #include "Core/StartupProfiler.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/Renderer.h"
 #include "Scene/CGeometry.h"
 
 #include <algorithm>

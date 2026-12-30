@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DX11/ShaderProgramDX11.h"
-#include "Render/DirectionalShadow.h"
+#include "Render/Lighting/DirectionalShadow.h"
 
 namespace Aurora
 {

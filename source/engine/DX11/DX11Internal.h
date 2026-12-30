@@ -10,8 +10,8 @@
 #include <wrl/client.h>
 
 #include "DX11/GPUBufferDX11.h"
-#include "Render/RenderState.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/RenderState.h"
+#include "Render/RHI/Renderer.h"
 #include "Shader/Shader.h"
 
 namespace Aurora

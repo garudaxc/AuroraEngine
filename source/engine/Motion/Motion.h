@@ -1,5 +1,5 @@
 #pragma once
-#include "Scene/ProceduralPrefab.h"
+#include "Scene/Procedural/ProceduralPrefab.h"
 #include "Core/CheckpointRegistry.h"
 
 #include <deque>

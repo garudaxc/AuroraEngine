@@ -7,9 +7,9 @@
 #include "Core/FrameCapture.h"
 #include "Core/SimulationControl.h"
 #include "Core/StartupProfiler.h"
-#include "Render/FrameReadback.h"
-#include "Render/Renderer.h"
-#include "Render/RhiDebug.h"
+#include "Render/RHI/FrameReadback.h"
+#include "Render/RHI/Renderer.h"
+#include "Render/RHI/RhiDebug.h"
 #include "Resource/AssetCatalog.h"
 #include "Scene/InputInjector.h"
 

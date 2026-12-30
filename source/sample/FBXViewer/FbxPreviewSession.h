@@ -5,8 +5,8 @@
 #include "FbxTextureRouting.h"
 
 #include "Core/stdheader.h"
-#include "Render/Renderer.h"
-#include "Render/SkinningRender.h"
+#include "Render/RHI/Renderer.h"
+#include "Render/Characters/SkinningRender.h"
 
 #include <future>
 #include <memory>

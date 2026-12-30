@@ -1,9 +1,9 @@
 #include "Core/CmdSystem.h"
-#include "Render/AtmosphereLayout.h"
-#include "Render/CloudBake.h"
-#include "Render/PhysicalSky.h"
+#include "Render/Environment/AtmosphereLayout.h"
+#include "Render/Environment/CloudBake.h"
+#include "Render/Environment/PhysicalSky.h"
 #include "Scene/SceneComponents.h"
-#include "Render/DiffuseSphericalHarmonics.h"
+#include "Render/Lighting/DiffuseSphericalHarmonics.h"
 
 #include <array>
 #include <cmath>

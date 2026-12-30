@@ -1,9 +1,9 @@
 #include "Core/stdheader.h"
-#include "Render/SceneRenderExtractor.h"
+#include "Render/Pipeline/SceneRenderExtractor.h"
 #include "Core/CmdSystem.h"
-#include "Render/DirectionalShadow.h"
-#include "Render/ShadowRender.h"
-#include "Render/RenderVisualization.h"
+#include "Render/Lighting/DirectionalShadow.h"
+#include "Render/Lighting/ShadowRender.h"
+#include "Render/Diagnostics/RenderVisualization.h"
 
 #include <cmath>
 #include <iostream>

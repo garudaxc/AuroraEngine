@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Render/MeshGen/GlbExporter.h"
-#include "Render/ProceduralMesh.h"
+#include "Render/MeshGen/ProceduralMesh.h"
 
 #include <utility>
 

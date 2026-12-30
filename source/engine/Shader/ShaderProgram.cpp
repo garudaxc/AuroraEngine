@@ -1,7 +1,7 @@
 #include "Core/stdheader.h"
 #include "Shader/ShaderProgram.h"
-#include "Render/GPUBuffer.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/GPUBuffer.h"
+#include "Render/RHI/Renderer.h"
 #include "Resource/Texture.h"
 
 #include <algorithm>

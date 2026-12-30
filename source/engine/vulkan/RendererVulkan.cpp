@@ -1,5 +1,5 @@
 #include "vulkan/VulkanInternal.h"
-#include "Render/RhiDebug.h"
+#include "Render/RHI/RhiDebug.h"
 #include "Core/EngineCVars.h"
 #if defined(_WIN32)
 #include "PlatformWin.h"

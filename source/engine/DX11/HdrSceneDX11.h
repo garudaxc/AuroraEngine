@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DX11/ShaderAssetsDX11.h"
-#include "Render/HdrScene.h"
+#include "Render/PostProcess/HdrScene.h"
 
 namespace Aurora
 {

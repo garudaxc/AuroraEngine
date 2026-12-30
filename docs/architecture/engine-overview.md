@@ -10,7 +10,7 @@ P1、P2 已分别提交为 `96a68be` 和 `d9c9b3c`。本文将当前重构与第
 
 ## 一、系统如何连接
 
-下图的箭头表示调用或数据流。编译依赖见 [CMake 目标](../../source/CMakeLists.txt) 和 [跨平台源文件清单](../../source/cmake/EngineCoreSources.cmake)。
+下图的箭头表示调用或数据流。编译依赖见 [CMake 目标](../../source/CMakeLists.txt) 和 [跨平台源文件清单](../../source/cmake/EngineCoreSources.cmake)。定位设备接口、帧调度和各功能通道可查阅[渲染源码导航](../../source/engine/Render/README.md)。
 
 ```mermaid
 flowchart TB
@@ -45,10 +45,10 @@ flowchart TB
 | 平台与应用 | 窗口或无窗口运行、输入、模拟时钟、应用回调、呈现。Windows 的 Engine 管理设备与资源生命周期 | [entry.cpp](../../source/platform/windows/entry.cpp)、[engine.cpp](../../source/engine/Core/engine.cpp) |
 | 运行时公共服务 | 命令与 CVar、日志、启动和帧分析、暂停与单步、状态自省、检查点、反射与序列化 | [Core](../../source/engine/Core/)、[SimulationControl](../../source/engine/Core/SimulationControl.cpp) |
 | 场景 | Scene 拥有节点树和程序化资产库。节点挂载组件，按需更新世界变换。动态 BVH 为范围、射线和视锥查询提供候选节点 | [Scene](../../source/engine/Scene/Scene.h)、[组件注册](../../source/engine/Scene/SceneComponent.cpp)、[空间索引](../../source/engine/Scene/SceneSpatialIndex.h) |
-| 资产与生成 | 模型和动画加载、扫描资产目录、压缩纹理、程序化图、装配与几何复用 | [Resource](../../source/engine/Resource/)、[ProceduralAssetLibrary](../../source/engine/Scene/ProceduralAssetLibrary.cpp)、[MeshGen](../../source/engine/Render/MeshGen/)、[TextureGen](../../source/engine/Render/TextureGen/) |
+| 资产与生成 | 模型和动画加载、扫描资产目录、压缩纹理、程序化图、装配与几何复用 | [Resource](../../source/engine/Resource/)、[ProceduralAssetLibrary](../../source/engine/Scene/Procedural/ProceduralAssetLibrary.cpp)、[MeshGen](../../source/engine/Render/MeshGen/)、[TextureGen](../../source/engine/Render/TextureGen/) |
 | 物理与动画 | 静态场景碰撞、角色移动、相机避障、骨骼采样、交叉淡化、重定向与蒙皮。走跑跳状态切换在样例层 | [CharacterController](../../source/engine/Physics/CharacterController.h)、[PhysicsWorld](../../source/engine/Physics/PhysicsWorld.cpp)、[Animation](../../source/engine/Animation/)、[CharacterLocomotion](../../source/sample/CharacterSample/CharacterLocomotion.cpp) |
-| 渲染与着色器 | 视图提取、资源准备、绘制与计算、材质绑定和实帧统计。设备接口按能力提供纹理视图、间接绘制与可选光追 | [SceneRenderer](../../source/engine/Render/SceneRenderer.cpp)、[帧接口](../../source/engine/Render/SceneFrame.h)、[动态渲染](../../source/engine/Render/SceneDynamicRenderer.cpp)、[设备接口](../../source/engine/Render/Renderer.h)、[Shader](../../source/engine/Shader/) |
-| 开发工具 | 进程内 ImGui 检查器、外部 Python 自动化、批量编辑、输入录制回放、截图和回归套件 | [SceneInspectorUi](../../source/engine/Render/SceneInspectorUi.h)、[AgentServer](../../source/engine/Core/AgentServer.cpp)、[SceneAgentBridge](../../source/engine/Scene/SceneAgentBridge.cpp)、[Python 工具](../../tools/agent/) |
+| 渲染与着色器 | 视图提取、资源准备、绘制与计算、材质绑定和实帧统计。设备接口按能力提供纹理视图、间接绘制与可选光追 | [SceneRenderer](../../source/engine/Render/Pipeline/SceneRenderer.cpp)、[帧接口](../../source/engine/Render/Pipeline/SceneFrame.h)、[动态渲染](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp)、[设备接口](../../source/engine/Render/RHI/Renderer.h)、[Shader](../../source/engine/Shader/) |
+| 开发工具 | 进程内 ImGui 检查器、外部 Python 自动化、批量编辑、输入录制回放、截图和回归套件 | [SceneInspectorUi](../../source/engine/Render/Diagnostics/SceneInspectorUi.h)、[AgentServer](../../source/engine/Core/AgentServer.cpp)、[SceneAgentBridge](../../source/engine/Scene/Agent/SceneAgentBridge.cpp)、[Python 工具](../../tools/agent/) |
 
 Windows 使用 C++17、MSVC、CMake 和 Ninja。[统一脚本](../../tools/build_project.ps1)分别构建 DX11 和 Vulkan。共享的 `ga_core_common` 包含场景、物理、资源和相当一部分渲染代码，`engine` 再组合平台实现与后端静态库。模块目录划分比编译目标更细。当前主要编辑入口是运行中的样例、控制台、检查器和 Agent，主构建没有独立的通用编辑器目标。
 
@@ -57,21 +57,21 @@ Windows 使用 C++17、MSVC、CMake 和 Ninja。[统一脚本](../../tools/build
 ### 一帧如何画出来
 
 1. **推进模拟。** Windows 主循环取得模拟步长，处理输入并调用应用的 `OnUpdate`。CharacterSample 依次更新角色控制、动作混合、相机和碰撞。暂停时仍能响应 Agent 请求。
-2. **从场景提取当前视图。** [ExtractRenderScene](../../source/engine/Render/SceneRenderExtractor.cpp) 选择相机和灯光，查询空间索引，区分通用模型、外部模型、蒙皮模型和地形。提取结果仍引用场景对象，使用时要考虑它们的生命周期。
-3. **准备可绘制资源。** [SceneDynamicRenderer](../../source/engine/Render/SceneDynamicRenderer.cpp) 处理基础几何、静态 glTF、扫描模型与程序化模型。[TerrainRenderer](../../source/engine/Render/TerrainRenderer.cpp) 管理高度场、地表分层与 CDLOD 地块。应用另外提交角色、FBX 或数字人等专用对象。
-4. **按能力与场景选择通道。** 公共管线在启用预深度的完整视口可从本帧遮挡体深度建立 [Hi-Z 深度金字塔](../../source/engine/Render/HiZPass.cpp)。[GpuDrivenScene](../../source/engine/Render/GpuDrivenScene.cpp) 按原型与材质合批，使用 Morton 空间分簇、计算着色器剔除、LOD 选择和间接绘制。CPU 的 BVH 处理节点级候选，GPU 进一步筛选实例。
-5. **输出与诊断。** 主绘制结束前执行[粒子加法绘制](../../source/engine/Render/SceneParticlePass.cpp)，[FrameComposer](../../source/engine/Render/FrameComposer.cpp) 组织 HDR、[可选超采样与景深](view-image-settings.md)、Bloom、色调映射和 FXAA。成功帧通过可选观察者发布到 [SceneDiagnostics](../../source/engine/Render/SceneDiagnostics.cpp)，Windows 的 `Engine::RenderOneFrame` 完成帧率统计、GUI 和 Present。绘制已提交仍可能被遮挡，像素结果要看截图或渲染目标。
+2. **从场景提取当前视图。** [ExtractRenderScene](../../source/engine/Render/Pipeline/SceneRenderExtractor.cpp) 选择相机和灯光，查询空间索引，区分通用模型、外部模型、蒙皮模型和地形。提取结果仍引用场景对象，使用时要考虑它们的生命周期。
+3. **准备可绘制资源。** [SceneDynamicRenderer](../../source/engine/Render/Pipeline/SceneDynamicRenderer.cpp) 处理基础几何、静态 glTF、扫描模型与程序化模型。[TerrainRenderer](../../source/engine/Render/Terrain/TerrainRenderer.cpp) 管理高度场、地表分层与 CDLOD 地块。应用另外提交角色、FBX 或数字人等专用对象。
+4. **按能力与场景选择通道。** 公共管线在启用预深度的完整视口可从本帧遮挡体深度建立 [Hi-Z 深度金字塔](../../source/engine/Render/Visibility/HiZPass.cpp)。[GpuDrivenScene](../../source/engine/Render/Visibility/GpuDrivenScene.cpp) 按原型与材质合批，使用 Morton 空间分簇、计算着色器剔除、LOD 选择和间接绘制。CPU 的 BVH 处理节点级候选，GPU 进一步筛选实例。
+5. **输出与诊断。** 主绘制结束前执行[粒子加法绘制](../../source/engine/Render/Particles/SceneParticlePass.cpp)，[FrameComposer](../../source/engine/Render/Pipeline/FrameComposer.cpp) 组织 HDR、[可选超采样与景深](view-image-settings.md)、Bloom、色调映射和 FXAA。成功帧通过可选观察者发布到 [SceneDiagnostics](../../source/engine/Render/Diagnostics/SceneDiagnostics.cpp)，Windows 的 `Engine::RenderOneFrame` 完成帧率统计、GUI 和 Present。绘制已提交仍可能被遮挡，像素结果要看截图或渲染目标。
 
-**两个重要限制。** [LightRig](../../source/engine/Render/LightRig.h) 当前最多绑定 4 盏解析光。Windows Vulkan 的 RTAO 和光追阴影需要设备支持 Ray Query。CharacterSample 的光追加速结构覆盖角色与平地，提取到地形时关闭这条路径，光追阴影请求回退到方向光阴影贴图。[FBXViewer](../../source/sample/FBXViewer/FbxPreviewRenderer.cpp) 主视图剔除未传入 Hi-Z，不能把 CharacterSample 的完整通道表套到其他样例。
+**两个重要限制。** [LightRig](../../source/engine/Render/Lighting/LightRig.h) 当前最多绑定 4 盏解析光。Windows Vulkan 的 RTAO 和光追阴影需要设备支持 Ray Query。CharacterSample 的光追加速结构覆盖角色与平地，提取到地形时关闭这条路径，光追阴影请求回退到方向光阴影贴图。[FBXViewer](../../source/sample/FBXViewer/FbxPreviewRenderer.cpp) 主视图剔除未传入 Hi-Z，不能把 CharacterSample 的完整通道表套到其他样例。
 
 ### 内容如何进入场景
 
 | 来源 | 运行路径 | 关键边界 |
 |---|---|---|
 | 外部制作的模型 | FBXViewer 直接预览 FBX。引擎另有 glTF 场景、骨架与动画加载路径 | 模型预览和目录资产实例化的生命周期不同 |
-| 扫描模型、地表贴图 | [AssetIngest](../../source/tools/AssetIngest/) 离线生成多级 `.mesh`、KTX2、碰撞代理、元数据和预览图。[AssetCatalog](../../source/engine/Resource/AssetCatalog.cpp) 挂载检索，渲染时复用 [GpuTextureCache](../../source/engine/Render/GpuTextureCache.cpp) | 新资产优先沿目录和渲染器追踪。旧 [ResourceManager](../../source/engine/Resource/ResourceManager.cpp) 的 `CreateTextureFromFile` 仍返回空指针 |
+| 扫描模型、地表贴图 | [AssetIngest](../../source/tools/AssetIngest/) 离线生成多级 `.mesh`、KTX2、碰撞代理、元数据和预览图。[AssetCatalog](../../source/engine/Resource/AssetCatalog.cpp) 挂载检索，渲染时复用 [GpuTextureCache](../../source/engine/Render/Textures/GpuTextureCache.cpp) | 新资产优先沿目录和渲染器追踪。旧 [ResourceManager](../../source/engine/Resource/ResourceManager.cpp) 的 `CreateTextureFromFile` 仍返回空指针 |
 | 声明式配方 | MeshGraph 从显式网格、高度场或距离场生成几何，TextureGraph 通过计算着色器生成纹理，材质绑定到模型 | P2 多输出材质通过 GPU 烘焙与缓存共享，暂停时可单独等待材质达到目标质量 |
-| 参数化装配 P1 | [装配编译器](../../source/engine/Scene/ProceduralPrefabCompiler.cpp) 解析参数、零件、锚点、铰链和依赖，生成共享几何、LOD 分组和碰撞代理 | 保存定义与实例参数，重载后重建派生节点。编辑优先使用稳定零件路径，避免持久化进程内几何令牌 |
+| 参数化装配 P1 | [装配编译器](../../source/engine/Scene/Procedural/ProceduralPrefabCompiler.cpp) 解析参数、零件、锚点、铰链和依赖，生成共享几何、LOD 分组和碰撞代理 | 保存定义与实例参数，重载后重建派生节点。编辑优先使用稳定零件路径，避免持久化进程内几何令牌 |
 
 [场景文件](../../source/engine/Scene/Scene.cpp) 为版本 1 的 JSON，采用右手系、Z 轴向上、米制。场景存档用于跨进程重载。检查点用于同一进程内恢复场景、模拟或应用自定义状态。Python 在引擎外展开模板和组织调用，运行时使用声明式数据与受限表达式。
 
@@ -97,7 +97,7 @@ Windows 使用 C++17、MSVC、CMake 和 Ninja。[统一脚本](../../tools/build
 | Windows · [ScenePlayer](../../source/sample/ScenePlayer/) | 不依赖角色与 Agent 的场景发布 | 双后端空目录验证，分别对比纯配方与混合预烘焙发布包 |
 | Windows · [DigitalHuman](../../source/cmake/DigitalHuman.cmake) | 数字人材质、[静态棚拍](digital-human-studio.md)与[共享 Forward+ 灯光](projector-lights.md) | Windows Vulkan 科幻女孩六机位、自动对焦、实例切换和投影诊断 |
 | [Android](../../source/cmake/AndroidEngine.cmake) / [HarmonyOS](../../source/cmake/HarmonyEngine.cmake) | 原生宿主、Vulkan、触摸、移动端 Agent 和读回，复用 [MobileFbxViewer](../../source/sample/FBXViewer/MobileFbxViewer.cpp) | 已有构建和真机验证入口，本次未安装 APK、HAP 或验证设备 |
-| [Windows OpenGL](../../source/engine/Render/RenderDeviceFactory.cpp) | 保留设备创建和链接路径 | 统一着色器资产与帧读回工厂主要覆盖 DX11、Vulkan，OpenGL 未纳入同等回归 |
+| [Windows OpenGL](../../source/engine/Render/RHI/RenderDeviceFactory.cpp) | 保留设备创建和链接路径 | 统一着色器资产与帧读回工厂主要覆盖 DX11、Vulkan，OpenGL 未纳入同等回归 |
 
 ## 四、开发阶段
 

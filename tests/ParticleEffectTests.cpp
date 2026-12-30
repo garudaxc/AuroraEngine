@@ -1,7 +1,7 @@
 #include "Core/AgentServer.h"
-#include "Render/SceneRenderExtractor.h"
+#include "Render/Pipeline/SceneRenderExtractor.h"
 #include "Scene/ParticleEffect.h"
-#include "Scene/SceneAgentBridge.h"
+#include "Scene/Agent/SceneAgentBridge.h"
 #include "Scene/SceneComponents.h"
 
 #include <cmath>

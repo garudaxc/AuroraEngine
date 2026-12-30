@@ -10,8 +10,8 @@
 #include "Core/Log.h"
 #include "Core/SimulationControl.h"
 #include "Core/Timer.h"
-#include "Render/FrameReadback.h"
-#include "Render/Renderer.h"
+#include "Render/RHI/FrameReadback.h"
+#include "Render/RHI/Renderer.h"
 #include "Scene/InputInjector.h"
 #include "tinygltf/json.hpp"
 
