@@ -545,6 +545,17 @@ private:
         view.observer = &report;
         SceneDrawSource draws;
         std::string order;
+        view.prepareLighting = [&](ViewLights& lights, const ExtractedCamera&, unsigned renderHeight,
+                                   ViewTimings&, std::string& error) {
+            order += 'L';
+            if (renderHeight != height * 3 / 2 || lights.hairShadows[0].depth || lights.hairShadows[1].transmission)
+            {
+                error = "Lighting preparation received stale resources or an incorrect render size.";
+                return false;
+            }
+            return true;
+        };
+        draws.beforeDynamic = [&](const SceneDrawContext&) { order += 'O'; return true; };
         draws.transparent = [&](const SceneDrawContext&) { order += 'T'; return true; };
         view.linearPass = [&](RenderTarget& color, RenderTarget& depth, const ExtractedCamera&,
                               ViewTimings&, std::string& error) {
@@ -567,8 +578,8 @@ private:
         post.fxaaEnabled_ = fxaa;
         post.reflections_.ssr = ssr;
         ball.ssrReceiver_ = receiver;
-        if (!result || order != "TC" || !report.info.pipeline.at("reflections").at("ssr").get<bool>())
-            return Fail("SSR, transparency and the linear composite did not run together: " + order + " " + result.error);
+        if (!result || order != "LOTC" || !report.info.pipeline.at("reflections").at("ssr").get<bool>())
+            return Fail("Lighting, geometry, SSR and composite order failed: " + order + " " + result.error);
         FramePixels pixels;
         if (!ReadRenderFrame(pixels) || pixels.rgba.size() != size_t(width) * height * 4)
             return Fail("Missing linear composite readback.");

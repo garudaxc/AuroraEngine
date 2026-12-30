@@ -103,6 +103,11 @@ struct SceneViewRequest
     std::optional<bool> showSky;
     SceneFrameObserver* observer = nullptr;
     ImageSettings image{};
+    // After clustered light selection and before the main view's geometry.
+    // Optional per-light visibility resources live through the linear composite.
+    using PrepareLighting = std::function<bool(ViewLights&, const ExtractedCamera&, unsigned,
+        ViewTimings&, std::string&)>;
+    PrepareLighting prepareLighting;
     // Between opaque/transparent geometry and image resolve. Both targets are unbound here.
     using LinearPass = std::function<bool(RenderTarget&, RenderTarget&, const ExtractedCamera&,
         ViewTimings&, std::string&)>;

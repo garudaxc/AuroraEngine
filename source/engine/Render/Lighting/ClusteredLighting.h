@@ -45,6 +45,16 @@ struct ViewLight
     Matrix4f worldToShadow = Matrix4f::IDENTITY;
 };
 
+// Borrowed from the strand renderer for this view. The projection is fitted
+// to the groom independently of the opaque shadow atlas.
+struct HairShadowMap
+{
+    Texture* depth = nullptr;
+    Texture* transmission = nullptr;
+    Vector4f x{0,0,0,0}, y{0,0,0,0}, w{0,0,0,0};
+    Vector4f params{0,0,0,0}; // local slot + 1, inverse size, radius (m) * focal length in UV, strength
+};
+
 struct ViewLights
 {
     std::vector<ViewLight> candidates;
@@ -60,6 +70,7 @@ struct ViewLights
     Texture* table = nullptr;
     Texture* masks = nullptr;
     Texture* localAtlas = nullptr;
+    HairShadowMap hairShadows[2]{};
     unsigned shadowTiles = 0, shadowColumns = 0, tileSize = 0;
     Vector3f forward = Vector3f::UNIT_Y;
     unsigned Capacity() const { return localCapacity; }

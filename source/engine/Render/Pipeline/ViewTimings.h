@@ -17,7 +17,7 @@ class ViewTimings
 {
 public:
     enum Stage { Other, SkyLighting, Cloud, Shadows, Clusters, OceanSimulation, Planar, Ssr,
-        HairSim, HairDeform, HairPrepare, HairBin, HairRaster, HairResolve, VfxEvaluate, VfxDraw, Count };
+        HairSim, HairDeform, HairShadows, HairPrepare, HairBin, HairRaster, HairResolve, VfxEvaluate, VfxDraw, Count };
     static_assert(2 * Count - 1 <= FrameCapture::MaxViewIntervals);
     nlohmann::json result;
 
@@ -51,7 +51,7 @@ public:
                 const char* keys[] = {"", "sky_convolution_gpu_ms", "cloud_bake_gpu_ms",
                                       "shadows_gpu_ms", "clusters_gpu_ms", "ocean_simulation_gpu_ms",
                                       "planar_gpu_ms", "ssr_gpu_ms",
-                                      "hair_sim_gpu_ms", "hair_deform_gpu_ms", "hair_prepare_gpu_ms",
+                                      "hair_sim_gpu_ms", "hair_deform_gpu_ms", "hair_shadow_gpu_ms", "hair_prepare_gpu_ms",
                                       "hair_bin_gpu_ms", "hair_raster_gpu_ms", "hair_resolve_gpu_ms",
                                       "vfx_evaluate_gpu_ms", "vfx_draw_gpu_ms"};
                 static_assert(sizeof(keys) / sizeof(keys[0]) == Count);

@@ -26,6 +26,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <stdexcept>
 
 namespace
@@ -55,13 +56,16 @@ constexpr unsigned ShotCount = static_cast<unsigned>(std::size(Shots));
 constexpr const char* PassKeys[] = {
     "hair_prepare_gpu_ms", "hair_bin_gpu_ms", "hair_raster_gpu_ms", "hair_resolve_gpu_ms"
 };
+constexpr const char* OptionalPassKeys[] = {"hair_sim_gpu_ms", "hair_deform_gpu_ms", "hair_shadow_gpu_ms"};
+constexpr unsigned ShadowSizes[] = {0, 256, 512, 1024};
+constexpr unsigned ShadowSteps[] = {0, 1, 2, 4, 8};
 
 constexpr const char* Motions[] = {"manual","turn","nod","tilt","whip","wind","combined","drag"};
 constexpr int DragReplay = 7;
 
 struct Options
 {
-    fs::path asset, render, report, sequence;
+    fs::path asset, render, report, sequence, shadowMaps;
     int motion = 0;
     bool simulation = true;
     float wind = 0.f;
@@ -72,6 +76,9 @@ struct Options
     unsigned width = 1920, height = 1080, shot = 1, strands = 24000, points = 40;
     unsigned frames = 1, warmup = 5, debugView = 0;
     float gloss = 0.42f, widthScale = 1.0f, brightness = 1.0f;
+    bool castShadows = true, selfShadows = true, shadowOnly = false;
+    unsigned shadowLightCount = 2, shadowSize = 0, shadowStep = 0;
+    std::optional<float> shadowStrength, shadowDensity;
 };
 
 fs::path StudioProfile()
@@ -156,6 +163,14 @@ public:
             hair_.widthScale = options_.widthScale;
             hair_.brightness = options_.brightness;
             hair_.debugView = options_.debugView;
+            hair_.castShadows = options_.castShadows;
+            hair_.selfShadows = options_.selfShadows;
+            hair_.shadowOnly = options_.shadowOnly;
+            hair_.shadowLightCount = options_.shadowLightCount;
+            hair_.shadowSize = options_.shadowSize;
+            hair_.shadowStep = options_.shadowStep;
+            if (options_.shadowStrength) hair_.shadowStrength = *options_.shadowStrength;
+            if (options_.shadowDensity) hair_.shadowDensity = *options_.shadowDensity;
             Profiler::Get().SetEnabled(true);
             if (!options_.pipe.empty())
             {
@@ -218,15 +233,19 @@ public:
                 return draw.model && draw.model->source_ == ModelSource::GltfStatic && !draw.meshReady;
             });
         timing_ = info.pipeline.at("gpu_timing");
-        if (timing_.is_object())
+        if (options_.hair && timing_.is_object())
         {
             double sum = 0;
             for (const auto* key : PassKeys)
             {
-                if (!timing_.contains(key)) return;
+                if (!timing_.contains(key))
+                {
+                    if (!hair_.shadowOnly) return;
+                    timing_[key] = 0.0;
+                }
                 sum += timing_.at(key).get<double>();
             }
-            for (const auto* key : {"hair_sim_gpu_ms","hair_deform_gpu_ms"})
+            for (const auto* key : OptionalPassKeys)
             {
                 if (!timing_.contains(key)) timing_[key] = 0.0;
                 sum += timing_.at(key).get<double>();
@@ -244,6 +263,8 @@ public:
             return Fail("Requested " + std::to_string(options_.width) + "x" + std::to_string(options_.height) +
                 ", got a " + std::to_string(w) + "x" + std::to_string(h) + " framebuffer.");
         Samples samples;
+        HairPass::ShadowStats shadow{};
+        unsigned updates = 0, reuses = 0;
         const unsigned end = options_.warmup + options_.frames;
         std::uint64_t last = 0;
         if (!options_.sequence.empty()) fs::create_directories(options_.sequence);
@@ -256,7 +277,17 @@ public:
             if (!DrawScene(w, h) || !GRenderDevice->FinishFrame()) return Fail("Frame submission failed.");
             const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             if (!complete_) return Fail("Incomplete studio geometry, HDR or Forward+ lighting.");
-            if (i >= options_.warmup && i < end) samples.values["frame_ms"].push_back(elapsed);
+            if (i >= options_.warmup && i < end)
+            {
+                samples.values["frame_ms"].push_back(elapsed);
+                // CPU counters belong to this submission. GPU timings below lag one frame.
+                if (options_.hair)
+                {
+                    shadow = hair_.GetShadowStats();
+                    updates += shadow.updates;
+                    reuses += shadow.reuses;
+                }
+            }
             if (!options_.sequence.empty() && i >= options_.warmup && i < end &&
                 (i-options_.warmup)%options_.captureEvery == 0)
             {
@@ -273,7 +304,8 @@ public:
             samples.values["gpu_ms"].push_back(timing_.at("gpu_ms").get<double>());
             if (options_.hair && timing_.contains("hair_gpu_ms"))
             {
-                for (const auto* key : {"hair_gpu_ms","hair_sim_gpu_ms","hair_deform_gpu_ms"})
+                samples.values["hair_gpu_ms"].push_back(timing_.at("hair_gpu_ms").get<double>());
+                for (const auto* key : OptionalPassKeys)
                     samples.values[key].push_back(timing_.at(key).get<double>());
                 for (const auto* key : PassKeys)
                     samples.values[key].push_back(timing_.at(key).get<double>());
@@ -283,7 +315,8 @@ public:
         HairPass::MotionStats motion;
         if (options_.hair && !hair_.ReadMotionStats(motion)) return Fail("Invalid hair simulation data.");
         unsigned references = 0, capacity = 0;
-        if (options_.hair && !hair_.ReadStats(references, capacity)) return Fail("Hair counters unavailable.");
+        const bool visibleHair = options_.hair && !hair_.shadowOnly;
+        if (visibleHair && !hair_.ReadStats(references, capacity)) return Fail("Hair counters unavailable.");
         if (!options_.render.empty())
         {
             FramePixels frame;
@@ -291,6 +324,21 @@ public:
             fs::create_directories(options_.render.parent_path());
             if (!ReadRenderFrame(frame) || !SaveFramePixelsPng(frame, options_.render, error))
                 return Fail("PNG readback failed. " + error);
+        }
+        if (!options_.shadowMaps.empty())
+        {
+            fs::create_directories(options_.shadowMaps);
+            unsigned saved = 0;
+            for (unsigned slot = 0; slot < 2; ++slot)
+            {
+                FramePixels image;
+                if (!hair_.ReadTransmission(slot, image)) continue;
+                std::string error;
+                const auto path = options_.shadowMaps / ("Studio" + std::to_string(4 + slot) + ".png");
+                if (!SaveFramePixelsPng(image, path, error)) return Fail("Transmission PNG failed. " + error);
+                ++saved;
+            }
+            if (!saved || saved != shadow.lights) return Fail("Missing or invalid hair transmission layers.");
         }
         const auto logs = agent_.DispatchEnvelope({{"command", "logs.query"},
             {"params", {{"min_severity", "error"}, {"limit", 2048}}}});
@@ -302,12 +350,16 @@ public:
         const json report = {
             {"renderer", "vulkan"}, {"width", w}, {"height", h}, {"render_scale", 1.0},
             {"shot", options_.shot}, {"shot_name", Shots[options_.shot - 1].name},
-            {"motion", Motions[options_.motion]}, {"simulation", options_.simulation},
+            {"motion", Motions[options_.motion]}, {"simulation", options_.simulation}, {"wind", options_.wind},
             {"motion_stats", {{"guides",motion.guides},{"root_mm",motion.rootMm},{"max_tip_mm",motion.maxTipMm},
                 {"rms_tip_mm",motion.rmsTipMm},{"max_stretch_pct",motion.maxStretchPct}}},
             {"frames", options_.frames}, {"warmup", options_.warmup}, {"hair", options_.hair},
             {"strands", options_.hair ? options_.strands : 0u}, {"points", options_.points}, {"debug_view", hair_.debugView},
             {"gloss", hair_.gloss}, {"width_scale", hair_.widthScale}, {"brightness", hair_.brightness},
+            {"hair_shadows", {{"cast", options_.hair && hair_.castShadows}, {"self", visibleHair && hair_.selfShadows},
+                {"only", options_.hair && hair_.shadowOnly}, {"strength", hair_.shadowStrength},
+                {"density", hair_.shadowDensity}, {"lights", shadow.lights}, {"size", shadow.size},
+                {"step", shadow.step}, {"updates", updates}, {"reuses", reuses}}},
             {"tile_references", references}, {"tile_capacity", capacity}, {"overflow", references > capacity},
             {"timings", stats}, {"timings_complete", validTimings}, {"log_errors", errors.size()}, {"errors", errors}
         };
@@ -317,7 +369,7 @@ public:
             if (!(std::ofstream(options_.report) << report.dump(2))) return Fail("Could not save report.");
         }
         std::cout << report.dump() << '\n';
-        if (options_.hair && references == 0) return Fail("No strands were binned in this camera.");
+        if (visibleHair && references == 0) return Fail("No strands were binned in this camera.");
         if (references > capacity) return Fail("Hair tile reference capacity exceeded.");
         if (!errors.empty()) return Fail("logs.query reported errors.");
         if (!validTimings && options_.frames > 1) return Fail("Incomplete GPU timestamps.");
@@ -348,6 +400,10 @@ private:
         studio_.Mount(scene_, mat);
         mat.studioShot_ = studio_.DefaultShot();
         studio_.Select(scene_, mat.studioShot_, false);
+        // Keep the authored lamp identities even if the Forward+ slot order changes.
+        for (unsigned i = 0; i < 2; ++i)
+            if (const auto* node = scene_.FindByPath("/Lights/Studio" + std::to_string(4 + i)))
+                hair_.shadowLights[i] = node->Id();
         image_ = studio_.Image(mat.studioShot_);
         image_.renderScale = 1.0f;
         image_.blurRadius = 0.0f;
@@ -402,7 +458,16 @@ private:
         SceneViewRequest view(width, height);
         view.image = image_;
         view.observer = this;
-        if (options_.hair) hair_.Bind(view);
+        if (options_.hair)
+        {
+            const auto* subject = mat->Owner();
+            const auto* model = subject->GetComponent<ModelComponent>();
+            hair_.lightMask = model ? model->lightMask_ : 0u;
+            hair_.receiveShadows = model && model->receiveShadow_;
+            hair_.shadowMask = model && subject->IsActiveInHierarchy() && model->IsEnabled() &&
+                model->visible_ && model->castShadow_ ? model->shadowMask_ : 0u;
+            hair_.Bind(view);
+        }
         std::string error;
         return renderer_.RenderFrame(scene_, view, model_, *mat, error) || Fail(error);
     }
@@ -461,6 +526,28 @@ private:
                 slider("Width", hair_.widthScale, .25f, 2.5f);
                 slider("Gloss", hair_.gloss, 0, 1);
                 slider("Brightness", hair_.brightness, .25f, 3.0f);
+                if (ImGui::CollapsingHeader("Hair shadows"))
+                {
+                    ImGui::Checkbox("Cast on surfaces", &hair_.castShadows);
+                    ImGui::Checkbox("Self-shadow", &hair_.selfShadows);
+                    ImGui::Checkbox("Hide hair, keep cast", &hair_.shadowOnly);
+                    int lights = static_cast<int>(hair_.shadowLightCount);
+                    ImGui::SetNextItemWidth(-1);
+                    if (ImGui::Combo("##shadowLights", &lights, "No shadows\0Studio4\0Studio4 + Studio5\0"))
+                        hair_.shadowLightCount = static_cast<unsigned>(lights);
+                    const auto choice = [](const char* label, unsigned& value, const auto& choices, const char* names) {
+                        int index = static_cast<int>(std::find(std::begin(choices), std::end(choices), value) - std::begin(choices));
+                        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.3f);
+                        if (ImGui::Combo(label, &index, names)) value = choices[index];
+                    };
+                    choice("Map size", hair_.shadowSize, ShadowSizes, "Auto\0" "256\0" "512\0" "1024\0");
+                    choice("Strands", hair_.shadowStep, ShadowSteps, "Auto\0All\0Half\0Quarter\0Eighth\0");
+                    slider("Strength", hair_.shadowStrength, 0, 1);
+                    slider("Density", hair_.shadowDensity, 0, 2);
+                    const auto stats = hair_.GetShadowStats();
+                    if (stats.lights)
+                        ImGui::TextDisabled("%u maps  %u px  1/%u  Cached %u", stats.lights, stats.size, stats.step, stats.reuses);
+                }
             }
             motion_.Panel();
             ImGui::Separator();
@@ -473,6 +560,8 @@ private:
             if (timing_.contains("hair_sim_gpu_ms"))
                 ImGui::Text("Sim %.2f  Deform %.2f ms", timing_["hair_sim_gpu_ms"].get<double>(),
                     timing_["hair_deform_gpu_ms"].get<double>());
+            if (timing_.contains("hair_shadow_gpu_ms"))
+                ImGui::Text("Shadow maps  %6.2f ms", timing_["hair_shadow_gpu_ms"].get<double>());
             ImGui::TextDisabled("LMB head    RMB orbit");
             ImGui::TextDisabled("MMB pan     Wheel zoom");
             ImGui::TextDisabled("1-7 camera   R reset    H hide");
@@ -543,6 +632,26 @@ int wmain(int argc, wchar_t** argv)
             else if (arg == L"--warmup") { o.warmup = count(0, 10000); o.batch = true; }
             else if (arg == L"--shot") o.shot = count(1, ShotCount);
             else if (arg == L"--no-hair") o.hair = false;
+            else if (arg == L"--no-hair-shadows") o.castShadows = o.selfShadows = false;
+            else if (arg == L"--no-cast-shadow") o.castShadows = false;
+            else if (arg == L"--no-self-shadow") o.selfShadows = false;
+            else if (arg == L"--shadow-only") o.shadowOnly = true;
+            else if (arg == L"--shadow-maps") { o.shadowMaps = fs::absolute(next()); o.batch = true; }
+            else if (arg == L"--shadow-lights") o.shadowLightCount = count(0, 2);
+            else if (arg == L"--shadow-size")
+            {
+                o.shadowSize = count(0, 1024);
+                if (std::find(std::begin(ShadowSizes), std::end(ShadowSizes), o.shadowSize) == std::end(ShadowSizes))
+                    throw std::runtime_error("Expected shadow size 0, 256, 512 or 1024.");
+            }
+            else if (arg == L"--shadow-step")
+            {
+                o.shadowStep = count(0, 8);
+                if (std::find(std::begin(ShadowSteps), std::end(ShadowSteps), o.shadowStep) == std::end(ShadowSteps))
+                    throw std::runtime_error("Expected shadow step 0, 1, 2, 4 or 8.");
+            }
+            else if (arg == L"--shadow-strength") o.shadowStrength = number(0, 1);
+            else if (arg == L"--shadow-density") o.shadowDensity = number(0, 2);
             else if (arg == L"--hide-ui") o.hideUi = true;
             else if (arg == L"--gloss") o.gloss = number(0, 1);
             else if (arg == L"--brightness") o.brightness = number(.25f, 3);
@@ -571,6 +680,10 @@ int wmain(int argc, wchar_t** argv)
                 std::cout << "HairSample --renderer vulkan [--asset PROFILE.json] [--shot 1..7] [--hide-ui]\n"
                              "  [--width W --height H] [--strands N --points 8..128] [--no-hair]\n"
                              "  [--gloss N --brightness N --width-scale N] [--debug-view 0..4]\n"
+                             "  [--no-hair-shadows] [--no-cast-shadow] [--no-self-shadow] [--shadow-only]\n"
+                             "  [--shadow-maps DIR] (write the four transmission layers per active light)\n"
+                             "  [--shadow-lights 0..2] [--shadow-size 0|256|512|1024] [--shadow-step 0|1|2|4|8]\n"
+                             "  [--shadow-strength 0..1] [--shadow-density 0..2] (size/step 0 selects auto)\n"
                              "  [--motion manual|turn|nod|tilt|whip|wind|combined|drag] [--wind -1..1] [--no-simulation]\n"
                              "  [--sequence DIR --capture-every N] (60 Hz replay)\n"
                              "  [--render FILE.png --report FILE.json] [--frames N --warmup N]\n"

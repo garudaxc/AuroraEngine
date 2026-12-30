@@ -100,13 +100,9 @@ void Main(uint2 tile : SV_GroupID, uint2 pixel : SV_DispatchThreadID, uint lane 
     bool inside = pixel.x<Width && pixel.y<Height;
     float scene = inside ? SceneDepth.Load(int3(pixel,0)) : 0;
     float z = DepthBias/(scene-DepthScale);
-    float2 ndc = ((float2(pixel)+.5)/float2(Width,Height)-.5)*float2(2,-2);
-    float3 ray = ClipW.xyz + ndc.x*ClipX.xyz/dot(ClipX.xyz,ClipX.xyz)
-                            + ndc.y*ClipY.xyz/dot(ClipY.xyz,ClipY.xyz);
-    float shadow = DebugMode == 0 ? .36*(1-Softbox(ToLocal(Eye.xyz+ray*z))) : 0;
     if (info.x==0)
     {
-        if (inside) Layer[pixel]=float4(0,0,0,shadow);
+        if (inside) Layer[pixel]=0;
         return;
     }
     ZBuffer[lane] = z;
@@ -140,5 +136,5 @@ void Main(uint2 tile : SV_GroupID, uint2 pixel : SV_DispatchThreadID, uint lane 
         T = 0;
     }
     if (DebugMode==3) C = (1-T)*lerp(float3(.05,2,4),float3(5,.1,.03),float(first)/(Slices-1));
-    Layer[pixel] = info.x==count ? float4(C,1-T*(1-shadow)) : float4(12,0,6,1);
+    Layer[pixel] = info.x==count ? float4(C,1-T) : float4(12,0,6,1);
 }

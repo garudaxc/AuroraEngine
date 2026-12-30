@@ -3,6 +3,8 @@
 #include "Render/Common/FullscreenDraw.h"
 #include "Render/Pipeline/SceneFrame.h"
 #include "Render/Pipeline/ViewTimings.h"
+#include "Render/RHI/FrameReadback.h"
+#include "Render/RHI/RhiDebug.h"
 #include "Shader/ShaderAsset.h"
 
 #include <algorithm>
@@ -15,8 +17,9 @@ namespace Aurora
 {
 namespace
 {
-enum Stage { Sim, Deform, Prepare, Clear, Bin, Raster, StageCount };
-constexpr const char* Stages[StageCount] = {"hair-sim", "hair-deform", "hair-prepare", "hair-clear", "hair-bin", "hair-raster"};
+enum Stage { Sim, Deform, Prepare, Clear, Bin, Raster, Upload, ShadowBuild, StageCount };
+constexpr const char* Stages[StageCount] = {"hair-sim", "hair-deform", "hair-prepare", "hair-clear", "hair-bin", "hair-raster",
+    "hair-upload", "hair-shadow-build"};
 using Buffer = std::unique_ptr<GPUBuffer>;
 constexpr unsigned TileSize = 8;
 unsigned DivUp(unsigned n, unsigned size) { return (n + size - 1) / size; }
@@ -36,67 +39,67 @@ struct Pose
         x(m._11,m._21,m._31,m._41), y(m._12,m._22,m._32,m._42), z(m._13,m._23,m._33,m._43) {}
 };
 
+struct HairLamp
+{
+    Vector4f clipX{0,0,0,0}, clipY{0,0,0,0}, clipW{0,0,0,0}, params{0,0,0,0};
+    Vector4f positionInvRange{0,0,0,0}, axisOuter{0,0,0,0}, colorInner{0,0,0,0};
+};
 struct Params
 {
-    Vector4f clipX, clipY, volume, clipW, eye;
+    Vector4f clipX, clipY, clipW, eye;
     unsigned width, height, tilesX, tilesY;
     unsigned points, stride, capacity, phase;
     float gloss, widthScale, brightness, focal;
     unsigned debug;
-    float depthScale, depthBias, pad;
+    float depthScale, depthBias, shadowDensity;
     Pose head, accel;
     float wind;
-    unsigned guides, dynamicPose, reserved;
+    unsigned guides, dynamicPose, shadowStep;
+    HairLamp lamps[2];
 };
-static_assert(sizeof(Params) == 256, "Hair compute layout");
+static_assert(sizeof(Params) == 464, "Hair compute layout");
 
-// Static groom only. Splat projected fibre area into a 3D density grid, then
-// transport light down from the studio softbox, broadening its footprint with
-// depth. The same transmittance shades the strands and the receiving surfaces.
-Buffer BakeTransmittance(const void* data, Params& params)
+struct ShadowCache
 {
-    constexpr int side = 96, plane = side * side;
-    struct Point { float x, y, z, radius, nx, ny, nz, tone; };
-    std::vector<Point> pts(params.points);
-    std::memcpy(pts.data(), data, pts.size() * sizeof(Point));
-    Vector3f lo(pts[0].x, pts[0].y, pts[0].z), hi = lo;
-    for (const auto& v : pts)
+    std::unique_ptr<Texture> depth, transmission;
+    unsigned size = 0, step = 0;
+    float width = 0, density = 0;
+    uint64 revision = 0;
+    Matrix4f pose = Matrix4f::IDENTITY;
+    Vector3f emitter = Vector3f::ZERO;
+
+    bool Resize(unsigned side)
     {
-        lo.x = (std::min)(lo.x,v.x); lo.y = (std::min)(lo.y,v.y); lo.z = (std::min)(lo.z,v.z);
-        hi.x = (std::max)(hi.x,v.x); hi.y = (std::max)(hi.y,v.y); hi.z = (std::max)(hi.z,v.z);
+        if (size == side && transmission && depth) return true;
+        Texture::Desc desc{};
+        desc.nWidth = desc.nHeight = side;
+        desc.nDepth = desc.nMipLevels = 1;
+        desc.nFormat = Surface::FMT_R32F;
+        depth = GRenderDevice->CreateComputeTexture(desc);
+        desc.nFormat = Surface::FMT_A16B16G16R16F;
+        transmission = GRenderDevice->CreateComputeTexture(desc);
+        size = side;
+        step = 0; // invalidate even on a failed allocation
+        return depth && transmission;
     }
-    const float extent = (std::max)({hi.x-lo.x,hi.y-lo.y,hi.z-lo.z,0.001f});
-    const float scale = (side - 10) / extent;
-    const auto origin = (lo+hi)*0.5f - Vector3f(1,1,1)*(0.5f*(side-1)/scale);
-    params.volume = {origin.x,origin.y,origin.z,scale};
-    std::vector<float> density(plane * side), transmission(plane * side, 1.f);
-    for (unsigned i = 1; i < params.points; ++i)
-    {
-        if (i % params.stride == 0) continue;
-        const auto& a = pts[i-1];
-        const auto& b = pts[i];
-        const auto start = (Vector3f(a.x,a.y,a.z)-origin)*scale;
-        const auto d = Vector3f(b.x-a.x,b.y-a.y,b.z-a.z)*scale;
-        const float len = std::sqrt(d.LengthSQ());
-        const int steps = int(len*2)+1;
-        const float weight = (a.radius+b.radius)*scale*len/steps;
-        for (int j = 0; j < steps; ++j)
-        {
-            const auto q = start + d*((j+0.5f)/steps);
-            density[int(q.x+.5f)+side*int(q.y+.5f)+plane*int(q.z+.5f)] += weight;
-        }
-    }
-    for (int z = side-2; z > 0; --z)
-        for (int y = 1; y < side-1; ++y)
-            for (int x = 1; x < side-1; ++x)
-            {
-                const int i = x+y*side+z*plane;
-                const auto* up = &transmission[i+plane];
-                float light = .24f*up[0]+.24f*up[1]+.23f*up[side]+.18f*up[side+1]+.055f*(up[-1]+up[-side]);
-                transmission[i] = light*std::exp(-.32f*density[i]);
-            }
-    return GRenderDevice->CreateBuffer({unsigned(transmission.size()*4),4,GPUBufferUsage::Immutable,
-        GPU_BUFFER_BIND_SHADER_RESOURCE,GPUBufferViewType::Structured},transmission.data());
+};
+
+// Keep the projection independent of the camera, spotlight cone and per-frame
+// simulation bounds. The actual cone still limits radiance at each receiver.
+bool ProjectGroom(const Vector3f& center, float radius, const Vector3f& emitter, HairLamp& lamp)
+{
+    auto z = center - emitter;
+    const float distance = z.Length();
+    if (distance <= .001f) return false;
+    z *= 1.f / distance;
+    auto x = z.Cross(std::abs(z.z) < .99f ? Vector3f::UNIT_Z : Vector3f::UNIT_Y);
+    x.Normalize();
+    const float scale = std::sqrt((std::max)(.04f, distance * distance / (radius * radius) - 1.f));
+    const auto column = [&](const Vector3f& v) { return Vector4f(v.x,v.y,v.z,-v.Dot(emitter)); };
+    lamp.clipX = column(x * scale);
+    lamp.clipY = column(x.Cross(z) * scale);
+    lamp.clipW = column(z);
+    return true;
 }
 }
 
@@ -106,7 +109,7 @@ struct HairPass::State
     FullscreenTriangle triangle;
     FullscreenProgram composite;
     ShaderProgram::Parameter layer;
-    Buffer constants, world, projected, tiles, references, transmission;
+    Buffer constants, world, projected, tiles, references;
     std::unique_ptr<Texture> rgba;
     Params p{};
     uint64 generation = 0;
@@ -117,13 +120,22 @@ struct HairPass::State
     Matrix4f previous = Matrix4f::IDENTITY, head = Matrix4f::IDENTITY;
     unsigned current = 0, still = 0, points = 0, stride = 0;
 
+    // A pose revision survives disabled or culled frames. Camera motion alone
+    // reuses both light maps unless it crosses a shadow LOD boundary.
+    uint64 poseRevision = 0;
+    Vector3f center = Vector3f::ZERO;
+    float radius = 0;
+    unsigned autoLod = 1, scratchSize = 0;
+    ShadowCache maps[2];
+    Buffer scratch;
+    ShadowStats stats{};
+
     bool Dispatch(Stage stage, unsigned x, unsigned y,
         std::initializer_list<ComputeBufferBinding> input, std::initializer_list<ComputeRWBufferBinding> output,
-        std::string& error, const Texture* depth = nullptr, Texture* image = nullptr, bool inFrame = true)
+        std::string& error, std::initializer_list<ComputeTextureBinding> textures = {},
+        std::initializer_list<ComputeRWTextureBinding> images = {}, bool inFrame = true)
     {
         const ComputeBufferBinding cb = {0, constants.get()};
-        const ComputeTextureBinding z = {2, {depth}};
-        const ComputeRWTextureBinding result = {0, image};
         ComputeDispatchDesc d{};
         d.constantBuffers = &cb;
         d.constantCount = 1;
@@ -131,8 +143,10 @@ struct HairPass::State
         d.srvBufferCount = static_cast<uint32>(input.size());
         d.uavBuffers = output.begin();
         d.uavBufferCount = static_cast<uint32>(output.size());
-        if (depth) { d.srvTextures = &z; d.srvTextureCount = 1; }
-        if (image) { d.uavTextures = &result; d.uavTextureCount = 1; }
+        d.srvTextures = textures.begin();
+        d.srvTextureCount = static_cast<uint32>(textures.size());
+        d.uavTextures = images.begin();
+        d.uavTextureCount = static_cast<uint32>(images.size());
         d.shader = shaders[stage].get();
         d.groupCountX = x;
         d.groupCountY = y;
@@ -147,11 +161,11 @@ struct HairPass::State
 
     bool Resize(unsigned w, unsigned h, std::string& error)
     {
-        if (rgba && tiles && w == p.width && h == p.height) return true;
         p.width = w;
         p.height = h;
         p.tilesX = DivUp(w, TileSize);
         p.tilesY = DivUp(h, TileSize);
+        if (rgba && tiles && rgba->GetDesc().nWidth == w && rgba->GetDesc().nHeight == h) return true;
         // Header 0 contains the total number of references, then one header per tile.
         tiles = Storage(1 + p.tilesX * p.tilesY, 16);
         Texture::Desc desc{};
@@ -196,14 +210,129 @@ struct HairPass::State
         return true;
     }
 
-    bool Draw(const HairPass& options, RenderTarget& color, RenderTarget& depth, const ExtractedCamera& camera,
-        ViewTimings& timings, std::string& error)
+    bool UpdateMap(ShadowCache& map, const HairLamp& lamp, const Vector3f& emitter, ViewTimings& timings,
+        std::string& error)
+    {
+        if (map.size == stats.size && map.step == stats.step && map.revision == poseRevision &&
+            map.width == p.widthScale && map.density == p.shadowDensity &&
+            (map.emitter-emitter).LengthSQ() == 0 && std::equal(head.m,head.m+16,map.pose.m))
+        {
+            ++stats.reuses;
+            return true;
+        }
+        if (!stats.updates) timings.Switch(ViewTimings::HairShadows);
+        const unsigned side = stats.size;
+        if (scratchSize != side || !scratch)
+        {
+            scratch = Storage(side*side*5,4);
+            scratchSize = side;
+        }
+        if (!scratch || !map.Resize(side))
+        {
+            error = "Could not allocate deep opacity shadow resources.";
+            return false;
+        }
+        p.clipX = lamp.clipX;
+        p.clipY = lamp.clipY;
+        p.clipW = lamp.clipW;
+        p.width = p.height = side;
+        p.shadowStep = stats.step;
+        const unsigned samples = DivUp(points / stride,stats.step) * stride;
+        map.step = 0;
+        for (p.phase = 0; p.phase < 4; ++p.phase)
+        {
+            const unsigned count = (p.phase == 0 || p.phase == 3) ? side*side : samples;
+            if (!Dispatch(ShadowBuild, DivUp(count,128), 1, {{0,p.dynamicPose ? deformed.get() : world.get()}},
+                    {{0,scratch.get()}}, error, {}, {{1,map.depth.get()},{2,map.transmission.get()}})) return false;
+        }
+        map.pose = head;
+        map.emitter = emitter;
+        map.width = p.widthScale;
+        map.density = p.shadowDensity;
+        map.step = stats.step;
+        map.revision = poseRevision;
+        ++stats.updates;
+        return true;
+    }
+
+    bool PrepareLighting(const HairPass& options, ViewLights& lights, const ExtractedCamera& camera,
+        unsigned height, ViewTimings& timings, std::string& error)
     {
         if (generation != GRenderDevice->GetDeviceGeneration())
         {
             error = "The hair pass belongs to a different device.";
             return false;
         }
+        stats = {};
+        p.lamps[0] = p.lamps[1] = HairLamp{};
+        const bool guides = options.debugView == 4 && p.guides;
+        if (!steps.empty()) ++poseRevision;
+        if (!Simulate(timings, guides, error)) return false;
+        p.debug = options.debugView;
+        if (!lights.active || options.debugView) return true;
+
+        const auto target = center * head;
+        const float z = (std::max)(camera.nearPlane, (target-camera.eye).Dot(camera.forward));
+        const float pixels = radius * std::abs(camera.proj._22) * height / z;
+        // Hysteresis avoids thrashing on camera motion. For close-ups increase
+        // strand density first. The 1024 map is expensive during motion, so
+        // reserve it for an explicit override, even on high-resolution screens.
+        if (pixels < (autoLod == 0 ? 400.f : 320.f)) autoLod = 0;
+        else if (pixels > (autoLod == 2 ? 1060.f : 1220.f)) autoLod = 2;
+        else autoLod = 1;
+        const unsigned size = options.shadowSize ? options.shadowSize : (autoLod == 0 ? 256 : 512);
+        const bool full = size == 1024 || (!options.shadowSize && autoLod == 2);
+        const unsigned budget = size == 256 ? 6000 : full ? 24000 : 12000;
+        unsigned step = 1;
+        while (step < 8 && points / stride > step * budget) step *= 2;
+        if (options.shadowStep) step = options.shadowStep;
+        if ((size != 256 && size != 512 && size != 1024) || (step != 1 && step != 2 && step != 4 && step != 8))
+        {
+            error = "Unsupported deep opacity map size or sampling step.";
+            return false;
+        }
+        p.widthScale = options.widthScale;
+        p.shadowDensity = std::clamp(options.shadowDensity,0.f,2.f);
+        const float strength = std::clamp(options.shadowStrength,0.f,1.f);
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            const auto id = options.shadowLights[i];
+            if (!id || (i && id == options.shadowLights[0])) continue;
+            const auto it = std::find_if(lights.candidates.begin(),lights.candidates.end(),
+                [id](const ViewLight& l) { return l.id == id; });
+            if (it == lights.candidates.end() || it->slot < 0 || it->light.type != LightType::Spot) continue;
+            const auto& l = it->light;
+            auto& lamp = p.lamps[i];
+            const bool lit = (l.lightMask & options.lightMask) != 0;
+            const bool self = lit && options.selfShadows && options.receiveShadows && !options.shadowOnly;
+            if (lit)
+            {
+                lamp.positionInvRange = {l.position.x,l.position.y,l.position.z,1.f/(std::max)(l.range,.01f)};
+                lamp.axisOuter = {l.directionToLight.x,l.directionToLight.y,l.directionToLight.z,l.outerCos};
+                lamp.colorInner = {l.intensity*l.color.x,l.intensity*l.color.y,l.intensity*l.color.z,l.innerCos};
+            }
+            if (i >= options.shadowLightCount || !(options.castShadows || self) || strength <= 0 || p.shadowDensity <= 0 ||
+                !it->castsShadow || it->shadowTile < 0 || !(options.shadowMask & l.shadowMask) ||
+                !ProjectGroom(target,radius+.070f,l.position,lamp)) continue;
+            stats.size = size;
+            stats.step = step;
+            ++stats.lights;
+            auto& map = maps[i];
+            if (!UpdateMap(map,lamp,l.position,timings,error)) return false;
+            const auto& x = lamp.clipX;
+            const float focal = .5f * std::sqrt(x.x*x.x + x.y*x.y + x.z*x.z);
+            lamp.params = {float(it->slot+1),1.f/size,focal*l.radius,strength};
+            if (options.castShadows)
+                lights.hairShadows[i] = {map.depth.get(),map.transmission.get(),
+                    lamp.clipX,lamp.clipY,lamp.clipW,lamp.params};
+            if (!self) lamp.params.x = 0;
+        }
+        return true;
+    }
+
+    bool Draw(const HairPass& options, RenderTarget& color, RenderTarget& depth, const ExtractedCamera& camera,
+        ViewTimings& timings, std::string& error)
+    {
         const auto& desc = color.GetDesc();
         if (!Resize(desc.nWidth, desc.nHeight, error)) return false;
         const auto& m = camera.viewProj;
@@ -216,15 +345,20 @@ struct HairPass::State
         p.brightness = options.brightness;
         p.focal = std::abs(camera.proj._22) * p.height * 0.5f;
         const bool guides = options.debugView == 4 && p.guides;
-        if (p.guides && !Simulate(timings, guides, error)) return false;
-        p.debug = options.debugView;
         p.depthScale = camera.proj._33 / camera.proj._34;
         p.depthBias = camera.proj._43;
         p.phase = 0;
         const unsigned groups = DivUp(p.points, 128);
         const unsigned grid = DivUp(1 + p.tilesX * p.tilesY, 128);
         timings.Switch(ViewTimings::HairPrepare);
-        if (!Dispatch(Prepare, groups, 1, {{0, (p.dynamicPose || guides) ? deformed.get() : world.get()},{4,transmission.get()}}, {{0, projected.get()}}, error)) return false;
+        // Unused slots still require a valid read-only descriptor on Vulkan.
+        const auto shadow = [&](unsigned i, bool front) -> const Texture* {
+            if (p.lamps[i].params.x <= 0) return &depth;
+            return front ? maps[i].depth.get() : maps[i].transmission.get();
+        };
+        if (!Dispatch(Prepare, groups, 1, {{0, (p.dynamicPose || guides) ? deformed.get() : world.get()}},
+                {{0,projected.get()}}, error, {{1,{shadow(0,true)}},{2,{shadow(0,false)}},
+                {3,{shadow(1,true)}},{4,{shadow(1,false)}}})) return false;
         timings.Switch(ViewTimings::HairBin);
         // Count, reserve a compact range per tile, then fill. The two bin passes
         // share exactly the same conservative segment/tile test.
@@ -235,8 +369,8 @@ struct HairPass::State
                     {{0, tiles.get()}, {1, references.get()}}, error)) return false;
         }
         timings.Switch(ViewTimings::HairRaster);
-        if (!Dispatch(Raster, p.tilesX, p.tilesY, {{0, projected.get()}, {1, tiles.get()}, {3, references.get()}, {4,transmission.get()}},
-                {}, error, &depth, rgba.get())) return false;
+        if (!Dispatch(Raster, p.tilesX, p.tilesY, {{0, projected.get()}, {1, tiles.get()}, {3, references.get()}},
+                {}, error, {{2,{&depth}}}, {{0,rgba.get()}})) return false;
         timings.Switch(ViewTimings::HairResolve);
         {
             RenderPassDesc pass{};
@@ -292,7 +426,19 @@ bool HairPass::Create(IShaderAssetLibrary& assets, const void* points, unsigned 
     const unsigned n = strandCount * stride;
     s->points = s->p.points = n;
     s->stride = s->p.stride = stride;
-    s->transmission = BakeTransmittance(points, s->p);
+    // Bound once in head space. A static sphere keeps the light projection
+    // stable during simulation without a GPU-to-CPU readback.
+    AABB bounds;
+    const auto point = [&](unsigned i) {
+        float xyz[3];
+        std::memcpy(xyz, static_cast<const unsigned char*>(points) + i*32, sizeof(xyz));
+        return Vector3f(xyz[0],xyz[1],xyz[2]);
+    };
+    for (unsigned i = 0; i < n; ++i) bounds.Merge(point(i));
+    s->center = (bounds.vMin + bounds.vMax) * .5f;
+    for (unsigned i = 0; i < n; ++i)
+        s->radius = (std::max)(s->radius, (point(i)-s->center).LengthSQ());
+    s->radius = std::sqrt(s->radius);
     s->p.capacity = (std::min)(33554432u, (std::max)(1048576u, 12u * n));
     s->references = Storage(s->p.capacity, 4);
     s->projected = Storage(n, 16);
@@ -303,14 +449,13 @@ bool HairPass::Create(IShaderAssetLibrary& assets, const void* points, unsigned 
     // retaining only a device-local copy for subsequent frames.
     auto upload = GRenderDevice->CreateBuffer({n * 32, 16, GPUBufferUsage::Immutable,
         GPU_BUFFER_BIND_SHADER_RESOURCE, GPUBufferViewType::Structured}, points);
-    if (!upload || !s->layer || !s->references || !s->projected || !s->world || !s->constants || !s->transmission)
+    if (!upload || !s->layer || !s->references || !s->projected || !s->world || !s->constants)
     {
         error = "Could not allocate the hair groom buffers or bind HairLayer.";
         return false;
     }
-    s->p.phase = 1;
-    if (!s->Dispatch(Prepare, DivUp(n, 128), 1, {{0, upload.get()},{4,s->transmission.get()}}, {{0, s->world.get()}},
-            error, nullptr, nullptr, false)) return false;
+    if (!s->Dispatch(Upload, DivUp(n, 128), 1, {{0, upload.get()}}, {{0, s->world.get()}},
+            error, {}, {}, false)) return false;
     state_ = std::move(s);
     return true;
 }
@@ -355,6 +500,7 @@ void HairPass::ResetSimulation(const Matrix4f& head)
     s.steps.clear();
     s.head = s.previous = head;
     s.still = 0;
+    if (s.p.dynamicPose) ++s.poseRevision;
     s.p.dynamicPose = 0;
 }
 
@@ -415,11 +561,50 @@ bool HairPass::ReadMotionStats(MotionStats& stats) const
 
 void HairPass::Bind(SceneViewRequest& view)
 {
+    view.prepareLighting = [this](ViewLights& lights, const ExtractedCamera& camera, unsigned height,
+        ViewTimings& timings, std::string& error) {
+        if (!state_) { error = "Hair pass was not initialized."; return false; }
+        return state_->PrepareLighting(*this, lights, camera, height, timings, error);
+    };
     view.linearPass = [this](RenderTarget& color, RenderTarget& depth, const ExtractedCamera& camera,
         ViewTimings& timings, std::string& error) {
         if (!state_) { error = "Hair pass was not initialized."; return false; }
-        return state_->Draw(*this, color, depth, camera, timings, error);
+        return shadowOnly || state_->Draw(*this, color, depth, camera, timings, error);
     };
+}
+
+HairPass::ShadowStats HairPass::GetShadowStats() const
+{
+    return state_ ? state_->stats : ShadowStats{};
+}
+
+bool HairPass::ReadTransmission(unsigned slot, FramePixels& image) const
+{
+    // params.w is only set for active maps, including surface-only casting.
+    if (!state_ || slot >= 2 || state_->p.lamps[slot].params.w <= 0 || !GRenderDevice ||
+        state_->generation != GRenderDevice->GetDeviceGeneration()) return false;
+    const auto& map = state_->maps[slot];
+    const unsigned n = map.size;
+    std::vector<std::uint16_t> raw(n*n*4);
+    if (!map.transmission || !GRenderDevice->ReadTexture2D(*map.transmission, raw.data(),
+        raw.size()*sizeof(raw[0]))) return false;
+    image.width = image.height = 2*n;
+    image.rgba.resize(image.width * image.height * 4);
+    for (unsigned y = 0; y < n; ++y)
+    for (unsigned x = 0; x < n; ++x)
+    {
+        float previous = 1.f;
+        for (unsigned k = 0; k < 4; ++k)
+        {
+            const float t = HalfToFloat(raw[4*(y*n+x)+k]);
+            if (!(t >= 0 && t <= previous)) return false;
+            previous = t;
+            auto* pixel = image.rgba.data() + 4*((y + n*(k/2))*image.width + x + n*(k%2));
+            pixel[0] = pixel[1] = pixel[2] = static_cast<std::uint8_t>(255.f*t + .5f);
+            pixel[3] = 255;
+        }
+    }
+    return true;
 }
 
 bool HairPass::ReadStats(unsigned& references, unsigned& capacity) const

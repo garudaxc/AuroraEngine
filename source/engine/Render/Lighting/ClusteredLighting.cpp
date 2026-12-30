@@ -357,6 +357,26 @@ bool ViewLights::Bind(const ShaderProgram& program, ShaderProgram::Parameters& v
     if (atlas && !material.SetTexture(atlas, active ? localAtlas : nullptr)) return false;
     const auto receiver = program.Find(ShaderScope::View, "LightReceiver");
     if (receiver && !view.Set(receiver, Receiver(mask, receiveShadow))) return false;
+    const auto bindHair = [&](const HairShadowMap& map, const char* params, const char* x,
+                              const char* y, const char* w, const char* depth, const char* transmission) {
+        const auto hairParams = program.Find(ShaderScope::View, params);
+        if (!hairParams) return true;
+        const bool enabled = active && receiveShadow && map.depth && map.transmission &&
+            map.params.x > 0 && map.params.y > 0 && map.params.w > 0;
+        // Parameters persist across draws. Drop both borrowed textures even
+        // when the map is disabled after having been bound in a previous view.
+        return view.Set(hairParams, enabled ? map.params : Vector4f(0,0,0,0)) &&
+            material.SetTexture(program.FindShaderResource(ShaderValueType::Texture2D, depth),
+                enabled ? map.depth : nullptr) &&
+            material.SetTexture(program.FindShaderResource(ShaderValueType::Texture2D, transmission),
+                enabled ? map.transmission : nullptr) &&
+            (!enabled || (view.Set(program.Find(ShaderScope::View, x), map.x) &&
+                          view.Set(program.Find(ShaderScope::View, y), map.y) &&
+                          view.Set(program.Find(ShaderScope::View, w), map.w)));
+    };
+    if (!bindHair(hairShadows[0], "HairParams0", "HairX0", "HairY0", "HairW0", "HairDepth0", "HairTransmission0") ||
+        !bindHair(hairShadows[1], "HairParams1", "HairX1", "HairY1", "HairW1", "HairDepth1", "HairTransmission1"))
+        return false;
     float mode = modern ? 1.0f : 0.0f;
     if (IsMobileRender() && CanUseCompactIterator()) mode = 2.0f;
     return view.Set(control, Vector4f(mode, sunId != InvalidNodeId ? 1.0f : 0.0f,

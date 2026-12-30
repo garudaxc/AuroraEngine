@@ -1505,6 +1505,16 @@ FrameResult SceneRenderer::Render(Scene& scene, const SceneViewRequest& view,
     state.clusters.Build(*state.assets, frame.scene, frame.sceneWidth, frame.sceneHeight, output.hdr, view.exactGpuStats);
     output.shadowMap |= frame.scene.lighting.shadowTiles != 0;
     state.timings.Switch(ViewTimings::Other);
+    if (view.prepareLighting)
+    {
+        std::string error;
+        if (!view.prepareLighting(frame.scene.lighting, frame.scene.camera, frame.sceneHeight, state.timings, error))
+        {
+            frame.Fail("prepare_lighting", error);
+            return output;
+        }
+        state.timings.Switch(ViewTimings::Other);
+    }
     if (!state.Compose(frame))
         return output;
     state.timings.End(true);

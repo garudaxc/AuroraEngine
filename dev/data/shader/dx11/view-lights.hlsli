@@ -2,12 +2,27 @@
 #define GA_VIEW_LIGHTS_HLSLI
 #include "multi-light.hlsli"
 
+// The Android/Harmony packs (including their default profile) both define
+// GA_MOBILE_REFLECTIONS. Do not change their resource layouts or DX11's.
+#if defined(__spirv__) && !defined(GA_NO_LOCAL_SHADOWS) && !defined(GA_MOBILE_REFLECTIONS) && !defined(GA_MOBILE_RENDER)
+#define GA_HAIR_SHADOW_RECEIVER
+#include "hair-shadow.hlsli"
+Texture2D<float> HairDepth0 : register(t16);
+Texture2D<float4> HairTransmission0 : register(t17);
+Texture2D<float> HairDepth1 : register(t18);
+Texture2D<float4> HairTransmission1 : register(t19);
+#endif
+
 cbuffer ViewParams_Clusters : register(b10)
 {
     float4 ClusterControl;  // mode (0 legacy, 1 modern, 2 compact point/spot, 3 skip zero), valid sun, clustered count, tile size
     float4 ClusterDepth;    // near, log2 scale, slices, mask words (-2 for compact)
     float4 ClusterView;     // camera forward, tile rows
     float4 LightReceiver;   // excluded layer bits, receive shadows, reserved
+#ifdef GA_HAIR_SHADOW_RECEIVER
+    float4 HairParams0, HairX0, HairY0, HairW0;
+    float4 HairParams1, HairX1, HairY1, HairW1;
+#endif
 };
 Texture2D<float4> ClusterLights : register(t12);
 Texture2D<float> ClusterMasks : register(t13);
@@ -143,6 +158,25 @@ bool NextViewLight(inout ViewLightIterator it, float3 world, float3 eye, float3 
 #ifndef GA_NO_LOCAL_SHADOWS
         [branch] if (axis.w >= 0 && LightReceiver.y > 0.5)
             visibility = LocalShadowVisibility(index, world, normal, ls.L);
+#ifdef GA_HAIR_SHADOW_RECEIVER
+        [branch] if (LightReceiver.y > 0.5 && visibility > 0.0)
+        {
+            float slot = float(index + 1u);
+            float4 p = float4(world, 1);
+            [branch] if (HairParams0.x == slot)
+            {
+                float3 clip = float3(dot(p, HairX0), dot(p, HairY0), dot(p, HairW0));
+                float T = HairVisibility(HairDepth0, HairTransmission0, clip, HairParams0, false);
+                visibility *= lerp(1.0, T, HairParams0.w);
+            }
+            else if (HairParams1.x == slot)
+            {
+                float3 clip = float3(dot(p, HairX1), dot(p, HairY1), dot(p, HairW1));
+                float T = HairVisibility(HairDepth1, HairTransmission1, clip, HairParams1, false);
+                visibility *= lerp(1.0, T, HairParams1.w);
+            }
+        }
+#endif
 #endif
         return true;
     }
