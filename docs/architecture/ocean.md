@@ -164,7 +164,7 @@ assert session.exit_code == 0 and all("Validation Error" not in log for log in s
 
 ## 采集与性能复测
 
-[本次实测](ocean-validation.md)包含设备、测量范围和数值。运行下列命令前按上文准备 Windows 发布包，Android 则安装 Profile APK。录制脚本让引擎每次步进 1/30 秒，直接将无界面 PNG 交给 FFmpeg。每组包括贴水横移、逆光前进、升高俯视，默认每段 150 帧。录像时间轴与设备实时帧率分开统计。
+[本次实测](ocean-validation.md)包含设备、测量范围和数值。运行下列命令前按上文准备 Windows 发布包，Android 则安装 Release APK（涉及 `run-as` 截图读回时使用 Debug 包）。录制脚本让引擎每次步进 1/30 秒，直接将无界面 PNG 交给 FFmpeg。每组包括贴水横移、逆光前进、升高俯视，默认每段 150 帧。录像时间轴与设备实时帧率分开统计。
 
 ```powershell
 $root = 'tools/out/ocean/final'
@@ -220,7 +220,7 @@ python -B .\tools\agent\aurora_cli.py verify --suite demo --scenario ocean --ren
 
 ### Android Vulkan
 
-先按 [Android 指南](../agent/skills/android-device-testing.md#4-charactersample-构建与真机运行)构建、安装同一版本 CharacterSample，记录 APK 摘要。下面的脚本会启动和停止设备上的 CharacterSample。性能采集使用 Profile 包，`$serial` 为目标设备序列号。
+先按 [Android 指南](../agent/skills/android-device-testing.md#4-charactersample-构建与真机运行)构建、安装同一版本 CharacterSample，记录 APK 摘要。下面的脚本会启动和停止设备上的 CharacterSample。性能采集使用 Release 包（涉及 `run-as` 截图读回时使用 Debug 包），`$serial` 为目标设备序列号。
 
 ```powershell
 python -B .\tools\agent\aurora_cli.py verify --suite android-character --scenario ocean --serial $serial --out-dir .\tools\out\ocean_android

@@ -11,6 +11,16 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.p
 
 
 class AndroidProfileReportTests(unittest.TestCase):
+    def test_phase_isolation_and_confirm_pair_selection(self):
+        def window(phase, value, name="default"):
+            return dict(phase=phase, variant=name, coverage={"requested": 1}, curves={"scene_gpu_ms": [value]})
+        rows = [window("baseline", 90), window("confirm", 40), window("confirm", 37, "lights8"),
+                window("confirm", 39, "lights8"), window("confirm", 42), window("restore", 91)]
+        a, b = report.initial_runs(rows)
+        self.assertEqual((a, b), (1, 2))
+        self.assertEqual([report.pooled(rows, i)["metrics"]["scene_gpu_ms"]["median_ms"]
+                          for i in (a, b)], [41, 38])
+
     def test_intervals_stay_independent_and_exclude_incomplete_sums(self):
         def frame(*values):
             return {"passes": [{"name": name, "ms": ms} for name, ms in values]}

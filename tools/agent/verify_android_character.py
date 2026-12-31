@@ -4,6 +4,7 @@ from __future__ import annotations
 import configparser
 import json
 import math
+import re
 import traceback
 from pathlib import Path
 from statistics import median
@@ -66,6 +67,21 @@ def _summary(samples):
     if not samples:
         return None
     return dict(n=len(samples), median_ms=median(samples), p95_ms=sorted(samples)[math.ceil(.95*len(samples))-1])
+
+
+def device_facts(session):
+    def shell(*args):
+        return session._run_adb("shell", *args, check=False).stdout.strip()
+    facts = {"device_model": shell("getprop", "ro.product.model"),
+             "android_release": shell("getprop", "ro.build.version.release")}
+    # On split installations the digest describes the base package only.
+    paths = shell("pm", "path", PACKAGE).splitlines()
+    path = next((v[8:] for v in paths if v.startswith("package:") and v.endswith("/base.apk")), "")
+    if path and re.fullmatch(r"[/A-Za-z0-9._=+~-]+", path):
+        digest = shell("sha256sum", path).split()
+        if digest and re.fullmatch(r"[a-fA-F0-9]{64}", digest[0]):
+            facts["apk_sha256"] = digest[0].lower()
+    return facts
 
 
 def mobile_settings(c):
@@ -210,7 +226,7 @@ def _run_case(c, name, out, report, *, android_inputs=True):
     sample_frames(c, out, report)
 
 
-def run_android_character_suite(serial, out_dir, scenario=None):
+def run_android_character_suite(serial, out_dir, scenario=None, *, overrides=None, expected_apk=None):
     failures = []
     for name in ((scenario,) if scenario else MOBILE):
         out = Path(out_dir).resolve() / name
@@ -223,6 +239,14 @@ def run_android_character_suite(serial, out_dir, scenario=None):
             with session:
                 c = DeviceClient(session)
                 c.pause()
+                if expected_apk:
+                    report.update(device_facts(session))
+                    require(report.get("apk_sha256") == expected_apk, "Unexpected APK during validation")
+                if overrides:
+                    report["overrides"] = overrides
+                    for key, value in overrides.items():
+                        c.cvar_set(key, value)
+                        require(c.cvar_describe(key)["result"]["value"] == value, (key, value))
                 c.step(3, DT)
                 report["host"] = c.status()["result"]["host"]
                 try:

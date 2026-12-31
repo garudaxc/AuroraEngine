@@ -66,6 +66,22 @@ class MobilePreviewTests(unittest.TestCase):
         self.assertEqual(set(self.data["files"]), self.files.keys())
         self.assertEqual(self.data["profile"], "mobile")
 
+    def test_android_runtime_profiles_are_separate_from_engine_assets(self):
+        prof = "assets/dexopt/baseline.prof"
+        meta = "assets/dexopt/baseline.profm"
+        pair = {prof: b"pro\x00010\x00a", meta: b"prm\x00002\x00b"}
+        for extra in (pair, {prof: pair[prof]}, {**pair, meta: b"bad"},
+                      {**pair, "assets/dexopt/other": b"unindexed"}):
+            self.package(self.files)
+            with ZipFile(self.apk, "a") as apk:
+                for name, content in extra.items():
+                    apk.writestr(name, content)
+            if extra == pair:
+                self.assertEqual(preview.verify(self.directory, self.apk), self.data)
+            else:
+                with self.assertRaises(ValueError):
+                    preview.verify(self.directory, self.apk)
+
     def test_apk_must_match_bytes_names_and_index(self):
         for files in ({**self.files, self.shader: b"CODE"},
                       {**self.files, self.cfg: b"quality=2"},

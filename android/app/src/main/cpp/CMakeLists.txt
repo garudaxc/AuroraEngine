@@ -1,13 +1,6 @@
 ﻿cmake_minimum_required(VERSION 3.22)
 project(gaengine_native LANGUAGES C CXX)
 
-# A debuggable APK permits run-as readback. Keep native optimization independent
-# of the CMake configuration selected by the Android Gradle Plugin.
-option(GA_ANDROID_PROFILE "Optimize native code for device profiling" OFF)
-if(GA_ANDROID_PROFILE)
-    add_compile_options(-O2 -DNDEBUG -UJPH_ENABLE_ASSERTS)
-endif()
-
 include(../../../../../source/cmake/AndroidEngine.cmake)
 
 add_library(gaengine_native SHARED native_bridge.cpp)

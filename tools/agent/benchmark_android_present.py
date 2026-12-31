@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from aurora_client import AndroidAdbSession
-from verify_android_character import PACKAGE, SOCKET, DeviceClient, _summary, mobile_settings
+from verify_android_character import PACKAGE, SOCKET, DeviceClient, _summary, device_facts, mobile_settings
 from verify_demo import DT, require
 
 
@@ -56,7 +56,7 @@ def measure(session, c, seconds):
                 above_34ms=sum(ms > 34 for ms in intervals), worst_ms=max(intervals))
 
 
-def run(serial, name, view, seconds, out, profile="performance"):
+def run(serial, name, view, seconds, out, profile="performance", *, overrides=None, expected_apk=None):
     out.mkdir(exist_ok=True, parents=True)
     session = AndroidAdbSession(serial=serial, package=PACKAGE, socket_name=SOCKET,
                                 demo=name, clear_logs=False, startup_timeout_s=90)
@@ -64,11 +64,19 @@ def run(serial, name, view, seconds, out, profile="performance"):
         with session:
             c = DeviceClient(session)
             c.pause()
+            facts = device_facts(session) if expected_apk else {}
+            if expected_apk:
+                require(facts.get("apk_sha256") == expected_apk, "Unexpected APK during presentation")
             settings = mobile_settings(c)
             c.request("demo.view", {"index": view})
+            for key, value in (overrides or {}).items():
+                c.cvar_set(key, value)
+                require(c.cvar_describe(key)["result"]["value"] == value, (key, value))
+                settings[key] = value
             if name == "ocean":
                 c.cvar_set("r.Ocean.Performance", int(profile == "performance"))
             c.cvar_set("prof.Enabled", False)
+            require(not c.cvar_describe("prof.Enabled")["result"]["value"], "Profiler still enabled")
             c.step(12, DT)
             host = c.status()["result"]["host"]
             pipeline = c.render_stats(detail="full")["result"]["pipeline"]
@@ -109,11 +117,12 @@ def run(serial, name, view, seconds, out, profile="performance"):
             (out / "logcat.txt").write_text(log, encoding="utf-8")
             if name == "ocean":
                 result.update(profile=profile, ocean=ocean)
-            result.update(host=host, scene=name, view=view, settings=settings, forward_plus=fp,
+            result.update(facts, host=host, scene=name, view=view, settings=settings, forward_plus=fp,
                           errors=errors, validation_errors=log.count("Validation Error"))
             (out / "report.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(name, view, result["fps"], result["interval_ms"], flush=True)
             require(not errors["count"] and not result["validation_errors"], str(out))
+            return result
     finally:
         session._run_adb("shell", "am", "force-stop", PACKAGE, check=False)
 

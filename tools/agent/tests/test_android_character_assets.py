@@ -14,6 +14,7 @@ from zipfile import ZipFile
 TOOLS = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(TOOLS), *sys.path]):
     import prepare_android_character as bake
+    from mobile_preview import android_runtime_profiles
 
 APK = DESKTOP = None
 SHADER_ROOT = "assets/fbxviewer.vulkan/"
@@ -100,20 +101,23 @@ class BakeCacheTests(unittest.TestCase):
 
 def reflect_spirv(blob, opcodes=None):
     """Read the descriptor decorations and image types of DXC's single-set shaders."""
-    words = struct.unpack("<%dI" % (len(blob) // 4), blob)
-    if len(words) < 5 or words[0] != 0x07230203:
+    if len(blob) < 20 or len(blob) % 4 or not blob.startswith(b"\x03\x02\x23\x07"):
         raise ValueError("Invalid SPIR-V header")
+    words = struct.unpack("<%dI" % (len(blob) // 4), blob)
     sets, bindings, variables, pointers, types = {}, {}, {}, {}, {}
+    minimum = {25: 8, 26: 1, 32: 3, 59: 3, 71: 2}
     pos = 5
     while pos < len(words):
         count, opcode = divmod(words[pos], 65536)
-        if not count or pos + count > len(words):
+        if count <= minimum.get(opcode, 0) or pos + count > len(words):
             raise ValueError("Invalid SPIR-V instruction")
         if opcodes is not None:
             opcodes.add(opcode)
         op = words[pos+1:pos+count]
         pos += count
         if opcode == 71 and op[1] in (33, 34):  # OpDecorate Binding / DescriptorSet
+            if len(op) < 3:
+                raise ValueError("Missing SPIR-V descriptor decoration argument")
             (bindings if op[1] == 33 else sets)[op[0]] = op[2]
         elif opcode == 59:  # OpVariable
             variables[op[1]] = op[0]
@@ -125,7 +129,10 @@ def reflect_spirv(blob, opcodes=None):
             types[op[0]] = ("sampler",)
     if sets.keys() != bindings.keys() or any(sets.values()) or len(set(bindings.values())) != len(bindings):
         raise ValueError("Expected unique descriptor bindings in set 0")
-    return {slot: types.get(pointers[variables[var]], ("buffer",)) for var, slot in bindings.items()}
+    try:
+        return {slot: types.get(pointers[variables[var]], ("buffer",)) for var, slot in bindings.items()}
+    except KeyError as exc:
+        raise ValueError("Missing SPIR-V descriptor variable or type") from exc
 
 
 class AndroidCharacterApkTests(unittest.TestCase):
@@ -151,7 +158,8 @@ class AndroidCharacterApkTests(unittest.TestCase):
     def test_asset_index_and_surface_payloads(self):
         manifest = json.loads(self.apk.read("assets/character-index.json"))
         files = manifest["files"]
-        actual = {n[7:] for n in self.names if n.startswith("assets/") and not n.startswith(SHADER_ROOT)}
+        actual = {n[7:] for n in self.names - android_runtime_profiles(self.apk)
+                  if n.startswith("assets/") and not n.startswith(SHADER_ROOT)}
         self.assertEqual(actual, set(files) | {"character-index.json"})
         hashes = {}
         for name, size in files.items():

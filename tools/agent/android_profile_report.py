@@ -43,8 +43,8 @@ def read_run(run, folder, link):
     directory = (folder / run["path"]).resolve()
     directory.relative_to(folder)  # reject references outside the captured scenario
     source = directory / "frames.json"
-    fields = ("variant", "settings", "battery_c", "identical", "coverage",
-              "metrics", "material_bindings", "forward_plus", "pss_kib")
+    fields = ("variant", "phase", "settings", "battery_c", "identical", "coverage",
+              "metrics", "material_bindings", "forward_plus", "pss_kib", "image_diff")
     item = {key: run.get(key) for key in fields}
     if not isinstance(item["metrics"], dict):
         raise ValueError("缺少采样指标")
@@ -66,7 +66,14 @@ def read_run(run, folder, link):
 
 
 def initial_runs(runs):
-    """Compare the first base/default pair, preserving repeated measurements separately."""
+    """Compare the first confirm pair when present, otherwise base/default."""
+    if any(r.get("phase") == "confirm" for r in runs):
+        first = {}
+        for i, run in enumerate(runs):
+            if run.get("phase") == "confirm":
+                first.setdefault(run["variant"], i)
+        if "default" in first and len(first) == 2:
+            return first["default"], next(i for label, i in first.items() if label != "default")
     labels = [r["variant"] for r in runs]
     a = labels.index("base") if "base" in labels else 0
     alternatives = [i for i, label in enumerate(labels) if label != labels[a]]
@@ -79,6 +86,7 @@ def pooled(runs, index):
     """Pool complete samples of the same variant and settings within one report."""
     ref = runs[index]
     matched = [r for r in runs if r["variant"] == ref["variant"]
+               and r.get("phase") == ref.get("phase")
                and r.get("settings") == ref.get("settings") and budget(r) == budget(ref)]
     samples = []
     for run in matched:
@@ -267,6 +275,16 @@ def discover(root, output, reference=None):
     return dict(profiles=profiles, displays=displays)
 
 
+def write_report(root, output, reference=None):
+    data = discover(root, output, reference)
+    if not any(data.values()):
+        raise ValueError("未找到可用的 Android 帧采样或实显报告")
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(PAGE.replace("__CAPTURES__", payload.replace("<", r"\u003c")), encoding="utf-8")
+    print(f"{output}  ·  帧采样 {len(data['profiles'])} 组，实显 {len(data['displays'])} 组")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -276,15 +294,9 @@ def main():
     if args.output.suffix.lower() not in (".html", ".htm"):
         parser.error("--output 需要指定 HTML 文件")
     try:
-        data = discover(args.root, args.output, args.reference)
+        write_report(args.root, args.output, args.reference)
     except ValueError as exc:
         parser.error(str(exc))
-    if not any(data.values()):
-        parser.error("未找到可用的 Android 帧采样或实显报告")
-    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(PAGE.replace("__CAPTURES__", payload.replace("<", r"\u003c")), encoding="utf-8")
-    print(f"{args.output}  ·  帧采样 {len(data['profiles'])} 组，实显 {len(data['displays'])} 组")
 
 
 PAGE = r"""<!doctype html>
@@ -422,7 +434,8 @@ function variants(c,a){
     <td>${num(met(r))}</td><td>${num(r.metrics.scene_gpu_ms?.p95_ms)}</td><td>${delta(met(r),met(a))}</td>
     <td>${num(met(r,"frame_ms"))}</td><td>${num(r.metrics.frame_ms?.p95_ms)}</td>
     <td>${coverage(r.metrics.scene_gpu_ms,r)}</td><td>${num(r.battery_c,1)}</td><td>${num(r.pss_kib==null?null:r.pss_kib/1024,1)}</td>
-    <td>${r.identical==null?"—":r.identical?"相同":"有差异"}</td></tr>`));
+    <td>${r.identical==null?"—":r.identical?"相同":r.image_diff?
+      num(r.image_diff.changed_pixels,0)+" 像素，最大差 "+num(r.image_diff.max_channel_delta,0):"有差异"}</td></tr>`));
 }
 function intervals(field,a,b){
   const keys=[...new Set([...Object.keys(b.metrics),...Object.keys(a.metrics)])]

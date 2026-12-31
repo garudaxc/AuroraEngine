@@ -63,15 +63,32 @@ def manifest(directory, debug):
             "files": files}
 
 
+def android_runtime_profiles(package):
+    """Recognize Gradle's optional ART baseline profile pair outside the engine asset index."""
+    headers = {"assets/dexopt/baseline.prof": b"pro\0", "assets/dexopt/baseline.profm": b"prm\0"}
+    names = package.namelist()
+    if not headers.keys() & set(names):
+        return set()
+    for name, magic in headers.items():
+        if names.count(name) != 1:
+            raise ValueError(f"Missing or duplicate ART profile: {name}")
+        with package.open(name) as f:
+            header = f.read(9)
+        if len(header) != 9 or header[:4] != magic or not header[4:7].isdigit() or header[7]:
+            raise ValueError(f"Malformed ART profile header: {name}")
+    return set(headers)
+
+
 def compare_apk(data, apk):
     with ZipFile(apk) as package:
         files = {}
         index = "assets/character-index.json"
         if package.namelist().count(index) != 1:
             raise ValueError("Expected one CharacterSample APK asset index")
+        profiles = android_runtime_profiles(package)
         for entry in package.infolist():
             name = entry.filename
-            if entry.is_dir() or not name.startswith("assets/") or name == index:
+            if entry.is_dir() or not name.startswith("assets/") or name == index or name in profiles:
                 continue
             if name.startswith("assets/" + SHADERS + "/"):
                 name = name[len("assets/"):]

@@ -91,13 +91,13 @@ python -B .\tools\agent\verify_android_lifecycle.py --serial <serial> --out-dir 
 需要同帧 GPU 与 CPU 关联、Vulkan 物理通道、变体对照或离线交互报告时，使用[移动性能采集指南](../../architecture/android-performance-capture.md)。下方基础脚本继续支持旧的帧统计和实际呈现测试。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\tools\build_android.ps1 -Sample CharacterSample -Mode Apk -Abi arm64-v8a -Config Profile
-adb -s <serial> install -r .\android\app\build\outputs\apk\profile\app-profile.apk
+powershell -ExecutionPolicy Bypass -File .\tools\build_android.ps1 -Sample CharacterSample -Mode Apk -Abi arm64-v8a -Config Release
+adb -s <serial> install -r .\android\app\build\outputs\apk\release\app-release.apk
 ```
 
-`Profile` 仅支持 `-Mode Apk`。此变体以 `-O2 -DNDEBUG` 编译原生代码，关闭 Jolt 调试断言，保留调试签名和 `debuggable` 以便 `run-as` 拉取截图。与 Debug 使用相同包名，同一调试签名下可覆盖安装。Profile 输出独立于 Debug 和 Release，供真机测量使用。比较性能时固定 APK、设备、分辨率和镜头，并注明使用的构建配置。
+独立的 `Profile` 构建变体已移除。性能构建统一使用 `-Config Release`（使用优化编译、关闭 Jolt 调试断言，并采用调试签名以支持 `adb install`）。因 Release 包不可调试，`run-as` 从应用私有目录拉取截图仅对 `Debug` 包有效；比较性能时固定 APK、设备、分辨率和镜头，并注明使用的构建配置。
 
-同一 Profile APK 下用下面的命令依次测移动参数、引擎默认值和恢复后的移动参数。默认测试户外固定镜头和夜景 128 灯俯视镜头。每轮预热 12 帧，随后记录 60 帧，生成逐帧数据、截图、进程内存快照和统计。截图和深度导出在计时段之外。夜景逐灯验证另用上方验收命令。参数含义见[移动渲染参数](../../architecture/mobile-rendering.md)。
+同一 APK 下用下面的命令依次测移动参数、引擎默认值和恢复后的移动参数。默认测试户外固定镜头和夜景 128 灯俯视镜头。每轮预热 12 帧，随后记录 60 帧，生成逐帧数据、截图、进程内存快照和统计。截图和深度导出在计时段之外。夜景逐灯验证另用上方验收命令。参数含义见[移动渲染参数](../../architecture/mobile-rendering.md)。
 
 ```powershell
 python -B .\tools\agent\benchmark_android_character.py --serial <serial> --out-dir .\tools\out\android_ab
@@ -116,7 +116,7 @@ python -B .\tools\agent\benchmark_android_present.py --serial <serial> --seconds
 以下离线命令在临时目录验证烘焙缓存，核对 APK 中的 ARM64 库、资源清单、KTX2、粒子遮罩和 SPIR-V 描述符。可选参数 `--desktop-spirv` 用于比较同版本桌面 Vulkan 构建的公共绑定和存储图像格式。两份移动专用纯色 PS 单独检查与原 PS 的差集，要求无四类材质图且保留聚簇灯表。运行时无需连接手机。
 
 ```powershell
-python -B .\tools\agent\tests\test_android_character_assets.py --apk .\android\app\build\outputs\apk\profile\app-profile.apk --desktop-spirv .\intermediate\windows\Vulkan\Debug\fbxviewer-vulkan-spirv -v
+python -B .\tools\agent\tests\test_android_character_assets.py --apk .\android\app\build\outputs\apk\release\app-release.apk --desktop-spirv .\intermediate\windows\Vulkan\Debug\fbxviewer-vulkan-spirv -v
 ```
 
 在开发会话测量帧耗时时，先通过 SDK 调用 `client.cvar_set("prof.Enabled", True)` 并预热，再读取 `client.step(120, 1 / 60, timings=True)["result"]["frame_timings"]`。其中 `frame_time_ms` 包含更新、渲染、UI 和呈现的宿主时间，`gpu_stages` 中的 `Frame` 来自场景 GPU 时间戳，可能延迟返回。设备不支持时间戳或结果尚未就绪时数组为空，统计时记录有效样本量，避免将缺失值计为 0。结束后恢复原有分析开关和模拟状态。

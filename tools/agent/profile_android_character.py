@@ -10,7 +10,7 @@ from pathlib import Path
 import time
 
 from aurora_client import AndroidAdbSession, decode_png_rgb
-from verify_android_character import (DeviceClient, DT, PACKAGE, SOCKET, QUALITY_VARIANTS,
+from verify_android_character import (DeviceClient, DT, PACKAGE, SOCKET, QUALITY_VARIANTS, device_facts,
                                       _summary, mobile_settings, require, validate_light_budget)
 
 VIEWS = {"outdoor-lighting": 1, "night-lighting": 2, "projectors": 1, "ocean": 1}
@@ -87,21 +87,6 @@ def summarize(records):
     return result, dict(materials)
 
 
-def device_facts(session):
-    def shell(*args):
-        return session._run_adb("shell", *args, check=False).stdout.strip()
-    facts = {"device_model": shell("getprop", "ro.product.model"),
-             "android_release": shell("getprop", "ro.build.version.release")}
-    # On split installations the digest describes the base package only.
-    paths = shell("pm", "path", PACKAGE).splitlines()
-    path = next((v[8:] for v in paths if v.startswith("package:") and v.endswith("/base.apk")), "")
-    if path and re.fullmatch(r"[/A-Za-z0-9._=+~-]+", path):
-        digest = shell("sha256sum", path).split()
-        if digest and re.fullmatch(r"[a-fA-F0-9]{64}", digest[0]):
-            facts["apk_sha256"] = digest[0].lower()
-    return facts
-
-
 def probe_check(client, count, warmup):
     """Compare identical stepped workloads with just the new collector toggled.
 
@@ -135,7 +120,7 @@ def probe_check(client, count, warmup):
     return windows
 
 
-def run(args, scene):
+def run(args, scene, *, plan=None):
     view = args.view if args.view is not None else VIEWS[scene]
     root = args.out_dir / f"{scene}-{view}"
     root.mkdir(exist_ok=True, parents=True)
@@ -153,6 +138,8 @@ def run(args, scene):
             report["config"] = mobile_settings(c)
             original = {k: item["value"] for k, item in report["config"].items()}
             original["prof.Enabled"] = c.cvar_describe("prof.Enabled")["result"]["value"]
+            if plan is not None:
+                plan.prepare(c, original, report)
             if scene == "ocean":
                 for name in ("r.Ocean.Enabled", "r.Ocean.Performance", "r.Ocean.Probe"):
                     original[name] = c.cvar_describe(name)["result"]["value"]
@@ -162,8 +149,10 @@ def run(args, scene):
             c.checkpoint_save("profile")
             reference = None
             try:
-                for index, label in enumerate(args.variants.split(",")):
-                    settings = variant(label, original)
+                windows = (plan.windows(report) if plan is not None else
+                           ((label, variant(label, original)) for label in args.variants.split(",")))
+                for index, (label, overrides) in enumerate(windows):
+                    settings = {**original, **overrides}
                     settings["prof.Enabled"] = True
                     for name, value in settings.items():
                         if value != current[name]:
@@ -204,6 +193,8 @@ def run(args, scene):
                         require(fp["local_count"] == 128, fp)
                     directory = root / f"{index:02d}-{label}"
                     directory.mkdir(exist_ok=True)
+                    if plan is not None:
+                        plan.check_view(c, directory, report, pipeline)
                     c.screenshot(directory / "frame.png", include_ui=False)
                     shot = decode_png_rgb(directory / "frame.png")
                     if reference is None:
@@ -212,7 +203,7 @@ def run(args, scene):
                     temperature = next((int(l.split(":")[1]) / 10 for l in battery if "temperature:" in l), None)
                     if args.probe_check and index == 0:
                         c.checkpoint_save("profile-probe")
-                        report["probe"] = probe_check(c, args.frames, args.warmup)
+                        report["probe"] = probe_check(c, min(args.frames, 20) if plan else args.frames, args.warmup)
                         c.checkpoint_restore("profile-probe")
                         c.render_refresh()
                     coverage, rows = capture_frames(c, args.frames, args.warmup, args.mode)
@@ -236,6 +227,8 @@ def run(args, scene):
                     if args.mode == "passes":
                         require(coverage["frames_with_passes"] == len(rows) and not coverage["gpu_dropped"]
                                 and all(s["ms"] is not None for r in rows for s in r["passes"]), coverage)
+                    if plan is not None:
+                        plan.record(run, rows, reference, shot)
                     print(scene, view, label, "GPU", stats["scene_gpu_ms"], "wall", stats["frame_ms"],
                           "same" if run["identical"] else "changed", flush=True)
                     (root / "report.json").write_text(json.dumps(report, indent=2), encoding="utf8")
@@ -243,13 +236,14 @@ def run(args, scene):
                 for k, v in original.items():
                     if current[k] != v:
                         c.cvar_set(k, v)
-            report["errors"] = c.logs(min_severity="error", limit=50)["result"]
+            report["errors"] = c.logs(since_seq=0, min_severity="error", limit=50)["result"]
             pid = session._run_adb("shell", "pidof", PACKAGE).stdout.strip()
             require(pid.isdigit(), "CharacterSample exited")
             log = session._run_adb("logcat", "-d", "--pid", pid).stdout
             (root / "logcat.txt").write_text(log, encoding="utf8")
             require(not report["errors"]["count"] and "Validation Error" not in log, report["errors"])
             report["passed"] = True
+            return report
     finally:
         (root / "report.json").write_text(json.dumps(report, indent=2), encoding="utf8")
         session._run_adb("shell", "am", "force-stop", PACKAGE, check=False)

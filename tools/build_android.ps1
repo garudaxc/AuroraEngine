@@ -9,7 +9,7 @@ param(
     [ValidateSet("arm64-v8a", "armeabi-v7a", "x86_64")]
     [string]$Abi = "arm64-v8a",
 
-    [ValidateSet("Debug", "Profile", "Release")]
+    [ValidateSet("Debug", "Release")]
     [string]$Config = "Debug",
 
     [ValidateSet("FBXViewer", "CharacterSample")]
@@ -21,9 +21,6 @@ param(
 $ErrorActionPreference = "Stop"
 if ($MobileShaderDebug -and ($Sample -ne "CharacterSample" -or $Mode -eq "NativeOnly")) {
     throw "-MobileShaderDebug requires a CharacterSample APK build."
-}
-if ($Config -eq "Profile" -and $Mode -ne "Apk") {
-    throw "Profile is an APK-only configuration. Use -Mode Apk -Config Profile."
 }
 $repoRoot = (Get-Item -LiteralPath (Join-Path $PSScriptRoot "..")).FullName
 $androidDir = Join-Path $repoRoot "android"
@@ -169,7 +166,6 @@ function Invoke-ApkBuild {
     $javaHome = Resolve-Java17Home
     $task = switch ($Config) {
         "Release" { "assembleRelease" }
-        "Profile" { "assembleProfile" }
         "Debug"   { "assembleDebug" }
     }
 

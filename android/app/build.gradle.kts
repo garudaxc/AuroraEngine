@@ -101,17 +101,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-        }
-        create("profile") {
-            initWith(getByName("release"))
-            matchingFallbacks += listOf("release")
-            isDebuggable = true
+            // Device measurements use the optimized release package. There is no
+            // release keystore, so sign with the debug key to allow adb install.
             signingConfig = signingConfigs.getByName("debug")
-            externalNativeBuild {
-                cmake {
-                    arguments += "-DGA_ANDROID_PROFILE=ON"
-                }
-            }
         }
     }
 

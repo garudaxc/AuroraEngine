@@ -64,11 +64,11 @@ python -B tools/agent/aurora_cli.py renderdoc status --session mp
 
 ## 真机验收
 
-使用可调试的 Android CharacterSample Profile 包。先比对资源，再安装同一包。脚本会重启该测试应用，需保持屏幕解锁。
+打包与离线资源比对使用 Android CharacterSample Release 包（`app-release.apk`，调试签名）。涉及 `run-as` 拉回截图的真机验收与双端对照（`compare_mobile_preview.py`）需使用可调试的 Debug APK。先比对资源，再安装对应包。脚本会重启该测试应用，需保持屏幕解锁。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools/build_android.ps1 -Sample CharacterSample -Mode Apk -Abi arm64-v8a -Config Profile
-$apk = '.\android\app\build\outputs\apk\profile\app-profile.apk'
+powershell -ExecutionPolicy Bypass -File tools/build_android.ps1 -Sample CharacterSample -Mode Apk -Abi arm64-v8a -Config Release
+$apk = '.\android\app\build\outputs\apk\release\app-release.apk'
 python -B tools/mobile_preview.py verify --config Release --apk $apk
 python -B tools/agent/aurora_cli.py verify --suite mobile-preview --renderer vulkan --character-sample $exe --out-dir tools/out/preview
 adb devices -l
